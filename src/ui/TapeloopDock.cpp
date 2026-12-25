@@ -1385,7 +1385,7 @@ void TapeloopDock::openSourceSettings(int row)
 		dialog->setObjectName("sourceSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
 		connect(dialog, &QDialog::accepted, this,
-			[this, dialog, uuid] { applySourceSettings(uuid, dialog->result()); });
+			[this, dialog, uuid] { applySourceSettings(uuid, dialog->chosen()); });
 		dialog->open();
 	});
 }

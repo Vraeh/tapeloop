@@ -39,7 +39,9 @@ struct FFmpegDecoderConfig {
 //
 // Pictures on the CPU stay in FFmpeg's buffers until released. Pictures decoded on the
 // GPU are copied out of FFmpeg's fixed pool of surfaces into textures of the decoder's
-// own, one per frame held, so the planner's budget decides how many there are.
+// own. A released frame leaves its texture for a later picture, and only close() frees
+// them, so there are as many as the most frames held at once since the last close(),
+// which the planner's budget bounds.
 class FFmpegDecoder final : public PictureDecoder {
 public:
 	explicit FFmpegDecoder(FFmpegDecoderConfig config = {});
