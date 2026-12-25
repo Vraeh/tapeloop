@@ -232,7 +232,12 @@ public:
 	{
 		controls.emplace_back(control, pressed);
 	}
-	void seekPlayer(tapeloop::Nanoseconds position) override { seeks.push_back(position); }
+	void seekPlayer(tapeloop::Nanoseconds position, uint64_t clip) override
+	{
+		if (clip == playerState.clip) {
+			seeks.push_back(position);
+		}
+	}
 	void log(const std::string &message) override { logged.push_back(message); }
 	bool toggleRunning() override
 	{
