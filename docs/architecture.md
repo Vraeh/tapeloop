@@ -244,7 +244,10 @@ player and is used from one thread.
 FFmpegDecoder is the implementation. Given the LUID of a graphics adapter, it decodes
 with D3D11VA on its own device on that adapter, and copies each frame it holds into a
 texture of its own. Without one, on other platforms, or for a stream that adapter
-cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame threads.
+cannot decode, FFmpeg decodes on the CPU. Without a device it uses two frame threads,
+since encoders write H.264 pictures as one slice and slice threads have nothing to
+share. A frame then comes out one packet later, or when its GOP ends. With a device
+one thread decodes, without that delay.
 
 ### The GPU path and its fallback
 

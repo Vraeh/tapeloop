@@ -8,6 +8,7 @@
 #include "decode/Picture.hpp"
 #include "decode/PictureDecoder.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -28,9 +29,12 @@ struct FFmpegDecoderConfig {
 	// decode, FFmpeg decodes on the CPU. The LUID's HighPart goes in the upper 32 bits
 	// and its LowPart in the lower ones.
 	std::optional<uint64_t> adapterLuid;
-	// Slice threads. Frame threads are never used: each one delays output by a frame.
-	// One by default, since every replay has a decoder of its own.
-	int threads = 1;
+	// Frame threads for decoding without a device, at least one. Encoders write H.264
+	// pictures as one slice, so only decoding several pictures at once uses a second
+	// core. Each thread past the first delays output by a frame and holds pictures of its
+	// own, and every replay has a decoder of its own, hence no more than two. With a
+	// device one thread decodes without delay, also a stream the adapter cannot decode.
+	int threads = 2;
 };
 
 // The FrameDecoder of FFmpeg, for H.264 and HEVC. The configuration given to open() and
@@ -58,7 +62,8 @@ public:
 	// InvalidData also when FFmpeg holds frames not yet received and takes no more
 	// packets until they are: receive every frame before the next send. Unsupported for
 	// pictures of more pixels than 8192x4320, refused before a hardware decoder makes
-	// its surfaces for them; receive and flush can return that too.
+	// its surfaces for them; receive and flush can return that too. With frame threads
+	// what is wrong with a packet is told by a later call, after the frames before it.
 	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override;
 	// Unsupported for a picture in a format other than 8-bit 4:2:0. A picture decoded on
 	// the GPU is cropped at the right and the bottom only, which is all the encoders of
@@ -72,6 +77,8 @@ public:
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override;
 	// Whether a D3D11 device was created for the adapter of the configuration.
 	bool hasDevice() const noexcept;
+	// How many frame threads decode the run that is open; zero without them.
+	int frameThreads() const noexcept;
 	size_t heldFrames() const noexcept;
 	// The bytes of parameter sets left out of the packets sent so far, those the
 	// configuration had already given.
@@ -96,8 +103,9 @@ private:
 	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
 	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
 	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
-	// made; clears that for the next call.
-	bool refusedSize() noexcept;
+	// made, or with frame threads that of the picture whose error it returned; clears that
+	// for the next call.
+	bool refusedSize(int result) noexcept;
 	DecodeStatus statusOf(int result) const noexcept;
 	// Where the slot of frame is, while the frame is held.
 	std::optional<size_t> heldSlot(const DecodedFrame &frame) const noexcept;
@@ -117,8 +125,8 @@ private:
 	size_t packetBufferSize_ = 0;
 	KnownParameterSets knownSets_;
 	uint64_t skippedBytes_ = 0;
-	// Set by chooseFormat, through the context's opaque pointer.
-	bool sizeRefused_ = false;
+	// Set by chooseFormat, through the context's opaque pointer, on FFmpeg's threads.
+	std::atomic<bool> sizeRefused_ = false;
 	std::vector<Slot> slots_;
 	std::vector<uint32_t> freeSlots_;
 };
