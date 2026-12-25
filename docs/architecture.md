@@ -102,9 +102,9 @@ packet's data belongs to the encoder and is only valid during the call. On an en
 error, or a packet that cannot be stored, it sets an atomic flag and stops the output;
 the UI thread's poll sees the flag and restarts or reports.
 
-SourceBuffer is the one structure shared with the encoder thread. A mutex guards its
-ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
-eviction never invalidates a clip.
+Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure shared
+with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
+the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
 
 ### The store's thread
 
@@ -118,9 +118,11 @@ this thread.
 Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on
 it, so whatever device the decoder opens is opened there, and the decode planner and
 the GopReader that reads GOPs from disk belong to it. Controls and `load()` may come
-from any thread: they go into a fixed array of commands under a mutex and take effect
-at the next tick. Pictures in memory come back through three buffers (one being
-filled, one being drawn, one ready); pictures on the GPU go through GpuPictures.
+from any thread. Controls go into a fixed array of commands under a mutex. A load
+waits beside the array, under the same mutex, with its place among the commands, and
+replaces a load still waiting. The next tick applies them all to the playhead in that
+order. Pictures in memory come back through three buffers (one being filled, one being
+drawn, one ready); pictures on the GPU go through GpuPictures.
 
 ### The export thread
 
@@ -129,8 +131,11 @@ Requests and progress cross under a mutex, so it is safe to call from any thread
 
 ### libobs hotkey and signal threads
 
-libobs calls a hotkey with its hotkey lock held, on OBS's UI thread. The hotkey
-handler does not act there: it queues a task to the graphics queue, which queues the
+libobs calls a hotkey with its hotkey lock held. Its own hotkey thread polls the
+keyboard, but OBS hands the presses it finds to the UI thread and has the hotkey
+called there. Another plugin can have it called on a thread of its own, as
+obs-websocket does for a request that triggers a hotkey by name. The hotkey handler
+acts on neither thread: it queues a task to the graphics queue, which queues the
 action to the UI queue, so the action runs on a later pass of the UI thread after the
 lock is released, in the order the presses came.
 
@@ -272,7 +277,7 @@ What the sequence answers, all on the UI thread:
 | Event | What happens |
 |---|---|
 | Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings are applied again |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
