@@ -57,6 +57,7 @@ target_sources(
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
     core/BufferSettingsTests.cpp
+    core/CapturedAudioTests.cpp
     core/ClaimHookScope.hpp
     core/ClipTests.cpp
     core/CopiedGops.hpp

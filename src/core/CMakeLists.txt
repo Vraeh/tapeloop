@@ -20,6 +20,8 @@ target_sources(
     BufferLifecycle.hpp
     BufferSettings.cpp
     BufferSettings.hpp
+    CapturedAudio.cpp
+    CapturedAudio.hpp
     Clip.cpp
     Clip.hpp
     Crc32c.cpp
