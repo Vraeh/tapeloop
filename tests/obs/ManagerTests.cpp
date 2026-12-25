@@ -1140,6 +1140,50 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source OBS does not have is kept wi
 	CHECK(savedAudio(next) == ReplayAudioSource{uuid, "Commentary"});
 }
 
+TEST_CASE_METHOD(ObsFixture, "changing the replay audio source leaves running captures as they are", "[obs][manager]")
+{
+	OBSSourceAutoRelease first = createTestPattern(320, 180, "First");
+	OBSSourceAutoRelease second = createTestPattern(320, 180, "Second");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease capture = obs_source_create(tapeloop::test::kToneId, "Capture card", nullptr, nullptr);
+	const std::vector<std::string> captured{uuidOf(first), uuidOf(second)};
+	FakeHost host;
+	CaptureManager manager(host);
+	tapeloop::obs::ManagerDockBackend backend(manager);
+	BufferSettings settings = selecting(captured[0]);
+	settings.sources[captured[1]].selected = true;
+	backend.setSettings(settings);
+	REQUIRE(manager.manualStart());
+
+	std::vector<std::shared_ptr<const tapeloop::Gop>> oldest;
+	std::vector<tapeloop::SourceBufferStats> before;
+	for (const std::string &uuid : captured) {
+		REQUIRE(waitFor([&] { return hasGops(manager, uuid, 3); }, 60s));
+		const tapeloop::Clip held = manager.buffer(uuid)->clip(60s);
+		REQUIRE_FALSE(held.empty());
+		oldest.push_back(held.gops().front());
+		before.push_back(manager.buffer(uuid)->stats());
+	}
+
+	for (const std::string &chosen : {uuidOf(mic), uuidOf(capture), std::string(kGoneUuid), std::string()}) {
+		settings.replayAudio = {chosen, ""};
+		backend.setSettings(settings);
+		CHECK(manager.settings().replayAudio.uuid == chosen);
+		manager.poll();
+		for (const std::string &uuid : captured) {
+			CHECK(manager.status(uuid).stats.state == CaptureState::Running);
+		}
+	}
+
+	for (size_t i = 0; i < captured.size(); ++i) {
+		REQUIRE(waitFor([&] { return hasGops(manager, captured[i], before[i].gopCount + 1); }, 60s));
+		CHECK(manager.buffer(captured[i])->clip(60s).gops().front() == oldest[i]);
+		// A capture that restarts and keeps its buffer shows as one of these.
+		CHECK(manager.buffer(captured[i])->stats().discontinuities == before[i].discontinuities);
+	}
+	REQUIRE(manager.manualStop());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a saved UUID too short or too long finds no source", "[obs][manager]")
 {
 	// libobs compares the first 36 bytes of any key, so it reads past the end of a short

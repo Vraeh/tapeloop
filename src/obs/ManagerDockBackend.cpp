@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -50,6 +52,40 @@ ui::SourceState stateOf(CaptureState state)
 		break;
 	}
 	return ui::SourceState::Stopped;
+}
+
+// Where OBS's frontend puts its global audio devices: desktop audio on the first two
+// channels and the microphones on the other four.
+constexpr uint32_t kFirstAudioDeviceChannel = 1;
+constexpr uint32_t kLastAudioDeviceChannel = 6;
+
+bool lists(const std::vector<ui::AudioSourceChoice> &sources, const std::string &uuid)
+{
+	return std::any_of(sources.begin(), sources.end(),
+			   [&](const ui::AudioSourceChoice &source) { return source.uuid == uuid; });
+}
+
+// Leaves out what is listed already, and a removed source, which OBS still enumerates while
+// something holds it.
+bool addAudioInput(void *param, obs_source_t *source) noexcept
+{
+	if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT ||
+	    (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) == 0 || obs_obj_is_private(source) ||
+	    obs_source_removed(source)) {
+		return true;
+	}
+	try {
+		auto &sources = *static_cast<std::vector<ui::AudioSourceChoice> *>(param);
+		ui::AudioSourceChoice entry;
+		entry.uuid = obs_source_get_uuid(source);
+		entry.name = obs_source_get_name(source);
+		if (!lists(sources, entry.uuid)) {
+			sources.push_back(std::move(entry));
+		}
+	} catch (...) {
+		return false;
+	}
+	return true;
 }
 
 } // namespace
@@ -320,6 +356,32 @@ std::vector<ui::EncoderChoice> ManagerDockBackend::encoderChoices() const
 		choices.push_back({encoder.id, name ? name : encoder.id});
 	}
 	return choices;
+}
+
+std::vector<ui::AudioSourceChoice> ManagerDockBackend::audioSources() const
+{
+	std::vector<ui::AudioSourceChoice> sources;
+	for (uint32_t channel = kFirstAudioDeviceChannel; channel <= kLastAudioDeviceChannel; ++channel) {
+		const OBSSourceAutoRelease device = obs_get_output_source(channel);
+		if (device) {
+			addAudioInput(&sources, device);
+		}
+	}
+	const auto devices = static_cast<ptrdiff_t>(sources.size());
+	obs_enum_sources(addAudioInput, &sources);
+	// The order of sources().
+	std::sort(sources.begin() + devices, sources.end(),
+		  [](const ui::AudioSourceChoice &a, const ui::AudioSourceChoice &b) {
+			  return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(),
+							      b.name.end(), [](unsigned char x, unsigned char y) {
+								      return std::tolower(x) < std::tolower(y);
+							      });
+		  });
+	const ReplayAudioSource &chosen = manager_.settings().replayAudio;
+	if (chosen.chosen() && !lists(sources, chosen.uuid)) {
+		sources.push_back({chosen.uuid, chosen.name, true});
+	}
+	return sources;
 }
 
 } // namespace tapeloop::obs

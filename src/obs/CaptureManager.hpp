@@ -23,6 +23,13 @@
 
 namespace tapeloop::obs {
 
+// Replay audio needs FFmpeg, which the plugin is built without on macOS.
+#ifdef __APPLE__
+inline constexpr bool kReplayAudioSupported = false;
+#else
+inline constexpr bool kReplayAudioSupported = true;
+#endif
+
 // What the manager asks the OBS frontend. The plugin implements it with
 // obs-frontend-api; tests replace it.
 class CaptureHost {

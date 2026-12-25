@@ -28,6 +28,8 @@ public:
 	void setSettings(const BufferSettings &settings) override;
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
+	std::vector<ui::AudioSourceChoice> audioSources() const override;
+	bool replayAudioSupported() const override { return kReplayAudioSupported; }
 
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }

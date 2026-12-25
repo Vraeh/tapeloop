@@ -38,6 +38,7 @@ using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::ObsFixture;
+using tapeloop::ui::AudioSourceChoice;
 using tapeloop::ui::SourceState;
 
 namespace {
@@ -237,6 +238,174 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the transitions the sequence k
 	sequence.setTransitions(&catalog);
 	CHECK(backend.transitions() == std::vector<std::string>{"Swipe", "Ghost"});
 	sequence.setTransitions(nullptr);
+}
+
+namespace {
+
+constexpr const char *kAudioSceneId = "tapeloop_test_audio_scene";
+
+// The one kind of public source with audio that is no input: libobs makes every filter
+// private and takes no transition with audio of its own.
+void registerAudioScene()
+{
+	static int scene = 0;
+	obs_source_info info = {};
+	info.id = kAudioSceneId;
+	info.type = OBS_SOURCE_TYPE_SCENE;
+	info.output_flags = OBS_SOURCE_AUDIO;
+	info.get_name = [](void *) noexcept {
+		return "Tapeloop test audio scene";
+	};
+	info.create = [](obs_data_t *, obs_source_t *) noexcept -> void * {
+		return &scene;
+	};
+	info.destroy = [](void *) noexcept {
+	};
+	obs_register_source(&info);
+}
+
+OBSSourceAutoRelease createAudio(const char *name)
+{
+	return obs_source_create(tapeloop::test::kSilenceId, name, nullptr, nullptr);
+}
+
+std::vector<std::string> namesOf(const std::vector<AudioSourceChoice> &sources)
+{
+	std::vector<std::string> names;
+	for (const AudioSourceChoice &source : sources) {
+		names.push_back(source.name + (source.missing ? " (missing)" : ""));
+	}
+	return names;
+}
+
+// Sources on OBS's output channels, off them again at the end.
+class Channels {
+public:
+	Channels() = default;
+	~Channels()
+	{
+		for (const uint32_t channel : used_) {
+			obs_set_output_source(channel, nullptr);
+		}
+	}
+	Channels(const Channels &) = delete;
+	Channels &operator=(const Channels &) = delete;
+	Channels(Channels &&) = delete;
+	Channels &operator=(Channels &&) = delete;
+
+	void put(uint32_t channel, obs_source_t *source)
+	{
+		used_.push_back(channel);
+		obs_set_output_source(channel, source);
+	}
+
+private:
+	std::vector<uint32_t> used_;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "replay audio is offered from the global devices, then the other inputs by name",
+		 "[obs][dock]")
+{
+	OBSSourceAutoRelease accented = createAudio("\xC3\x81rbitro");
+	OBSSourceAutoRelease delta = createAudio("delta");
+	OBSSourceAutoRelease charlie = createAudio("Charlie");
+	OBSSourceAutoRelease echo = createAudio("Echo");
+	OBSSourceAutoRelease alpha = createAudio("alpha");
+	// With video too.
+	OBSSourceAutoRelease bravo = obs_source_create(tapeloop::test::kToneId, "bravo", nullptr, nullptr);
+	OBSSourceAutoRelease desktop = createAudio("Desktop Audio");
+	OBSSourceAutoRelease secondDesktop = createAudio("Another Desktop");
+	OBSSourceAutoRelease mic = createAudio("Mic/Aux");
+	OBSSourceAutoRelease lastMic = createAudio("Booth");
+	Channels channels;
+	channels.put(1, desktop);
+	channels.put(2, secondDesktop);
+	channels.put(3, mic);
+	// One source in two places is one choice.
+	channels.put(4, mic);
+	channels.put(6, lastMic);
+	// Next to the global devices, where another plugin may put what it wants.
+	channels.put(7, charlie);
+
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	const std::vector<AudioSourceChoice> sources = backend.audioSources();
+	CHECK(namesOf(sources) == std::vector<std::string>{"Desktop Audio", "Another Desktop", "Mic/Aux", "Booth",
+							   "alpha", "bravo", "Charlie", "delta", "Echo",
+							   "\xC3\x81rbitro"});
+	CHECK(sources[0].uuid == obs_source_get_uuid(desktop));
+	CHECK(sources[4].uuid == obs_source_get_uuid(alpha));
+}
+
+TEST_CASE_METHOD(ObsFixture, "only public inputs with audio are offered for replay audio", "[obs][dock]")
+{
+	registerAudioScene();
+	tapeloop::obs::registerReplaySource({});
+	OBSSourceAutoRelease mic = createAudio("Mic/Aux");
+	OBSSourceAutoRelease removed = createAudio("Removed");
+	obs_source_remove(removed);
+	OBSSourceAutoRelease removedDevice = createAudio("Removed device");
+	obs_source_remove(removedDevice);
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease slides = createTestPattern(320, 180, "Slides");
+	OBSSourceAutoRelease hidden = obs_source_create_private(tapeloop::test::kSilenceId, "Private", nullptr);
+	OBSSourceAutoRelease audioScene = obs_source_create(kAudioSceneId, "Audio scene", nullptr, nullptr);
+	REQUIRE((obs_source_get_output_flags(audioScene) & OBS_SOURCE_AUDIO) != 0);
+	OBSSceneAutoRelease scene = obs_scene_create("Scene");
+	obs_sceneitem_t *group = obs_scene_add_group(scene, "Group");
+	REQUIRE(group);
+	Channels channels;
+	channels.put(1, camera);
+	channels.put(2, obs_scene_get_source(scene));
+	channels.put(3, hidden);
+	channels.put(4, audioScene);
+	channels.put(5, removedDevice);
+
+	OfflineHost host;
+	CaptureManager manager(host);
+	const SequencePlayer sequence(manager.library());
+	REQUIRE(sequence.source());
+	CHECK(namesOf(ManagerDockBackend(manager).audioSources()) == std::vector<std::string>{"Mic/Aux"});
+
+	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay audio source OBS no longer has is offered last, marked", "[obs][dock]")
+{
+	OBSSourceAutoRelease device = createAudio("Desktop Audio");
+	Channels channels;
+	channels.put(1, device);
+	OBSSourceAutoRelease mic = createAudio("Commentary");
+	const std::string uuid = obs_source_get_uuid(mic);
+	OBSSourceAutoRelease other = createAudio("Studio");
+
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	const std::vector<std::string> all{"Desktop Audio", "Commentary", "Studio"};
+	CHECK(namesOf(backend.audioSources()) == all);
+	BufferSettings settings = backend.settings();
+	settings.replayAudio.uuid = uuid;
+	backend.setSettings(settings);
+	CHECK(namesOf(backend.audioSources()) == all);
+
+	obs_source_remove(mic);
+	mic = nullptr;
+	const std::vector<AudioSourceChoice> sources = backend.audioSources();
+	CHECK(namesOf(sources) == std::vector<std::string>{"Desktop Audio", "Studio", "Commentary (missing)"});
+	CHECK(sources.back().uuid == uuid);
+
+	// Another source of that name is another choice.
+	OBSSourceAutoRelease again = createAudio("Commentary");
+	CHECK(namesOf(backend.audioSources()) ==
+	      std::vector<std::string>{"Desktop Audio", "Commentary", "Studio", "Commentary (missing)"});
+
+	settings.replayAudio = {};
+	backend.setSettings(settings);
+	CHECK(namesOf(backend.audioSources()) == all);
 }
 
 TEST_CASE_METHOD(ObsFixture, "how a replay goes on air reaches the sequence from the dock", "[obs][dock][air]")
