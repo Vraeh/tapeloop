@@ -54,8 +54,6 @@ one version to the next.
 - Replay audio. Replays play without sound for now.
 - Overlays on replays.
 - Stream Deck and MIDI controls.
-- Keeping the order of the sources and which ones are shown when OBS closes or the
-  scene collection changes.
 
 ## Requirements
 
@@ -77,6 +75,9 @@ the warnings in the dock and in the log mean.
 
 The [file format page](docs/file-format.md) describes the replay files byte by byte
 and what a program that reads them must check.
+
+The [architecture page](docs/architecture.md) is for contributors: the modules, the
+threads, the buffers, decoding, the composition on air and the tests.
 
 ## Building
 

@@ -29,6 +29,11 @@
 #include <sys/stat.h>
 #endif
 
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 using tapeloop::File;
 using tapeloop::test::ClaimHookScope;
 using tapeloop::test::TempDirectory;
@@ -85,6 +90,34 @@ int statusFlagsOf(const std::filesystem::path &path)
 	const int flags = ::fcntl(found, F_GETFL);
 	REQUIRE(flags >= 0);
 	return flags;
+}
+
+#endif
+
+#ifdef __linux__
+
+// Values of linux/ioprio.h, which not every distribution ships.
+constexpr long kIoWhoProcess = 1;
+constexpr long kIoBestEffort = 2L << 13;
+constexpr long kIoHighest = kIoBestEffort | 0;
+constexpr long kIoLowest = kIoBestEffort | 7;
+
+struct IoPriorityCall {
+	long result = -1;
+	int error = 0;
+};
+
+// Both act on the calling thread, which id 0 stands for.
+IoPriorityCall setIoPriority(long priority)
+{
+	const long result = ::syscall(SYS_ioprio_set, kIoWhoProcess, 0L, priority);
+	return {result, result < 0 ? errno : 0};
+}
+
+IoPriorityCall ioPriority()
+{
+	const long result = ::syscall(SYS_ioprio_get, kIoWhoProcess, 0L);
+	return {result, result < 0 ? errno : 0};
 }
 
 #endif
@@ -499,3 +532,39 @@ TEST_CASE("a writer thread can lower its I/O priority")
 	CHECK_FALSE(lowered);
 #endif
 }
+
+#ifdef __linux__
+
+// Both threads start at the highest level, because one that never set a priority reads as
+// the one it inherits, which under ionice can be the lowest level already.
+TEST_CASE("a writer thread's I/O priority reads back as the lowest best-effort level")
+{
+	IoPriorityCall otherSet;
+	IoPriorityCall otherAfter;
+	IoPriorityCall writerSet;
+	IoPriorityCall writerBefore;
+	IoPriorityCall writerAfter;
+	bool lowered = false;
+	std::thread([&] {
+		otherSet = setIoPriority(kIoHighest);
+		std::thread([&] {
+			writerSet = setIoPriority(kIoHighest);
+			writerBefore = ioPriority();
+			lowered = tapeloop::lowerThreadIoPriority();
+			writerAfter = ioPriority();
+		}).join();
+		otherAfter = ioPriority();
+	}).join();
+
+	CHECK(otherSet.error == 0);
+	CHECK(writerSet.error == 0);
+	CHECK(writerBefore.error == 0);
+	CHECK(writerBefore.result == kIoHighest);
+	CHECK(lowered);
+	CHECK(writerAfter.error == 0);
+	CHECK(writerAfter.result == kIoLowest);
+	CHECK(otherAfter.error == 0);
+	CHECK(otherAfter.result == kIoHighest);
+}
+
+#endif
