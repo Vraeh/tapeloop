@@ -209,12 +209,16 @@ jobs:
             libxcb1-dev libxcb-xinput-dev libdrm-dev libgl-dev libegl-dev libglvnd-dev libwayland-dev \
             libxkbcommon-dev xvfb xauth libgl1-mesa-dri libegl-mesa0 nasm
 
+      - name: Read the runner image
+        id: image
+        run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
+
       - name: Restore libobs
         id: restore-libobs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TAPELOOP_LIBOBS_PREFIX }}
-          key: libobs-asan-ubuntu-24.04-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
+          key: libobs-asan-ubuntu-24.04-${{ steps.image.outputs.version }}-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
 
       - name: Build libobs
         if: steps.restore-libobs.outputs.cache-hit != 'true'
@@ -228,10 +232,6 @@ jobs:
         with:
           path: ${{ env.TAPELOOP_LIBOBS_PREFIX }}
           key: ${{ steps.restore-libobs.outputs.cache-primary-key }}
-
-      - name: Read the runner image
-        id: image
-        run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore FFmpeg
         id: restore-ffmpeg
@@ -307,6 +307,16 @@ jobs:
     # A run takes five to ten minutes. ctest stops each test after five, which across
     # some fifty tests could hold the runner for hours.
     timeout-minutes: 30
+    env:
+      # What the harness uses of the libobs build: the package the plugin's configure
+      # installs, obs-deps, and the Release rundir. FFmpeg, beside them, has its own cache.
+      LIBOBS_PATHS: |
+        .deps/bin
+        .deps/cmake
+        .deps/include
+        .deps/lib
+        .deps/obs-deps-[0-9]*-x64
+        .deps/obs-studio-*/build_x64/rundir/Release
     defaults:
       run:
         shell: pwsh
@@ -315,8 +325,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # The plugin's configure below builds FFmpeg as the Windows build does, and shares
-      # its cache.
+      # A configure below builds FFmpeg as the Windows build does when it was not restored,
+      # so they share its cache.
       - name: Read the runner image
         id: image
         run: '"version=$env:ImageVersion" >> $env:GITHUB_OUTPUT'
@@ -330,10 +340,29 @@ jobs:
       - name: Install MSYS2 tools
         run: C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed --noprogressbar make nasm diffutils
 
+      # The key holds all that the plugin's configure builds libobs from; the image stands
+      # for the compiler, the SDK and CMake. The Windows build never restores this cache:
+      # its libobs is built without the test runtime.
+      - name: Restore libobs
+        id: restore-libobs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBOBS_PATHS }}
+          key: libobs-windows-2022-${{ steps.image.outputs.version }}-${{ hashFiles('buildspec.json', 'CMakeLists.txt', 'CMakePresets.json', 'cmake/common/**', 'cmake/windows/**', '.github/workflows/run-tests.yaml') }}
+
       # The runner has no GPU: libobs renders on WARP, which has no NV12 textures, and
-      # no hardware encoder registers.
+      # no hardware encoder registers. The configure would build libobs again even with a
+      # restored one in place, so it is skipped.
       - name: Build libobs with its Direct3D 11 renderer and obs-x264
+        if: steps.restore-libobs.outputs.cache-hit != 'true'
         run: cmake --preset windows-ci-x64 -DTAPELOOP_OBS_TEST_RUNTIME=ON
+
+      - name: Save libobs
+        if: steps.restore-libobs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBOBS_PATHS }}
+          key: ${{ steps.restore-libobs.outputs.cache-primary-key }}
 
       - name: Configure
         working-directory: tests/obs

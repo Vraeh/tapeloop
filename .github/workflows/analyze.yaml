@@ -31,7 +31,8 @@ jobs:
           clang-tidy-18 "${braces[@]}" --header-filter='tests/fuzz/' tests/fuzz/**/*.cpp -- -std=c++20 -Isrc
 
       # The decoder and the OBS glue compile against libobs and the plugin's FFmpeg, so
-      # their compile database comes from the libobs harness. Its job saves both caches.
+      # their compile database comes from the libobs harness. Its job saves both caches,
+      # under these same keys.
       - name: Locate libobs
         run: echo "TAPELOOP_LIBOBS_PREFIX=$RUNNER_TEMP/libobs" >> "$GITHUB_ENV"
 
@@ -44,22 +45,22 @@ jobs:
             libxcb1-dev libxcb-xinput-dev libdrm-dev libgl-dev libegl-dev libglvnd-dev libwayland-dev \
             libxkbcommon-dev nasm
 
+      - name: Read the runner image
+        id: image
+        run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
+
       - name: Restore libobs
         id: restore-libobs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TAPELOOP_LIBOBS_PREFIX }}
-          key: libobs-asan-ubuntu-24.04-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
+          key: libobs-asan-ubuntu-24.04-${{ steps.image.outputs.version }}-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
 
       - name: Build libobs
         if: steps.restore-libobs.outputs.cache-hit != 'true'
         run: |
           cmake -DPREFIX="$TAPELOOP_LIBOBS_PREFIX" -DWORK_DIR="$RUNNER_TEMP/libobs-build" -DSANITIZE=ON \
             -P tests/obs/BuildLibobs.cmake
-
-      - name: Read the runner image
-        id: image
-        run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore FFmpeg
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
