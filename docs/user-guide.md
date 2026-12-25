@@ -172,10 +172,14 @@ follows when a clip plays forward to its end, and after the last the replay goes
 to live. Changing the order or the Shown boxes while a replay plays affects what has
 not played yet.
 
-The order and the Shown boxes are not kept when OBS closes or the scene collection
-changes. They start again from the dock list, in order of source name, without regard
-to case for the letters A to Z (accented letters sort after Z), with every source
-shown.
+The order and the Shown boxes are saved with the scene collection. The list starts in
+order of source name, without regard to case for the letters A to Z (accented letters
+sort after Z), with every source shown. Once you have changed the order or a Shown box,
+a source added to the collection goes to the end of the list, shown.
+
+The place of a source you delete from the collection is not saved. After OBS restarts, a
+replay that still holds that source plays it after the ones in the list, even if its
+Shown box was off.
 
 ## Hotkeys
 
@@ -235,7 +239,7 @@ Take replay off air", through the outro when there is one.
 The replay is taken off air at once, without an outro or a way back, in these cases:
 
 - The program goes to black with Fade to Black, so the whole output is black.
-- The scene collection changes. The sequence list is forgotten as well.
+- The scene collection changes.
 - Another source takes channel 32.
 - OBS closes.
 
@@ -298,8 +302,8 @@ buffers may use, so each buffer holds less time than its length." Shorter length
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
 
-Buffer settings and on-air settings are saved with the scene collection. Replays are
-saved in the recording folder.
+Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
+with the scene collection. Replays are saved in the recording folder.
 
 ## Limits of this alpha
 
@@ -307,7 +311,6 @@ saved in the recording folder.
   the MP4 files.
 - No overlays on replays yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
-- The order of the sources and the Shown boxes are not kept (see "The sequence").
 - Putting on air and taking off air have no dock button.
 - Replays cannot be deleted from the dock, and old ones are never deleted (see
   "Capturing a replay").

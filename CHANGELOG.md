@@ -50,7 +50,8 @@ can still change from one version to the next.
   frame at a time in both directions, on air as well as in the player.
 - Scrubbing in both directions while a button or a key is held, speeding up to 4x.
 - A sequence: the sources of a replay play one after another, in an order you set by
-  dragging them, without the ones you leave out.
+  dragging them, without the ones you leave out. The order and the ones left out are
+  saved with the scene collection.
 - Putting a replay on air over the program with a hotkey, without touching your scenes.
   It goes back to live when the replay ends, or earlier with another hotkey.
 - An optional intro and outro, each a video or an image, and a transition of your choice
@@ -78,8 +79,6 @@ can still change from one version to the next.
 - A replay on air also ends when the buffers stop, on Fade to Black, when the scene
   collection changes or when another source takes output channel 32. It does not go on
   air while another source is there.
-- The order of the sources and the ones left out of the sequence are forgotten when OBS
-  closes or the scene collection changes.
 - Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. To free
   the space, close OBS and delete the folder of a whole broadcast, with any exports in
   it. Its replays share the files in `data`, so they cannot be deleted one by one.
