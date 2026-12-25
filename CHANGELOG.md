@@ -22,8 +22,8 @@ can still change from one version to the next.
   a hotkey.
 - A limit on the memory that the buffers and the current replay share, a quarter of the
   computer's memory by default. When the sources need more than the replay leaves them,
-  every buffer is shortened by the same share and the dock says so. Replays waiting for a
-  slow disk can take more on top of it.
+  every buffer is shortened by the same share and the dock says so. Replays waiting for
+  a slow disk can take more on top of it.
 - An option, off by default, to keep the selected sources active while they are off air,
   for sources that only run while active. Its tooltip lists the sources it leaves out.
 - Automatic choice of the replay encoder: the hardware encoders of the graphics card
@@ -34,12 +34,12 @@ can still change from one version to the next.
 - Replays in HEVC where the graphics card can encode it and in H.264 elsewhere, with an
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
-  with the reason. The dock also shows the note of the selected source below the list,
-  and gives the notes to screen readers.
+  with the reason. The dock also shows the note of the highlighted row below the list of
+  sources, and gives the notes to screen readers.
 - Buffers that wait while there is too little free video memory for them. Tapeloop tries
   them again on its own, and the other buffers go on. The dock says when a source waits,
-  and what to do if Tapeloop stops trying. A small buffer can start even when video
-  memory is short, with a note in the dock.
+  and what to do if Tapeloop stops trying. A buffer may also start while video memory is
+  short, and its note in the dock then says that OBS may stutter.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS

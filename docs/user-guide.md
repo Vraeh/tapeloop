@@ -106,9 +106,11 @@ on disk across restarts.
 
 Without a recording folder in OBS the replay is not saved. When the disk cannot keep up,
 some older replays still waiting to be written may be left unsaved too, so that they do
-not fill the memory. The dock says when that happens; see "Capture and saving" in
-[troubleshooting](troubleshooting.md#capture-and-saving). A replay that was not saved is
-listed as "not saved" and plays only while the buffers still hold it.
+not fill the memory, and the dock then says so. An error while writing, such as a full
+disk, also leaves a replay unsaved. The OBS log gives the reason every time; see
+"Capture and saving" in [troubleshooting](troubleshooting.md#capture-and-saving). A
+replay that was not saved is listed as "not saved" and plays only while the buffers
+still hold it.
 
 The dock cannot delete a replay, and Tapeloop never deletes old ones. To free the
 space, close OBS and delete the folder of a whole broadcast, which takes the exports
@@ -126,8 +128,8 @@ nothing. Once a buffer starts again, it starts empty.
 The list shows the replays of every broadcast, newest first, under a heading row for
 each broadcast. The one selected is the one that goes on air next. A replay whose file
 is damaged, or whose footage files are missing when the list is read from disk, is
-listed as damaged and cannot be selected. While one is being written the list says
-"saving".
+listed as damaged and cannot be selected. While one is being written, or waits to be,
+the list says "saving".
 
 The hotkeys "Tapeloop: Newer replay" and "Tapeloop: Older replay" move through
 every replay, newest to oldest, whatever the filter shows, and skip damaged replays.
@@ -355,9 +357,12 @@ from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. T
 buffers share the rest, so the dock can show less than you set, and says that the
 current replay takes part of it. The buffers always keep at least half of the memory you
 set. A replay that needs more than the other half still plays, and then the total goes
-over it. It can also go over it when the disk cannot keep up: the replays waiting to be
-saved can keep up to a quarter of the memory you set on top of it, and more while the
-disk stalls.
+over it.
+
+The total can also go over the memory you set while replays wait for a slow disk. The
+older ones take at most a quarter of that memory on top. The one being written, the
+newest one and the current one are not part of that quarter: each can take up to as much
+as the buffers do.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.
