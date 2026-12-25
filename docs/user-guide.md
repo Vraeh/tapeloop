@@ -241,9 +241,9 @@ The replay is taken off air at once, without an outro or a way back, in these ca
 
 ## Intro and outro
 
-"On-air settings..." sets how a replay goes on air and back. It has two parts, each
-with a kind ("None", "Video" or "Image"), a file ("Browse..." opens the file
-dialog), and a transition.
+"On-air settings..." sets how a replay goes on air and back. Two of its three parts are
+for that, each with a kind ("None", "Video" or "Image"), a file ("Browse..." opens the
+file dialog), and a transition. The third is "Replay audio", described below.
 
 - "Going on air" has an "Intro" and a transition from live into the intro, or into
   the replay when there is no intro.
@@ -261,6 +261,20 @@ so. A file that is there but cannot be played is not detected: a video leaves th
 program showing for up to 5 seconds, before the replay or before going back to live,
 and an image does the same for its time. Check a new file by putting a replay on air
 before the match. These settings are saved with the scene collection.
+
+## Replay audio
+
+Replays have no sound yet. You can already choose the source it will come from, but this
+version only saves the choice, and nothing you hear changes.
+
+The setting is "Replay audio from", in "On-air settings...". The list has "None", then
+the global audio devices set in OBS's audio settings, then the other sources that can
+have audio, by name. It starts at "None", and until you pick a source the dock says "No
+replay audio source is chosen in the on-air settings." You can change it at any time:
+the buffers keep running and keep what they hold.
+
+If the source you chose is no longer in OBS, Tapeloop keeps the choice and the list shows
+it as "(not found)". On macOS the list is disabled and the dock does not show the message.
 
 ## Export
 
