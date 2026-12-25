@@ -206,15 +206,15 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
-- `[tapeloop] Replay %llu could be lost if the power goes out soon: its folder could not
-  be flushed to the disk`, right after the line above, on macOS and Linux only: the
-  replay is saved and plays as any other, but the file system did not confirm that its
-  name in the folder is on the disk. Some network and FUSE mounts may never do so.
-- `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
-  %s`, on macOS and Linux only: the replay is saved and plays as usual, but Tapeloop may
-  not read the folder it made the new one in, which it needs to do to be sure that the
-  new folder has reached the disk. Give OBS permission to read the folder that the line
-  names.
+- `[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s`, right
+  after the line above, on macOS and Linux only: the replay is saved and plays as any
+  other, but the folder that the line names could not be flushed, so the system did not
+  confirm that what is new in it is on the disk. With "Permission denied" or "Operation
+  not permitted", give OBS permission to read that folder, which it needs to flush it.
+  With another error, check the disk if the line comes back. This covers a flush that
+  fails now and then: where the file system refuses to flush any folder, replays are not
+  saved at all, and the reason in the line about that below is `cannot flush the
+  directory`. Record to another disk then.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:

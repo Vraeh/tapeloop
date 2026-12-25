@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace tapeloop {
 
@@ -76,15 +77,6 @@ void setFileHook(FileHook hook) noexcept;
 // its renames are written through and its file creation is durable with the file.
 void syncDirectory(const std::filesystem::path &directory);
 
-#ifdef TAPELOOP_FILE_HOOK
-// Test builds only. Called with each directory syncDirectory flushed, so that a test can
-// see which entries were made durable, or fail the flush by throwing. Windows calls it
-// too, though it has nothing to flush, so that tests see the same calls on every
-// platform. Null removes it.
-using DirectorySyncHook = void (*)(const std::filesystem::path &directory);
-void setDirectorySyncHook(DirectorySyncHook hook) noexcept;
-#endif
-
 // What became of a rename that did not fail.
 enum class RenameResult {
 	// Something has the new name already, so nothing was renamed.
@@ -96,15 +88,19 @@ enum class RenameResult {
 };
 
 // Renames from to to, replacing to if it exists. Throws only when the file does not have
-// its new name.
-RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to);
+// its new name. For NotDurable it sets flushError, unless null, to why the directory could
+// not be flushed.
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to,
+			std::error_code *flushError = nullptr);
 
 // Renames from to to unless anything has the name to, a link to nothing included. Throws
 // only when the file does not have its new name. On a file system that can neither rename
 // exclusively nor make hard links, it looks at to first and renames after, and whatever
 // another writer puts at to in between is replaced. On one that makes hard links but
-// cannot rename exclusively, the old name stays when it cannot be removed.
-RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to);
+// cannot rename exclusively, the old name stays when it cannot be removed. flushError is
+// renameFile's.
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to,
+			  std::error_code *flushError = nullptr);
 
 // Whether anything has the name path, a link counting whatever it leads to, or the name
 // cannot be checked. Never follows a link, so a loop is taken like any other.
@@ -121,8 +117,10 @@ bool lowerThreadIoPriority() noexcept;
 // the call makes, before the old name of a linked file is removed ("unlink"), and before
 // a directory is flushed ("directory flush"). It can put something at that path first, as
 // another writer would, and makes the call fail by returning an error code (errno, or a
-// Windows error code) instead of 0. Exclusive renames are tried on Linux and Windows, the
-// other calls but "create" on Linux and macOS.
+// Windows error code) instead of 0. Exclusive renames are tried on Linux and Windows, and
+// links and the removals after them on Linux and macOS. Windows has no directory to flush,
+// but syncDirectory calls the hook there as well, and takes an errno from it, so that
+// tests see the same on every platform.
 using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
 void setClaimHook(ClaimHook hook) noexcept;
 #endif

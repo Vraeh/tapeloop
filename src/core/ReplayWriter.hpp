@@ -64,11 +64,8 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
-	// False when the folder could not be flushed once the manifest had its name: the
-	// replay is there, like any other, but losing power soon after can still lose it.
-	bool durable = true;
-	// Why the folder that the capture made its own in could not be opened to flush it, so
-	// that they may not outlive a power loss. Empty when nothing was left unflushed.
+	// Why losing power can still lose the replay, though it is there like any other: which
+	// of its folders could not be flushed, and the error. Empty when they all were.
 	std::string warning;
 };
 
@@ -158,7 +155,8 @@ private:
 		std::unordered_map<GopKey, Place, GopKeyHash> written;
 	};
 
-	// Returns the warning of WrittenReplay.
+	// Makes the folders and flushes the ones that gained an entry. Returns the warning of
+	// WrittenReplay.
 	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
 	// Fills in where the GOPs of the source landed.
@@ -169,12 +167,15 @@ private:
 	void retire(SourceState &state);
 	void flushSegments();
 	void forgetGopsBefore(Nanoseconds time);
-	// Fills in the manifest's path and whether its name is durable.
+	// Fills in the manifest's path, and adds to the warning when its name is not durable.
 	void publishManifest(const std::string &stem, std::span<const uint8_t> bytes, WrittenReplay &written);
 
 	ReplayWriterConfig config_;
 	std::filesystem::path folder_;
 	ReplayId broadcast_{};
+	// The folders that gained one of the replay's folders and were not flushed since. A
+	// capture that fails, or that cannot flush one, leaves them to the next.
+	std::vector<std::filesystem::path> unflushed_;
 	std::map<std::string, SourceState> sources_;
 	// Segments rolled over during the capture being written, still to be flushed.
 	std::vector<File> retired_;

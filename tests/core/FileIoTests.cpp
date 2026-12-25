@@ -529,13 +529,17 @@ TEST_CASE("a rename whose directory cannot be flushed is told apart from one tha
 		renameError = renameFails;
 		linkError = linkFails;
 		File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
-		CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NotDurable);
+		std::error_code flushError;
+		CHECK(tapeloop::renameIfFree(part, published, &flushError) == RenameResult::NotDurable);
+		CHECK(flushError == std::errc::io_error);
 		checkRenamed();
 		std::filesystem::remove(published);
 		CHECK_THROWS_AS(tapeloop::renameIfFree(part, published), std::system_error);
 	}
 	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
-	CHECK(tapeloop::renameFile(part, published) == RenameResult::NotDurable);
+	std::error_code flushError;
+	CHECK(tapeloop::renameFile(part, published, &flushError) == RenameResult::NotDurable);
+	CHECK(flushError == std::errc::io_error);
 	checkRenamed();
 	CHECK_THROWS_AS(tapeloop::renameFile(part, published), std::system_error);
 	CHECK_THROWS_AS(tapeloop::syncDirectory(dir.path()), std::system_error);
