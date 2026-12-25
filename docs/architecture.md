@@ -287,12 +287,13 @@ What the sequence answers, all on the UI thread:
 
 | Event | What happens |
 |---|---|
-| Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
 | Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends: it stops the exports, waits for the replays being written and stops the captures |
+| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's

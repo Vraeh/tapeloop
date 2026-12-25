@@ -111,6 +111,9 @@ public:
 	// no source reference is kept, so that the frontend can free them all. The replays
 	// stay, but none stays picked: the pick was made for the collection that goes.
 	void onSceneCollectionCleanup();
+	// OBS is closing: the exports stop, the replays being written are finished, the captures
+	// stop, and nothing starts again. The settings stay as they are. Called again, it only
+	// finishes writing the tags edited meanwhile.
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size

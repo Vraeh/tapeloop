@@ -56,6 +56,7 @@ using tapeloop::ResolutionMode;
 using tapeloop::SavedSettings;
 using tapeloop::SavedSource;
 using tapeloop::SourceSettings;
+using tapeloop::obs::AirEvent;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
 using tapeloop::obs::ExportStatus;
@@ -947,27 +948,59 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
-TEST_CASE_METHOD(ObsFixture, "exit writes the replays before it stops the captures", "[obs][manager][replay]")
+TEST_CASE_METHOD(ObsFixture, "OBS closing writes the replays before it stops the captures", "[obs][manager][replay]")
 {
-	const CaptureManager *exiting = nullptr;
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	const CaptureManager *closing = nullptr;
 	uint64_t id = 0;
 	std::optional<ReplayState> atStop;
 	HeldStops stops([&] {
-		if (exiting && !atStop) {
-			atStop = exiting->library().find(id)->state;
+		if (closing && !atStop) {
+			atStop = closing->library().find(id)->state;
 		}
 	});
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
-	id = capture.manager.captureReplay();
+	CaptureManager &manager = capture.manager;
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	id = manager.captureReplay();
 	REQUIRE(id != 0);
-	exiting = &capture.manager;
-	capture.manager.onExit();
-	exiting = nullptr;
+	closing = &manager;
+	const auto answer = [&](AirEvent event) {
+		tapeloop::obs::handleAirEvent(event, *sequence, manager);
+	};
+	SECTION("in the order the frontend sends the events")
+	{
+		answer(AirEvent::ScriptingShutdown);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		// Anything that still saved the collection would find the settings.
+		OBSDataAutoRelease collection = obs_data_create();
+		manager.save(collection);
+		OBSDataAutoRelease saved = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+		CHECK(tapeloop::loadSettings(readSettingsData(saved))->sources.at(capture.uuid).selected);
+		// Neither a poll nor an edit still under way starts a capture again.
+		manager.poll();
+		manager.setSettings(capture.settings);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+
+		answer(AirEvent::CollectionCleanup);
+		CHECK(manager.captureReplay() == 0);
+		CHECK(manager.tagReplay(id, "Goal"));
+		answer(AirEvent::Exit);
+		CHECK(tapeloop::decodeTags(tapeloop::test::fileBytes(manager.library().find(id)->manifest)) ==
+		      std::vector<std::string>{"Goal"});
+	}
+	SECTION("by the exit alone")
+	{
+		answer(AirEvent::Exit);
+	}
 	REQUIRE(atStop);
 	CHECK(*atStop == ReplayState::Stored);
-	CHECK(fs::exists(capture.manager.library().find(id)->manifest));
-	CHECK(capture.manager.buffer(capture.uuid) == nullptr);
+	CHECK(fs::exists(manager.library().find(id)->manifest));
+	CHECK(manager.buffer(capture.uuid) == nullptr);
 	CHECK(HeldStops::endOutputs() == 1);
+	sequence.reset();
+	obs_wait_for_destroy_queue();
 }
 
 TEST_CASE_METHOD(ObsFixture, "settings are saved with the scene collection and loaded back", "[obs][manager]")
@@ -2490,6 +2523,9 @@ TEST_CASE_METHOD(ObsFixture, "every export asked for says what became of it when
 	for (int i = 0; i < kExports; ++i) {
 		REQUIRE(manager.exportReplay(id, i % 2 == 0 ? ExportFormat::Mp4 : ExportFormat::Replay));
 	}
+	manager.onExit();
+	CHECK(exported.lines + stopped.lines + dropped.lines == kExports);
+	// OBS closing ends the manager twice, and the second time there is nothing left to say.
 	manager.onExit();
 	CHECK(exported.lines + stopped.lines + dropped.lines == kExports);
 	CHECK_FALSE(manager.exportReplay(id, ExportFormat::Replay));

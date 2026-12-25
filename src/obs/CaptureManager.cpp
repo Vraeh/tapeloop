@@ -177,7 +177,7 @@ void CaptureManager::onSceneCollectionCleanup()
 
 void CaptureManager::onExit()
 {
-	exiting_ = true;
+	const bool again = std::exchange(exiting_, true);
 	// An export running stops rather than hold OBS's exit, and the others do not start.
 	exporter_.stop();
 	// Before the captures stop: libobs may never stop an encoder that failed, and then OBS
@@ -190,6 +190,9 @@ void CaptureManager::onExit()
 	}
 	releaseAll();
 	takeExportResults();
+	if (again) {
+		return;
+	}
 	for (const auto &[ticket, export_] : exports_) {
 		if (export_.state == ExportStatus::State::Waiting) {
 			blog(LOG_WARNING, "[tapeloop] The export of '%s' was not started, OBS is closing",
