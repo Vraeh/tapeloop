@@ -627,9 +627,9 @@ std::vector<uint8_t> withConfig(const H264Picture &picture)
 	return packet;
 }
 
-// While alive, every allocation FFmpeg makes fails.
+// While alive, every allocation FFmpeg makes of more than `most` bytes fails.
 struct FFmpegWithoutMemory {
-	FFmpegWithoutMemory() { av_max_alloc(0); }
+	explicit FFmpegWithoutMemory(size_t most = 0) { av_max_alloc(most); }
 	~FFmpegWithoutMemory() { av_max_alloc(INT_MAX); }
 	FFmpegWithoutMemory(const FFmpegWithoutMemory &) = delete;
 	FFmpegWithoutMemory &operator=(const FFmpegWithoutMemory &) = delete;
@@ -790,6 +790,43 @@ TEST_CASE("the FFmpeg decoder plays a run again after refusing a larger picture 
 	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
 	checkPlays(11);
 	decoder.release(frame);
+
+	// Opening a run forgets a refusal no reset came after.
+	REQUIRE(decoder.send(refused, 12, 12) == DecodeStatus::Unsupported);
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	{
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	}
+	checkPlays(13);
+	decoder.release(frame);
+
+	// A frame that comes out before the reset does not, as FFmpeg still holds the wrong
+	// parameter sets.
+	REQUIRE(decoder.send(refused, 14, 14) == DecodeStatus::Unsupported);
+	REQUIRE(decoder.send(withConfig(flatH264Picture(60, 34)), 15, 15) == DecodeStatus::Ok);
+	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+	decoder.release(frame);
+	decoder.reset();
+	checkPlays(16);
+	decoder.release(frame);
+
+	// With memory for part of it, FFmpeg may open the run without the configuration it was
+	// given, and say nothing. The next reset opens it once more.
+	for (size_t most = 1024; most <= 1024 * 1024; most *= 2) {
+		CAPTURE(most);
+		REQUIRE(decoder.send(refused, 17, 17) == DecodeStatus::Unsupported);
+		{
+			const FFmpegWithoutMemory withoutMemory(most);
+			decoder.reset();
+		}
+		if (decoder.send(keyframe, 18, 18) == DecodeStatus::Ok && decoder.receive(frame) == DecodeStatus::Ok) {
+			decoder.release(frame);
+		}
+		decoder.reset();
+		checkPlays(19);
+		decoder.release(frame);
+	}
 
 	// Frames already received stay valid through all of it.
 	const std::optional<Picture> kept = decoder.picture(first);

@@ -67,8 +67,9 @@ public:
 	DecodeStatus receive(DecodedFrame &frame) noexcept override;
 	DecodeStatus flush() noexcept override;
 	// After a picture refused for its size, opens the run again with the configuration
-	// given to open(). When that fails, send, receive and flush return why, as open()
-	// would have, until a reset or an open succeeds.
+	// given to open(), and so does every later reset until a frame comes out. When that
+	// fails, send, receive and flush return why, as open() would have, until a reset or
+	// an open succeeds.
 	void reset() noexcept override;
 	void release(const DecodedFrame &frame) noexcept override;
 	void close() noexcept override;
@@ -82,6 +83,16 @@ public:
 	uint64_t skippedBytes() const noexcept { return skippedBytes_; }
 
 private:
+	// Whether the next reset opens the run again, because FFmpeg may not hold the parameter
+	// sets of its configuration.
+	enum class Reopen {
+		No,
+		// A picture was refused; a frame that comes out before the reset changes nothing.
+		Yes,
+		// The last reset did, and no frame has come out yet to show it worked.
+		UntilFrame,
+	};
+
 	struct Slot;
 	struct Device;
 	struct ContextDeleter {
@@ -126,7 +137,7 @@ private:
 	uint64_t skippedBytes_ = 0;
 	// Set by chooseFormat, through the context's opaque pointer.
 	bool sizeRefused_ = false;
-	bool reopenAtReset_ = false;
+	Reopen reopen_ = Reopen::No;
 	// Not Ok when the last reset had to open the run again and could not.
 	DecodeStatus reopened_ = DecodeStatus::Ok;
 	std::vector<Slot> slots_;

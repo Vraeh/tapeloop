@@ -211,7 +211,7 @@ FFmpegDecoder::~FFmpegDecoder()
 DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> config) noexcept
 {
 	context_.reset();
-	reopenAtReset_ = false;
+	reopen_ = Reopen::No;
 	reopened_ = DecodeStatus::Ok;
 	const AVCodec *decoder = avcodec_find_decoder(codec == VideoCodec::Hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 	if (!decoder) {
@@ -256,7 +256,6 @@ DecodeStatus FFmpegDecoder::openContext(const AVCodec &decoder, std::span<const 
 	context->max_pixels = kMaxPixels;
 	context->get_format = chooseFormat;
 	context->opaque = &sizeRefused_;
-	sizeRefused_ = false;
 	if (!config.empty()) {
 		// libavcodec frees the extradata with the context and may read past its end.
 		context->extradata = static_cast<uint8_t *>(av_mallocz(config.size() + AV_INPUT_BUFFER_PADDING_SIZE));
@@ -353,6 +352,9 @@ DecodeStatus FFmpegDecoder::receive(DecodedFrame &frame) noexcept
 	if (result < 0) {
 		return statusOf(result);
 	}
+	if (reopen_ == Reopen::UntilFrame) {
+		reopen_ = Reopen::No;
+	}
 
 	const int64_t pts = received_->pts != AV_NOPTS_VALUE ? received_->pts : received_->best_effort_timestamp;
 	uint32_t index = 0;
@@ -393,7 +395,7 @@ void FFmpegDecoder::reset() noexcept
 	if (!context_) {
 		return;
 	}
-	if (!reopenAtReset_) {
+	if (reopen_ == Reopen::No) {
 		avcodec_flush_buffers(context_.get());
 		return;
 	}
@@ -407,8 +409,10 @@ void FFmpegDecoder::reset() noexcept
 	// FFmpeg may hold the parameter sets of the refused pictures in place of those of the
 	// configuration with the same ids, and send() leaves the latter out of the packets.
 	// The context stays when this fails, for its configuration: the next reset tries again.
+	// It does until a frame comes out, since FFmpeg opens H.264 even when it had no memory
+	// left to read the configuration.
 	reopened_ = openContext(*context_->codec, {context_->extradata, static_cast<size_t>(context_->extradata_size)});
-	reopenAtReset_ = reopened_ != DecodeStatus::Ok;
+	reopen_ = Reopen::UntilFrame;
 }
 
 void FFmpegDecoder::release(const DecodedFrame &frame) noexcept
@@ -458,7 +462,7 @@ bool FFmpegDecoder::refusedSize() noexcept
 		return false;
 	}
 	sizeRefused_ = false;
-	reopenAtReset_ = true;
+	reopen_ = Reopen::Yes;
 	return true;
 }
 
