@@ -534,13 +534,20 @@ TEST_CASE_METHOD(ObsFixture, "shared pictures say when pictures have to go throu
 	{
 		LogCounter said("no shared NV12 textures");
 
-		// NV12 has no odd sizes, whatever the adapter has.
-		tapeloop::obs::SharedPictures odd;
-		CHECK_FALSE(odd.prepare(63, 36));
-		CHECK(odd.refusal() == tapeloop::DecodeFallback::TexturesFailed);
+		// NV12 has no odd sizes, whatever the adapter has. The log says so once.
+		{
+			const LogCounter refused("have only even sizes");
+			tapeloop::obs::SharedPictures odd;
+			CHECK_FALSE(odd.prepare(63, 36));
+			CHECK_FALSE(odd.prepare(63, 36));
+			CHECK(odd.refusal() == tapeloop::DecodeFallback::TexturesFailed);
+			CHECK(refused.lines == 1);
+		}
 
 		// WARP, which the CI runs on, has no NV12 textures; a real adapter usually has.
 		tapeloop::obs::SharedPictures shared;
+		CHECK(shared.refusal() == (gs_nv12_available() ? tapeloop::DecodeFallback::None
+							       : tapeloop::DecodeFallback::NoSharedTextures));
 		const bool prepared = shared.prepare(64, 36);
 		CHECK((shared.refusal() == tapeloop::DecodeFallback::None) == prepared);
 		if (!gs_nv12_available()) {

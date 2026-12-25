@@ -349,6 +349,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	exportStatus_->hide();
 	decodeNote_->setObjectName("decodeNote");
 	auto *decodeIcon = new QLabel(decodeNote_);
+	decodeIcon->setObjectName("decodeNoteIcon");
 	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
 	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
 	decodeNoteText_->setObjectName("decodeNoteText");

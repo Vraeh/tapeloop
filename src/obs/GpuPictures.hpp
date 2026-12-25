@@ -38,7 +38,8 @@ public:
 	// Makes room for pictures of this size, if there is none yet. False when pictures of
 	// this size cannot be taken.
 	virtual bool prepare(uint32_t width, uint32_t height) noexcept = 0;
-	// Why the last prepare() gave false; None after one that gave true.
+	// Why the last prepare() gave false; None after one that gave true. Before the first,
+	// why every one will, where that is known from the start.
 	virtual DecodeFallback refusal() const noexcept = 0;
 	// Copies a picture on the GPU, of the prepared size, to where it can be drawn from.
 	// False when nothing was copied; the picture stays the decoder's either way.

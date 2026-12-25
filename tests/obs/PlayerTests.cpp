@@ -384,6 +384,13 @@ public:
 		generation_ += 2;
 	}
 
+	// Refuses every prepare(), and says so before the first.
+	void refuseFromTheStart(DecodeFallback reason) noexcept
+	{
+		refuse = reason;
+		refused_ = reason;
+	}
+
 	// The graphics thread's, with what prepare() refuses.
 	DecodeFallback refuse = DecodeFallback::None;
 	int prepares = 0;
@@ -1522,6 +1529,28 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says why its pictures are decoded 
 		checkTick(screen, player, expected);
 		CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
 		CHECK(said.lines == 1);
+	}
+
+	// The same where the GpuPictures can take none, which is then the reason: the graphics
+	// card was not asked.
+	{
+		FakeGpuPictures gpu;
+		gpu.refuseFromTheStart(DecodeFallback::NoSharedTextures);
+		GpuMeter meter;
+		meter.onGpu = false;
+		const LogCounter blamed("The graphics card did not decode a replay");
+		const LogCounter said("cannot share pictures with the decoder");
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		CHECK(player.state().fallback == DecodeFallback::None);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, false);
+		CHECK(player.state().fallback == DecodeFallback::NoSharedTextures);
+		player.step(1);
+		checkTick(screen, player, expected);
+		CHECK(player.state().fallback == DecodeFallback::NoSharedTextures);
+		CHECK(gpu.prepares == 0);
+		CHECK(said.lines == 1);
+		CHECK(blamed.lines == 0);
 	}
 
 	// Without GpuPictures there is no better path to miss.

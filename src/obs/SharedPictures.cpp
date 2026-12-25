@@ -87,6 +87,9 @@ SharedPictures::SharedPictures() noexcept : opened_(new(std::nothrow) Opened)
 	callbacks.device_loss_rebuild = rebuildDevice;
 	callbacks.data = this;
 	gs_register_loss_callbacks(&callbacks);
+	if (!gs_nv12_available()) {
+		refusal_ = DecodeFallback::NoSharedTextures;
+	}
 }
 
 SharedPictures::~SharedPictures()
@@ -97,8 +100,17 @@ SharedPictures::~SharedPictures()
 
 bool SharedPictures::prepare(uint32_t width, uint32_t height) noexcept
 {
-	if (!opened_ || width == 0 || height == 0 || (width & 1) != 0 || (height & 1) != 0) {
+	if (!opened_) {
 		refusal_ = DecodeFallback::TexturesFailed;
+		return false;
+	}
+	if (width == 0 || height == 0 || (width & 1) != 0 || (height & 1) != 0) {
+		if (std::exchange(refusal_, DecodeFallback::TexturesFailed) != DecodeFallback::TexturesFailed) {
+			blog(LOG_WARNING,
+			     "[tapeloop] Shared textures for replay pictures have only even sizes, not %ux%u, so the "
+			     "pictures are copied through memory",
+			     width, height);
+		}
 		return false;
 	}
 	if (!gs_nv12_available()) {
