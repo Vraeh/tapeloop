@@ -17,6 +17,7 @@
 #include <vector>
 
 struct AVBufferPool;
+struct AVCodec;
 struct AVCodecContext;
 struct AVFrame;
 struct AVPacket;
@@ -76,6 +77,10 @@ public:
 	// a capture crop.
 	DecodeStatus receive(DecodedFrame &frame) noexcept override;
 	DecodeStatus flush() noexcept override;
+	// After a picture refused for its size, whether a call has told of it or not, opens the
+	// run again with the configuration given to open(), and so does every later reset until
+	// a frame comes out. When that fails, send, receive and flush return why, as open()
+	// would have, until a reset or an open succeeds.
 	void reset() noexcept override;
 	void release(const DecodedFrame &frame) noexcept override;
 	void close() noexcept override;
@@ -91,6 +96,16 @@ public:
 	uint64_t skippedBytes() const noexcept { return skippedBytes_; }
 
 private:
+	// Whether the next reset opens the run again, because FFmpeg may not hold the parameter
+	// sets of its configuration.
+	enum class Reopen {
+		No,
+		// A picture was refused; a frame that comes out before the reset changes nothing.
+		Yes,
+		// The last reset did, and no frame has come out yet to show it worked.
+		UntilFrame,
+	};
+
 	struct Slot;
 	struct Device;
 	struct ContextDeleter {
@@ -108,9 +123,12 @@ private:
 
 	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
 	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
+	// Puts a new context for this configuration, on the device there is, in place of the
+	// one in use. That one stays when this fails, and the configuration may be its own.
+	DecodeStatus openContext(const AVCodec &decoder, std::span<const uint8_t> config) noexcept;
 	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
 	// made, or with frame threads that of the picture whose error it returned; clears that
-	// for the next call.
+	// for the next call, and has the next reset open the run again.
 	bool refusedSize(int result) noexcept;
 	DecodeStatus statusOf(int result) const noexcept;
 	// Where the slot of frame is, while the frame is held.
@@ -133,6 +151,9 @@ private:
 	uint64_t skippedBytes_ = 0;
 	// Set by chooseFormat, through the context's opaque pointer, on FFmpeg's threads.
 	std::atomic<bool> sizeRefused_ = false;
+	Reopen reopen_ = Reopen::No;
+	// Not Ok when the last reset had to open the run again and could not.
+	DecodeStatus reopened_ = DecodeStatus::Ok;
 	std::vector<Slot> slots_;
 	std::vector<uint32_t> freeSlots_;
 };

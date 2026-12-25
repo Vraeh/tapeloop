@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodePlanner.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/MediaTime.hpp"
 #include "core/ReplaySequence.hpp"
@@ -105,6 +106,10 @@ struct BufferSettings {
 	std::string playerGeometry;
 	// The memory every buffer may hold together, in MiB; zero for the automatic budget.
 	int64_t bufferMemoryMiB = 0;
+	// The memory the replay player may keep decoded frames in, in MiB. It may be more than
+	// this machine allows, as settings travel with the scene collection, so it is bounded
+	// where it is used.
+	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::map<std::string, SourceSettings> sources;
 	// The order the dock lists sources in and whether a replay shows each, by UUID.
 	// Sources it leaves out come after them, shown, by name.
@@ -174,6 +179,7 @@ struct SavedSettings {
 	std::string playerShows = "both";
 	std::string playerGeometry;
 	int64_t bufferMemoryMiB = 0;
+	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
 	std::vector<SavedSequenceEntry> sequence;
 	SavedMedia intro;
