@@ -135,6 +135,7 @@
         "replay-player-fuzz",
         "replay-format-fuzz",
         "parameter-sets-fuzz",
+        "audio-clock-fuzz",
         "replay-decode-fuzz",
         "replay-export-fuzz"
       ]
