@@ -30,6 +30,8 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 {
 	switch (event) {
 	case AirEvent::CollectionChanging:
+		manager.onSceneCollectionChanging();
+		[[fallthrough]];
 	case AirEvent::ScriptingShutdown:
 		// The last the frontend says before it empties every channel, which would look
 		// like another source taking the replay's.
@@ -46,6 +48,7 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 	case AirEvent::CollectionChanged:
 		// OBS sends it after every collection it loads, the first one included;
 		// FINISHED_LOADING comes only once.
+		manager.onSceneCollectionChanged();
 		sequence.open();
 		sequence.cueCurrent();
 		break;
@@ -72,6 +75,14 @@ void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureMan
 	manager.load(collection);
 	sequence.setAir(manager.settings().air);
 	sequence.setEntries(manager.settings().sequence);
+}
+
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager)
+{
+	manager.poll();
+	// What the poll changed may change the current replay.
+	sequence.cueCurrent();
+	manager.setPlaybackBytes(sequence.playbackBytes());
 }
 
 void exitInOrder(const std::function<void()> &letGoOfAir, const std::function<void()> &endManager)

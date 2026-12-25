@@ -4,6 +4,7 @@
 #include "obs/ReplayPlayer.hpp"
 
 #include <util/base.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <cstring>
@@ -191,10 +192,37 @@ void ReplayPlayer::endScrub() noexcept
 
 void ReplayPlayer::command(Control control, int64_t value) noexcept
 {
-	const std::lock_guard lock(mutex_);
-	if (commandCount_ < commands_.size()) {
-		commands_[commandCount_++] = {control, value};
-		apply(ahead_, {control, value});
+	std::optional<uint64_t> unsaid;
+	{
+		const std::lock_guard lock(mutex_);
+		// Of the seeks given one after another only the last one counts, so it takes the
+		// place of the one before: dragging a slider while OBS does not tick then leaves
+		// room for the controls that follow. One given before a load is of another clip.
+		const bool loadedLast = timesPending_ && loadAt_ == commandCount_;
+		if (control == Control::SeekFromStart && commandCount_ > 0 && !loadedLast &&
+		    commands_[commandCount_ - 1].control == Control::SeekFromStart) {
+			--commandCount_;
+		}
+		if (commandCount_ < commands_.size()) {
+			commands_[commandCount_++] = {control, value};
+			apply(ahead_, {control, value});
+			return;
+		}
+		unsaid = drops_.fail(Nanoseconds{static_cast<int64_t>(os_gettime_ns())});
+	}
+	// Outside the lock, which the graphics thread takes: OBS writes the line to a file.
+	if (!unsaid) {
+		return;
+	}
+	if (*unsaid == 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame",
+		     kMaxCommands);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame, "
+		     "as they were %llu more times since this was last said",
+		     kMaxCommands, static_cast<unsigned long long>(*unsaid));
 	}
 }
 

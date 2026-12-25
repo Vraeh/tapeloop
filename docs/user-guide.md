@@ -13,10 +13,17 @@ that is the default of this version.
 Tapeloop needs OBS Studio 32.0 or newer on Windows 10 or 11, x64.
 
 The Windows package is a zip with one folder, `tapeloop`. It holds `bin\64bit` (the
-plugin) and `data` (texts and license notices). To install it, close OBS and copy the
-`tapeloop` folder into `C:\ProgramData\obs-studio\plugins`, creating the `plugins`
-folder if it is not there. Start OBS, open the Docks menu and tick Tapeloop. OBS adds
-a new dock hidden and as a floating window, so tick it once and drag it into place.
+plugin) and `data` (texts and license notices).
+
+Before installing, you can check that the zip downloaded whole. In PowerShell,
+`(Get-FileHash "<zip>").Hash`, with the path of the zip between the quotes, must give
+the hash on the zip's line in the release's `SHA256SUMS` file. Upper or lower case does
+not matter. The release notes give other ways to check a download.
+
+To install Tapeloop, close OBS and copy the `tapeloop` folder into
+`C:\ProgramData\obs-studio\plugins`, creating the `plugins` folder if it is not there.
+Start OBS, open the Docks menu and tick Tapeloop. OBS adds a new dock hidden and as a
+floating window, so tick it once and drag it into place.
 
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable
@@ -228,10 +235,10 @@ been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources has anything to play. When another source holds the channel,
-or the replay cannot be read or is damaged, the dock says why, for instance "Another
-source is on the replay's channel, so the replay did not go on air." When no shown
-source has anything to play, or a replay is already on air, nothing happens.
+none of its shown sources can play. In each case the dock says why, for instance
+"Another source is on the replay's channel, so the replay did not go on air." When a
+replay is already on air, it goes on undisturbed and the dock says so until it goes back
+to live. With no replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -297,7 +304,7 @@ replays are listed when the buffers next start.
 | Replay encoder | "Automatic (recommended)" tries the encoders of the graphics card OBS renders on first, then those of other cards, then x264. Choosing one uses it even if it is not the fastest path, and falls back to the automatic order if it cannot start. |
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
-| Memory for buffers | How much memory all buffers may hold together. Automatic is a quarter of the computer's memory. |
+| Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
@@ -305,6 +312,13 @@ selected sources need about %1 MiB for their buffer lengths, more than the %2 Mi
 buffers may use, so each buffer holds less time than its length." Shorter lengths,
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
+
+The current replay takes part of this memory while it is cued or on air: a moment of
+its video at first and, as the video leaves the buffers and has to be read from disk, up
+to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
+says that the current replay takes part of it. The buffers always keep at least half of
+the memory you set. A replay that needs more than the other half still plays, and then
+the total goes over it.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.

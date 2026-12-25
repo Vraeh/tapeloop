@@ -20,9 +20,9 @@ one version to the next.
   take the source and by x264 on the CPU otherwise. Buffers hold 10 to 300 seconds
   (60 by default), at the height of the canvas, of the output or a fixed height, never
   above the source's own and keeping its shape, with their own length and resolution
-  per source if you want. The buffers can follow streaming and recording, and a memory
-  limit (a quarter of the computer's memory by default) shortens them evenly if the
-  selected sources need more.
+  per source if you want. The buffers can follow streaming and recording. They share a
+  memory limit (a quarter of the computer's memory by default) with the current replay,
+  and are shortened evenly if the selected sources need more than it leaves them.
 - Encoder choice: automatic, which tries the encoders of the graphics card OBS renders
   on first, or one picked in the advanced settings. Tapeloop can use NVENC, Quick
   Sync, AMF, Apple VideoToolbox and x264. Replays are encoded in HEVC where the card
@@ -104,7 +104,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes.
 
 ## License
 
-GPL-2.0-or-later. See [LICENSE](LICENSE).
+GPL-2.0-or-later. See [LICENSE](LICENSE), installed with the plugin's data as
+`Tapeloop-LICENSE.txt`.
 
 The Windows and Linux builds include [FFmpeg](https://ffmpeg.org) 8.1, linked
 statically for decoding and for exporting replays to MP4, under the LGPL 2.1 or later.
