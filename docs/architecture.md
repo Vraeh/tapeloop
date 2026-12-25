@@ -121,14 +121,19 @@ is used only on this thread.
 
 ### Each player's decoding thread
 
-Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on
-it, so whatever device the decoder opens is opened there, and the decode planner and
-the GopReader that reads GOPs from disk belong to it. Controls and `load()` may come
-from any thread. Controls go into a fixed array of commands under a mutex. A load
-waits beside the array, under the same mutex, with its place among the commands, and
-replaces a load still waiting. The next tick applies them all to the playhead in that
-order. Pictures in memory come back through three buffers (one being filled, one being
-drawn, one ready); pictures on the GPU go through GpuPictures.
+Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on it,
+so whatever device the decoder opens is opened there, and the decode planner and the
+GopReader that reads GOPs from disk belong to it. Controls and `load()` may come from
+any thread. Controls go into a fixed array of commands under a mutex. Seeks measured
+from the start of the clip, as the dock's are, share one place when they come in a row:
+the last one replaces the one before, unless a load came between them. A control that
+finds the array full, as when OBS does not tick for a while, is dropped, and the log
+says so at most once a minute. Letting go of a scrub is never dropped: the array keeps
+room for one release of each hold. A load waits beside the array, under the same mutex,
+with its place among the commands, and replaces a load still waiting. The next tick
+applies them all to the playhead in that order. Pictures in memory come back through
+three buffers (one being filled, one being drawn, one ready); pictures on the GPU go
+through GpuPictures.
 
 ### The export thread
 
@@ -167,6 +172,29 @@ allow, then x264. The capture's output, an encoded video output the plugin regis
 load, gives the SourceBuffer the codec's configuration when it starts, then every
 packet.
 
+A view takes video memory, so before creating one the CaptureManager asks a
+ViewMemoryGate, with an estimate of what the view and the textures queued for its
+encoder take and of the video memory left to OBS. The second comes from Windows, when
+OBS renders with Direct3D 11. Where it is unknown, as on other systems, only failures
+count. The gate gives one of three answers:
+
+- Start, when the view fits: it leaves 128 MiB free, counting what the one it replaces
+  gives back, or takes no more than that one.
+- Rehearse, when it does not fit but takes at most 96 MiB, or no more than the last view
+  that ran for the source. ViewRehearsal creates the same textures, all at once, and
+  releases them, and the view is created only if that worked. A view that fits is
+  rehearsed too when its source's last try failed, or for five minutes after any source
+  failed.
+- Wait, for any other view that does not fit, which is looked at again every 10 seconds,
+  or sooner if the source's size or the settings change.
+
+A source that failed also waits, 10 seconds at first and twice as long after each
+failure of a view with the same estimate, up to five minutes, or less if enough memory
+is freed. After three views in a row that failed although their rehearsal worked, it
+waits until the buffers start again, or until the source is unticked and ticked again.
+The gate never stops a running capture, but a source that changes size restarts its
+capture, which asks again.
+
 A GopBuilder groups packets into GOPs, each starting at a keyframe. A finished Gop is
 immutable and carries its codec, H.264 or HEVC, and a shared copy of the codec
 configuration. The SourceBuffer keeps a ring of them, bounded by a time window and a
@@ -181,6 +209,18 @@ All buffers share one budget, by default a quarter of physical memory, which the
 can set in MiB. When what the buffers need for their windows exceeds the budget, each
 gets a share in proportion to its need. The user guide has the details under [Settings
 and the RAM budget](user-guide.md#settings-and-the-ram-budget).
+
+The replay loaded in the player, cued or on air, takes its part first. Once a second
+the UI thread's poll works out the most compressed video that playing it may hold
+besides the buffers: its GOPs no longer in memory, up to the size of the read cache,
+the chunk they are read through, and one more GOP, which the player may keep after its
+buffer drops it. The figure does not follow what the cache holds at each moment, so
+scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
+taken without looking at the disk. A replay copied from elsewhere may give any size, so
+each GOP counts for at most the size of the cache, and the buffers always keep at least
+half of the budget. Both bound what is set aside, not what the replay holds: one with
+GOPs larger than the cache, or one that needs more than half of a small budget, can take
+the total over the budget. Decoded pictures are not counted.
 
 ### Capturing a replay
 
@@ -215,8 +255,10 @@ Playhead is deterministic and never reads a clock: it is moved by the elapsed ti
 is given. Speeds are in thousandths of real time, from 50 to 4000, negative for
 reverse. Stepping pauses and moves by whole frames. Scrubbing runs at half speed for
 the first 250 ms it is held, then speeds up to four times real time at 1500 ms. The
-speed presets that the faster and slower controls move between are 250, 500, 750, 1000
-and 2000.
+hotkeys and the dock's buttons can hold a scrub at the same time: it goes the way of the
+latest hold still there and ends with the last one, or when a clip is loaded. Each new
+hold and each change of direction begins the speeding up again. The speed presets that
+the faster and slower controls move between are 250, 500, 750, 1000 and 2000.
 
 ### The decode planner
 
@@ -295,7 +337,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
-| Scene collection changed | The sequence opens and cues the current replay |
+| Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
 | Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
@@ -310,10 +352,11 @@ profile change loads the bindings again.
 | Suite | Folder | What it covers | Runs in CI as |
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
+| Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
-| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui` |
+| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests) gives the commands for the core presets,
@@ -321,11 +364,13 @@ the fuzzers, the libobs harness on Linux and clang-tidy over the core. What it d
 cover follows.
 
 The core tests, the libobs harness and the dock tests are each a CMake project of their
-own with their own presets; the fuzzers and coverage are presets of the core tests. All
-build into `build_tests/<preset>` at the top of the checkout. The core tests build
-`src/core` with counters and a file hook that the tests read, so their library is not
-the one the plugin links. The fuzz preset is the only core preset that builds FFmpeg
-and `src/decode`, for the decode and export fuzzers.
+own with their own presets; the fuzzers and coverage are presets of the core tests. The
+plugin tests are part of the core tests' project, and every preset that runs the core
+tests runs them too; the fuzz preset leaves them out. All build into
+`build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
+counters and a file hook that the tests read, so their library is not the one the plugin
+links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
+the decode and export fuzzers.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That
@@ -339,6 +384,8 @@ set Qt's offscreen platform themselves:
 cd tests/ui
 cmake --workflow --preset linux-ui
 ```
+
+The `linux-ui-asan` preset runs them with ASan and UBSan.
 
 The libobs harness on Windows builds against the libobs in `.deps`, which the plugin's
 configure builds with its Direct3D 11 renderer and obs-x264 when asked. It needs the

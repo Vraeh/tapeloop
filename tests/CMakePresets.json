@@ -56,7 +56,7 @@
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_C_FLAGS": "-fsanitize=thread",
-        "CMAKE_CXX_FLAGS": "-fsanitize=thread"
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -O1"
       }
     },
     {
@@ -76,6 +76,7 @@
       "displayName": "Linux Clang libFuzzer harnesses",
       "inherits": ["linux"],
       "cacheVariables": {
+        "CMAKE_C_COMPILER": "cc",
         "CMAKE_CXX_COMPILER": "clang++",
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "TAPELOOP_FUZZ": true

@@ -13,10 +13,17 @@ that is the default of this version.
 Tapeloop needs OBS Studio 32.0 or newer on Windows 10 or 11, x64.
 
 The Windows package is a zip with one folder, `tapeloop`. It holds `bin\64bit` (the
-plugin) and `data` (texts and license notices). To install it, close OBS and copy the
-`tapeloop` folder into `C:\ProgramData\obs-studio\plugins`, creating the `plugins`
-folder if it is not there. Start OBS, open the Docks menu and tick Tapeloop. OBS adds
-a new dock hidden and as a floating window, so tick it once and drag it into place.
+plugin) and `data` (texts and license notices).
+
+Before installing, you can check that the zip downloaded whole. In PowerShell,
+`(Get-FileHash "<zip>").Hash`, with the path of the zip between the quotes, must give
+the hash on the zip's line in the release's `SHA256SUMS` file. Upper or lower case does
+not matter. The release notes give other ways to check a download.
+
+To install Tapeloop, close OBS and copy the `tapeloop` folder into
+`C:\ProgramData\obs-studio\plugins`, creating the `plugins` folder if it is not there.
+Start OBS, open the Docks menu and tick Tapeloop. OBS adds a new dock hidden and as a
+floating window, so tick it once and drag it into place.
 
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable
@@ -45,9 +52,12 @@ three columns, Source, Shown and Buffer.
   sequence").
 - Buffer says what the buffer is doing: "Stopped", "Waiting for a picture"
   (display, window and game captures have no picture until something shows them),
-  "Encoder failed", or the seconds and megabytes it holds, as "%1 s, %2 MB". A
-  tooltip on the status says more when a buffer is not on the best path, for
-  instance when it is encoded by x264.
+  "Waiting for video memory" (Tapeloop tries again on its own), "Not enough video
+  memory" (it no longer does; the tooltip says what to do), "Too large to capture"
+  (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
+  holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
+  cannot start or is not on the best path, for instance when it is encoded by x264
+  or video memory is short.
 
 Below the list are the settings every buffer shares:
 
@@ -125,14 +135,26 @@ Tags help to find a replay later: type a name in the "Tag" field and press "Add 
 "Remove tag" takes the tag typed in the field off the selected replay. Tags show
 after the replay in the list, as `#name`.
 
-A tag is trimmed of spaces and tabs at both ends, cannot be empty or hold control
-characters, and is matched without regard to case for the letters A to Z: typing
-"Goal" when "goal" exists uses "goal". Accented letters are matched as typed, so
-"Ñuble" and "ñuble" are two tags. All the tags of one replay must fit in about 4 KB.
+A tag is trimmed of spaces and tabs at both ends and is matched without regard to
+case for the letters A to Z: typing "Goal" when "goal" exists uses "goal". Accented
+letters are matched as typed, so "Ñuble" and "ñuble" are two tags.
+
+A tag has at most 64 characters. It cannot be empty or hold control characters, line
+separators or the invisible marks that change the direction of the text. A replay
+takes up to 32 tags, which must also fit in about 4 KB, and there can be up to 2000
+tags in all. The field stops at 64 characters, and a tag that breaks another of these
+rules is not added and stays in the field.
+
+A replay file from elsewhere can hold tags that break them. The dock leaves those out
+of its lists, and they stay in the file: editing the other tags of the replay keeps
+them, and so does "Export replay file". The OBS log says how many were left out for
+being too many or too long; see "Replay list and files" in
+[troubleshooting](troubleshooting.md#replay-list-and-files).
 
 The filter above the list ("All replays" or a tag) shows only the replays that carry
 the tag. "Delete tag" takes the filtered tag off every replay and deletes it, after
-asking. The replays stay. Tags are saved with the replay.
+asking, and also takes it out of the files that hold it past a limit. The replays
+stay. Tags are saved with the replay.
 
 ## The player
 
@@ -147,7 +169,9 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 - "< Frame" and "Frame >" step one frame.
 - "<< Hold" and "Hold >>" scrub while held. A scrub starts at 0.5x, speeds up after a
   quarter of a second and reaches 4x after a second and a half, and stops when
-  released.
+  released. With more than one scrub button or hotkey held, it goes the way of the last
+  one pressed that is still held, and stops when none is. It also stops when the player
+  goes on to another source or replay.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -158,6 +182,11 @@ playing to the end, it starts from the first frame.
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
 only". Both are saved with the scene collection.
+
+In a scene collection that has the player in its own window, that window opens by itself
+when OBS starts and each time you switch to the collection, even if you had closed it
+and with the dock closed. With OBS in the system tray, it opens once OBS's main window
+shows.
 
 Playback reads from the buffer while it still holds the replay and from disk after.
 
@@ -228,10 +257,10 @@ been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources has anything to play. When another source holds the channel,
-or the replay cannot be read or is damaged, the dock says why, for instance "Another
-source is on the replay's channel, so the replay did not go on air." When no shown
-source has anything to play, or a replay is already on air, nothing happens.
+none of its shown sources can play. In each case the dock says why, for instance
+"Another source is on the replay's channel, so the replay did not go on air." When a
+replay is already on air, it goes on undisturbed and the dock says so until it goes back
+to live. With no replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -297,7 +326,7 @@ replays are listed when the buffers next start.
 | Replay encoder | "Automatic (recommended)" tries the encoders of the graphics card OBS renders on first, then those of other cards, then x264. Choosing one uses it even if it is not the fastest path, and falls back to the automatic order if it cannot start. |
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
-| Memory for buffers | How much memory all buffers may hold together. Automatic is a quarter of the computer's memory. |
+| Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
@@ -305,6 +334,13 @@ selected sources need about %1 MiB for their buffer lengths, more than the %2 Mi
 buffers may use, so each buffer holds less time than its length." Shorter lengths,
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
+
+The current replay takes part of this memory while it is cued or on air: a moment of
+its video at first and, as the video leaves the buffers and has to be read from disk, up
+to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
+says that the current replay takes part of it. The buffers always keep at least half of
+the memory you set. A replay that needs more than the other half still plays, and then
+the total goes over it.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.

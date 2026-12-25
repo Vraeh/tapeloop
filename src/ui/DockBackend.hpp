@@ -19,8 +19,9 @@
 namespace tapeloop::ui {
 
 // Waiting: the source has no picture yet, as display, window and game captures do until
-// something shows them.
-enum class SourceState { Stopped, Waiting, Running, Failed };
+// something shows them. WaitingForVideoMemory is tried again on its own; NoVideoMemory was,
+// and now needs the user. TooLarge starts once the source is smaller.
+enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory, TooLarge, Running, Failed };
 
 // A video source of the current scene collection as the dock lists it.
 struct DockSource {
@@ -48,6 +49,8 @@ struct DockSource {
 	// It holds less than its length, as the buffers together need more memory than they
 	// may use.
 	bool budgetLimited = false;
+	// It runs with so little video memory left that OBS may stutter.
+	bool lowVideoMemory = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
 };
@@ -137,6 +140,9 @@ public:
 	virtual bool moveSource(const std::string &uuid, const std::string &target) = 0;
 	virtual BufferSettings settings() const = 0;
 	virtual void setSettings(const BufferSettings &settings) = 0;
+	// Rises when OBS went to another scene collection, once settings() are its own: two
+	// collections may have the same settings.
+	virtual uint64_t collectionsOpened() const = 0;
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
@@ -146,6 +152,8 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// Whether the current replay leaves the buffers less than the memory set for them.
+	virtual bool replayTakesMemory() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;
@@ -189,11 +197,15 @@ public:
 	// player.
 	virtual std::unique_ptr<PictureSurface> pictureSurface() = 0;
 	virtual DockPlayer player() const = 0;
-	// Acts as the hotkey of the control does: a scrub runs from its press to its
-	// release, every other control acts on the press.
+	// Acts as the hotkey of the control does, every control on its press but a scrub,
+	// which the dock holds from its press to its release. The release lets go of the
+	// dock's hold only: a scrub the keys hold goes on.
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
 	// From the clip's first frame.
 	virtual void seekPlayer(Nanoseconds position) = 0;
+
+	// Writes a warning to the log, for a failure the dock has no place to show.
+	virtual void log(const std::string &message) = 0;
 };
 
 } // namespace tapeloop::ui
