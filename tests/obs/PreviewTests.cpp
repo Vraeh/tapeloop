@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "GraphicsRace.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 
@@ -23,8 +24,11 @@ using tapeloop::OverlaySettings;
 using tapeloop::obs::PreviewFrame;
 using tapeloop::obs::PreviewRenderer;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::SlowDraw;
 using tapeloop::test::waitFor;
+using tapeloop::test::Watchdog;
 using namespace std::chrono_literals;
 
 namespace {
@@ -213,4 +217,39 @@ TEST_CASE_METHOD(ObsFixture, "an overlay preview without its display lets go of 
 	}
 	CHECK_FALSE(obs_source_showing(overlay));
 	CHECK(obs_weak_source_expired(weakComposition));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the overlay preview shows and hides an overlay while it is drawn", "[obs][preview]")
+{
+	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	TestWindow window(200, 150);
+	TestWindow slowWindow(16, 16);
+	REQUIRE(window.id() != 0);
+	REQUIRE(slowWindow.id() != 0);
+	OBSSourceAutoRelease content = createTestPattern(160, 90, "Overlay");
+	const NestedScene board(content);
+	const OverlaySettings shown = overlaysOf(board.source());
+	OverlaySettings hidden = shown;
+	hidden.items[0].visible = false;
+	PreviewRenderer preview;
+	preview.setFrame({0.0f, 0.0f, 200.0f, 112.5f, 8.0f, 1.0f});
+	preview.setEnabled(true);
+	REQUIRE(preview.createDisplay(displayOf(window, 200, 150)));
+	// OBS draws its displays in turn, the last one made first.
+	const gs_init_data slowInfo = displayOf(slowWindow, 16, 16);
+	SlowDraw slow;
+	OBSDisplay slowDisplay = obs_display_create(&slowInfo, 0);
+	REQUIRE(slowDisplay);
+	obs_display_add_draw_callback(slowDisplay, SlowDraw::draw, &slow);
+
+	Watchdog watchdog;
+	for (int round = 0; round < 10; ++round) {
+		watchdog.step("showing the overlay");
+		preview.setOverlays(shown, 0);
+		slow.waitForFrame();
+		watchdog.step("hiding the overlay");
+		preview.setOverlays(hidden, 0);
+		slow.waitForFrame();
+	}
+	obs_display_remove_draw_callback(slowDisplay, SlowDraw::draw, &slow);
 }

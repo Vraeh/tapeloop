@@ -10,6 +10,7 @@
 #include <util/base.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <new>
 #include <utility>
@@ -24,10 +25,48 @@ struct Layer {
 	obs_source_t *source = nullptr;
 };
 
+// Keeps the items taken out of a scene until its locks are gone, so it must outlive the
+// walk or update that takes them out. Letting go of the last reference to an item that OBS
+// draws through a texture waits for the graphics thread, which may itself be waiting for
+// the scene's lock.
+class RemovedItems {
+public:
+	RemovedItems() = default;
+	~RemovedItems()
+	{
+		for (size_t i = 0; i < count_; ++i) {
+			obs_sceneitem_release(items_[i]);
+		}
+	}
+
+	RemovedItems(const RemovedItems &) = delete;
+	RemovedItems &operator=(const RemovedItems &) = delete;
+	RemovedItems(RemovedItems &&) = delete;
+	RemovedItems &operator=(RemovedItems &&) = delete;
+
+	// Without room for it, the item stays in the scene. False then.
+	bool remove(obs_sceneitem_t *item) noexcept
+	{
+		if (count_ == items_.size()) {
+			return false;
+		}
+		obs_sceneitem_addref(item);
+		items_[count_++] = item;
+		obs_sceneitem_remove(item);
+		return true;
+	}
+
+private:
+	// Every overlay apply() places, and the replay.
+	std::array<obs_sceneitem_t *, kMaxOverlays + 1> items_{};
+	size_t count_ = 0;
+};
+
 struct Build {
 	obs_sceneitem_t *replayItem = nullptr;
 	CanvasSize canvas;
 	const std::vector<Layer> *layers = nullptr;
+	RemovedItems *removed = nullptr;
 };
 
 uint32_t alignmentOf(OverlayAnchor anchor)
@@ -123,28 +162,32 @@ void place(obs_sceneitem_t *sceneItem, const OverlayItem &item, CanvasSize canva
 	obs_sceneitem_set_blending_mode(sceneItem, blendingOf(item.blend));
 }
 
-// Every item but the one given, which may be null.
+struct Clearing {
+	// Stays, unless it is null.
+	obs_sceneitem_t *replayItem = nullptr;
+	RemovedItems *removed = nullptr;
+};
+
 bool removeOthers(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 {
-	if (item != param) {
-		obs_sceneitem_remove(item);
-	}
-	return true;
+	const auto &clearing = *static_cast<const Clearing *>(param);
+	return item == clearing.replayItem || clearing.removed->remove(item);
 }
 
 struct Pruning {
 	obs_sceneitem_t *replayItem = nullptr;
+	RemovedItems *removed = nullptr;
 	bool dropped = false;
 };
 
 bool removeIfRemoved(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 {
 	auto &pruning = *static_cast<Pruning *>(param);
-	if (item != pruning.replayItem && obs_source_removed(overlayTarget(obs_sceneitem_get_source(item)))) {
-		obs_sceneitem_remove(item);
-		pruning.dropped = true;
+	if (item == pruning.replayItem || !obs_source_removed(overlayTarget(obs_sceneitem_get_source(item)))) {
+		return true;
 	}
-	return true;
+	pruning.dropped = true;
+	return pruning.removed->remove(item);
 }
 
 void fitReplay(obs_sceneitem_t *replayItem, CanvasSize canvas)
@@ -203,7 +246,8 @@ bool sameLayers(const OverlaySettings &a, const OverlaySettings &b)
 void rebuild(void *data, obs_scene_t *scene) noexcept
 {
 	const auto &build = *static_cast<const Build *>(data);
-	obs_scene_enum_items(scene, removeOthers, build.replayItem);
+	Clearing clearing{build.replayItem, build.removed};
+	obs_scene_enum_items(scene, removeOthers, &clearing);
 	fitReplay(build.replayItem, build.canvas);
 	// Each one goes on top of the last.
 	for (const Layer &layer : *build.layers) {
@@ -279,6 +323,9 @@ void Composition::apply()
 	}
 	const CanvasSize canvas = mainCanvas();
 	OverlaySettings placed = overlays_;
+	if (placed.items.size() > kMaxOverlays) {
+		placed.items.resize(kMaxOverlays);
+	}
 	rescaleOverlays(placed, canvas);
 
 	std::vector<OBSSourceAutoRelease> held;
@@ -334,7 +381,8 @@ void Composition::apply()
 			held.push_back(std::move(translucent));
 		}
 	}
-	Build build{replayItem_, canvas, &layers};
+	RemovedItems removed;
+	Build build{replayItem_, canvas, &layers, &removed};
 	obs_scene_atomic_update(scene_, rebuild, &build);
 	stale_ = false;
 	moved_ = false;
@@ -347,7 +395,8 @@ void Composition::prune()
 	if (!scene_) {
 		return;
 	}
-	Pruning pruning{replayItem_, false};
+	RemovedItems removed;
+	Pruning pruning{replayItem_, &removed, false};
 	obs_scene_enum_items(scene_, removeIfRemoved, &pruning);
 	if (pruning.dropped) {
 		stale_ = true;
@@ -359,7 +408,11 @@ void Composition::destroy()
 	if (scene_) {
 		// Waits for a handler running now, after which nothing is handed to the UI thread.
 		signal_handler_disconnect(obs_get_signal_handler(), "source_remove", handleSourceRemove, this);
-		obs_scene_enum_items(scene_, removeOthers, nullptr);
+		{
+			RemovedItems removed;
+			Clearing clearing{nullptr, &removed};
+			obs_scene_enum_items(scene_, removeOthers, &clearing);
+		}
 		obs_scene_release(scene_);
 		scene_ = nullptr;
 		replayItem_ = nullptr;

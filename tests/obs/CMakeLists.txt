@@ -131,6 +131,8 @@ target_sources(
     CompositionTests.cpp
     DecodeTests.cpp
     DockBackendTests.cpp
+    GraphicsRace.cpp
+    GraphicsRace.hpp
     HotkeyTests.cpp
     LogCounter.hpp
     ManagerTests.cpp

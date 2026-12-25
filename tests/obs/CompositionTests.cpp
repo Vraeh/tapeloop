@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "GraphicsRace.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -23,6 +24,7 @@
 
 using tapeloop::BufferSettings;
 using tapeloop::CanvasSize;
+using tapeloop::kMaxOverlays;
 using tapeloop::OverlayAnchor;
 using tapeloop::OverlayBlend;
 using tapeloop::OverlayFit;
@@ -34,8 +36,11 @@ using tapeloop::obs::kOverlayOpacityId;
 using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::SlowDraw;
 using tapeloop::test::UiTasks;
+using tapeloop::test::Watchdog;
 
 namespace {
 
@@ -97,6 +102,31 @@ bool isMainScene(obs_source_t *source)
 		&search);
 	return search.found;
 }
+
+// Puts a source on the program for as long as it lives, after a slow draw.
+class SlowProgram {
+public:
+	explicit SlowProgram(obs_source_t *source)
+	{
+		obs_add_main_render_callback(SlowDraw::draw, &slow_);
+		obs_set_output_source(0, source);
+	}
+	~SlowProgram()
+	{
+		obs_set_output_source(0, nullptr);
+		obs_remove_main_render_callback(SlowDraw::draw, &slow_);
+	}
+
+	SlowProgram(const SlowProgram &) = delete;
+	SlowProgram &operator=(const SlowProgram &) = delete;
+	SlowProgram(SlowProgram &&) = delete;
+	SlowProgram &operator=(SlowProgram &&) = delete;
+
+	void waitForFrame() { slow_.waitForFrame(); }
+
+private:
+	SlowDraw slow_;
+};
 
 } // namespace
 
@@ -651,4 +681,121 @@ TEST_CASE_METHOD(ObsFixture, "the replay scene is found again by its name, and k
 	CHECK(found.lines == 1);
 
 	obs_source_remove(source);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a composition takes the first kMaxOverlays overlays and lets go of them all",
+		 "[obs][composition]")
+{
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	OverlaySettings overlays;
+	overlays.items.assign(kMaxOverlays + 8, overlayOf(logo));
+	Composition composition(replay);
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(itemsOf(composition.source()).size() == kMaxOverlays + 1);
+
+	composition.setOverlays({});
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay.Get()});
+
+	composition.setOverlays(overlays);
+	composition.apply();
+	const OBSSourceAutoRelease scene = obs_source_get_ref(composition.source());
+	composition.destroy();
+	CHECK(itemsOf(scene).empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "overlays are shown, faded and hidden while the graphics thread draws them",
+		 "[obs][composition]")
+{
+	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const NestedScene board(logo);
+	OverlaySettings shown;
+	shown.canvas = {640, 360};
+	shown.items = {overlayOf(board.source()), overlayOf(logo)};
+	shown.items[1].crop = {1, 2, 3, 4};
+	OverlaySettings faded = shown;
+	OverlaySettings hidden = shown;
+	for (size_t i = 0; i < shown.items.size(); ++i) {
+		faded.items[i].opacity = 50;
+		hidden.items[i].visible = false;
+	}
+	Composition composition(replay);
+	Watchdog watchdog;
+	SlowProgram program(composition.source());
+
+	for (int round = 0; round < 10; ++round) {
+		watchdog.step("showing the overlays");
+		composition.setOverlays(shown);
+		composition.apply();
+		CHECK(itemsOf(composition.source()).size() == 3);
+		program.waitForFrame();
+		watchdog.step("fading the overlays");
+		composition.setOverlays(faded);
+		composition.apply();
+		CHECK(itemsOf(composition.source()).size() == 3);
+		program.waitForFrame();
+		watchdog.step("hiding the overlays");
+		composition.setOverlays(hidden);
+		composition.apply();
+		CHECK(itemsOf(composition.source()).size() == 1);
+		program.waitForFrame();
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay whose source is removed goes while the graphics thread draws it",
+		 "[obs][composition]")
+{
+	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	const UiTasks tasks;
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	Composition composition(replay);
+	Watchdog watchdog;
+	SlowProgram program(composition.source());
+
+	for (int round = 0; round < 10; ++round) {
+		watchdog.step("showing the overlay");
+		const NestedScene board(logo);
+		OverlaySettings overlays;
+		overlays.canvas = {640, 360};
+		overlays.items = {overlayOf(board.source())};
+		composition.setOverlays(overlays);
+		composition.apply();
+		CHECK(itemsOf(composition.source()).size() == 2);
+		program.waitForFrame();
+		watchdog.step("removing the source of the overlay");
+		obs_source_remove(board.source());
+		CHECK(itemsOf(composition.source()).size() == 1);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a composition is emptied while the graphics thread draws it", "[obs][composition]")
+{
+	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const NestedScene board(logo);
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(board.source())};
+	Watchdog watchdog;
+
+	for (int round = 0; round < 10; ++round) {
+		watchdog.step("showing the overlay");
+		Composition composition(replay);
+		composition.setOverlays(overlays);
+		composition.apply();
+		// The program keeps the scene.
+		const OBSSourceAutoRelease scene = obs_source_get_ref(composition.source());
+		SlowProgram program(scene);
+		program.waitForFrame();
+		watchdog.step("emptying the composition");
+		composition.destroy();
+		CHECK(itemsOf(scene).empty());
+	}
 }
