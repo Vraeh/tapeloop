@@ -40,7 +40,8 @@ add_subdirectory(../src/core core)
 # without timing it.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_LOOKUPS)
 # Counts what a parameter set lookup compares, for a test that must fail rather than hang
-# when a lookup reads the whole configuration again.
+# when a lookup reads the whole configuration again, and the names compared to group
+# replays by broadcast, for a test that bounds them.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_COMPARISONS)
 # The tests follow the writes and flushes of the core's files, and make a file system
 # call fail or race it as file systems and other writers can, through hooks that the
@@ -54,6 +55,7 @@ target_sources(
     core/AllocationCounter.cpp
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
+    core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
     core/BufferSettingsTests.cpp
