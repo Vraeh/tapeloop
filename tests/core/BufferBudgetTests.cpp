@@ -11,6 +11,7 @@
 #include <numeric>
 #include <vector>
 
+using tapeloop::budgetBesidePlayback;
 using tapeloop::bufferBudget;
 using tapeloop::shareBudget;
 
@@ -32,6 +33,20 @@ TEST_CASE("the buffers get a quarter of the computer's memory unless set")
 	CHECK(bufferBudget(512, 0) == 512 * kMiB);
 	CHECK(bufferBudget(std::numeric_limits<int64_t>::max(), 0) == (std::numeric_limits<uint64_t>::max() >> 20)
 									      << 20);
+}
+
+TEST_CASE("what playing a replay may hold leaves the buffers the rest of the budget, at least half")
+{
+	const uint64_t unlimited = std::numeric_limits<uint64_t>::max();
+	CHECK(budgetBesidePlayback(256 * kMiB, 0) == 256 * kMiB);
+	CHECK(budgetBesidePlayback(256 * kMiB, 70 * kMiB) == 186 * kMiB);
+	CHECK(budgetBesidePlayback(256 * kMiB, 128 * kMiB) == 128 * kMiB);
+	// A replay from another computer may have GOPs of any size.
+	CHECK(budgetBesidePlayback(256 * kMiB, 128 * kMiB + 1) == 128 * kMiB);
+	CHECK(budgetBesidePlayback(256 * kMiB, uint64_t{1} << 40) == 128 * kMiB);
+	CHECK(budgetBesidePlayback(256 * kMiB, unlimited) == 128 * kMiB);
+	// Without a limit there is none to take from.
+	CHECK(budgetBesidePlayback(unlimited, 70 * kMiB) == unlimited);
 }
 
 TEST_CASE("a budget above half of the computer's memory is not safe")

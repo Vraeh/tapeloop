@@ -33,17 +33,24 @@ Tapeloop/
 - A manifest is named `YYYY-MM-DD HH-MM-SS.tplp` from the local time of the capture.
   When that name is taken, ` (2)`, ` (3)` and so on are added, up to 1000 tries.
 - A segment is named `<source key>-<sequence>.tpls`. The source key is the OBS UUID of
-  the source. The sequence counts from 1 for each source and is written with at least
-  six digits.
+  the source. In each broadcast folder the sequence starts at 1 for each source, goes up
+  with each new segment and is written with at least six digits. A number whose file name
+  is taken is passed over and gaps are not filled, so the numbers need not be
+  consecutive.
 - Exports go to `Export`. A self-contained replay takes the name of the manifest it
-  came from, with ` (2)` and so on when the name is taken.
-- Every name is made safe for Windows, macOS and Linux before it is used: characters
-  one of them refuses, control characters and bytes that are not UTF-8 become `_`, as
-  does a leading dot; trailing spaces and dots are dropped; and the name is cut to 120
-  bytes at a character boundary before the extension is added (for a segment, the key
-  part, with the sequence and extension after it; for an MP4 export, before ` (2)`
-  and so on). A segment's path is built from the safe form of the key, so a key
-  cannot name a file outside `data`.
+  came from as it is, with ` (2)` and so on when the name is taken.
+- Every name Tapeloop makes up is made safe for Windows, macOS and Linux before it is
+  used: characters one of them refuses, control characters and bytes that are not
+  UTF-8 become `_`, as does a leading dot; trailing spaces and dots are dropped; and
+  the name is cut to 120 bytes at a character boundary before the extension is added
+  (for a broadcast folder, the scene collection name, with the date after it and
+  counted in the 120 bytes; for a segment, the key part, with the sequence and
+  extension after it; for an MP4 export, before ` (2)` and so on). A name or part this
+  leaves empty becomes `_`, and one that is a Windows device name gets a `_` in front,
+  which counts towards the limit: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and
+  `COM` or `LPT` followed by one digit or a superscript one, two or three, in any case
+  and also with an extension, as in `nul.txt` or `NUL .txt`. A segment's path is built
+  from the safe form of the key, so a key cannot name a file outside `data`.
 
 ### Temporary names and the scan
 

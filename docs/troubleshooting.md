@@ -81,7 +81,9 @@ Dock texts:
   room." The dock itself gives the remedy. The tooltip "This buffer holds less than
   its length: the buffers together need more memory than they may use, which the
   advanced settings set. The seconds it shows are the ones it holds." marks the
-  buffers that hold less.
+  buffers that hold less. Both end with "The current replay takes part of the memory
+  for buffers." while a replay is cued or on air: its part comes back when it no longer
+  is.
 
 ## Buffers and encoders
 
@@ -204,6 +206,11 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
+- `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
+  %s`, on macOS and Linux only: the replay is saved and plays as usual, but Tapeloop may
+  not read the folder it made the new one in, which it needs to do to be sure that the
+  new folder has reached the disk. Give OBS permission to read the folder that the line
+  names.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:
@@ -290,6 +297,13 @@ In the log:
   warning or an error of the FFmpeg inside Tapeloop, which decodes the replays and
   writes the MP4 files, one of each a minute at most. If the picture was right, there is
   nothing to do. Otherwise the replay may be damaged: send the log with it.
+- `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
+  next frame`, and the same with `, as they were %llu more times since this was last
+  said`: OBS drew no frame for a while, and so many controls came meanwhile that the
+  last ones were dropped. They can be anything you press in the player or with its
+  hotkeys, or the start of a replay that goes on air. The log repeats the line at most
+  once a minute. Once OBS draws again, repeat what did not take effect; if a replay on
+  air stands still, press play. If OBS keeps stopping like this, send the log.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.
@@ -306,7 +320,18 @@ Dock messages:
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
   read, so it cannot go on air`. Check the replay in the list; its files may be gone.
-- "That replay is damaged, so it did not go on air." See "Replay list and files".
+- "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
+  cannot go on air`. See "Replay list and files".
+- "That replay has no shown source that can play, so it did not go on air." Usually
+  every source the replay has is unticked under "Shown" in the dock, or has fewer than
+  two frames in it. Log: `No shown source of replay %llu has anything to play, so it
+  cannot go on air`. If the log says instead `No shown source of replay %llu could be
+  loaded`, `The replay player could not be made` or `A hotkey failed`, the computer may
+  be out of memory: send the log. With an intro this may show only once the intro ends;
+  the replay then goes back to live without its outro.
+- "A replay is already on air. Take it off air to put another one on." The replay on air
+  goes on undisturbed, and the message goes when it is back to live. Log: `A replay is
+  already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).

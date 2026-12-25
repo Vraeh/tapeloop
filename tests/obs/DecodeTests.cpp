@@ -263,7 +263,7 @@ void checkEveryWay(DecodePlanner &planner, const FFmpegDecoder &decoder, const s
 
 TEST_CASE("decoding uses the FFmpeg built for the plugin", "[decode]")
 {
-	CHECK(std::string(tapeloop::decode::ffmpegVersion()) == "8.1.3");
+	CHECK(std::string(tapeloop::decode::ffmpegVersion()) == "8.1.4");
 	// Headers and libraries from the same build, not the system's libraries.
 	CHECK(avcodec_version() == LIBAVCODEC_VERSION_INT);
 	CHECK(avutil_version() == LIBAVUTIL_VERSION_INT);
