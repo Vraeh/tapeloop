@@ -46,6 +46,9 @@ public:
 	DecodeStatus openStatus = DecodeStatus::Ok;
 	// A packet send() refuses once, as a corrupt one would be.
 	std::optional<int64_t> failOnce;
+	// Packets send() answers `refusal` to, every time.
+	std::set<int64_t> refused;
+	DecodeStatus refusal = DecodeStatus::Unsupported;
 	// What the next receive() answers instead of a frame, when not Ok.
 	DecodeStatus receiveFailure = DecodeStatus::Ok;
 	// Packets taken whose frames never come out.
@@ -79,6 +82,9 @@ public:
 		if (failOnce == pts) {
 			failOnce.reset();
 			return DecodeStatus::InvalidData;
+		}
+		if (refused.contains(pts)) {
+			return refusal;
 		}
 		const bool inOrder = expectKeyframe_ ? isKeyframe_(pts) : pts == lastPts_ + 1;
 		if (!open_ || flushed_ || !inOrder) {

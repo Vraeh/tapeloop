@@ -44,6 +44,7 @@ private:
 	std::string recordingFolder() const override;
 	std::string sceneCollectionName() const override;
 	void buffersStopped() override;
+	uint64_t replayPlaying() const override;
 	// Copies what the transition needs and keeps no reference to it, so that nothing of
 	// the scene collection outlives it.
 	std::optional<TransitionTemplate> find(const std::string &name) const override;
