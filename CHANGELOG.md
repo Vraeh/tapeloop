@@ -64,8 +64,8 @@ can still change from one version to the next.
 - Export of a whole replay with its tags to a single `.tplp` file. Another computer
   lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
 - Settings saved with the scene collection, and hotkeys with the OBS profile.
-- Releases that come with a `SHA256SUMS` file and build attestations to check a download
-  with, and with Tapeloop's license inside the package.
+- A `SHA256SUMS` file and build attestations with each release, to check a download, and
+  Tapeloop's license inside the package.
 - A [user guide](docs/user-guide.md), a [troubleshooting page](docs/troubleshooting.md)
   and a description of the [replay file format](docs/file-format.md).
 

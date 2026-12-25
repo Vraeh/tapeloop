@@ -13,15 +13,17 @@ that is the default of this version.
 Tapeloop needs OBS Studio 32.0 or newer on Windows 10 or 11, x64.
 
 The Windows package is a zip with one folder, `tapeloop`. It holds `bin\64bit` (the
-plugin) and `data` (texts and license notices). To install it, close OBS and copy the
-`tapeloop` folder into `C:\ProgramData\obs-studio\plugins`, creating the `plugins`
-folder if it is not there. Start OBS, open the Docks menu and tick Tapeloop. OBS adds
-a new dock hidden and as a floating window, so tick it once and drag it into place.
+plugin) and `data` (texts and license notices).
 
-Before installing it, you can check that the zip downloaded whole: in PowerShell,
-`(Get-FileHash <zip>).Hash` must give the hash on the zip's line in the release's
-`SHA256SUMS` file, in upper or lower case. The release notes give other ways to check a
-download.
+Before installing, you can check that the zip downloaded whole. In PowerShell,
+`(Get-FileHash "<zip>").Hash`, with the path of the zip between the quotes, must give
+the hash on the zip's line in the release's `SHA256SUMS` file. Upper or lower case does
+not matter. The release notes give other ways to check a download.
+
+To install Tapeloop, close OBS and copy the `tapeloop` folder into
+`C:\ProgramData\obs-studio\plugins`, creating the `plugins` folder if it is not there.
+Start OBS, open the Docks menu and tick Tapeloop. OBS adds a new dock hidden and as a
+floating window, so tick it once and drag it into place.
 
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable

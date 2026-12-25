@@ -265,10 +265,10 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 - `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
   next frame`, and the same with `, as they were %llu more times since this was last
   said`: OBS drew no frame for a while, and so many controls came meanwhile that the
-  last ones were dropped. The controls are play, pause, speed, frame steps, scrubbing
-  and seeking, from the dock or a hotkey. The log repeats the line at most once a
-  minute. Once the picture moves again, repeat what did not take effect. If OBS keeps
-  stopping like this, send the log.
+  last ones were dropped. It can be anything you press in the player or with its
+  hotkeys, or the start of a replay that goes on air. The log repeats the line at most
+  once a minute. Once OBS draws again, repeat what did not take effect; if a replay on
+  air stands still, press play. If OBS keeps stopping like this, send the log.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.
