@@ -17,4 +17,14 @@ OBSSourceAutoRelease sourceByUuid(const char *uuid)
 	return obs_get_source_by_uuid(uuid);
 }
 
+bool showable(obs_source_t *source)
+{
+	if (!source || obs_source_removed(source) || obs_obj_is_private(source) || obs_source_is_group(source)) {
+		return false;
+	}
+	const obs_source_type type = obs_source_get_type(source);
+	return (type == OBS_SOURCE_TYPE_INPUT || type == OBS_SOURCE_TYPE_SCENE) &&
+	       (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
+}
+
 } // namespace tapeloop::obs

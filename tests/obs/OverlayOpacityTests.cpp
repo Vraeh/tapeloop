@@ -187,6 +187,37 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made for a ke
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is made only for a source a composition shows",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease secret =
+		obs_source_create_private(tapeloop::test::kTestPatternId, "Private", nullptr);
+	const OBSSourceAutoRelease removed = createTestPattern(64, 36, "Removed");
+	obs_source_remove(removed);
+	const OBSSourceAutoRelease silence = obs_source_create(tapeloop::test::kSilenceId, "Silence", nullptr, nullptr);
+	const OBSSourceAutoRelease unloaded = obs_source_create("plugin_not_loaded", "Unloaded", nullptr, nullptr);
+	for (obs_source_t *target : {secret.Get(), removed.Get(), silence.Get(), unloaded.Get()}) {
+		REQUIRE(target);
+		CAPTURE(obs_source_get_name(target));
+		const OBSSourceAutoRelease made = createOverlayOpacity(target, 50);
+		CHECK_FALSE(made);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a public source of the overlay opacity type shows nothing", "[obs][composition]")
+{
+	// As a collection that names the type loads it.
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_string(settings, "target", obs_source_get_uuid(logo));
+	const OBSSourceAutoRelease made = obs_source_create(kOverlayOpacityId, "Public", settings, nullptr);
+	REQUIRE(made);
+	CHECK(obs_obj_get_data(made) == nullptr);
+	CHECK(overlayTarget(made) == made.Get());
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made without its effect", "[obs][composition]")
 {
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");

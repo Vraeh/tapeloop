@@ -13,4 +13,8 @@ namespace tapeloop::obs {
 // another length, or null, is a source not found.
 OBSSourceAutoRelease sourceByUuid(const char *uuid);
 
+// One of the user's inputs or scenes with video. Private sources are left out, the
+// replay and the composition among them.
+bool showable(obs_source_t *source);
+
 } // namespace tapeloop::obs

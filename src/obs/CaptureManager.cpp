@@ -61,17 +61,13 @@ bool addInput(void *param, obs_source_t *source) noexcept
 	return true;
 }
 
-// Every input and scene, marked as an overlay could show it: with video, and not a group.
+// Every input and scene, marked as an overlay could show it.
 bool addOverlaySource(void *param, obs_source_t *source) noexcept
 {
 	try {
-		const obs_source_type type = obs_source_get_type(source);
-		const bool video = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
-		const bool showable = (type == OBS_SOURCE_TYPE_INPUT || type == OBS_SOURCE_TYPE_SCENE) &&
-				      !obs_source_is_group(source) && video;
 		const char *name = obs_source_get_name(source);
 		static_cast<std::vector<SourceIdentity> *>(param)->push_back(
-			{obs_source_get_uuid(source), name ? name : "", showable});
+			{obs_source_get_uuid(source), name ? name : "", showable(source)});
 	} catch (...) {
 		return false;
 	}
@@ -316,17 +312,21 @@ void CaptureManager::save(obs_data_t *collection) const
 	for (SavedSource &source : saved.sources) {
 		OBSSourceAutoRelease found = sourceByUuid(source.uuid.c_str());
 		if (found) {
-			source.name = obs_source_get_name(found);
+			const char *name = obs_source_get_name(found);
+			source.name = name ? name : "";
 			kept.push_back(std::move(source));
 		}
 	}
 	saved.sources = std::move(kept);
-	// The same for overlays. One shown twice is kept twice.
+	// The same for overlays, and for those of a removed or private source. A source whose
+	// plugin did not load keeps its overlays for when it does. One shown twice is kept
+	// twice.
 	std::vector<SavedOverlay> shown;
 	for (SavedOverlay &overlay : saved.overlays.items) {
 		OBSSourceAutoRelease found = sourceByUuid(overlay.uuid.c_str());
-		if (found) {
-			overlay.name = obs_source_get_name(found);
+		if (found && !obs_source_removed(found) && !obs_obj_is_private(found)) {
+			const char *name = obs_source_get_name(found);
+			overlay.name = name ? name : "";
 			shown.push_back(std::move(overlay));
 		}
 	}
@@ -368,10 +368,10 @@ void CaptureManager::load(obs_data_t *collection)
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());
 	}
-	std::vector<SourceIdentity> showable;
-	obs_enum_sources(addOverlaySource, &showable);
-	obs_enum_scenes(addOverlaySource, &showable);
-	for (const auto &move : matchOverlaysByName(settings.overlays, showable)) {
+	std::vector<SourceIdentity> overlaySources;
+	obs_enum_sources(addOverlaySource, &overlaySources);
+	obs_enum_scenes(addOverlaySource, &overlaySources);
+	for (const auto &move : matchOverlaysByName(settings.overlays, overlaySources)) {
 		blog(LOG_INFO, "[tapeloop] Found the overlay '%s' again by its name", move.first.c_str());
 	}
 	std::vector<SourceIdentity> scenes;

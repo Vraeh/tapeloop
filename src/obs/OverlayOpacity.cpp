@@ -50,8 +50,9 @@ void destroy(void *data) noexcept
 void *create(obs_data_t *settings, obs_source_t *source) noexcept
 {
 	const auto *effectPath = static_cast<const std::string *>(obs_source_get_type_data(source));
-	// Module load has said so when the effect is missing.
-	if (!effectPath || effectPath->empty()) {
+	// Module load has said so when the effect is missing. A public one was not made by
+	// Tapeloop but named by the scene collection.
+	if (!effectPath || effectPath->empty() || !obs_obj_is_private(source)) {
 		return nullptr;
 	}
 	std::unique_ptr<OverlayOpacity> wrapper(new (std::nothrow) OverlayOpacity);
@@ -78,7 +79,10 @@ void *create(obs_data_t *settings, obs_source_t *source) noexcept
 	}
 	bfree(error);
 
-	wrapper->target = obs_source_get_ref(sourceByUuid(obs_data_get_string(settings, kTargetKey)));
+	const OBSSourceAutoRelease target = sourceByUuid(obs_data_get_string(settings, kTargetKey));
+	if (showable(target)) {
+		wrapper->target = obs_source_get_ref(target);
+	}
 	if (!loaded || !wrapper->texture || !wrapper->target) {
 		destroy(wrapper.release());
 		return nullptr;

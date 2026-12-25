@@ -484,6 +484,87 @@ TEST_CASE_METHOD(ObsFixture, "overlays are saved with the collection and loaded 
 	CHECK(got.items[1] == got.items[0]);
 }
 
+TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not saved", "[obs][composition]")
+{
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	// libobs keeps the null name a private source is made with.
+	const OBSSourceAutoRelease nameless =
+		obs_source_create_private(tapeloop::test::kTestPatternId, nullptr, nullptr);
+	REQUIRE(nameless);
+	REQUIRE(obs_source_get_name(nameless) == nullptr);
+	const OBSSourceAutoRelease removed = createTestPattern(64, 64, "Removed");
+	OverlayItem ofNameless;
+	ofNameless.uuid = obs_source_get_uuid(nameless);
+	ofNameless.name = "Before";
+	BufferSettings settings;
+	settings.overlays.items = {ofNameless, overlayOf(removed), overlayOf(logo)};
+	settings.sources[ofNameless.uuid] = {};
+	obs_source_remove(removed);
+
+	QuietHost host;
+	OBSDataAutoRelease collection = obs_data_create();
+	{
+		CaptureManager manager(host);
+		manager.setSettings(settings);
+		manager.save(collection);
+	}
+	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+	OBSDataAutoRelease overlays = obs_data_get_obj(written, "overlays");
+	OBSDataArrayAutoRelease items = obs_data_get_array(overlays, "items");
+	REQUIRE(obs_data_array_count(items) == 1);
+	OBSDataAutoRelease only = obs_data_array_item(items, 0);
+	CHECK(std::string(obs_data_get_string(only, "name")) == "Logo");
+
+	// The settings of a captured source are kept, without a name when it has none.
+	OBSDataArrayAutoRelease sources = obs_data_get_array(written, "sources");
+	REQUIRE(obs_data_array_count(sources) == 1);
+	OBSDataAutoRelease captured = obs_data_array_item(sources, 0);
+	CHECK(std::string(obs_data_get_string(captured, "uuid")) == ofNameless.uuid);
+	CHECK_FALSE(obs_data_has_user_value(captured, "name"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay of a source whose plugin did not load is kept until it does",
+		 "[obs][composition]")
+{
+	// libobs keeps such a source, of no known type, so that its data is not lost.
+	const OBSDataAutoRelease saved = obs_data_create();
+	obs_data_set_string(saved, "id", "plugin_not_loaded");
+	obs_data_set_string(saved, "name", "Scoreboard");
+	obs_data_set_string(saved, "uuid", "9f1c0a7e-0000-4000-8000-000000000004");
+	OBSSourceAutoRelease scoreboard = obs_load_source(saved);
+	REQUIRE(scoreboard);
+	BufferSettings settings;
+	settings.overlays.canvas = {640, 360};
+	settings.overlays.items = {overlayOf(scoreboard)};
+
+	QuietHost host;
+	OBSDataAutoRelease collection = obs_data_create();
+	{
+		CaptureManager manager(host);
+		manager.setSettings(settings);
+		manager.save(collection);
+	}
+	CaptureManager loaded(host);
+	loaded.load(collection);
+	const OverlaySettings &got = loaded.settings().overlays;
+	REQUIRE(got.items.size() == 1);
+	CHECK(got.items[0] == settings.overlays.items[0]);
+
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	Composition composition(replay);
+	composition.setOverlays(got);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
+
+	// The same source of the collection, once its plugin is there.
+	scoreboard = nullptr;
+	obs_wait_for_destroy_queue();
+	obs_data_set_string(saved, "id", tapeloop::test::kTestPatternId);
+	scoreboard = obs_load_source(saved);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, scoreboard});
+}
+
 TEST_CASE_METHOD(ObsFixture, "a damaged saved overlay keeps the defaults of what it got wrong", "[obs][composition]")
 {
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");

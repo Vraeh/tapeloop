@@ -98,18 +98,6 @@ obs_blending_type blendingOf(OverlayBlend blend)
 	return OBS_BLEND_NORMAL;
 }
 
-// One of the user's inputs or scenes with video. Private sources are left out, the
-// replay and the composition among them.
-bool showable(obs_source_t *source)
-{
-	if (!source || obs_source_removed(source) || obs_obj_is_private(source) || obs_source_is_group(source)) {
-		return false;
-	}
-	const obs_source_type type = obs_source_get_type(source);
-	return (type == OBS_SOURCE_TYPE_INPUT || type == OBS_SOURCE_TYPE_SCENE) &&
-	       (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
-}
-
 void place(obs_sceneitem_t *sceneItem, const OverlayItem &item, CanvasSize canvas)
 {
 	// The anchor is OBS's alignment, for the item and for its content within the box, so
