@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <new>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace tapeloop::obs {
@@ -68,6 +69,22 @@ size_t framesOf(const StoredSource &source)
 	return static_cast<size_t>(
 		std::count_if(source.frameTimes.begin(), source.frameTimes.end(),
 			      [&](Nanoseconds time) { return time >= source.in && time <= source.out; }));
+}
+
+// The sources with at least two frames, by name. One without a key cannot be in the
+// sequence, and of several with one key load() plays the first.
+std::vector<ReplaySource> playableOf(const ReplayIndex &index)
+{
+	std::vector<ReplaySource> playable;
+	std::unordered_set<std::string_view> keys;
+	for (const StoredSource &source : index.sources) {
+		if (!source.key.empty() && keys.insert(source.key).second && framesOf(source) >= 2) {
+			playable.push_back({source.key, source.name});
+		}
+	}
+	std::stable_sort(playable.begin(), playable.end(),
+			 [](const ReplaySource &a, const ReplaySource &b) { return nameBefore(a.name, b.name); });
+	return playable;
 }
 
 } // namespace
@@ -142,26 +159,19 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
 
+	std::vector<ReplaySource> playable = playableOf(*index);
 	std::vector<std::string> sources;
-	std::vector<const StoredSource *> joining;
-	for (const StoredSource &source : index->sources) {
-		if (framesOf(source) < 2) {
-			continue;
-		}
+	std::vector<SequenceEntry> joining;
+	for (const ReplaySource &source : playable) {
 		sources.push_back(source.key);
 		if (!state_.sequence().indexOf(source.key)) {
-			joining.push_back(&source);
+			joining.push_back({source.key, true});
 		}
 	}
 	if (!joining.empty()) {
-		std::stable_sort(joining.begin(), joining.end(), [](const StoredSource *a, const StoredSource *b) {
-			return nameBefore(a->name, b->name);
-		});
 		const std::span<const SequenceEntry> listed = state_.sequence().entries();
 		std::vector<SequenceEntry> entries(listed.begin(), listed.end());
-		for (const StoredSource *source : joining) {
-			entries.push_back({source->key, true});
-		}
+		entries.insert(entries.end(), joining.begin(), joining.end());
 		state_.setEntries(std::move(entries));
 	}
 	air_.prepare();
@@ -182,6 +192,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	files_ = std::move(files);
 	index_ = std::move(index);
 	live_ = replay->live;
+	playable_ = std::move(playable);
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
 	// replay off air by the next tick at the latest, and only this press can say why.
@@ -332,6 +343,7 @@ void SequencePlayer::cueCurrent()
 		std::shared_ptr<const ReplayIndex> index = indexOf(*replay);
 		if (index) {
 			std::vector<std::vector<std::weak_ptr<const Gop>>> live = replay->live;
+			playable_ = playableOf(*index);
 			files_ = filesOf(*replay, index);
 			live_ = std::move(live);
 			index_ = std::move(index);
@@ -381,18 +393,16 @@ void SequencePlayer::uncue() noexcept
 	files_.reset();
 	index_.reset();
 	live_.clear();
+	playable_.clear();
 }
 
 std::optional<std::string> SequencePlayer::firstShown() const
 {
 	std::vector<std::string> available;
-	const StoredSource *joining = nullptr;
-	for (const StoredSource &source : index_->sources) {
-		if (framesOf(source) < 2) {
-			continue;
-		}
+	const ReplaySource *joining = nullptr;
+	for (const ReplaySource &source : playable_) {
 		available.push_back(source.key);
-		if (!state_.sequence().indexOf(source.key) && (!joining || nameBefore(source.name, joining->name))) {
+		if (!joining && !state_.sequence().indexOf(source.key)) {
 			joining = &source;
 		}
 	}

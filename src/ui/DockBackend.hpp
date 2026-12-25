@@ -22,8 +22,11 @@ namespace tapeloop::ui {
 // something shows them.
 enum class SourceState { Stopped, Waiting, Running, Failed };
 
-// A video source of the current scene collection as the dock lists it.
+// A video source of the current scene collection, or one that only the current replay
+// has, as the dock lists it.
 struct DockSource {
+	// For a missing source, the key and name in the replay's file: the key can be any bytes,
+	// and the name is empty when it has none.
 	std::string uuid;
 	std::string name;
 	bool selected = false;
@@ -50,6 +53,9 @@ struct DockSource {
 	bool budgetLimited = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
+	// The current replay has it and OBS does not: only its place and Shown can change, and
+	// what is said above of capturing it does not apply.
+	bool missing = false;
 };
 
 // A replay as the dock lists it.

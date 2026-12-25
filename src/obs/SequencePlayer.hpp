@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -107,6 +108,11 @@ public:
 	// Zero and empty while nothing is cued.
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
+	// The sources with a clip to play of the replay on air, its way back included, or else
+	// of the library's current one, by the name they had when it was captured. OBS may not
+	// have them any more. Names and keys are as the replay's file has them, which can be
+	// any bytes. Valid until the next call that may change the replay.
+	std::span<const ReplaySource> replaySources() const noexcept { return playable_; }
 
 private:
 	void refuseChannel(uint64_t replay);
@@ -116,7 +122,7 @@ private:
 	// Unloads the cue; uncue() also forgets the replay it looked at.
 	void unloadCue() noexcept;
 	void uncue() noexcept;
-	// The source of the replay in index_ that putOnAir() would show first.
+	// The source of playable_ that putOnAir() would show first.
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
 	uint64_t load(std::string_view sourceKey);
@@ -149,6 +155,8 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	// What replaySources() gives. Outlives index_ during the way back.
+	std::vector<ReplaySource> playable_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
 	// The cued clip, which the replay put on air keeps for its first source through the

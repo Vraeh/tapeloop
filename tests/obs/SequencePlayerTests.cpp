@@ -1649,6 +1649,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	CHECK(channelName() == "Tapeloop out");
 	// The way back fades out the last frame.
 	CHECK(sequence->player()->state().loaded);
+	// The dock lists them until the picture is gone.
+	CHECK(sequence->replaySources().size() == 2);
 
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK_FALSE(sequence->air().leaving());

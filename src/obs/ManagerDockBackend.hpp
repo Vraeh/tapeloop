@@ -10,10 +10,12 @@
 namespace tapeloop::obs {
 
 // The dock's view of the capture manager and the sequence player: the video inputs of the
-// scene collection with their selection and capture state, in the order of the sequence
-// and then, for those it does not list yet, by name regardless of case. Every edit of the
-// list is saved with the settings. Without a sequence player every source is shown, they
-// stay sorted by name and neither changes.
+// scene collection with their selection and capture state, and the sources of the current
+// replay that OBS does not have, in the order of the sequence and then, for those it does
+// not list yet, by name regardless of case. Every edit of the list is saved with the
+// settings, which leave out what OBS does not have: a missing source's place and Shown last
+// for the session. Without a sequence player every source is shown, they stay sorted by
+// name and neither changes, and no missing source is listed.
 class ManagerDockBackend : public ui::DockBackend {
 public:
 	explicit ManagerDockBackend(CaptureManager &manager, SequencePlayer *sequence = nullptr)
