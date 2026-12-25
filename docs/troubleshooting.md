@@ -159,9 +159,9 @@ Encoder failed:
   of the source when its capture restarts.
 - `[tapeloop] '%s' is not restarted again after its encoder failed. To try again, stop
   and start the buffers, or untick and tick the source`: the three tries are used up, or
-  the encoder never stopped (see below). Both ways empty its buffer and give the source
-  three more tries. While the buffers follow a stream or a recording, only the source can
-  be unticked. Send the log.
+  the encoder never stopped (see below) and was not one that takes OBS's textures. Both
+  ways empty its buffer and give the source three more tries. While the buffers follow a
+  stream or a recording, only the source can be unticked. Send the log.
 - "Encoder failed" with none of these lines in the log can also mean the buffer could
   not store what the encoder gave it. That is not tried again: start the buffers again
   or untick and tick the source.
@@ -249,9 +249,11 @@ Other reasons a buffer does not start:
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
-  not stopped five seconds after its buffer did, usually after an error of its own. The
-  source shows "Encoder failed" until its buffer starts again. Restart OBS when you can,
-  and send the log.
+  not stopped five seconds after its buffer did, or a quarter of a second after it when
+  the encoder takes OBS's textures and had failed. After such a failure the buffer starts
+  again by itself, as above. Otherwise the source shows "Encoder failed" until its buffer
+  starts again. An encoder left this way keeps its video memory. Restart OBS when you
+  can, and send the log.
 
 A source that restarts when it becomes active:
 

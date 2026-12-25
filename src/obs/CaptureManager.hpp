@@ -273,7 +273,8 @@ private:
 		int restarts = 0;
 		// When the last restart was over.
 		Nanoseconds lastRestart{0};
-		// An encoder never stopped, which ends the restarts: another could hold OBS up again.
+		// An encoder that got its frames through memory never stopped, and the capture has
+		// not started since. It ends the restarts: another could hold OBS up as long again.
 		bool encoderLeft = false;
 		// The log says that no restart is left.
 		bool gaveUp = false;

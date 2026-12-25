@@ -1464,6 +1464,12 @@ TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not resta
 		HeldStops::holdEnd(outputs.front());
 	}
 	capture.failEncoding();
+	// It takes no textures, so it is given longer than one that does.
+	constexpr auto timeout = 2 * SourceCapture::kFailedTextureStopTimeout;
+	SourceCapture::setStopTimeout(timeout);
+	const auto began = std::chrono::steady_clock::now();
+	manager.poll();
+	CHECK(std::chrono::steady_clock::now() - began >= timeout);
 	for (int poll = 0; poll < 3; ++poll) {
 		manager.poll();
 		CHECK(capture.state() == CaptureState::Failed);
@@ -1496,6 +1502,107 @@ TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not resta
 	CHECK(left.lines == 1);
 	HeldStops::letGo();
 	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left at a size change does not end the restarts of the next", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter left("never stopped and was left as it is");
+	LogCounter gaveUp(kGaveUp);
+	capture.resize(640, 360);
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	REQUIRE(left.lines == 1);
+
+	HeldStops::letGo();
+	capture.failEncoding();
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 1);
+	CHECK(gaveUp.lines == 0);
+	manager.manualStop();
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a texture encoder that fails and never stops is restarted at once",
+		 "[obs][manager][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(tapeloop::test::kLostByTextureFailure);
+	HeldStops stops;
+	HeldStops::letGo();
+	SourceCapture::setStopTimeout(SourceCapture::kStopTimeout);
+	tapeloop::test::registerTestTextureNvenc();
+	NvencCapture capture(tapeloop::test::kNvencTextureId);
+	CaptureManager &manager = capture.manager;
+	REQUIRE(manager.status(capture.uuid).stats.encoderPath == tapeloop::EncoderPath::Texture);
+	LogCounter restarts(kRestarting);
+	LogCounter left("never stopped and was left as it is");
+	HeldStops::holdFailures();
+	capture.failEncoding();
+	const tapeloop::SourceBuffer *buffer = manager.buffer(capture.uuid);
+	const tapeloop::SourceBufferStats held = buffer->stats();
+
+	const auto began = std::chrono::steady_clock::now();
+	manager.poll();
+	CHECK(std::chrono::steady_clock::now() - began < 1s);
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK(left.lines == 1);
+	CHECK(manager.buffer(capture.uuid) == buffer);
+	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, held.gopCount + 2); }, 60s));
+	CHECK(buffer->stats().oldestTime == held.oldestTime);
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 1);
+
+	manager.manualStop();
+	CHECK(left.lines == 1);
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "texture encoders that never stop use up the restarts as any other",
+		 "[obs][manager][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(4 * tapeloop::test::kLostByTextureFailure);
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	HeldStops::letGo();
+	tapeloop::test::registerTestTextureNvenc();
+	NvencCapture capture(tapeloop::test::kNvencTextureId);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter left("never stopped and was left as it is");
+	LogCounter gaveUp(kGaveUp);
+	HeldStops::holdFailures();
+	for (int restart = 1; restart <= 3; ++restart) {
+		CAPTURE(restart);
+		capture.failEncoding();
+		manager.poll();
+		REQUIRE(capture.state() == CaptureState::Running);
+		CHECK(restarts.lines == restart);
+		CHECK(left.lines == restart);
+	}
+	CHECK(gaveUp.lines == 0);
+	capture.failEncoding();
+	manager.poll();
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(restarts.lines == 3);
+	CHECK(gaveUp.lines == 1);
+
+	manager.manualStop();
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 4);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never stops", "[obs][manager]")
@@ -1555,6 +1662,42 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
+// A manager capturing three test patterns with the given encoder, running.
+struct ThreeCaptures {
+	std::array<OBSSourceAutoRelease, 3> patterns;
+	FakeHost host;
+	CaptureManager manager{host};
+
+	explicit ThreeCaptures(const char *encoder)
+	{
+		tapeloop::test::enableTestNvenc();
+		BufferSettings settings;
+		settings.startWithOutputs = false;
+		settings.replayEncoder = encoder;
+		for (OBSSourceAutoRelease &pattern : patterns) {
+			pattern = createTestPattern(320, 180, "Pattern");
+			settings.sources[uuidOf(pattern)].selected = true;
+		}
+		manager.setSettings(settings);
+		REQUIRE(manager.manualStart());
+		REQUIRE(all(CaptureState::Running));
+	}
+
+	bool all(CaptureState state) const
+	{
+		return std::all_of(patterns.begin(), patterns.end(), [&](obs_source_t *pattern) {
+			return manager.status(uuidOf(pattern)).stats.state == state;
+		});
+	}
+
+	void failEncoding()
+	{
+		tapeloop::test::failTestNvenc(true);
+		REQUIRE(waitFor([&] { return all(CaptureState::Failed); }, 60s));
+		tapeloop::test::failTestNvenc(false);
+	}
+};
+
 TEST_CASE_METHOD(ObsFixture, "captures that stop together wait once for the encoders that never stop", "[obs][manager]")
 {
 	const RestartWait wait(0ms);
@@ -1562,25 +1705,9 @@ TEST_CASE_METHOD(ObsFixture, "captures that stop together wait once for the enco
 	int askedLate = 0;
 	HeldStops stops([&] { askedLate += left.lines; });
 	SourceCapture::setStopTimeout(1s);
-	tapeloop::test::enableTestNvenc();
-	std::array<OBSSourceAutoRelease, 3> patterns;
-	FakeHost host;
-	CaptureManager manager(host);
-	BufferSettings settings;
-	settings.startWithOutputs = false;
-	settings.replayEncoder = tapeloop::test::kNvencH264Id;
-	for (OBSSourceAutoRelease &pattern : patterns) {
-		pattern = createTestPattern(320, 180, "Pattern");
-		settings.sources[uuidOf(pattern)].selected = true;
-	}
-	manager.setSettings(settings);
-	const auto all = [&](CaptureState state) {
-		return std::all_of(patterns.begin(), patterns.end(), [&](obs_source_t *pattern) {
-			return manager.status(uuidOf(pattern)).stats.state == state;
-		});
-	};
-	REQUIRE(manager.manualStart());
-	REQUIRE(all(CaptureState::Running));
+	ThreeCaptures captures(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = captures.manager;
+	const std::array<OBSSourceAutoRelease, 3> &patterns = captures.patterns;
 
 	std::function<void()> stop;
 	CaptureState after = CaptureState::Stopped;
@@ -1589,9 +1716,7 @@ TEST_CASE_METHOD(ObsFixture, "captures that stop together wait once for the enco
 		for (const OBSOutputAutoRelease &output : HeldStops::outputs()) {
 			HeldStops::holdEnd(output);
 		}
-		tapeloop::test::failTestNvenc(true);
-		REQUIRE(waitFor([&] { return all(CaptureState::Failed); }, 60s));
-		tapeloop::test::failTestNvenc(false);
+		captures.failEncoding();
 		stop = [&] {
 			manager.poll();
 		};
@@ -1644,12 +1769,41 @@ TEST_CASE_METHOD(ObsFixture, "captures that stop together wait once for the enco
 	CHECK(std::chrono::steady_clock::now() - began < 2s);
 	CHECK(left.lines == 3);
 	CHECK(askedLate == 0);
-	CHECK(all(after));
+	CHECK(captures.all(after));
 
 	HeldStops::letGo();
 	SourceCapture::setStopTimeout(SourceCapture::kStopTimeout);
 	manager.onSceneCollectionCleanup();
 	CHECK(left.lines == 3);
+	CHECK(HeldStops::endOutputs() == 3);
+}
+
+TEST_CASE_METHOD(ObsFixture, "texture encoders that fail together and never stop share one short wait",
+		 "[obs][manager][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(3 * tapeloop::test::kLostByTextureFailure);
+	HeldStops stops;
+	HeldStops::letGo();
+	SourceCapture::setStopTimeout(SourceCapture::kStopTimeout);
+	tapeloop::test::registerTestTextureNvenc();
+	ThreeCaptures captures(tapeloop::test::kNvencTextureId);
+	LogCounter left("never stopped and was left as it is");
+	HeldStops::holdFailures();
+	captures.failEncoding();
+
+	const auto began = std::chrono::steady_clock::now();
+	captures.manager.poll();
+	CHECK(std::chrono::steady_clock::now() - began < 1s);
+	CHECK(captures.all(CaptureState::Running));
+	CHECK(left.lines == 3);
+	// With a wait each, the last would be left two waits after the first.
+	CHECK(left.span() < 2 * SourceCapture::kFailedTextureStopTimeout);
+
+	captures.manager.manualStop();
+	HeldStops::letGo();
 	CHECK(HeldStops::endOutputs() == 3);
 }
 

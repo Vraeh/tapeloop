@@ -74,12 +74,15 @@ const char *reroutedName(void *) noexcept
 }
 
 struct NvencState {
+	obs_encoder_t *encoder = nullptr;
 	int64_t frames = 0;
 };
 
-void *createNvenc(obs_data_t *, obs_encoder_t *) noexcept
+thread_local obs_encoder_t *failedHere = nullptr;
+
+void *createNvenc(obs_data_t *, obs_encoder_t *encoder) noexcept
 {
-	return nvencEnabled ? new (std::nothrow) NvencState : nullptr;
+	return nvencEnabled ? new (std::nothrow) NvencState{.encoder = encoder} : nullptr;
 }
 
 void destroyNvenc(void *data) noexcept
@@ -112,6 +115,19 @@ bool encodeNvenc(void *data, encoder_frame *frame, encoder_packet *packet, bool 
 		failure.emplace(0);
 	}
 	return true;
+}
+
+bool encodeNvencTexture(void *data, encoder_texture *, int64_t pts, uint64_t lockKey, uint64_t *nextKey,
+			encoder_packet *packet, bool *received) noexcept
+{
+	*nextKey = lockKey;
+	encoder_frame frame = {};
+	frame.pts = pts;
+	if (encodeNvenc(data, &frame, packet, received)) {
+		return true;
+	}
+	failedHere = static_cast<NvencState *>(data)->encoder;
+	return false;
 }
 
 bool fail(void *, encoder_frame *, encoder_packet *, bool *) noexcept
@@ -148,6 +164,16 @@ obs_encoder_info videoEncoder(const char *id, const char *codec)
 	info.codec = codec;
 	info.destroy = destroy;
 	info.encode = fail;
+	return info;
+}
+
+obs_encoder_info nvencEncoder(const char *id, const char *codec)
+{
+	obs_encoder_info info = videoEncoder(id, codec);
+	info.get_name = nvencName;
+	info.create = createNvenc;
+	info.destroy = destroyNvenc;
+	info.encode = encodeNvenc;
 	return info;
 }
 
@@ -188,11 +214,7 @@ void registerTestEncoders()
 	nvencStoreFails = false;
 	nvencDestroyHeld = false;
 	for (const auto &[id, codec] : {std::pair{kNvencHevcId, "hevc"}, std::pair{kNvencH264Id, "h264"}}) {
-		obs_encoder_info nvenc = videoEncoder(id, codec);
-		nvenc.get_name = nvencName;
-		nvenc.create = createNvenc;
-		nvenc.destroy = destroyNvenc;
-		nvenc.encode = encodeNvenc;
+		const obs_encoder_info nvenc = nvencEncoder(id, codec);
 		obs_register_encoder(&nvenc);
 	}
 
@@ -204,6 +226,14 @@ void registerTestEncoders()
 	obs_register_encoder(&rerouted);
 }
 
+void registerTestTextureNvenc()
+{
+	obs_encoder_info nvenc = nvencEncoder(kNvencTextureId, "h264");
+	nvenc.caps = OBS_ENCODER_CAP_PASS_TEXTURE;
+	nvenc.encode_texture2 = encodeNvencTexture;
+	obs_register_encoder(&nvenc);
+}
+
 void enableTestNvenc()
 {
 	nvencEnabled = true;
@@ -212,6 +242,11 @@ void enableTestNvenc()
 void failTestNvenc(bool fail)
 {
 	nvencFails = fail;
+}
+
+obs_encoder_t *failedOnTextures() noexcept
+{
+	return failedHere;
 }
 
 void holdTestNvencDestroy(bool hold)

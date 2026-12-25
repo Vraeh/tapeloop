@@ -511,10 +511,44 @@ TEST_CASE_METHOD(ObsFixture, "a stop waits until libobs is done with an encoder 
 	CHECK(waitFor([&] { return !OBSEncoderAutoRelease(obs_weak_encoder_get_encoder(failed)); }, 5s));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a texture encoder that fails while it is stopped is not waited for longer",
+		 "[obs][capture][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(tapeloop::test::kLostByTextureFailure);
+	tapeloop::test::registerTestTextureNvenc();
+	tapeloop::test::enableTestNvenc();
+	CaptureSettings settings;
+	settings.candidates = {{tapeloop::test::kNvencTextureId, "h264", Vendor::Nvidia, true}};
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180);
+	// The stop asked for is lost, and the one that follows the failure is libobs's own.
+	HeldStops stops([] {
+		HeldStops::letGo();
+		HeldStops::holdFailures();
+		tapeloop::test::failTestNvenc(true);
+	});
+	SourceCapture::setStopTimeout(SourceCapture::kStopTimeout);
+	SourceCapture capture;
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	REQUIRE(waitFor([&] { return hasGops(capture, 1); }, 60s));
+
+	LogCounter left("never stopped and was left as it is");
+	const auto began = std::chrono::steady_clock::now();
+	capture.stop();
+	CHECK(std::chrono::steady_clock::now() - began < 1s);
+	CHECK(capture.stats().state == CaptureState::Failed);
+	CHECK(left.lines == 1);
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a capture gives up on an encoder that never stops", "[obs][capture]")
 {
 	// What it waits outside the tests, which shorten it.
 	STATIC_CHECK(SourceCapture::kStopTimeout == 5s);
+	STATIC_CHECK(SourceCapture::kFailedTextureStopTimeout == 250ms);
 	tapeloop::test::enableTestNvenc();
 	CaptureSettings settings;
 	settings.candidates = {testEncoder(tapeloop::test::kNvencH264Id)};

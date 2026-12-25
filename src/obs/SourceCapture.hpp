@@ -104,24 +104,35 @@ public:
 
 	// How long a stop waits for an encoder.
 	static constexpr std::chrono::milliseconds kStopTimeout = std::chrono::seconds(5);
+	// The same for one that failed on textures: libobs ends its output within milliseconds
+	// or has two threads wait for each other for good, so more would only hold OBS up.
+	static constexpr std::chrono::milliseconds kFailedTextureStopTimeout = std::chrono::milliseconds(250);
 
-	// Stops encoding and tears the view down. An encoder that has not stopped after
-	// kStopTimeout may never do so, so the capture lets go of the source, leaves the
-	// encoder, its output and its view to libobs for good and says Failed until it starts
-	// again, which it can at once. The buffer keeps its content either way.
+	// Stops encoding and tears the view down. An encoder that has not stopped by then may
+	// never do so, so the capture lets go of the source, leaves the encoder, its output and
+	// its view to libobs for good and says Failed until it starts again, which it can at
+	// once. The buffer keeps its content either way.
 	void stop();
 	// The halves of stop(), for captures that stop together: each is asked first, and then
 	// they all share one wait. Nothing else is called on a capture between the two.
 	void askToStop();
-	void finishStop(std::chrono::steady_clock::time_point deadline);
+	struct StopDeadlines {
+		std::chrono::steady_clock::time_point failedTextures;
+		std::chrono::steady_clock::time_point others;
+	};
+	void finishStop(const StopDeadlines &deadlines);
 	// When a wait for encoders that starts now is over.
-	static std::chrono::steady_clock::time_point stopDeadline() noexcept;
-	// Changes what a stop waits in every capture, for tests.
+	static StopDeadlines stopDeadlines() noexcept;
+	// Changes kStopTimeout in every capture, for tests.
 	static void setStopTimeout(std::chrono::milliseconds timeout) noexcept { stopTimeout_ = timeout; }
 
 	// Running, or failed and still to be stopped.
 	bool active() const noexcept { return output_ != nullptr; }
 	bool waiting() const noexcept { return view_ && !output_; }
+	// Whether libobs gives the encoder running its frames through memory, which the path in
+	// stats() does not always tell: a texture encoder that cannot open can hand over to the
+	// one without textures.
+	bool takesRawFrames() const noexcept { return rawFrames_; }
 
 	// False when the source no longer has the size the capture started with; the view
 	// does not follow it until a restart.
@@ -169,8 +180,6 @@ private:
 	std::string encoderId_;
 	EncoderPath encoderPath_ = EncoderPath::Texture;
 	ReadbackReason readbackReason_ = ReadbackReason::None;
-	// libobs gives the encoder its frames through memory, which encoderPath_ does not always
-	// tell: a texture encoder that cannot open can hand over to the one without textures.
 	bool rawFrames_ = false;
 	size_t byteNeed_ = 0;
 	size_t encoderNeed_ = 0;

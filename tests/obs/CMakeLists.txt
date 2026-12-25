@@ -206,7 +206,7 @@ if(WIN32)
     DL_PATHS "${_obs_rundir}/bin/64bit" "${_obs_deps_dir}/bin"
   )
 else()
-  catch_discover_tests(tapeloop-obs-tests TEST_SPEC "~[texture-memory]")
+  catch_discover_tests(tapeloop-obs-tests TEST_SPEC "~[texture-memory]~[texture-failure]")
   # The cases that make a texture fail. Under ASan its allocator refuses the largest one,
   # and if that was a view's, libobs loses what it had already allocated for the view.
   # Both only for these cases, so that a view lost by any other is still a leak.
@@ -219,5 +219,19 @@ else()
       ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp:print_suppressions=0"
       ENVIRONMENT_MODIFICATION
         "ASAN_OPTIONS=path_list_append:max_allocation_size_mb=200:allocator_may_return_null=1"
+  )
+  # The cases that end libobs's encoding thread, which has failed and would wait for good.
+  # It never gives back the encoders and the frame it was working on.
+  configure_file(lsan.supp lsan-lost-frame.supp COPYONLY)
+  file(
+    APPEND
+    "${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-frame.supp"
+    "leak:^gpu_encode_thread$\nleak:^gs_texture_create_nv12$\n"
+  )
+  catch_discover_tests(
+    tapeloop-obs-tests
+    TEST_SPEC "[texture-failure]"
+    PROPERTIES
+      ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-frame.supp:print_suppressions=0"
   )
 endif()

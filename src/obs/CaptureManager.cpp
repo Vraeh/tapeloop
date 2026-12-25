@@ -1069,6 +1069,7 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	signal_handler_connect(obs_source_get_signal_handler(source), "remove", handleRemove, &entry.removed);
 	entry.source = std::move(source);
 	entry.recovery.failed = false;
+	entry.recovery.encoderLeft = false;
 	return StartOutcome::Started;
 }
 
@@ -1251,11 +1252,13 @@ CaptureManager::stopIf(const std::function<bool(const std::string &uuid, Entry &
 		}
 		entry->capture.askToStop();
 	}
-	const auto deadline = SourceCapture::stopDeadline();
+	const auto deadlines = SourceCapture::stopDeadlines();
 	for (const Entries::iterator &it : stopped) {
 		Entry &entry = *it->second;
-		entry.capture.finishStop(deadline);
-		if (entry.capture.stats().state == CaptureState::Failed) {
+		const bool rawFrames = entry.capture.takesRawFrames();
+		entry.capture.finishStop(deadlines);
+		// One that failed on textures holds OBS up so briefly that it can be tried again.
+		if (rawFrames && entry.capture.stats().state == CaptureState::Failed) {
 			entry.recovery.encoderLeft = true;
 		}
 		entry.activation.reset();

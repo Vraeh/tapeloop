@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <obs.h>
+
 namespace tapeloop::test {
 
 // An H.264 video encoder that never initializes, as a hardware encoder without its
@@ -27,11 +29,17 @@ inline constexpr const char *kNvencH264Id = "obs_nvenc_h264_tex";
 // A texture encoder that hands over to kNvencH264Id when it opens, as the hardware ones do
 // to their versions without textures when they cannot open.
 inline constexpr const char *kReroutedEncoderId = "tapeloop_test_rerouted";
+// kNvencH264Id on OBS's textures. Not among those of registerTestEncoders, since the
+// automatic order of the other tests would try it.
+inline constexpr const char *kNvencTextureId = "obs_nvenc_h264_tapeloop_test";
 
 void registerTestEncoders();
+void registerTestTextureNvenc();
 void enableTestNvenc();
 // Every frame fails to encode while set.
 void failTestNvenc(bool fail);
+// The encoder of kNvencTextureId that failed on this thread, or null.
+obs_encoder_t *failedOnTextures() noexcept;
 // An encoder destroyed while set waits until it is no longer: libobs's thread that stops
 // the encoder stays in there with the encoder's lock held.
 void holdTestNvencDestroy(bool hold);

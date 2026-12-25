@@ -72,11 +72,13 @@ object is gone.
 
 Capture calls are never made from inside a render callback or with the graphics
 context entered. SourceCapture's `stop()` waits, polling, until libobs has stopped its
-output and is done with its encoder, for five seconds at most. Captures that stop
-together are all asked first and share that one wait. After an encoder error libobs can
-wait on itself forever, so an output still running by then is left: the capture takes
-its source off the view and its buffer away from the output, gives the output the view
-and the encoder, and never touches the three again. The next start makes new ones.
+output and is done with its encoder, for five seconds at most. After an error of an
+encoder that takes textures, libobs ends the output within milliseconds or waits on
+itself forever, so there the wait is a quarter of a second. Captures that stop together
+are all asked first and share that one wait. An output still running by then is left:
+the capture takes its source off the view and its buffer away from the output, gives the
+output the view and the encoder, and never touches the three again. The next start makes
+new ones.
 
 ### Graphics thread
 

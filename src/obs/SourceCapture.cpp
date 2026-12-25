@@ -332,7 +332,7 @@ void SourceCapture::hold(obs_source_t *source)
 void SourceCapture::stop()
 {
 	askToStop();
-	finishStop(stopDeadline());
+	finishStop(stopDeadlines());
 }
 
 void SourceCapture::askToStop()
@@ -342,12 +342,13 @@ void SourceCapture::askToStop()
 	}
 }
 
-std::chrono::steady_clock::time_point SourceCapture::stopDeadline() noexcept
+SourceCapture::StopDeadlines SourceCapture::stopDeadlines() noexcept
 {
-	return std::chrono::steady_clock::now() + stopTimeout_;
+	const auto now = std::chrono::steady_clock::now();
+	return {.failedTextures = now + kFailedTextureStopTimeout, .others = now + stopTimeout_};
 }
 
-void SourceCapture::finishStop(std::chrono::steady_clock::time_point deadline)
+void SourceCapture::finishStop(const StopDeadlines &deadlines)
 {
 	if (output_) {
 		// Encoders stop on a libobs thread. Until they have, the view's mix must stay. One
@@ -355,7 +356,10 @@ void SourceCapture::finishStop(std::chrono::steady_clock::time_point deadline)
 		// on using the encoder and the mix after the output has ended. One that failed on
 		// textures never goes inactive, and waiting for it would always run out of time.
 		while (obs_output_active(output_) || (rawFrames_ && obs_encoder_active(encoder_))) {
-			if (std::chrono::steady_clock::now() >= deadline) {
+			// Asked each time, as an encoder can also fail while it is stopped.
+			const bool failedTextures = !rawFrames_ && target_->encoderFailed;
+			if (std::chrono::steady_clock::now() >=
+			    (failedTextures ? deadlines.failedTextures : deadlines.others)) {
 				leaveEncoder();
 				break;
 			}

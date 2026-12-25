@@ -5,6 +5,7 @@
 
 #include <util/base.h>
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +23,8 @@ struct LogCounter {
 	void *previousParam = nullptr;
 	std::mutex lastMutex;
 	std::string last;
+	std::chrono::steady_clock::time_point firstAt;
+	std::chrono::steady_clock::time_point lastAt;
 
 	explicit LogCounter(const char *counted) : text(counted)
 	{
@@ -38,11 +41,19 @@ struct LogCounter {
 		return last;
 	}
 
+	// From the first of them to the last.
+	std::chrono::steady_clock::duration span()
+	{
+		const std::lock_guard lock(lastMutex);
+		return lastAt - firstAt;
+	}
+
 	static void count(int level, const char *format, va_list args, void *param)
 	{
 		auto *counter = static_cast<LogCounter *>(param);
 		if (std::strstr(format, counter->text)) {
-			++counter->lines;
+			const auto now = std::chrono::steady_clock::now();
+			const bool first = ++counter->lines == 1;
 			char line[1024];
 			va_list copy;
 			va_copy(copy, args);
@@ -50,6 +61,10 @@ struct LogCounter {
 			va_end(copy);
 			const std::lock_guard lock(counter->lastMutex);
 			counter->last = line;
+			counter->lastAt = now;
+			if (first) {
+				counter->firstAt = now;
+			}
 		}
 		counter->previous(level, format, args, counter->previousParam);
 	}

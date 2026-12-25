@@ -4,12 +4,14 @@
 #include "HeldStops.hpp"
 
 #include "ObsFixture.hpp"
+#include "TestEncoders.hpp"
 
 #include "obs/CaptureOutput.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs-module.h>
+#include <util/threading.h>
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +31,7 @@ std::function<void()> held;
 std::function<void()> beforeDisconnect;
 std::atomic<bool> startsRefused{false};
 std::atomic<bool> endHeld{false};
+std::atomic<bool> failuresHeld{false};
 
 bool start(void *data) noexcept
 {
@@ -46,6 +49,14 @@ void stop(void *data, uint64_t ts) noexcept
 		instead();
 	} else {
 		tapeloop::obs::captureOutputInfo().stop(data, ts);
+	}
+}
+
+void encodedPacket(void *data, encoder_packet *packet) noexcept
+{
+	tapeloop::obs::captureOutputInfo().encoded_packet(data, packet);
+	if (!packet) {
+		failuresHeld.wait(true);
 	}
 }
 
@@ -76,6 +87,7 @@ void registerHeldCaptureOutput()
 	obs_output_info info = tapeloop::obs::captureOutputInfo();
 	info.start = start;
 	info.stop = stop;
+	info.encoded_packet = encodedPacket;
 	obs_register_output(&info);
 }
 
@@ -108,12 +120,19 @@ void HeldStops::letGo()
 	hold(nullptr);
 	endHeld = false;
 	endHeld.notify_all();
+	failuresHeld = false;
+	failuresHeld.notify_all();
 }
 
 void HeldStops::holdEnd(obs_output_t *output)
 {
 	endHeld = true;
 	signal_handler_connect(obs_output_get_signal_handler(output), "deactivate", waitInEnd, nullptr);
+}
+
+void HeldStops::holdFailures()
+{
+	failuresHeld = true;
 }
 
 std::vector<OBSOutputAutoRelease> HeldStops::outputs()
@@ -152,5 +171,19 @@ bool video_output_disconnect2(video_t *video, void (*callback)(void *param, vide
 	static const auto real =
 		reinterpret_cast<decltype(&video_output_disconnect2)>(dlsym(RTLD_NEXT, "video_output_disconnect2"));
 	return real(video, callback, param);
+}
+
+// The same. After its encoder failed, libobs's thread that encodes textures waits here for
+// itself, with the one that ends the output waiting beside it and then to join it.
+int os_event_wait(os_event_t *event)
+{
+	if (obs_encoder_t *encoder = tapeloop::test::failedOnTextures()) {
+		// The reference it held while it encoded.
+		obs_encoder_release(encoder);
+		os_event_signal(event);
+		pthread_exit(nullptr);
+	}
+	static const auto real = reinterpret_cast<decltype(&os_event_wait)>(dlsym(RTLD_NEXT, "os_event_wait"));
+	return real(event);
 }
 #endif
