@@ -423,16 +423,8 @@ uint64_t SequencePlayer::load(std::string_view sourceKey)
 		std::unique_ptr<GopSource> gops;
 		LoadedClip loading;
 		try {
+			loading.files = files_;
 			loading.source = source.key;
-			if (const std::shared_ptr<const ReplayFiles::Files> written = files_->get()) {
-				// The manifest may come from anywhere, so its sizes are held against the
-				// segments, here and not at every poll.
-				if (const StoredSource *stored = sourceIn(*written->index, source.key)) {
-					loading.sizes = readableSizes(written->manifest, *stored);
-				}
-			} else {
-				loading.unwritten = files_;
-			}
 			if (i < live_.size()) {
 				loading.live = live_[i];
 			}
@@ -457,21 +449,12 @@ void SequencePlayer::unloadClip() noexcept
 	loaded_ = {};
 }
 
-uint64_t SequencePlayer::playbackBytes()
+uint64_t SequencePlayer::playbackBytes() const
 {
-	const std::shared_ptr<const ReplayFiles::Files> written = loaded_.unwritten ? loaded_.unwritten->get()
-										    : nullptr;
-	if (written) {
-		// The store wrote it just now, so its sizes are right.
-		if (const StoredSource *stored = sourceIn(*written->index, loaded_.source)) {
-			loaded_.sizes.reserve(stored->gops.size());
-			for (const StoredGop &gop : stored->gops) {
-				loaded_.sizes.push_back(gop.size);
-			}
-		}
-		loaded_.unwritten.reset();
-	}
-	return tapeloop::playbackBytes(loaded_.sizes, loaded_.live);
+	const std::shared_ptr<const ReplayFiles::Files> written = loaded_.files ? loaded_.files->get() : nullptr;
+	const StoredSource *stored = written ? sourceIn(*written->index, loaded_.source) : nullptr;
+	return tapeloop::playbackBytes(stored ? std::span<const StoredGop>(stored->gops) : std::span<const StoredGop>(),
+				       loaded_.live);
 }
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)

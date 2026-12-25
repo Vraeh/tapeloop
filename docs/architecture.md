@@ -181,10 +181,12 @@ the UI thread's poll works out the most compressed video that playing it may hol
 besides the buffers: its GOPs no longer in memory, up to the size of the read cache,
 the chunk they are read through, and one more GOP, which the player may keep after its
 buffer drops it. The figure does not follow what the cache holds at each moment, so
-scrubbing never shortens a buffer. A GOP that does not lie inside its segment, checked
-once when the replay is loaded, is not counted, and the buffers always keep at least
-half of the budget, so no replay copied from elsewhere can empty them. Decoded pictures
-are not counted.
+scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
+taken without looking at the disk. A replay copied from elsewhere may give any size, so
+each GOP counts for at most the size of the cache, and the buffers always keep at least
+half of the budget. Both bound what is set aside, not what the replay holds: one with
+GOPs larger than the cache, or one that needs more than half of a small budget, can take
+the total over the budget. Decoded pictures are not counted.
 
 ### Capturing a replay
 

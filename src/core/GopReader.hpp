@@ -105,18 +105,15 @@ private:
 	const StoredSource *stored_ = nullptr;
 };
 
-// The size on disk of each GOP of the source, by index, with zero for those that do not lie
-// inside their segment, which a GopReader refuses whatever size the manifest gives them.
-// Looks up each segment once.
-std::vector<uint64_t> readableSizes(const std::filesystem::path &manifest, const StoredSource &source);
-
 // The most that playing a source through StoredGops may keep in memory besides what the
 // buffer holds: the GOPs no longer in memory, which are read into the cache, the chunk they
 // are read through, and one of the others, as the player keeps the GOP it is paused on when
 // the buffer drops it. It depends on what the buffer still holds and not on what was read,
-// so moving through the clip does not change it. sizes are those of readableSizes(), and
-// live is that of StoredGops; either may be shorter than the other.
-uint64_t playbackBytes(std::span<const uint64_t> sizes, std::span<const std::weak_ptr<const Gop>> live,
+// so moving through the clip does not change it. The sizes are those the manifest gives,
+// taken without looking at the disk. A manifest may come from anywhere, so a GOP counts for
+// no more than the cache may hold, which is too little for a real one larger than that.
+// live is that of StoredGops, and either may be shorter than the other.
+uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
 		       size_t cacheBytes = kDefaultGopCacheBytes) noexcept;
 
 } // namespace tapeloop

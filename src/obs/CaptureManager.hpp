@@ -150,6 +150,7 @@ public:
 	// What playing a replay may hold besides the buffers, which share what it leaves of the
 	// budget, never less than half.
 	void setPlaybackBytes(uint64_t bytes);
+	uint64_t playbackBytes() const noexcept { return playbackBytes_; }
 	// What the selected sources need for their lengths at their target bitrates, without
 	// the margin each buffer has for a bitrate that runs over: the need of each buffer
 	// running, and for the others what a start now would give.

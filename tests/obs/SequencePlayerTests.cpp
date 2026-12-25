@@ -8,10 +8,15 @@
 #include "../core/TempDirectory.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
+#ifdef __linux__
+#include "StatCounter.hpp"
+#endif
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
 
 #include "core/BufferSettings.hpp"
+#include "core/GopReader.hpp"
+#include "core/ReplayFormat.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplaySequence.hpp"
@@ -88,6 +93,9 @@ using tapeloop::test::kMediaStandInId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::sourceOf;
+#ifdef __linux__
+using tapeloop::test::StatCounter;
+#endif
 using tapeloop::test::TempDirectory;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
@@ -3318,12 +3326,12 @@ TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of t
 	REQUIRE(sequence->setShown("a", true));
 	CHECK(shared() == kBudget - onDisk);
 
-	// A manifest from elsewhere that gives its last GOP a size its segment does not have:
-	// the scan finds it whole, and that GOP, which cannot be read, takes nothing.
+	// A manifest from elsewhere that gives its last GOP a size its segment does not have,
+	// which the scan finds whole: that GOP counts for a full cache and a chunk as large, and
+	// the buffers keep their half.
 	const std::filesystem::path elsewhere = folder.path() / "elsewhere";
 	tapeloop::WrittenReplay other =
 		tapeloop::ReplayWriter().write(captureOf(elsewhere / "Broadcast", {sourceOf("a", makeGops(2))}));
-	const uint64_t readable = other.index.sources.front().gops.front().size;
 	other.index.sources.front().gops.back().size = uint64_t{1} << 40;
 	std::filesystem::remove(other.manifest);
 	tapeloop::File(other.manifest, tapeloop::File::Mode::CreateNew)
@@ -3332,14 +3340,21 @@ TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of t
 	REQUIRE(scan.replays.size() == 1);
 	const uint64_t crafted = library.addFound(scan.replays.front());
 	REQUIRE(library.pick(crafted));
-	CHECK(shared() == kBudget - 2 * readable);
+	CHECK(shared() == kBudget / 2);
 	REQUIRE(sequence->cuedReplay() == crafted);
+	settings.bufferMemoryMiB = 1024;
+	manager.setSettings(settings);
+	CHECK(dock.memoryBudget() == (uint64_t{1} << 30) - 2 * uint64_t{tapeloop::kDefaultGopCacheBytes});
+	settings.bufferMemoryMiB = 2;
+	manager.setSettings(settings);
 	REQUIRE(library.pick(id));
 
 	REQUIRE(sequence->putOnAir(id));
 	CHECK(shared() == kBudget - onDisk);
+	CHECK(dock.replayTakesMemory());
 	sequence->close();
 	CHECK(shared() == kBudget);
+	CHECK_FALSE(dock.replayTakesMemory());
 
 	// Whatever playback may hold, the buffers keep half.
 	manager.setPlaybackBytes(uint64_t{1} << 40);
@@ -3350,6 +3365,79 @@ TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of t
 	sequence.reset();
 	obs_wait_for_destroy_queue();
 }
+
+#ifdef __linux__
+TEST_CASE_METHOD(ObsFixture, "what a replay may hold is known without a look at its segments", "[obs][sequence][cue]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	sequence->setEntries({{"a", true}, {"b", true}});
+	tapeloop::WrittenReplay written;
+	uint64_t id = 0;
+	{
+		const tapeloop::ReplayCapture capture =
+			captureOf(folder.path(), {sourceOf("a", makeGops(120)), sourceOf("b", makeGops(60, 1000))});
+		id = library.addCaptured(capture, "Broadcast");
+		written = tapeloop::ReplayWriter().write(capture);
+	}
+	std::vector<std::filesystem::path> segments;
+	for (const tapeloop::StoredSource &source : written.index.sources) {
+		REQUIRE(source.gops.back().segment == source.gops.front().segment);
+		segments.push_back(tapeloop::segmentPath(written.manifest, source, source.gops.front().segment));
+	}
+	REQUIRE(library.stored(id, written.manifest, std::move(written.index)));
+
+	// On this thread, which in OBS is the one of its whole interface.
+	const auto looksIn = [&](const std::function<bool()> &step) {
+		const StatCounter counter(segments);
+		REQUIRE(step());
+		CHECK(sequence->playbackBytes() > 0);
+		return counter.count();
+	};
+	const auto cued = [&](std::string_view source) {
+		return cuedOn(*sequence, id, source);
+	};
+	const auto cue = [&] {
+		sequence->cueCurrent();
+		return cued("a");
+	};
+	CHECK(looksIn(cue) == 0);
+	REQUIRE(looksIn([&] { return std::filesystem::file_size(segments.back()) > 0; }) == 1);
+	const uint64_t held = sequence->playbackBytes();
+
+	CHECK(looksIn([&] { return sequence->putOnAir(id) && playing(*sequence) == "a"; }) == 0);
+	const auto skip = [&] {
+		sequence->skip();
+		return playing(*sequence) == "b";
+	};
+	CHECK(looksIn(skip) == 0);
+	CHECK(sequence->playbackBytes() < held);
+	const auto comeBack = [&] {
+		sequence->takeOffAir();
+		return cued("a");
+	};
+	CHECK(looksIn(comeBack) == 0);
+	CHECK(looksIn([&] { return sequence->setShown("a", false) && cued("b"); }) == 0);
+	CHECK(looksIn([&] { return sequence->setShown("a", true) && cued("a"); }) == 0);
+	CHECK(sequence->playbackBytes() == held);
+
+	// Segments that are away when the replay is loaded may be back when it is read.
+	REQUIRE(sequence->setShown("a", false));
+	for (const std::filesystem::path &segment : segments) {
+		std::filesystem::rename(segment, segment.string() + ".away");
+	}
+	REQUIRE(sequence->setShown("a", true));
+	CHECK(sequence->cuedSource() == "a");
+	CHECK(sequence->playbackBytes() == held);
+
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+#endif
 
 TEST_CASE_METHOD(ObsFixture, "a scene collection that loads cues the current replay", "[obs][sequence][cue]")
 {

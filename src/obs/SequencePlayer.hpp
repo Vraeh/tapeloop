@@ -110,16 +110,15 @@ public:
 
 	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
 	// tapeloop::playbackBytes() counts it; zero with none loaded.
-	uint64_t playbackBytes();
+	uint64_t playbackBytes() const;
 
 private:
 	// What tells the memory of the clip the player holds, which on the way back outlasts
 	// files_, index_ and live_.
 	struct LoadedClip {
+		// Its GOPs have no sizes until the store has written them.
+		std::shared_ptr<const ReplayFiles> files;
 		std::string source;
-		// Set while the store has not written the replay, whose GOPs have no sizes yet.
-		std::shared_ptr<const ReplayFiles> unwritten;
-		std::vector<uint64_t> sizes;
 		std::vector<std::weak_ptr<const Gop>> live;
 	};
 

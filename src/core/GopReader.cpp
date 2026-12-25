@@ -10,8 +10,8 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <span>
-#include <system_error>
 #include <utility>
 
 namespace tapeloop {
@@ -33,11 +33,6 @@ bool matchesIndex(const Gop &gop, const StoredSource &source, size_t index) noex
 		}
 	}
 	return true;
-}
-
-bool liesInside(const StoredGop &gop, uint64_t fileSize) noexcept
-{
-	return gop.offset <= fileSize && gop.size <= fileSize - gop.offset;
 }
 
 } // namespace
@@ -99,7 +94,8 @@ std::shared_ptr<const Gop> GopReader::readSegment(const std::filesystem::path &s
 		    gopChunkSizeFromHeader(header, stored.headerCrc) != stored.size) {
 			return nullptr;
 		}
-		if (!liesInside(stored, file.size())) {
+		const uint64_t fileSize = file.size();
+		if (stored.offset > fileSize || stored.size > fileSize - stored.offset) {
 			return nullptr;
 		}
 		const auto chunkSize = static_cast<size_t>(stored.size);
@@ -200,42 +196,25 @@ void StoredGops::takeFiles()
 	}
 }
 
-std::vector<uint64_t> readableSizes(const std::filesystem::path &manifest, const StoredSource &source)
-{
-	std::unordered_map<uint32_t, uint64_t> segments;
-	std::vector<uint64_t> sizes;
-	sizes.reserve(source.gops.size());
-	for (const StoredGop &gop : source.gops) {
-		const auto [segment, added] = segments.try_emplace(gop.segment, 0);
-		if (added) {
-			std::error_code error;
-			const uint64_t size =
-				std::filesystem::file_size(segmentPath(manifest, source, gop.segment), error);
-			segment->second = error ? 0 : size;
-		}
-		sizes.push_back(liesInside(gop, segment->second) ? gop.size : 0);
-	}
-	return sizes;
-}
-
-uint64_t playbackBytes(std::span<const uint64_t> sizes, std::span<const std::weak_ptr<const Gop>> live,
+uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
 		       size_t cacheBytes) noexcept
 {
+	const auto add = [](uint64_t a, uint64_t b) {
+		return a + std::min(b, std::numeric_limits<uint64_t>::max() - a);
+	};
 	uint64_t cached = 0;
 	uint64_t largestRead = 0;
 	uint64_t largestLive = 0;
-	for (size_t i = 0; i < std::max(sizes.size(), live.size()); ++i) {
+	for (size_t i = 0; i < std::max(gops.size(), live.size()); ++i) {
 		if (const std::shared_ptr<const Gop> gop = i < live.size() ? live[i].lock() : nullptr) {
 			largestLive = std::max<uint64_t>(largestLive, gop->byteSize());
 			continue;
 		}
-		const uint64_t size = i < sizes.size() ? sizes[i] : 0;
-		cached += std::min<uint64_t>(size, cacheBytes - cached);
+		const uint64_t size = i < gops.size() ? std::min<uint64_t>(gops[i].size, cacheBytes) : 0;
+		cached = std::min<uint64_t>(add(cached, size), cacheBytes);
 		largestRead = std::max(largestRead, size);
 	}
-	// The cache keeps the GOP read last even when it alone is over the limit, and the chunk
-	// of the largest one stays.
-	return std::max(cached, largestRead) + largestRead + largestLive;
+	return add(add(cached, largestRead), largestLive);
 }
 
 } // namespace tapeloop
