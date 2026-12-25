@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <utility>
@@ -170,6 +171,25 @@ private:
 	std::function<void(int from, int to)> moved_;
 };
 
+// A wheel turned over the dock does not change a setting that lacks the focus, nor give it
+// the focus: it could cut the buffers short in the middle of a match.
+class WheelGuard : public QObject {
+public:
+	using QObject::QObject;
+
+	void guard(QWidget &setting)
+	{
+		setting.setFocusPolicy(Qt::StrongFocus);
+		setting.installEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		return event->type() == QEvent::Wheel && !static_cast<QWidget *>(watched)->hasFocus();
+	}
+};
+
 } // namespace
 
 TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainWindow, QWidget *parent)
@@ -255,9 +275,6 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	bufferMemory_->setSuffix(text_("Dock.MiBSuffix"));
 	bufferMemory_->setKeyboardTracking(false);
 	bufferMemory_->setSingleStep(kMinBufferMemoryMiB);
-	// A wheel turned over the dock does not cut the buffers short in the middle of a match.
-	bufferMemory_->setFocusPolicy(Qt::StrongFocus);
-	bufferMemory_->installEventFilter(this);
 	memoryWarning_->setObjectName("memoryWarning");
 	memoryWarning_->setWordWrap(true);
 	memoryWarning_->hide();
@@ -319,6 +336,12 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	followsOutputs_->setObjectName("followsOutputs");
 	followsOutputs_->setWordWrap(true);
 	followsOutputs_->hide();
+
+	auto *wheelGuard = new WheelGuard(this);
+	for (QWidget *setting : std::initializer_list<QWidget *>{length_, resolution_, playerPlace_, playerShows_,
+								 replayEncoder_, bufferMemory_}) {
+		wheelGuard->guard(*setting);
+	}
 
 	auto *form = new QFormLayout;
 	form->addRow(text_("Dock.Length"), length_);
@@ -818,9 +841,6 @@ bool TapeloopDock::eventFilter(QObject *watched, QEvent *event)
 			break;
 		}
 		return QWidget::eventFilter(watched, event);
-	}
-	if (watched == bufferMemory_ && event->type() == QEvent::Wheel && !bufferMemory_->hasFocus()) {
-		return true;
 	}
 	if (watched == sources_ && event->type() == QEvent::KeyPress) {
 		const int key = static_cast<QKeyEvent *>(event)->key();
