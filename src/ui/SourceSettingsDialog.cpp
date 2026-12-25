@@ -67,7 +67,7 @@ SourceSettingsDialog::SourceSettingsDialog(const QString &sourceName, const Sour
 	layout->addWidget(buttons);
 }
 
-SourceSettings SourceSettingsDialog::result() const
+SourceSettings SourceSettingsDialog::chosen() const
 {
 	SourceSettings settings;
 	settings.length = ownLength_->isChecked() ? std::optional<Nanoseconds>(std::chrono::seconds(length_->value()))

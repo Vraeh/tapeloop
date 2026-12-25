@@ -74,8 +74,8 @@ int32_t toInt32(uint32_t value)
 }
 
 // The largest view the capture creates. libobs creates the view's textures at the
-// source's size inside the graphics context, and a failure there leaves the context
-// entered and the graphics thread stuck; Direct3D 11 at feature level 10 allows 8192.
+// source's size, and loses some memory each time that fails; Direct3D 11 at feature
+// level 10 allows 8192.
 constexpr uint32_t kMaxViewSize = 8192;
 
 ReplayEncoderParams encoderParams(FrameSize outputSize, const obs_video_info &video)
@@ -93,6 +93,19 @@ bool canReuse(const SourceBufferConfig &existing, const SourceBufferConfig &want
 	return existing.window == wanted.window && existing.frameDuration == wanted.frameDuration;
 }
 
+// Whether this thread has the graphics context entered. A view that fails is told by the
+// context it leaves entered, which one entered before would hide; and letting go of a view
+// takes a lock that the graphics thread can hold while it waits for the context.
+bool insideGraphics(const char *name)
+{
+	if (!gs_get_context()) {
+		return false;
+	}
+	blog(LOG_WARNING, "[tapeloop] Not capturing '%s' yet: the thread that starts it is inside OBS's graphics",
+	     name);
+	return true;
+}
+
 } // namespace
 
 SourceCapture::~SourceCapture()
@@ -107,6 +120,9 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 	}
 
 	const char *name = obs_source_get_name(source);
+	if (insideGraphics(name)) {
+		return StartResult::InsideGraphics;
+	}
 	obs_video_info video = {};
 	if (!obs_get_video_info(&video)) {
 		blog(LOG_WARNING, "[tapeloop] OBS has no video, not capturing '%s'", name);
@@ -119,7 +135,7 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		hold(source);
 		return StartResult::NoSourceSize;
 	}
-	if (sourceSize.width > kMaxViewSize || sourceSize.height > kMaxViewSize) {
+	if (tooLarge(sourceSize)) {
 		blog(LOG_WARNING, "[tapeloop] '%s' is %ux%u, larger than the %u pixels a capture allows", name,
 		     sourceSize.width, sourceSize.height, kMaxViewSize);
 		tearDown();
@@ -164,10 +180,21 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		if (!reuse) {
 			replacement = std::make_unique<SourceBuffer>(bufferConfig);
 		}
-		target_.buffer = reuse ? buffer_.get() : replacement.get();
-		target_.clearOnStart = reuse && !keepBuffer;
+		target_ = std::make_shared<CaptureTarget>();
+		target_->buffer = reuse ? buffer_.get() : replacement.get();
+		target_->clearOnStart = reuse && !keepBuffer;
 
 		hold(source);
+		// Again: the source's own code has run since.
+		if (insideGraphics(name)) {
+			target_.reset();
+			return StartResult::InsideGraphics;
+		}
+		if (settings.admitView &&
+		    !settings.admitView({sourceSize, *outputSize, candidates.front().passTexture})) {
+			target_.reset();
+			return StartResult::ViewRefused;
+		}
 		video.base_width = sourceSize.width;
 		video.base_height = sourceSize.height;
 		video.output_width = outputSize->width;
@@ -176,9 +203,21 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		video.gpu_conversion = true;
 		video_t *mix = obs_view_add2(view_, &video);
 		if (!mix) {
-			blog(LOG_WARNING, "[tapeloop] Could not create a view of '%s' at %ux%u", name,
-			     outputSize->width, outputSize->height);
-			target_.buffer = buffer_.get();
+			// OBS 32.x returns with the context entered when the textures of a view
+			// fail (fixed in 33.0 by obs-studio #13375), and the graphics thread waits
+			// for it from then on. It may wait with the lock obs_view_remove takes, so
+			// the context goes back before the view comes down.
+			if (gs_get_context()) {
+				gs_leave_context();
+				blog(LOG_WARNING,
+				     "[tapeloop] Could not create a view of '%s' at %ux%u. OBS left its graphics "
+				     "locked and Tapeloop unlocked them; the memory the view had taken stays lost "
+				     "until OBS closes",
+				     name, outputSize->width, outputSize->height);
+			} else {
+				blog(LOG_WARNING, "[tapeloop] Could not create a view of '%s' at %ux%u", name,
+				     outputSize->width, outputSize->height);
+			}
 			tearDown();
 			return StartResult::ViewFailed;
 		}
@@ -216,6 +255,7 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 				buffer_->setByteBudget(bufferConfig.maxBytes);
 				byteNeed_ = bufferConfig.maxBytes;
 				bufferConfig_ = bufferConfig;
+				encoderLeft_ = false;
 				source_ = obs_source_get_weak_source(source);
 				sourceSize_ = sourceSize;
 				outputSize_ = *outputSize;
@@ -257,15 +297,18 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 			obs_encoder_release(encoder);
 		}
 		blog(LOG_WARNING, "[tapeloop] No encoder could start for '%s'", name);
-		target_.buffer = buffer_.get();
 		tearDown();
 		return StartResult::NoEncoder;
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Out of memory while starting the capture of '%s'", name);
 		stop();
-		target_.buffer = buffer_.get();
 		return StartResult::Error;
 	}
+}
+
+bool SourceCapture::tooLarge(FrameSize size) noexcept
+{
+	return size.width > kMaxViewSize || size.height > kMaxViewSize;
 }
 
 void SourceCapture::hold(obs_source_t *source)
@@ -287,23 +330,38 @@ void SourceCapture::stop()
 {
 	if (output_) {
 		obs_output_stop(output_);
-		// Encoders stop on a libobs thread. Until they have, the view's mix must stay: a
-		// timeout here would free it under a running encoder, so this only keeps saying
-		// that it waits.
-		const auto started = std::chrono::steady_clock::now();
-		auto nextWarning = started + std::chrono::seconds(5);
+		// Encoders stop on a libobs thread. Until they have, the view's mix must stay.
+		const auto deadline = std::chrono::steady_clock::now() + stopTimeout_;
 		while (obs_output_active(output_)) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-			if (std::chrono::steady_clock::now() >= nextWarning) {
-				const auto waited = std::chrono::duration_cast<std::chrono::seconds>(
-					std::chrono::steady_clock::now() - started);
-				blog(LOG_WARNING, "[tapeloop] Still waiting for the encoder to stop after %lld s",
-				     static_cast<long long>(waited.count()));
-				nextWarning += std::chrono::seconds(5);
+			if (std::chrono::steady_clock::now() >= deadline) {
+				leaveEncoder();
+				break;
 			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
 	}
 	tearDown();
+}
+
+// After an encoder error libobs can wait on itself for good, on a thread that holds the
+// encoder's lock. Releasing the output would wait for that thread, and removing the view
+// would free the mix under it. The view's own lock is only held briefly, to draw and to mix
+// audio, and a reference to the source kept there would hold up the next scene collection.
+void SourceCapture::leaveEncoder()
+{
+	const OBSSourceAutoRelease source = obs_weak_source_get_source(source_);
+	const char *name = source ? obs_source_get_name(source) : obs_output_get_name(output_);
+	blog(LOG_WARNING,
+	     "[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured replays are not "
+	     "affected and the source can be buffered again, but only restarting OBS frees that encoder. If OBS does "
+	     "not close by itself, end it by hand",
+	     name, encoderId_.c_str());
+	obs_view_set_source(view_, 0, nullptr);
+	leaveCaptureOutput(output_, encoder_, view_);
+	output_ = nullptr;
+	encoder_ = nullptr;
+	view_ = nullptr;
+	encoderLeft_ = true;
 }
 
 void SourceCapture::tearDown()
@@ -321,6 +379,7 @@ void SourceCapture::tearDown()
 		obs_view_destroy(view_);
 		view_ = nullptr;
 	}
+	target_.reset();
 	source_ = nullptr;
 	encoderId_.clear();
 	encoderPath_ = EncoderPath::Texture;
@@ -352,8 +411,7 @@ size_t SourceCapture::estimateByteNeed(obs_source_t *source, const CaptureSettin
 	if (sourceSize.width == 0 || sourceSize.height == 0) {
 		sourceSize = {video.base_width, video.base_height};
 	}
-	if (sourceSize.width == 0 || sourceSize.height == 0 || sourceSize.width > kMaxViewSize ||
-	    sourceSize.height > kMaxViewSize) {
+	if (sourceSize.width == 0 || sourceSize.height == 0 || tooLarge(sourceSize)) {
 		return 0;
 	}
 	const uint32_t height = targetHeight(settings.resolution, {video.base_width, video.base_height},
@@ -396,11 +454,13 @@ CaptureStats SourceCapture::stats() const
 {
 	CaptureStats stats;
 	if (output_) {
-		stats.state = target_.failed || !obs_output_active(output_) ? CaptureState::Failed
-									    : CaptureState::Running;
-		stats.encoderFailed = target_.encoderFailed;
+		stats.state = target_->failed || !obs_output_active(output_) ? CaptureState::Failed
+									     : CaptureState::Running;
+		stats.encoderFailed = target_->encoderFailed;
 	} else if (view_) {
 		stats.state = CaptureState::Waiting;
+	} else if (encoderLeft_) {
+		stats.state = CaptureState::Failed;
 	}
 	stats.encoderId = encoderId_;
 	stats.encoderPath = encoderPath_;
