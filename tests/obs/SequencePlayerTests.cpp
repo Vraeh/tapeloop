@@ -1763,6 +1763,23 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay put on air during another's way back is the one playing", "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setup.sequence->setAir(air);
+	const Captured other(setup.library, {"b"}, 120);
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	CHECK(setup.sequence->replayPlaying() == setup.captured.id());
+
+	REQUIRE(setup.sequence->putOnAir(other.id()));
+	CHECK(setup.sequence->replayPlaying() == other.id());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a video intro put back on air during the way back starts over and plays out",
 		 "[obs][sequence][air]")
 {
@@ -3080,6 +3097,18 @@ TEST_CASE_METHOD(ObsFixture, "a program gone black during a way back lets go of 
 	CHECK_FALSE(setup.sequence->air().onAir());
 	CHECK(cuedOn(*setup.sequence, setup.captured.id(), "a", onAir));
 	CHECK(channelName().empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay removed while on air plays no more once cut", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	setup.putOnAir();
+	REQUIRE(setup.library.remove(setup.captured.id()));
+	CHECK(setup.sequence->replayPlaying() == setup.captured.id());
+
+	setup.sequence->programWentBlack();
+	CHECK_FALSE(setup.sequence->air().onAir());
+	CHECK(setup.sequence->replayPlaying() == 0);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a program gone black during an intro or an outro ends the replay", "[obs][sequence][air]")

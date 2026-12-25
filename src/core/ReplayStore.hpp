@@ -69,7 +69,8 @@ public:
 
 	// Each returns the ticket its result will carry, from 1 up. A capture's files, when
 	// given, are set once it is written and before it lets go of its GOPs, so that a
-	// replay played meanwhile finds each GOP in the buffer or on disk.
+	// replay played meanwhile finds each GOP in the buffer or on disk, unless the capture
+	// was dropped.
 	uint64_t write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files = nullptr);
 	uint64_t writeTags(std::filesystem::path manifest, std::vector<std::string> tags);
 	uint64_t scan(std::filesystem::path base);
@@ -86,11 +87,13 @@ public:
 	// in keep are never dropped. What the others would free is the bytes of the GOPs that
 	// neither these nor the buffer of the source hold, each GOP counted once; a source
 	// without a buffer among those given has none. So the captures that stay can hold far
-	// more than bound, up to every GOP they have, and that costs no replay. The oldest goes
-	// first, passing over one that frees nothing by itself unless none does. A capture
-	// dropped lets go of its GOPs at once and fails with kDropped, its files never set.
-	// Returns how many it dropped. It locks the buffers while it holds the store's own
-	// lock, so nothing holding a buffer's lock may call the store.
+	// more than bound, up to every GOP they have, and that costs no replay. When dropping one
+	// capture is enough, the oldest that is enough goes. Otherwise, from the newest to the
+	// oldest, each stays if what it adds to those that stay fits in bound. So none goes that
+	// would still fit beside those that stay. A capture dropped lets go of its GOPs at once
+	// and fails with kDropped, its files never set. Returns how many it dropped. It locks the
+	// buffers while it holds the store's own lock, so nothing holding a buffer's lock may
+	// call the store.
 	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {});
 	// Whether the thread could lower its I/O priority; nothing until it has tried.
 	std::optional<bool> lowPriority() const noexcept;
@@ -117,16 +120,16 @@ private:
 		const SourceBuffer *buffer = nullptr;
 		size_t job = 0;
 	};
-	struct Droppable {
-		size_t bytes = 0;
-		size_t job = 0;
-	};
 
 	uint64_t enqueue(Job job);
 	void run() noexcept;
 	StoreResult execute(const Job &job, bool stopping) noexcept;
-	// What dropping captures would free, and the one to drop first.
-	Droppable countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep);
+	// The bytes that dropping every capture that may be dropped would free. Leaves those
+	// captures in droppable_, and the GOPs they would free in counted_.
+	size_t countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep);
+	// The bytes of those GOPs that the capture at this place in jobs_ holds and no other
+	// capture not dropped does.
+	size_t heldAlone(size_t job) const;
 
 	// Touched only by the store's thread.
 	ReplayWriter writer_;
@@ -138,7 +141,8 @@ private:
 	std::deque<Job> jobs_;
 	size_t dropped_ = 0;
 	std::list<StoreResult> results_;
-	// The GOPs of the captures not written, kept from one count to the next.
+	// Kept from one count to the next for their memory.
+	std::vector<size_t> droppable_;
 	std::vector<HeldGop> counted_;
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;

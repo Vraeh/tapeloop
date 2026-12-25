@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -17,8 +18,10 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -219,21 +222,22 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	const uint64_t tags = store.writeTags(dir.path() / "stalled.tplp", {"Goal"});
 	const uint64_t two = capture(200, "two");
 	const uint64_t three = capture(300, "three");
-	CHECK(store.pending() == 5);
+	const uint64_t moreTags = store.writeTags(dir.path() / "stalled.tplp", {"Goal", "Foul"});
+	CHECK(store.pending() == 6);
 
-	// What the newest holds counts for nothing, as it stays.
+	// What the newest holds counts for nothing, as it stays, whatever was asked for since.
 	CHECK(store.dropWaiting(2 * each, {}) == 0);
-	CHECK(store.pending() == 5);
+	CHECK(store.pending() == 6);
 
 	CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
-	CHECK(store.pending() == 4);
+	CHECK(store.pending() == 5);
 	CHECK(held[0].expired());
 	CHECK_FALSE(held[1].expired());
 	CHECK(store.dropWaiting(each, {}) == 0);
 
 	// The tag edit between them stays.
 	CHECK(store.dropWaiting(each - 1, {}) == 1);
-	CHECK(store.pending() == 3);
+	CHECK(store.pending() == 4);
 	CHECK(held[1].expired());
 	CHECK_FALSE(held[2].expired());
 	const std::vector<StoreResult> dropped = store.poll();
@@ -255,13 +259,15 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	CHECK(store.pending() == 0);
 	CHECK(held[2].expired());
 	const std::vector<StoreResult> results = store.poll();
-	REQUIRE(results.size() == 3);
+	REQUIRE(results.size() == 4);
 	CHECK(results[0].ticket == 1);
 	CHECK(results[0].written);
 	CHECK(results[1].ticket == tags);
 	CHECK(results[1].error.empty());
 	CHECK(results[2].ticket == three);
 	CHECK(results[2].written);
+	CHECK(results[3].ticket == moreTags);
+	CHECK(results[3].error.empty());
 	CHECK(fs::exists(dir.path() / "stalled.tplp"));
 	CHECK_FALSE(fs::exists(dir.path() / "one.tplp"));
 	CHECK_FALSE(fs::exists(dir.path() / "two.tplp"));
@@ -356,6 +362,175 @@ TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
 		CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
 		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{older});
 	}
+}
+
+TEST_CASE("one capture goes when what it frees is just enough")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(6);
+	const size_t each = gops[1]->byteSize();
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	const auto capture = [&](size_t from, size_t to) {
+		return store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, from, to))}, std::to_string(from)));
+	};
+	const uint64_t small = capture(0, 1);
+	capture(1, 4);
+	capture(4, 6);
+	CHECK(store.dropWaiting(3 * each, {}) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{small});
+}
+
+TEST_CASE("the captures that still fit stay when dropping one is not enough")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(12);
+	const size_t each = gops[1]->byteSize();
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	const auto capture = [&](size_t from, size_t to) {
+		return store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, from, to))}, std::to_string(from)));
+	};
+	capture(0, 1);
+	const uint64_t two = capture(1, 4);
+	const uint64_t three = capture(4, 7);
+	capture(7, 10);
+	capture(10, 12);
+	// Of the three alike the newest stays, and beside it there is room for the oldest.
+	CHECK(store.dropWaiting(4 * each, {}) == 2);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{two, three});
+	CHECK(store.dropWaiting(4 * each, {}) == 0);
+}
+
+TEST_CASE("captures cut from a buffer are dropped by what each frees, however much they share")
+{
+	std::vector<int> seconds;
+	std::vector<int> expected;
+	SECTION("close together before one that is enough")
+	{
+		seconds = {0, 3, 6, 9, 40, 80};
+		expected = {40};
+	}
+	SECTION("close together where some would do as well as one that is enough")
+	{
+		seconds = {0, 3, 6, 9, 40, 74};
+		expected = {40};
+	}
+	SECTION("close together where neither is enough")
+	{
+		seconds = {0, 10, 100, 103, 200};
+		expected = {100, 103};
+	}
+	SECTION("close together all along")
+	{
+		seconds = {0, 3, 6, 9, 12};
+	}
+
+	SyntheticEncoder::Config frames;
+	frames.frameTimebase = {1, 10};
+	frames.gopLength = 10;
+	SyntheticEncoder encoder(frames);
+	constexpr int64_t kLength = 60;
+	tapeloop::SourceBufferConfig config;
+	config.window = std::chrono::seconds(kLength);
+	config.maxBytes = std::numeric_limits<size_t>::max();
+	config.frameDuration = encoder.frameDuration();
+	SourceBuffer buffer(config);
+	const std::vector<KeyedBuffer> buffers{{"a", &buffer}};
+	const size_t bound = static_cast<size_t>(kLength / 4) * (frames.keyframeSize + 9 * frames.frameSize);
+
+	TempDirectory dir;
+	ReplayStore store;
+	StoreStall stall;
+	// Holds up the first capture in the middle of its write.
+	auto files = std::make_shared<tapeloop::ReplayFiles>();
+	files->set({}, stall.hold(std::make_shared<const tapeloop::ReplayIndex>()));
+
+	std::vector<uint64_t> tickets;
+	std::vector<std::vector<std::weak_ptr<const Gop>>> held;
+	std::vector<uint64_t> dropped;
+	for (const int second : seconds) {
+		// Never as a GOP ends, so each clip has its own copy of the one being built.
+		while (encoder.nextFrame() < (kLength + second) * frames.gopLength + 4) {
+			buffer.push(encoder.next());
+		}
+		{
+			const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+			held.emplace_back(clip.gops().begin(), clip.gops().end());
+			tickets.push_back(store.write(
+				captureOf(dir.path(), {{"a", "Camera a", clip}}, std::to_string(second)), files));
+		}
+		if (files) {
+			stall.waitReached();
+			files.reset();
+		}
+		store.dropWaiting(bound, buffers);
+		for (const uint64_t ticket : ticketsOf(store.poll())) {
+			dropped.push_back(ticket);
+		}
+
+		// What the captures between the first and the newest keep in memory by themselves.
+		std::set<std::shared_ptr<const Gop>> others;
+		for (size_t i = 1; i + 1 < held.size(); ++i) {
+			for (const std::weak_ptr<const Gop> &gop : held[i]) {
+				if (std::shared_ptr<const Gop> alive = gop.lock(); alive && !buffer.holds(*alive)) {
+					others.insert(std::move(alive));
+				}
+			}
+		}
+		for (const auto &staying : {held.front(), held.back()}) {
+			for (const std::weak_ptr<const Gop> &gop : staying) {
+				others.erase(gop.lock());
+			}
+		}
+		CHECK(bytesOf({others.begin(), others.end()}) <= bound);
+	}
+	std::vector<int> lost;
+	for (const uint64_t ticket : dropped) {
+		const auto found = std::find(tickets.begin(), tickets.end(), ticket);
+		REQUIRE(found != tickets.end());
+		lost.push_back(seconds[static_cast<size_t>(found - tickets.begin())]);
+	}
+	CHECK(lost == expected);
+}
+
+TEST_CASE("a buffer takes packets while the store looks for what it holds")
+{
+	SyntheticEncoder encoder({});
+	tapeloop::SourceBufferConfig config;
+	config.window = 2s;
+	config.maxBytes = std::numeric_limits<size_t>::max();
+	config.frameDuration = encoder.frameDuration();
+	SourceBuffer buffer(config);
+	for (int i = 0; i < 75; ++i) {
+		buffer.push(encoder.next());
+	}
+	TempDirectory dir;
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+	store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "older"));
+	store.write(captureOf(dir.path(), {sourceOf("b", makeGops(2, 5000))}, "newest"));
+
+	const std::vector<KeyedBuffer> buffers{{"a", &buffer}};
+	std::atomic<bool> done{false};
+	std::thread encoding([&] {
+		while (!done) {
+			buffer.push(encoder.next());
+		}
+	});
+	size_t dropped = 0;
+	for (int i = 0; i < 200; ++i) {
+		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), buffers);
+	}
+	done = true;
+	encoding.join();
+	CHECK(dropped == 0);
 }
 
 TEST_CASE("a capture asked to be kept is never dropped")
