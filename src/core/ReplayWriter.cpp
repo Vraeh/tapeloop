@@ -129,19 +129,6 @@ void countLookup() noexcept
 void countLookup() noexcept {}
 #endif
 
-bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index)
-{
-	for (const SegmentFile &file : segmentFilesOf(index)) {
-		countLookup();
-		std::error_code error;
-		if (!std::filesystem::is_regular_file(segmentPath(manifest, index.sources[file.source], file.segment),
-						      error)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 FoundReplay readReplay(const std::filesystem::path &manifest, const std::string &broadcast,
 		       std::vector<std::string> &errors)
 {
@@ -606,6 +593,19 @@ std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index)
 	});
 	files.erase(std::unique(files.begin(), files.end()), files.end());
 	return files;
+}
+
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index)
+{
+	for (const SegmentFile &file : segmentFilesOf(index)) {
+		countLookup();
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(segmentPath(manifest, index.sources[file.source], file.segment),
+						      error)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 #ifdef TAPELOOP_COUNT_LOOKUPS

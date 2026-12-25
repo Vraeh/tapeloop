@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace tapeloop {
@@ -37,16 +38,45 @@ struct StoreResult {
 	std::optional<ReplayScan> scan;
 };
 
+// Something the store's thread reads for whoever asked, who looks in now and then rather
+// than wait. Once nobody holds it, it is not read, or what it read goes.
+class StoreRead {
+public:
+	enum class Kind { Index, Exists };
+
+	StoreRead(Kind kind, std::filesystem::path path) : kind_(kind), path_(std::move(path)) {}
+
+	// The rest says nothing until this is true.
+	bool done() const noexcept { return done_.load(std::memory_order_acquire); }
+	// Null when the manifest could not be read or a file with its GOPs is gone.
+	std::shared_ptr<const ReplayIndex> index() const noexcept { return done() ? index_ : nullptr; }
+	bool found() const noexcept { return done() && found_; }
+
+private:
+	friend class ReplayStore;
+
+	void make() noexcept;
+
+	const Kind kind_;
+	const std::filesystem::path path_;
+	// Written by the store's thread before done_, and never after.
+	std::shared_ptr<const ReplayIndex> index_;
+	bool found_ = false;
+	std::atomic<bool> done_{false};
+};
+
 // Every replay write and scan, on one thread of its own at low I/O priority, one job at a
 // time in the order they were asked for, so a tag edit asked for after a capture lands
 // after it. A capture keeps its GOPs alive until it is written and lets go of them
-// before its result is reported: once on disk, a replay holds no picture in memory. Safe
-// to call from any thread.
+// before its result is reported: once on disk, a replay holds no picture in memory. What
+// is read for the UI thread runs in between, ahead of a scan and behind the captures and
+// tag edits, so that a slow disk holds those back by one read at most. Safe to call from
+// any thread.
 class ReplayStore {
 public:
 	explicit ReplayStore(ReplayWriterConfig config = {});
 	// Waits for the captures and tag edits still asked for, so that none is lost when OBS
-	// exits; scans not started yet are dropped.
+	// exits; scans and reads not started yet are dropped.
 	~ReplayStore();
 
 	ReplayStore(const ReplayStore &) = delete;
@@ -60,6 +90,13 @@ public:
 	uint64_t write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files = nullptr);
 	uint64_t writeTags(std::filesystem::path manifest, std::vector<std::string> tags);
 	uint64_t scan(std::filesystem::path base);
+
+	// Reads a replay's index, or looks whether there is a file at the path. Neither is a
+	// job: they have no result to poll, and pending() and waitUntilIdle() leave them out.
+	std::shared_ptr<const StoreRead> readIndex(std::filesystem::path manifest);
+	std::shared_ptr<const StoreRead> lookFor(std::filesystem::path file);
+	// How many reads are done, to notice cheaply that one of them is.
+	uint64_t readsDone() const noexcept { return readsDone_.load(std::memory_order_acquire); }
 
 	// The results of the jobs finished since the last call, in the order they finished.
 	std::vector<StoreResult> poll();
@@ -83,6 +120,9 @@ private:
 	};
 
 	uint64_t enqueue(Job job);
+	std::shared_ptr<const StoreRead> ask(StoreRead::Kind kind, std::filesystem::path path);
+	// Whether a read is next, with the lock held.
+	bool readNext() const noexcept;
 	void run() noexcept;
 	StoreResult execute(const Job &job, bool stopping) noexcept;
 
@@ -93,6 +133,8 @@ private:
 	std::condition_variable idle_;
 	// The job running is the first, until it has finished.
 	std::deque<Job> jobs_;
+	std::deque<std::weak_ptr<StoreRead>> reads_;
+	std::atomic<uint64_t> readsDone_{0};
 	std::list<StoreResult> results_;
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;

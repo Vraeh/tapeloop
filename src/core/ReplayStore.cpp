@@ -5,12 +5,31 @@
 
 #include "core/FileIo.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <system_error>
 #include <utility>
 
 namespace tapeloop {
+
+void StoreRead::make() noexcept
+{
+	try {
+		if (kind_ == Kind::Exists) {
+			std::error_code error;
+			found_ = std::filesystem::exists(path_, error);
+		} else if (std::optional<ReplayIndex> read = readReplayIndex(path_);
+			   read && segmentsExist(path_, *read)) {
+			index_ = std::make_shared<const ReplayIndex>(std::move(*read));
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): out of memory, it ends as a file that cannot be read.
+	} catch (...) {
+	}
+	done_.store(true, std::memory_order_release);
+}
 
 ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); }) {}
 
@@ -19,6 +38,7 @@ ReplayStore::~ReplayStore()
 	{
 		const std::lock_guard lock(mutex_);
 		stopping_ = true;
+		reads_.clear();
 	}
 	wake_.notify_all();
 	worker_.join();
@@ -48,6 +68,27 @@ uint64_t ReplayStore::scan(std::filesystem::path base)
 	job.kind = StoreResult::Kind::Scan;
 	job.path = std::move(base);
 	return enqueue(std::move(job));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::readIndex(std::filesystem::path manifest)
+{
+	return ask(StoreRead::Kind::Index, std::move(manifest));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::lookFor(std::filesystem::path file)
+{
+	return ask(StoreRead::Kind::Exists, std::move(file));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::ask(StoreRead::Kind kind, std::filesystem::path path)
+{
+	auto read = std::make_shared<StoreRead>(kind, std::move(path));
+	{
+		const std::lock_guard lock(mutex_);
+		reads_.push_back(read);
+	}
+	wake_.notify_one();
+	return read;
 }
 
 std::vector<StoreResult> ReplayStore::poll()
@@ -95,12 +136,31 @@ uint64_t ReplayStore::enqueue(Job job)
 	return ticket;
 }
 
+bool ReplayStore::readNext() const noexcept
+{
+	return !reads_.empty() && std::all_of(jobs_.begin(), jobs_.end(),
+					      [](const Job &job) { return job.kind == StoreResult::Kind::Scan; });
+}
+
 void ReplayStore::run() noexcept
 {
 	lowPriority_ = lowerThreadIoPriority() ? 1 : 2;
 	std::unique_lock lock(mutex_);
 	while (true) {
-		wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+		wake_.wait(lock, [this] { return stopping_ || !jobs_.empty() || !reads_.empty(); });
+		if (readNext()) {
+			std::shared_ptr<StoreRead> read = reads_.front().lock();
+			reads_.pop_front();
+			lock.unlock();
+			if (read) {
+				read->make();
+				// What nobody waits for any more goes here, outside the lock.
+				read.reset();
+				readsDone_.fetch_add(1, std::memory_order_release);
+			}
+			lock.lock();
+			continue;
+		}
 		if (jobs_.empty()) {
 			return;
 		}
