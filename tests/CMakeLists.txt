@@ -42,9 +42,9 @@ target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_LOOKUPS)
 # Counts what a parameter set lookup compares, for a test that must fail rather than hang
 # when a lookup reads the whole configuration again.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_COMPARISONS)
-# The tests follow the writes and flushes of the core's files, and make a file system
-# call fail or race it as file systems and other writers can, through hooks that the
-# plugin is built without.
+# The tests follow the writes and flushes of the core's files and the flushes of its
+# directories, and make a file system call fail or race it as file systems and other
+# writers can, through hooks that the plugin is built without.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 add_executable(tapeloop-core-tests)
@@ -98,6 +98,13 @@ enable_testing()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 catch_discover_tests(tapeloop-core-tests)
+
+# The plugin's obs_log, which is C. The fuzz build leaves it out: its instrumentation
+# flags are for Clang, and its C compiler is the system's, for FFmpeg.
+if(NOT TAPELOOP_FUZZ)
+  enable_language(C)
+  add_subdirectory(plugin)
+endif()
 
 if(TAPELOOP_FUZZ)
   # The replay readers are fuzzed through to the FFmpeg the plugin links. FFmpeg's own

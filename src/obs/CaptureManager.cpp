@@ -121,16 +121,26 @@ CaptureManager::~CaptureManager()
 
 void CaptureManager::setSettings(BufferSettings settings)
 {
-	if (foreignSettings_) {
-		blog(LOG_WARNING, "[tapeloop] This scene collection holds settings of another version; "
-				  "changes made here are not saved");
-	}
 	settings_ = std::move(settings);
 	lifecycle_.setStartWithOutputs(settings_.startWithOutputs);
 	reconcile();
-	if (!foreignSettings_) {
-		host_.requestSave();
+	saveEdit();
+}
+
+void CaptureManager::setSequence(std::vector<SequenceEntry> sequence)
+{
+	settings_.sequence = std::move(sequence);
+	saveEdit();
+}
+
+void CaptureManager::saveEdit()
+{
+	if (foreignSettings_) {
+		blog(LOG_WARNING, "[tapeloop] This scene collection holds settings of another version; "
+				  "changes made here are not saved");
+		return;
 	}
+	host_.requestSave();
 }
 
 bool CaptureManager::manualStart()
@@ -284,6 +294,15 @@ void CaptureManager::save(obs_data_t *collection) const
 		}
 	}
 	saved.sources = std::move(kept);
+	std::vector<SavedSequenceEntry> listed;
+	for (SavedSequenceEntry &entry : saved.sequence) {
+		OBSSourceAutoRelease found = sourceByUuid(entry.uuid);
+		if (found) {
+			entry.name = obs_source_get_name(found);
+			listed.push_back(std::move(entry));
+		}
+	}
+	saved.sequence = std::move(listed);
 	OBSDataAutoRelease data = createSettingsData(saved);
 	obs_data_set_obj(collection, kSettingsKey, data);
 }
@@ -293,6 +312,7 @@ void CaptureManager::load(obs_data_t *collection)
 	foreignSettings_ = nullptr;
 	savedNames_.clear();
 	BufferSettings settings;
+	std::map<std::string, std::string> listedNames;
 	OBSDataAutoRelease data = obs_data_get_obj(collection, kSettingsKey);
 	if (data) {
 		const SavedSettings saved = readSettingsData(data);
@@ -300,6 +320,9 @@ void CaptureManager::load(obs_data_t *collection)
 			settings = std::move(*loaded);
 			for (const SavedSource &source : saved.sources) {
 				savedNames_[source.uuid] = source.name;
+			}
+			for (const SavedSequenceEntry &entry : saved.sequence) {
+				listedNames.emplace(entry.uuid, entry.name);
 			}
 		} else {
 			blog(LOG_WARNING,
@@ -316,6 +339,7 @@ void CaptureManager::load(obs_data_t *collection)
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());
 	}
+	matchSequenceByName(settings.sequence, listedNames, inputs);
 
 	settings_ = std::move(settings);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
@@ -611,6 +635,11 @@ void CaptureManager::takeStoreResults()
 			     static_cast<unsigned long long>(id), utf8FromPath(result.written->manifest).c_str(),
 			     static_cast<unsigned long long>(result.written->bytesAppended),
 			     result.written->gopsAppended, result.written->gopsShared);
+			if (!result.written->warning.empty()) {
+				blog(LOG_WARNING,
+				     "[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss: %s",
+				     static_cast<unsigned long long>(id), result.written->warning.c_str());
+			}
 			// Tags given while it was being written were not in the capture.
 			const bool tagged = !library_.tagsOf(id).empty();
 			library_.stored(id, result.written->manifest, std::move(result.written->index));
@@ -792,7 +821,16 @@ uint64_t CaptureManager::memoryNeeded() const
 
 uint64_t CaptureManager::memoryBudget() const
 {
-	return bufferBudget(settings_.bufferMemoryMiB, physicalMemory_);
+	return budgetBesidePlayback(bufferBudget(settings_.bufferMemoryMiB, physicalMemory_), playbackBytes_);
+}
+
+void CaptureManager::setPlaybackBytes(uint64_t bytes)
+{
+	if (bytes == playbackBytes_) {
+		return;
+	}
+	playbackBytes_ = bytes;
+	applyBudget();
 }
 
 CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entry &entry, bool keepBuffer, bool quiet,
