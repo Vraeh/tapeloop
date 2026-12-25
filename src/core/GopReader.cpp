@@ -6,9 +6,11 @@
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <new>
 #include <span>
 #include <string>
@@ -153,7 +155,13 @@ GopRead GopReader::readSegment(const std::filesystem::path &segment, const Store
 		if (endsBefore(stored.size)) {
 			return failed(GopFailure::Damaged, name + " is cut short");
 		}
-		chunk_.resize(static_cast<size_t>(stored.size));
+		const auto chunkSize = static_cast<size_t>(stored.size);
+		if (chunkSize > chunk_.capacity()) {
+			// Growing by itself it could take twice what the largest chunk needs.
+			chunk_.clear();
+			chunk_.reserve(chunkSize);
+		}
+		chunk_.resize(chunkSize);
 		if (file.readAt(stored.offset, chunk_) != chunk_.size()) {
 			return failed(GopFailure::Unavailable, name + " gave less than it holds");
 		}
@@ -232,7 +240,8 @@ GopRead StoredGops::read(size_t gop) noexcept
 	const std::weak_ptr<const Gop> live = gop < live_.size() ? live_[gop] : std::weak_ptr<const Gop>();
 	// Held until the reader has it, so the GOP cannot go between the look at the files and
 	// the read. The store holds the capture's GOPs until it has set the files, so a GOP
-	// already gone finds them set, unless the store ran out of memory setting them.
+	// already gone finds them set, unless the store ran out of memory setting them or
+	// dropped the capture.
 	const std::shared_ptr<const Gop> held = live.lock();
 	if (files_ && !held) {
 		takeFiles();
@@ -270,6 +279,27 @@ void StoredGops::takeFiles()
 			return;
 		}
 	}
+}
+
+uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
+		       size_t cacheBytes) noexcept
+{
+	const auto add = [](uint64_t a, uint64_t b) {
+		return a + std::min(b, std::numeric_limits<uint64_t>::max() - a);
+	};
+	uint64_t cached = 0;
+	uint64_t largestRead = 0;
+	uint64_t largestLive = 0;
+	for (size_t i = 0; i < std::max(gops.size(), live.size()); ++i) {
+		if (const std::shared_ptr<const Gop> gop = i < live.size() ? live[i].lock() : nullptr) {
+			largestLive = std::max<uint64_t>(largestLive, gop->byteSize());
+			continue;
+		}
+		const uint64_t size = i < gops.size() ? std::min<uint64_t>(gops[i].size, cacheBytes) : 0;
+		cached = std::min<uint64_t>(add(cached, size), cacheBytes);
+		largestRead = std::max(largestRead, size);
+	}
+	return add(add(cached, largestRead), largestLive);
 }
 
 } // namespace tapeloop

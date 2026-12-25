@@ -101,9 +101,12 @@ struct DecodeResult {
 // decoding its GOP again, and so is a frame of a damaged GOP, without reading it again
 // while it is kept. A frame of a GOP that was unavailable is InvalidData too, but that GOP
 // takes no kept slot and is read again when asked for after a while, so that a file that
-// stays gone is not opened on every frame. A GOP is read from its source when a pass over
-// it starts and held until another starts. Once warm, deciding allocates nothing unless a GOP is longer
-// than any kept before. Everything runs on the caller's thread.
+// stays gone is not opened on every frame. A GOP the decoder refuses something in is tried
+// until two passes in a row fail at the same place, or four in all; a read that failed is
+// no pass. Each time the playhead turns round it is tried again: once if it fails where it
+// last did, and four times at most. A GOP is read from its source when a pass over it
+// starts and held until another starts. Once warm, deciding allocates nothing unless a GOP
+// is longer than any kept before. Everything runs on the caller's thread.
 class DecodePlanner {
 public:
 	explicit DecodePlanner(FrameDecoder &decoder, DecodePlannerConfig config = {});
@@ -126,7 +129,8 @@ public:
 	// Decodes ahead what play in that direction needs next: in reverse, the GOP before the
 	// one last shown, keeping of it the last frames that fit. Playing forward needs
 	// nothing ahead, since its next frames follow from what was decoded. Does nothing when
-	// only one GOP is kept, or when the GOP on screen leaves no room for a frame.
+	// only one GOP is kept, when the GOP on screen leaves no room for a frame, or when the
+	// decoder refused the GOP before it.
 	DecodeStatus prefetch(PlayDirection direction);
 
 	const DecodeWork &work() const noexcept { return work_; }
@@ -153,6 +157,14 @@ private:
 		// Every frame the decoder gives for this GOP came out: all of them, or what was
 		// left once it was flushed at the end of the GOP.
 		bool complete = false;
+		// Passes over this GOP the decoder refused something in: the latest ones that
+		// failed at the same place, all since the playhead last turned round, and that
+		// place, the packet after the last frame the latest brought out. After the first
+		// the GOP is no longer decoded ahead, and after too many not for a frame from that
+		// packet on. Turning round leaves at most one of the latest ones.
+		int failures = 0;
+		int failedPasses = 0;
+		size_t failedFrom = 0;
 		// Bounds on the frames held, so that making room does not walk again over the
 		// ones it gave back: none is held from `high` on, and none before `low` but maybe
 		// the one at `spared`, a frame asked for that making room went past.
@@ -163,6 +175,8 @@ private:
 
 	KeptGop &keep(size_t gop);
 	KeptGop *find(size_t gop) noexcept;
+	// Whether passes over the GOP failed too often to try another for that packet's frame.
+	static bool givenUp(const KeptGop &kept, size_t packet) noexcept;
 	void release(KeptGop &kept) noexcept;
 	void releaseAll() noexcept;
 	void drop(KeptGop &kept, size_t packet) noexcept;
@@ -217,7 +231,11 @@ private:
 	std::vector<std::pair<int64_t, size_t>> packetsByPts_;
 	bool flushed_ = false;
 	bool fresh_ = true;
+	// The GOP last asked for.
 	std::optional<size_t> lastGop_;
+	// The time last asked for, and which way the playhead last moved to come to one.
+	std::optional<Nanoseconds> lastTime_;
+	PlayDirection heading_ = PlayDirection::Forward;
 	// The GOPs found unavailable last, and when each may be read again. One holds back only
 	// itself, so that the GOPs around it play on. Beyond these, the one that would be free
 	// first is forgotten, and waits only as the GOPs that never failed do.
