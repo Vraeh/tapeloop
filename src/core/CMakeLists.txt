@@ -69,6 +69,8 @@ target_sources(
     ReplayWriter.hpp
     SourceBuffer.cpp
     SourceBuffer.hpp
+    ViewMemory.cpp
+    ViewMemory.hpp
 )
 
 target_include_directories(tapeloop-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
