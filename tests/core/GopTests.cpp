@@ -239,6 +239,18 @@ TEST_CASE("GopBuilder keeps its buffers until a GOP needs far less than they hol
 	CHECK_FALSE(builder.takeExcess().has_value());
 }
 
+TEST_CASE("GopBuilder keeps buffers of a usual size however small a GOP is")
+{
+	// As scene cuts make them: a GOP of 12 MB, then one of 100 kB.
+	const Nanoseconds frameDuration{16'666'667};
+	GopBuilder builder(frameDuration);
+	appendGop(builder, std::vector<uint8_t>(1'000'000), 12, frameDuration);
+	builder.seal();
+	appendGop(builder, std::vector<uint8_t>(100'000), 1, frameDuration);
+	builder.seal();
+	CHECK_FALSE(builder.takeExcess().has_value());
+}
+
 TEST_CASE("GopBuilder gives its buffers back with the GOP it drops")
 {
 	SyntheticEncoder encoder({});

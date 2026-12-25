@@ -168,9 +168,9 @@ byte limit, and evicts at keyframes; the newest GOP stays even when it alone is 
 the limit. The GOP being built does not count towards the limit: one that passes 20
 seconds is dropped, and the buffer waits for the next keyframe. While its capture is not
 running, or once all it holds is older than the window because its encoder sends no
-keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. In steady
-state, adding a packet to the builder allocates nothing; each finished GOP is copied into
-a new Gop of exactly its size.
+keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. While
+GOPs keep about the same size, adding a packet to the builder allocates nothing; each
+finished GOP is copied into a new Gop of exactly its size.
 
 ### The memory budget
 
