@@ -87,9 +87,10 @@ struct PlayerState {
 // and the change is logged once.
 //
 // A frame that cannot be shown for a reason that may pass, because its GOP could not be
-// read just then or memory ran out, is asked for again every kGopRetryInterval while the
-// playhead stays on it, so that a paused replay shows it without anyone touching the
-// controls. What cannot be read is logged at most once a minute.
+// read just then or memory ran out, is asked for again while the playhead stays on it,
+// every kGopRetryInterval, or less often when a read takes long to fail, so that a paused
+// replay shows it without anyone touching the controls. What cannot be read is logged at
+// most once a minute, and what is damaged apart from what may still be read.
 class ReplayPlayer {
 public:
 	// Makes the decoder on the decoding thread, the first time a clip needs one, so
@@ -219,6 +220,8 @@ private:
 	static void apply(Playhead &playhead, const Command &command) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;
+	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
+	void askAgainSoon() noexcept;
 	// Copies a picture in memory for render(), or publishes one on the GPU; false when
 	// render() has nothing new to show.
 	bool handOff(const decode::Picture &picture, const Wanted &wanted);
@@ -274,6 +277,12 @@ private:
 	bool gpuRefused_ = false;
 	uint64_t gpuGeneration_ = 0;
 
+	// The decoding side only, for the log lines of the planner's source, which they outlive.
+	// Two, so that a failure that passes does not keep the damage found after it, which is
+	// read only once, out of the log.
+	FailurePacer damagedReads_;
+	FailurePacer unavailableReads_;
+
 	// The decoding side only. The clip is held here as well as by the planner, so that a
 	// planner made for another decoder can take it over; the planner goes before the
 	// decoder it gives frames back to.
@@ -288,7 +297,6 @@ private:
 	// When to ask for the frame wanted again, on the planner's clock. decoded_ is null
 	// while this is set.
 	std::optional<Nanoseconds> retryAt_;
-	FailurePacer readFailures_;
 
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has

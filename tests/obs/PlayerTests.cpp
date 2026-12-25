@@ -9,6 +9,7 @@
 
 #include "core/Clip.hpp"
 #include "core/FrameDecoder.hpp"
+#include "core/GopReader.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
@@ -98,11 +99,12 @@ tapeloop::DecodePlannerConfig handClock()
 	return config;
 }
 
-// What the GOPs of a test's clip share with the test: how a read fails, if it does, and how
-// many there were.
+// What the GOPs of a test's clip share with the test: how a read fails, if it does, whether
+// they are in memory, and how many reads there were.
 struct ReadMeter {
 	std::atomic<bool> gone{false};
 	std::atomic<bool> damaged{false};
+	std::atomic<bool> inMemory{false};
 	std::atomic<int> reads{0};
 };
 
@@ -122,6 +124,7 @@ public:
 		}
 		return gops_.read(gop);
 	}
+	bool inMemory(size_t) const noexcept override { return meter_.inMemory; }
 
 private:
 	ClipGops gops_;
@@ -1191,8 +1194,8 @@ TEST_CASE_METHOD(ObsFixture, "a paused replay player shows its frame once the fr
 	CHECK(player.state().drawn == starts[1]);
 	CHECK(said.lines == 1);
 
-	// A damaged one is not asked for again.
-	testTime += 1min;
+	// A damaged one is not asked for again, and is said although the other was just now.
+	CHECK(said.lastHolds("cannot be read"));
 	meter.damaged = true;
 	player.seek(expected[starts[2]].time);
 	CHECK(screen.frame(player).number == expected[starts[1]].number);
@@ -1201,6 +1204,134 @@ TEST_CASE_METHOD(ObsFixture, "a paused replay player shows its frame once the fr
 	CHECK_FALSE(player.decodeNext());
 	CHECK(meter.reads == reads);
 	CHECK(said.lines == 2);
+	CHECK(said.lastHolds("is damaged"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay that is never saved is said to be so in the log", "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	tapeloop::StoredSource source;
+	source.key = "a";
+	source.in = clip.in();
+	source.out = clip.out();
+	for (const auto &gop : clip.gops()) {
+		tapeloop::StoredGop stored;
+		stored.packetCount = static_cast<uint32_t>(gop->packets().size());
+		source.gops.push_back(stored);
+		for (const tapeloop::PacketRecord &packet : gop->packets()) {
+			source.frameTimes.push_back(packet.time);
+		}
+	}
+	Screen screen;
+	LogCounter said("[tapeloop] %s: %s");
+	ReplayPlayer player(makeDecoder, handClock());
+	REQUIRE(player.load(std::make_unique<tapeloop::StoredGops>(std::make_shared<tapeloop::ReplayFiles>(), source,
+								   std::vector<std::weak_ptr<const tapeloop::Gop>>{})));
+	CHECK_FALSE(screen.frame(player, 0ns).drawn);
+	CHECK(said.lines == 1);
+	CHECK(said.lastHolds("it has no files yet"));
+	while (testTime < 10s) {
+		testTime += kGopRetryInterval;
+		Screen::decodeAll(player);
+	}
+	CHECK(said.lines == 2);
+	CHECK(said.lastHolds("it was never saved"));
+}
+
+namespace {
+
+// Decodes, but answers that it ran out of memory as often as told.
+class StarvedDecoder final : public PictureDecoder {
+public:
+	explicit StarvedDecoder(int &failures) : failures_(failures) {}
+
+	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
+	{
+		return decoder_.open(codec, config);
+	}
+	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
+	{
+		return decoder_.send(data, pts, dts);
+	}
+	DecodeStatus receive(DecodedFrame &frame) noexcept override
+	{
+		if (failures_ > 0) {
+			--failures_;
+			return DecodeStatus::OutOfMemory;
+		}
+		return decoder_.receive(frame);
+	}
+	DecodeStatus flush() noexcept override { return decoder_.flush(); }
+	void reset() noexcept override { decoder_.reset(); }
+	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
+	void close() noexcept override { decoder_.close(); }
+	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
+	{
+		return decoder_.picture(frame);
+	}
+
+private:
+	int &failures_;
+	FFmpegDecoder decoder_;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "a paused replay player shows its frame once its decoder has memory", "[obs][player]")
+{
+	// The last GOP may hold a frame or two only.
+	const Clip clip = captureClip(5);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const std::vector<size_t> starts = gopStarts(clip, expected);
+	Screen screen;
+	int failures = 0;
+	ReplayPlayer player([&](bool) { return std::make_unique<StarvedDecoder>(failures); }, handClock());
+	REQUIRE(player.load(gopsOf(clip)));
+	player.reverse();
+	player.pause();
+	player.seek(expected[starts[0]].time);
+	checkTick(screen, player, expected, 0ns);
+
+	// Ten seconds paused at 60 Hz with a decoder that never has any. In reverse, where
+	// the GOP before is still to be decoded ahead, which has to wait as well.
+	constexpr int kMany = 1000;
+	failures = kMany;
+	player.seek(expected[starts[2] + 3].time);
+	for (int tick = 0; tick < 600; ++tick) {
+		CHECK(screen.frame(player).number == expected[starts[0]].number);
+		testTime += kTick;
+	}
+	CHECK(kMany - failures >= 30);
+	CHECK(kMany - failures <= testTime / kGopRetryInterval + 1);
+
+	failures = 0;
+	testTime += kGopRetryInterval;
+	Screen::decodeAll(player);
+	CHECK(screen.draw(player).number == expected[starts[2] + 3].number);
+	testTime += 10s;
+	CHECK_FALSE(player.decodeNext());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player shows GOPs in memory at once while others cannot be read",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const std::vector<size_t> starts = gopStarts(clip, expected);
+	Screen screen;
+	ReadMeter meter;
+	ReplayPlayer player(makeDecoder, handClock());
+	meter.gone = true;
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
+	CHECK_FALSE(screen.frame(player, 0ns).drawn);
+	player.seek(expected[starts[0]].time);
+	CHECK_FALSE(screen.frame(player, 0ns).drawn);
+	meter.gone = false;
+	player.seek(expected[starts[1]].time);
+	CHECK_FALSE(screen.frame(player, 0ns).drawn);
+	meter.inMemory = true;
+	player.seek(expected[starts[2]].time);
+	CHECK(screen.frame(player, 0ns).number == expected[starts[2]].number);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player asks again for a frame on its own thread", "[obs][player]")
@@ -1210,7 +1341,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay player asks again for a frame on its own 
 	Screen screen;
 	ReadMeter meter;
 	meter.gone = true;
-	ReplayPlayer player(makeDecoder);
+	static std::atomic<int> looks;
+	looks = 0;
+	tapeloop::DecodePlannerConfig config;
+	config.clock = []() noexcept {
+		++looks;
+		return tapeloop::steadyTime();
+	};
+	ReplayPlayer player(makeDecoder, config);
 	REQUIRE(player.start());
 	const auto began = std::chrono::steady_clock::now();
 	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
@@ -1218,6 +1356,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay player asks again for a frame on its own 
 	REQUIRE(waitFor([&] { return meter.reads >= 3; }, 10s));
 	const int reads = meter.reads;
 	CHECK(reads <= (std::chrono::steady_clock::now() - began) / kGopRetryInterval + 1);
+	// It sleeps in between: a wait that does not looks at the clock without end.
+	CHECK(looks <= 20 * (reads + 1));
 	meter.gone = false;
 	REQUIRE(waitFor([&] { return screen.draw(player, false).drawn; }, 10s));
 	CHECK(screen.draw(player).number == expected.front().number);

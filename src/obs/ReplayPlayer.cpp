@@ -34,10 +34,12 @@ void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexce
 // Plays a clip held elsewhere as well, and says why when a GOP of it cannot be read.
 class SharedGops final : public GopSource {
 public:
-	// The pacer outlives it.
-	SharedGops(std::shared_ptr<GopSource> gops, FailurePacer &failures, Nanoseconds (*clock)() noexcept) noexcept
+	// The pacers outlive it.
+	SharedGops(std::shared_ptr<GopSource> gops, FailurePacer &damaged, FailurePacer &unavailable,
+		   Nanoseconds (*clock)() noexcept) noexcept
 		: gops_(std::move(gops)),
-		  failures_(failures),
+		  damaged_(damaged),
+		  unavailable_(unavailable),
 		  clock_(clock)
 	{
 	}
@@ -50,14 +52,16 @@ public:
 	{
 		GopRead read = gops_->read(gop);
 		if (!read) {
-			sayUnread(failures_, clock_(), read);
+			sayUnread(read.failure == GopFailure::Damaged ? damaged_ : unavailable_, clock_(), read);
 		}
 		return read;
 	}
+	bool inMemory(size_t gop) const noexcept override { return gops_->inMemory(gop); }
 
 private:
 	std::shared_ptr<GopSource> gops_;
-	FailurePacer &failures_;
+	FailurePacer &damaged_;
+	FailurePacer &unavailable_;
 	Nanoseconds (*clock_)() noexcept;
 };
 
@@ -515,7 +519,8 @@ void ReplayPlayer::decode(Request &request) noexcept
 			}
 		}
 		if (opening && planner_) {
-			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_, readFailures_, plannerConfig_.clock)
+			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_,
+									    plannerConfig_.clock)
 					     : nullptr);
 		}
 		loading = false;
@@ -536,6 +541,10 @@ void ReplayPlayer::decode(Request &request) noexcept
 				handedOff_ = wanted;
 			}
 		}
+		if (result.status == DecodeStatus::OutOfMemory) {
+			askAgainSoon();
+			return;
+		}
 		if (result.retryAt) {
 			decoded_.reset();
 			retryAt_ = result.retryAt;
@@ -548,10 +557,15 @@ void ReplayPlayer::decode(Request &request) noexcept
 			planner_.reset();
 			gops_.reset();
 		} else if (planner_) {
-			decoded_.reset();
-			retryAt_ = saturatingAdd(plannerConfig_.clock(), kGopRetryInterval);
+			askAgainSoon();
 		}
 	}
+}
+
+void ReplayPlayer::askAgainSoon() noexcept
+{
+	decoded_.reset();
+	retryAt_ = saturatingAdd(plannerConfig_.clock(), kGopRetryInterval);
 }
 
 bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)

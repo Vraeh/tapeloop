@@ -264,8 +264,11 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
   can: %s` and `[tapeloop] Part of a replay is damaged, so its pictures do not show:
   %s`: the reason follows, with the name of the file when it is about one. The picture
   before stays on screen meanwhile. Tapeloop reads the first kind again by itself, a few
-  times a second: check that the disk with the recording folder is connected. The log
-  repeats these at most once a minute.
+  times a second, or up to 30 seconds apart when the disk takes long to answer: check
+  that the disk with the recording folder is connected. `it has no files yet` means that
+  the replay is still being saved, or that saving it failed; `it was never saved` follows
+  some seconds later in the second case, and the log has the reason further up. The log
+  repeats each kind at most once a minute.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.
