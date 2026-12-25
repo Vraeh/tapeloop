@@ -179,6 +179,29 @@ PlayerShows showsFrom(const std::string &name) noexcept
 
 } // namespace
 
+bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources)
+{
+	if (!chosen.chosen() || chosen.name.empty()) {
+		return false;
+	}
+	const SourceIdentity *named = nullptr;
+	size_t matches = 0;
+	for (const SourceIdentity &source : sources) {
+		if (source.uuid == chosen.uuid) {
+			return false;
+		}
+		if (source.audio && source.name == chosen.name) {
+			named = &source;
+			++matches;
+		}
+	}
+	if (matches != 1) {
+		return false;
+	}
+	chosen.uuid = named->uuid;
+	return true;
+}
+
 SavedSettings saveSettings(const BufferSettings &settings)
 {
 	SavedSettings saved;
@@ -194,6 +217,8 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.playerPlace = placeName(settings.playerPlace);
 	saved.playerShows = showsName(settings.playerShows);
 	saved.playerGeometry = settings.playerGeometry;
+	saved.replayAudioSource = settings.replayAudio.uuid;
+	saved.replayAudioSourceName = settings.replayAudio.name;
 	saved.bufferMemoryMiB = settings.bufferMemoryMiB;
 	for (const auto &[uuid, source] : settings.sources) {
 		SavedSource entry;
@@ -234,6 +259,9 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	settings.playerPlace = placeFrom(saved.playerPlace);
 	settings.playerShows = showsFrom(saved.playerShows);
 	settings.playerGeometry = saved.playerGeometry;
+	if (!saved.replayAudioSource.empty()) {
+		settings.replayAudio = {saved.replayAudioSource, saved.replayAudioSourceName};
+	}
 	settings.bufferMemoryMiB = std::max<int64_t>(saved.bufferMemoryMiB, 0);
 	for (const SavedSource &entry : saved.sources) {
 		if (entry.uuid.empty()) {

@@ -50,9 +50,11 @@ bool addInput(void *param, obs_source_t *source) noexcept
 	}
 	try {
 		const char *name = obs_source_get_name(source);
-		const bool video = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
+		const uint32_t flags = obs_source_get_output_flags(source);
+		const bool video = (flags & OBS_SOURCE_VIDEO) != 0;
+		const bool audio = (flags & OBS_SOURCE_AUDIO) != 0;
 		static_cast<std::vector<SourceIdentity> *>(param)->push_back(
-			{obs_source_get_uuid(source), name ? name : "", video});
+			{obs_source_get_uuid(source), name ? name : "", video, audio});
 	} catch (...) {
 		return false;
 	}
@@ -68,6 +70,16 @@ OBSSourceAutoRelease sourceByUuid(const std::string &uuid)
 		return nullptr;
 	}
 	return obs_get_source_by_uuid(uuid.c_str());
+}
+
+// Follows a rename in OBS. A source OBS does not have keeps the name it had.
+void updateName(ReplayAudioSource &chosen)
+{
+	OBSSourceAutoRelease source = sourceByUuid(chosen.uuid);
+	if (source) {
+		const char *name = obs_source_get_name(source);
+		chosen.name = name ? name : "";
+	}
 }
 
 // Sources that restart, unpause or refresh when they become active. Holding one active
@@ -126,6 +138,7 @@ void CaptureManager::setSettings(BufferSettings settings)
 				  "changes made here are not saved");
 	}
 	settings_ = std::move(settings);
+	updateName(settings_.replayAudio);
 	lifecycle_.setStartWithOutputs(settings_.startWithOutputs);
 	reconcile();
 	if (!foreignSettings_) {
@@ -201,6 +214,8 @@ void CaptureManager::poll()
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
+	// Once the source is gone its name can no longer be asked for.
+	updateName(settings_.replayAudio);
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		if (it->second->removed) {
@@ -266,6 +281,10 @@ void CaptureManager::save(obs_data_t *collection) const
 		return;
 	}
 	SavedSettings saved = saveSettings(settings_);
+	// Unlike the sources below, this one is kept when the collection does not have it.
+	ReplayAudioSource audio = settings_.replayAudio;
+	updateName(audio);
+	saved.replayAudioSourceName = std::move(audio.name);
 	// Settings of a source the collection no longer has would only pile up.
 	std::vector<SavedSource> kept;
 	for (SavedSource &source : saved.sources) {
@@ -304,6 +323,11 @@ void CaptureManager::load(obs_data_t *collection)
 
 	std::vector<SourceIdentity> inputs;
 	obs_enum_sources(addInput, &inputs);
+	if (matchReplayAudioByName(settings.replayAudio, inputs)) {
+		blog(LOG_INFO, "[tapeloop] Found the replay audio source '%s' again by its name",
+		     settings.replayAudio.name.c_str());
+	}
+	updateName(settings.replayAudio);
 	for (const auto &move : matchSourcesByName(settings, savedNames_, inputs)) {
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());

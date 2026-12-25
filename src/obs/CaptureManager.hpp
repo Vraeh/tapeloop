@@ -96,7 +96,8 @@ public:
 	// holds settings of another version, kept as they came. Sources selected while the
 	// buffers run start at once and unselected ones stop and free their buffer, and
 	// activation off air reaches running captures at once; any other change reaches a
-	// capture at its next start.
+	// capture at its next start. The source replay audio comes from is no capture's
+	// setting: changing it leaves them all as they are.
 	void setSettings(BufferSettings settings);
 
 	bool running() const noexcept { return lifecycle_.running(); }
@@ -116,13 +117,14 @@ public:
 	// Stops the captures of removed sources, restarts captures whose source changed size
 	// keeping their buffers, retries selected sources that had no size or were not found,
 	// catches up with output changes the frontend did not report, takes in what the store
-	// did, and lets the library forget the frames of replays the buffers no longer hold.
-	// Meant to run every second or so.
+	// did, follows a new name of the replay audio source, and lets the library forget the
+	// frames of replays the buffers no longer hold. Meant to run every second or so.
 	void poll();
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
-	// sources the collection no longer has. Loading finds a source whose UUID changed,
-	// as every UUID does in a duplicated collection, by its saved name (see
+	// sources the collection no longer has, except the one chosen for replay audio.
+	// Loading finds a source whose UUID changed, as every UUID does in a duplicated
+	// collection, by its saved name (see matchReplayAudioByName and
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
 	// settings.
 	void save(obs_data_t *collection) const;

@@ -14,6 +14,7 @@
 using namespace std::chrono_literals;
 using tapeloop::AirMediaKind;
 using tapeloop::BufferSettings;
+using tapeloop::ReplayAudioSource;
 using tapeloop::ReplayResolution;
 using tapeloop::ResolutionMode;
 using tapeloop::SavedSettings;
@@ -106,6 +107,76 @@ TEST_CASE("buffer settings survive a save and a load")
 	SavedSettings negative = saved;
 	negative.bufferMemoryMiB = -1;
 	CHECK(tapeloop::loadSettings(negative)->bufferMemoryMiB == 0);
+}
+
+TEST_CASE("no replay audio source is chosen until someone picks one")
+{
+	BufferSettings settings;
+	CHECK_FALSE(settings.replayAudio.chosen());
+
+	settings.replayAudio = {"mic", "Mic/Aux"};
+	SavedSettings saved = tapeloop::saveSettings(settings);
+	CHECK(saved.replayAudioSource == "mic");
+	CHECK(saved.replayAudioSourceName == "Mic/Aux");
+	std::optional<BufferSettings> loaded = tapeloop::loadSettings(saved);
+	REQUIRE(loaded);
+	CHECK(loaded->replayAudio.chosen());
+	CHECK(*loaded == settings);
+
+	// A name alone chooses nothing.
+	saved.replayAudioSource.clear();
+	loaded = tapeloop::loadSettings(saved);
+	REQUIRE(loaded);
+	CHECK(loaded->replayAudio == ReplayAudioSource{});
+}
+
+TEST_CASE("a replay audio source whose UUID is gone is found by its name when that is clear")
+{
+	ReplayAudioSource chosen{"old-mic", "Mic"};
+
+	SECTION("one input with audio has the name")
+	{
+		CHECK(tapeloop::matchReplayAudioByName(chosen, {{"desktop", "Desktop", false, true},
+								{"new-mic", "Mic", false, true}}));
+		CHECK(chosen == ReplayAudioSource{"new-mic", "Mic"});
+	}
+	SECTION("the UUID wins over the name")
+	{
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, {{"new-mic", "Mic", false, true},
+								      {"old-mic", "Renamed", false, true}}));
+		CHECK(chosen.uuid == "old-mic");
+	}
+	SECTION("a source without audio does not count")
+	{
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, {{"camera", "Mic", true, false}}));
+		CHECK(chosen == ReplayAudioSource{"old-mic", "Mic"});
+		CHECK(tapeloop::matchReplayAudioByName(chosen, {{"new-mic", "Mic", false, true},
+								{"camera", "Mic", true, false}}));
+		CHECK(chosen.uuid == "new-mic");
+	}
+	SECTION("two or more inputs with audio have the name")
+	{
+		std::vector<SourceIdentity> sources = {{"first", "Mic", false, true}, {"second", "Mic", true, true}};
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, sources));
+		sources.push_back({"third", "Mic", false, true});
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, sources));
+		CHECK(chosen == ReplayAudioSource{"old-mic", "Mic"});
+	}
+	SECTION("nothing has the name")
+	{
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, {{"desktop", "Desktop", false, true}}));
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(chosen, {}));
+		CHECK(chosen == ReplayAudioSource{"old-mic", "Mic"});
+	}
+	SECTION("none is chosen, or its name is not known")
+	{
+		ReplayAudioSource none{"", "Mic"};
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(none, {{"new-mic", "Mic", false, true}}));
+		CHECK_FALSE(none.chosen());
+		ReplayAudioSource unnamed{"old-mic", ""};
+		CHECK_FALSE(tapeloop::matchReplayAudioByName(unnamed, {{"unnamed", "", false, true}}));
+		CHECK(unnamed.uuid == "old-mic");
+	}
 }
 
 TEST_CASE("the mini player is in the dock with controls and picture unless saved otherwise")

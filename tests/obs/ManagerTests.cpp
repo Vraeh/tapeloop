@@ -49,6 +49,7 @@ using tapeloop::BufferSettings;
 using tapeloop::ExportFormat;
 using tapeloop::FrameSize;
 using tapeloop::Replay;
+using tapeloop::ReplayAudioSource;
 using tapeloop::ReplayState;
 using tapeloop::ReplayResolution;
 using tapeloop::ResolutionMode;
@@ -1031,6 +1032,112 @@ TEST_CASE_METHOD(ObsFixture, "two saved sources with one name find neither of th
 	manager.save(saved);
 	OBSDataAutoRelease written = obs_data_get_obj(saved, tapeloop::obs::kSettingsKey);
 	CHECK(readSettingsData(written).sources.empty());
+}
+
+namespace {
+
+OBSSourceAutoRelease createSilence(const char *name)
+{
+	return obs_source_create(tapeloop::test::kSilenceId, name, nullptr, nullptr);
+}
+
+OBSDataAutoRelease collectionWithAudio(const std::string &uuid, const std::string &name)
+{
+	BufferSettings settings;
+	settings.startWithOutputs = false;
+	settings.replayAudio = {uuid, name};
+	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
+	OBSDataAutoRelease collection = obs_data_create();
+	obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
+	return collection;
+}
+
+// The replay audio source as the manager saves it now.
+ReplayAudioSource savedAudio(const CaptureManager &manager)
+{
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+	const SavedSettings saved = readSettingsData(written);
+	return {saved.replayAudioSource, saved.replayAudioSourceName};
+}
+
+constexpr const char *kGoneUuid = "4f8beeda-0000-4000-8000-000000000001";
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "the replay audio source keeps its UUID and follows its name", "[obs][manager]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	const std::string uuid = uuidOf(mic);
+	FakeHost host;
+	CaptureManager manager(host);
+	CHECK(savedAudio(manager) == ReplayAudioSource{});
+	BufferSettings settings;
+	settings.replayAudio.uuid = uuid;
+	manager.setSettings(settings);
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{uuid, "Mic"});
+	CHECK(savedAudio(manager) == ReplayAudioSource{uuid, "Mic"});
+
+	obs_source_set_name(mic, "Commentary");
+	CHECK(savedAudio(manager) == ReplayAudioSource{uuid, "Commentary"});
+	manager.poll();
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{uuid, "Commentary"});
+
+	// Renamed while the collection was not loaded, with another source under the old name.
+	OBSSourceAutoRelease other = createSilence("Mic");
+	manager.load(collectionWithAudio(uuid, "Mic"));
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{uuid, "Commentary"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a duplicated scene collection keeps its replay audio source by name", "[obs][manager]")
+{
+	OBSSourceAutoRelease desktop = createSilence("Desktop");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collectionWithAudio(kGoneUuid, "Mic"));
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{uuidOf(mic), "Mic"});
+	CHECK(savedAudio(manager) == ReplayAudioSource{uuidOf(mic), "Mic"});
+
+	// A source without audio does not take the place of one.
+	manager.load(collectionWithAudio(kGoneUuid, "Camera"));
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{kGoneUuid, "Camera"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay audio source OBS does not have is kept with its name", "[obs][manager]")
+{
+	FakeHost host;
+	CaptureManager manager(host);
+	const ReplayAudioSource gone{kGoneUuid, "Mic"};
+	manager.load(collectionWithAudio(gone.uuid, gone.name));
+	CHECK(manager.settings().replayAudio == gone);
+
+	// Through an edit of something else and further saves and loads.
+	BufferSettings edited = manager.settings();
+	edited.length = 90s;
+	manager.setSettings(edited);
+	manager.poll();
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	CaptureManager next(host);
+	next.load(collection);
+	CHECK(next.settings().replayAudio == gone);
+	CHECK(savedAudio(next) == gone);
+
+	// Once a source has the name again, a load finds it.
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	next.load(collection);
+	CHECK(next.settings().replayAudio == ReplayAudioSource{uuidOf(mic), "Mic"});
+
+	// One removed after it was renamed is kept under the name it had last.
+	const std::string uuid = uuidOf(mic);
+	obs_source_set_name(mic, "Commentary");
+	next.poll();
+	obs_source_remove(mic);
+	mic = nullptr;
+	CHECK(savedAudio(next) == ReplayAudioSource{uuid, "Commentary"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a saved UUID too short or too long finds no source", "[obs][manager]")
@@ -2279,6 +2386,22 @@ TEST_CASE("the mini player settings are saved with the settings", "[obs][manager
 	CHECK(older->playerPlace == tapeloop::PlayerPlace::Dock);
 	CHECK(older->playerShows == tapeloop::PlayerShows::Both);
 	CHECK(older->playerGeometry.empty());
+}
+
+TEST_CASE("the replay audio source is saved with the settings", "[obs][manager]")
+{
+	BufferSettings settings;
+	settings.replayAudio = {"4f8beeda-0000-4000-8000-000000000001", "Micr\xC3\xB3"
+									"fono"};
+	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
+	CHECK(obs_data_get_int(data, "version") == 1);
+	CHECK(std::string(obs_data_get_string(data, "replay_audio_source")) == settings.replayAudio.uuid);
+	CHECK(std::string(obs_data_get_string(data, "replay_audio_source_name")) == settings.replayAudio.name);
+	CHECK(tapeloop::loadSettings(readSettingsData(data))->replayAudio == settings.replayAudio);
+	// Settings saved before it have none.
+	obs_data_erase(data, "replay_audio_source");
+	obs_data_erase(data, "replay_audio_source_name");
+	CHECK(tapeloop::loadSettings(readSettingsData(data))->replayAudio == ReplayAudioSource{});
 }
 
 TEST_CASE("settings saved before the other-adapter setting allow other adapters", "[obs][manager]")
