@@ -72,7 +72,10 @@ object is gone.
 
 Capture calls are never made from inside a render callback or with the graphics
 context entered. SourceCapture's `stop()` waits, polling, until libobs has stopped its
-output.
+output, for five seconds at most. After an encoder error libobs can wait on itself
+forever, so an output still running by then is left: the capture takes its source off
+the view and its buffer away from the output, gives the output the view and the encoder,
+and never touches the three again. The next start makes new ones.
 
 ### Graphics thread
 
@@ -102,9 +105,11 @@ packet's data belongs to the encoder and is only valid during the call. On an en
 error, or a packet that cannot be stored, it sets an atomic flag and stops the output;
 the UI thread's poll sees the flag and restarts or reports.
 
-Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure shared
-with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
-the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
+Two structures are shared with the encoder thread. A CaptureTarget, which the capture and
+its output both own, has the atomic flags and the pointer to the buffer; its mutex lets
+the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
+the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
+eviction never invalidates a clip.
 
 ### The store's thread
 

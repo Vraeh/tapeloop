@@ -186,8 +186,12 @@ Other reasons a buffer does not start:
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
 - `[tapeloop] A captured source changed size, restarting its capture` is
   informational.
-- `[tapeloop] Still waiting for the encoder to stop after %lld s` repeats every five
-  seconds while a buffer stops. If it goes on, OBS may look stuck: send the log.
+- `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
+  replays are not affected and the source can be buffered again, but only restarting OBS
+  frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
+  not stopped five seconds after its buffer did, usually after an error of its own. The
+  source shows "Encoder failed" until its buffer starts again. Restart OBS when you can,
+  and send the log.
 
 A source that restarts when it becomes active:
 

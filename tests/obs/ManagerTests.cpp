@@ -4,6 +4,7 @@
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
+#include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "Mp4Reader.hpp"
 #include "ObsFixture.hpp"
@@ -63,6 +64,7 @@ using tapeloop::obs::kAirChannel;
 using tapeloop::obs::readSettingsData;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -886,6 +888,63 @@ TEST_CASE_METHOD(ObsFixture, "a source whose H.264 encoder fails or that cannot 
 		CHECK(capture.restartedWith() == tapeloop::test::kNvencHevcId);
 		capture.manager.manualStop();
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never stops", "[obs][manager]")
+{
+	HeldStops stops;
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	SECTION("unticked and ticked again")
+	{
+		capture.settings.sources[capture.uuid].selected = false;
+		manager.setSettings(capture.settings);
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Stopped);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		manager.poll();
+
+		HeldStops::letGo();
+		capture.settings.sources[capture.uuid].selected = true;
+		manager.setSettings(capture.settings);
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Running);
+		CHECK(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
+		REQUIRE(manager.manualStop());
+	}
+	SECTION("stopped and started again")
+	{
+		REQUIRE(manager.manualStop());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Failed);
+		// What it held can still become a replay, and no poll starts it by itself.
+		CHECK(hasGops(manager, capture.uuid, 2));
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(id != 0);
+		manager.finishWrites();
+		CHECK(manager.library().find(id)->state == ReplayState::Stored);
+		manager.poll();
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Failed);
+		CHECK_FALSE(manager.status(capture.uuid).budgetLimited);
+		CHECK(manager.memoryNeeded() > 0);
+		CHECK(HeldStops::outputs().size() == 1);
+
+		HeldStops::letGo();
+		REQUIRE(manager.manualStart());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Running);
+		CHECK(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
+		REQUIRE(manager.manualStop());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Stopped);
+	}
+	SECTION("the scene collection is cleared")
+	{
+		capture.settings.activateOffAir = true;
+		manager.setSettings(capture.settings);
+		REQUIRE(obs_source_active(capture.pattern));
+		manager.onSceneCollectionCleanup();
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(capture.pattern);
+		capture.pattern = nullptr;
+		CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
+	}
+	CHECK(HeldStops::endOutputs() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "settings are saved with the scene collection and loaded back", "[obs][manager]")
