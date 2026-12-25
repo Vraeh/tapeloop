@@ -7,6 +7,9 @@
 #include "AllocationCounter.hpp"
 #include "ClipDecoder.hpp"
 #include "Mp4Reader.hpp"
+#ifdef __linux__
+#include "NoNewThreads.hpp"
+#endif
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 
@@ -1058,8 +1061,8 @@ TEST_CASE("the FFmpeg decoder plays a run again after a frame thread refused a l
 	resetWithoutMemory();
 	checkPlays(10);
 
-	// With memory for part of it, either thread may start without the configuration, and
-	// nothing says so. The next reset opens the run once more.
+	// With memory for part of it, the run may open without its configuration, and nothing
+	// says so. The next reset opens the run once more.
 	for (size_t most = 1024; most <= 1024 * 1024; most *= 2) {
 		CAPTURE(most);
 		REQUIRE(sendAndDrain(decoder, refused, 11, frame) == DecodeStatus::Unsupported);
@@ -1131,6 +1134,43 @@ TEST_CASE("a picture the FFmpeg decoder refuses costs only the rest of its GOP",
 		CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::Ok);
 	}
 }
+
+#ifdef __linux__
+TEST_CASE("an FFmpeg decoder that cannot start its threads again costs no GOP", "[decode]")
+{
+	constexpr int64_t kLength = 4;
+	const H264Picture run = flatH264Picture(20, 12);
+	const std::vector<uint8_t> refused = withConfig(flatH264Picture(512, 271));
+	const auto timeOf = [](int64_t frame) -> Nanoseconds {
+		return 1s + kFrameInterval * frame;
+	};
+	SourceBuffer buffer = makeBuffer();
+	buffer.setCodecConfig(VideoCodec::H264, run.config);
+	for (int64_t frame = 0; frame < 2 * kLength; ++frame) {
+		EncodedPacket packet;
+		packet.data = frame == 1 ? refused : run.keyframe;
+		packet.pts = frame;
+		packet.dts = frame;
+		packet.time = timeOf(frame);
+		packet.keyframe = frame % kLength == 0;
+		buffer.push(packet);
+	}
+	FFmpegDecoder decoder;
+	DecodePlanner planner(decoder);
+	planner.load(buffer.clip(Nanoseconds::min(), Nanoseconds::max()));
+	REQUIRE(planner.frameAt(timeOf(1)).status == DecodeStatus::Unsupported);
+
+	// The next GOP, a good one, needs the run opened again. Charged to it, the second
+	// failure would give it up.
+	{
+		const tapeloop::test::NoNewThreads noThreads;
+		for (int request = 0; request < 3; ++request) {
+			CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::OutOfMemory);
+		}
+	}
+	CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::Ok);
+}
+#endif
 
 TEST_CASE("a damaged configuration fails the frames that need it, not the decoder", "[decode]")
 {

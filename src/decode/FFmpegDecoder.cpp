@@ -286,7 +286,8 @@ DecodeStatus FFmpegDecoder::openContext(const AVCodec &decoder, std::span<const 
 	}
 
 	const int result = avcodec_open2(context.get(), &decoder, nullptr);
-	if (result == AVERROR(ENOMEM)) {
+	// EAGAIN is a frame thread that could not be started, for lack of resources.
+	if (result == AVERROR(ENOMEM) || result == AVERROR(EAGAIN)) {
 		return DecodeStatus::OutOfMemory;
 	}
 	if (result == AVERROR_INVALIDDATA) {
