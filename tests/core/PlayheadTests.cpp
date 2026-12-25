@@ -374,6 +374,23 @@ TEST_CASE("Playhead scrubs while any input holds it, the way of the latest")
 		CHECK_FALSE(playhead.scrubbing());
 	}
 
+	SECTION("a hold made latest again stays so when another is let go")
+	{
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		CHECK(ramped > 500);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == ramped);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
 	SECTION("every input holds it each way at once, and nothing else holds it")
 	{
 		const auto noHolder = static_cast<ScrubHolder>(2);

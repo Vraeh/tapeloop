@@ -79,7 +79,7 @@ private:
 	static void run(void *param) noexcept;
 
 	Handler handler_;
-	std::array<Binding, kHotkeyActions> bindings_{};
+	std::array<Binding, kHotkeyActions> bindings_;
 	std::array<obs_hotkey_id, kHotkeyActions> ids_{};
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
