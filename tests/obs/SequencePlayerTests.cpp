@@ -3590,6 +3590,55 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all 
 	setup.checkLetGo(1);
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro whose frame comes as the wait runs out keeps it",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup(kOutroWait);
+	const Captured captured(setup.library, {"a"}, 2);
+	AsyncMedia &outro = setup.outro();
+	Passes passes;
+	const auto pass = [&] {
+		std::string drawn = passes.next([] {});
+		UiTasks::run();
+		return drawn;
+	};
+	REQUIRE(setup.sequence->putOnAir(captured.id()));
+	for (int i = 0; i < 300 && outro.starts() == 0; ++i) {
+		pass();
+	}
+	REQUIRE(outro.starts() == 1);
+	// Up to the tick that asks for the cut, which the UI thread is late to make.
+	std::string drawn;
+	for (int i = 0; i < 300 && UiTasks::pending() == 0; ++i) {
+		drawn = passes.next([] {});
+	}
+	REQUIRE(UiTasks::pending() != 0);
+	REQUIRE(setup.pending());
+	CHECK(drawn == kReplay);
+
+	REQUIRE(outro.give(kFirstColor));
+	passes.next([] {});
+	UiTasks::run();
+	CHECK_FALSE(setup.pending());
+	std::vector<std::string> after;
+	for (int i = 0; i < 6; ++i) {
+		after.push_back(pass());
+	}
+	CAPTURE(after);
+	CHECK(std::all_of(after.begin(), after.end(), [](const std::string &name) { return name == kFirstFrame; }));
+	CHECK(outro.starts() == 1);
+
+	// And it ends as any other.
+	CHECK(setup.phase() == AirPhase::Outro);
+	REQUIRE(outro.finish());
+	for (int i = 0; i < 300 && setup.sequence->air().onAir(); ++i) {
+		pass();
+	}
+	CHECK_FALSE(setup.sequence->air().onAir());
+	CHECK(outro.starts() == 1);
+}
+
 TEST_CASE_METHOD(AsyncMediaFixture, "an outro of sound alone plays from its start once on air", "[obs][sequence][air]")
 {
 	registerFade();

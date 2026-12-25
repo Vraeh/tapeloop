@@ -219,8 +219,9 @@ void AirComposition::cutToOutro(bool late)
 	shown_ = AirPhase::Outro;
 	// Only now, so that every frame is drawn by one or the other.
 	endHold();
-	if (late) {
-		// What it has may be a sound without a picture, and nobody heard the start of it.
+	if (late && obs_source_get_width(outro_) == 0) {
+		// Still no frame. What it has may be a sound without a picture, and nobody heard the
+		// start of it.
 		watch(outro_, nullptr, giveUpAt_);
 		startOutro();
 	} else {

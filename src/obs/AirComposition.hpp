@@ -148,7 +148,7 @@ private:
 		uint64_t watch = 0;
 		bool lost = false;
 		bool cut = false;
-		// The cut comes with no frame to show.
+		// There was no frame to show as the cut was asked for.
 		bool late = false;
 		bool probe = false;
 		bool ended = false;
