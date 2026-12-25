@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/DecodePlanner.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
@@ -84,6 +85,11 @@ struct PlayerState {
 // another decoder, asked for pictures in memory, which picks the clip up at the frame the
 // playhead is on and decodes every clip after it. The GpuPictures is not prepared again,
 // and the change is logged once.
+//
+// A frame that cannot be shown for a reason that may pass, because its GOP could not be
+// read just then or memory ran out, is asked for again every kGopRetryInterval while the
+// playhead stays on it, so that a paused replay shows it without anyone touching the
+// controls. What cannot be read is logged at most once a minute.
 class ReplayPlayer {
 public:
 	// Makes the decoder on the decoding thread, the first time a clip needs one, so
@@ -142,7 +148,8 @@ public:
 	// width by height; false when there is nothing to draw. The renderer is the same on
 	// every call.
 	bool render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
-	// Decodes what changed since the last call. False when nothing had.
+	// Decodes what changed since the last call, or the frame that is due to be asked for
+	// again. False when there was nothing to do.
 	bool decodeNext() noexcept;
 
 	PlayerState state() const noexcept;
@@ -278,6 +285,10 @@ private:
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;
 	std::optional<Wanted> handedOff_;
+	// When to ask for the frame wanted again, on the planner's clock. decoded_ is null
+	// while this is set.
+	std::optional<Nanoseconds> retryAt_;
+	FailurePacer readFailures_;
 
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has

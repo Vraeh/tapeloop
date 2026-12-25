@@ -260,6 +260,12 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
+- `[tapeloop] Part of a replay cannot be read, so its pictures do not show until it
+  can: %s` and `[tapeloop] Part of a replay is damaged, so its pictures do not show:
+  %s`: the reason follows, with the name of the file when it is about one. The picture
+  before stays on screen meanwhile. Tapeloop reads the first kind again by itself, a few
+  times a second: check that the disk with the recording folder is connected. The log
+  repeats these at most once a minute.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.

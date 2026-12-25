@@ -44,6 +44,9 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::GopFailure;
+using tapeloop::GopRead;
+using tapeloop::kGopRetryInterval;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::VideoCodec;
@@ -81,6 +84,49 @@ std::unique_ptr<ClipGops> gopsOf(const Clip &clip)
 {
 	return std::make_unique<ClipGops>(clip);
 }
+
+// The planner's and the player's clock, moved by hand.
+Nanoseconds testTime{0};
+
+tapeloop::DecodePlannerConfig handClock()
+{
+	testTime = 0ns;
+	tapeloop::DecodePlannerConfig config;
+	config.clock = []() noexcept {
+		return testTime;
+	};
+	return config;
+}
+
+// What the GOPs of a test's clip share with the test: how a read fails, if it does, and how
+// many there were.
+struct ReadMeter {
+	std::atomic<bool> gone{false};
+	std::atomic<bool> damaged{false};
+	std::atomic<int> reads{0};
+};
+
+class MeteredGops final : public tapeloop::GopSource {
+public:
+	MeteredGops(const Clip &clip, ReadMeter &meter) : gops_(clip), meter_(meter) {}
+
+	size_t gopCount() const noexcept override { return gops_.gopCount(); }
+	size_t packetCount(size_t gop) const noexcept override { return gops_.packetCount(gop); }
+	tapeloop::FrameLocation locate(Nanoseconds t) const noexcept override { return gops_.locate(t); }
+	std::vector<Nanoseconds> frameTimes() const override { return gops_.frameTimes(); }
+	GopRead read(size_t gop) noexcept override
+	{
+		++meter_.reads;
+		if (meter_.gone || meter_.damaged) {
+			return {nullptr, meter_.gone ? GopFailure::Unavailable : GopFailure::Damaged, "a test"};
+		}
+		return gops_.read(gop);
+	}
+
+private:
+	ClipGops gops_;
+	ReadMeter &meter_;
+};
 
 struct Shown {
 	bool drawn = false;
@@ -1056,9 +1102,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player out of memory shows nothing wrong 
 	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
 	Screen screen;
 
+	int recovered = 0;
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
-		ReplayPlayer player(makeDecoder);
+		ReplayPlayer player(makeDecoder, handClock());
 		REQUIRE(player.load(gopsOf(clip)));
 		player.tick(0ns);
 		bool triggered = false;
@@ -1075,6 +1122,18 @@ TEST_CASE_METHOD(ObsFixture, "a replay player out of memory shows nothing wrong 
 			CHECK(shown.number == expected.front().number);
 		}
 
+		// With memory back, a frame that ran out of it shows without another load, but a
+		// clip the player could not take does not.
+		testTime += kGopRetryInterval;
+		Screen::decodeAll(player);
+		const Shown later = screen.draw(player);
+		if (later.drawn) {
+			CHECK(later.number == expected.front().number);
+			recovered += shown.drawn ? 0 : 1;
+		} else {
+			CHECK_FALSE(shown.drawn);
+		}
+
 		REQUIRE(player.load(gopsOf(clip)));
 		checkTick(screen, player, expected, 0ns);
 		player.step(1);
@@ -1083,6 +1142,89 @@ TEST_CASE_METHOD(ObsFixture, "a replay player out of memory shows nothing wrong 
 			break;
 		}
 	}
+	CHECK(recovered > 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a paused replay player shows its frame once the frame can be read", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	REQUIRE(clip.gops().size() >= 4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const std::vector<size_t> starts = gopStarts(clip, expected);
+	Screen screen;
+	LogCounter said("[tapeloop] %s: %s");
+	ReadMeter meter;
+	ReplayPlayer player(makeDecoder, handClock());
+
+	meter.gone = true;
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
+	player.tick(0ns);
+	CHECK(player.decodeNext());
+	// Asked again once in each interval, by no control and no tick.
+	CHECK_FALSE(player.decodeNext());
+	testTime += kGopRetryInterval - 1ns;
+	CHECK_FALSE(player.decodeNext());
+	CHECK(meter.reads == 1);
+	testTime += 1ns;
+	CHECK(player.decodeNext());
+	CHECK_FALSE(player.decodeNext());
+	CHECK(meter.reads == 2);
+	CHECK_FALSE(screen.draw(player).drawn);
+	meter.gone = false;
+	testTime += kGopRetryInterval;
+	CHECK(player.decodeNext());
+	CHECK(screen.draw(player).number == expected.front().number);
+	testTime += 10s;
+	CHECK_FALSE(player.decodeNext());
+
+	// Stepped into a GOP that cannot be read, it keeps the picture before until it can.
+	player.seek(expected[starts[1] - 1].time);
+	checkTick(screen, player, expected);
+	meter.gone = true;
+	player.step(1);
+	CHECK(screen.frame(player).number == expected[starts[1] - 1].number);
+	CHECK(player.state().frame == starts[1]);
+	meter.gone = false;
+	testTime += kGopRetryInterval;
+	Screen::decodeAll(player);
+	CHECK(screen.draw(player).number == expected[starts[1]].number);
+	CHECK(player.state().drawn == starts[1]);
+	CHECK(said.lines == 1);
+
+	// A damaged one is not asked for again.
+	testTime += 1min;
+	meter.damaged = true;
+	player.seek(expected[starts[2]].time);
+	CHECK(screen.frame(player).number == expected[starts[1]].number);
+	const int reads = meter.reads;
+	testTime += 10s;
+	CHECK_FALSE(player.decodeNext());
+	CHECK(meter.reads == reads);
+	CHECK(said.lines == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player asks again for a frame on its own thread", "[obs][player]")
+{
+	const Clip clip = captureClip(1);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	Screen screen;
+	ReadMeter meter;
+	meter.gone = true;
+	ReplayPlayer player(makeDecoder);
+	REQUIRE(player.start());
+	const auto began = std::chrono::steady_clock::now();
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
+	player.tick(0ns);
+	REQUIRE(waitFor([&] { return meter.reads >= 3; }, 10s));
+	const int reads = meter.reads;
+	CHECK(reads <= (std::chrono::steady_clock::now() - began) / kGopRetryInterval + 1);
+	meter.gone = false;
+	REQUIRE(waitFor([&] { return screen.draw(player, false).drawn; }, 10s));
+	CHECK(screen.draw(player).number == expected.front().number);
+	// It also stops while it waits to ask again.
+	meter.gone = true;
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
+	player.stop();
 }
 
 TEST_CASE_METHOD(ObsFixture, "steady replay playback allocates nothing per frame", "[obs][player]")

@@ -14,19 +14,51 @@
 namespace tapeloop::obs {
 namespace {
 
-// Plays a clip held elsewhere as well.
+void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexcept
+{
+	const std::optional<uint64_t> unsaid = pacer.fail(now);
+	if (!unsaid) {
+		return;
+	}
+	const char *what = read.failure == GopFailure::Damaged
+				   ? "Part of a replay is damaged, so its pictures do not show"
+				   : "Part of a replay cannot be read, so its pictures do not show until it can";
+	if (*unsaid == 0) {
+		blog(LOG_WARNING, "[tapeloop] %s: %s", what, read.reason);
+	} else {
+		blog(LOG_WARNING, "[tapeloop] %s: %s. Reading replays failed %llu more times since this was last said",
+		     what, read.reason, static_cast<unsigned long long>(*unsaid));
+	}
+}
+
+// Plays a clip held elsewhere as well, and says why when a GOP of it cannot be read.
 class SharedGops final : public GopSource {
 public:
-	explicit SharedGops(std::shared_ptr<GopSource> gops) noexcept : gops_(std::move(gops)) {}
+	// The pacer outlives it.
+	SharedGops(std::shared_ptr<GopSource> gops, FailurePacer &failures, Nanoseconds (*clock)() noexcept) noexcept
+		: gops_(std::move(gops)),
+		  failures_(failures),
+		  clock_(clock)
+	{
+	}
 
 	size_t gopCount() const noexcept override { return gops_->gopCount(); }
 	size_t packetCount(size_t gop) const noexcept override { return gops_->packetCount(gop); }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return gops_->locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return gops_->frameTimes(); }
-	GopRead read(size_t gop) noexcept override { return gops_->read(gop); }
+	GopRead read(size_t gop) noexcept override
+	{
+		GopRead read = gops_->read(gop);
+		if (!read) {
+			sayUnread(failures_, clock_(), read);
+		}
+		return read;
+	}
 
 private:
 	std::shared_ptr<GopSource> gops_;
+	FailurePacer &failures_;
+	Nanoseconds (*clock_)() noexcept;
 };
 
 int32_t nextPreset(int32_t rate, bool up) noexcept
@@ -417,14 +449,21 @@ bool ReplayPlayer::decodeNext() noexcept
 bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 {
 	std::unique_lock lock(mutex_);
-	if (wait) {
-		wake_.wait(lock, [this] { return stopping_ || requests_ != handled_; });
+	const auto asked = [this] {
+		return stopping_ || requests_ != handled_ || (retryAt_ && plannerConfig_.clock() >= *retryAt_);
+	};
+	while (wait && !asked()) {
+		if (retryAt_) {
+			wake_.wait_for(lock, saturatingSub(*retryAt_, plannerConfig_.clock()));
+		} else {
+			wake_.wait(lock);
+		}
 	}
-	if (stopping_ || requests_ == handled_) {
+	if (stopping_ || !asked()) {
 		return false;
 	}
 	// Whatever happens to it, a request is handled once, so that one that fails is not
-	// tried again on every pass.
+	// tried again on every pass, but only at the time decode() sets for it, if any.
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
@@ -439,6 +478,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 
 void ReplayPlayer::decode(Request &request) noexcept
 {
+	retryAt_.reset();
 	if (request.republish) {
 		decoded_.reset();
 		handedOff_.reset();
@@ -475,7 +515,8 @@ void ReplayPlayer::decode(Request &request) noexcept
 			}
 		}
 		if (opening && planner_) {
-			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
+			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_, readFailures_, plannerConfig_.clock)
+					     : nullptr);
 		}
 		loading = false;
 
@@ -495,6 +536,10 @@ void ReplayPlayer::decode(Request &request) noexcept
 				handedOff_ = wanted;
 			}
 		}
+		if (result.retryAt) {
+			decoded_.reset();
+			retryAt_ = result.retryAt;
+		}
 		planner_->prefetch(wanted.direction);
 	} catch (...) {
 		// Out of memory. A planner that failed to take the new clip may still hold the
@@ -502,6 +547,9 @@ void ReplayPlayer::decode(Request &request) noexcept
 		if (loading) {
 			planner_.reset();
 			gops_.reset();
+		} else if (planner_) {
+			decoded_.reset();
+			retryAt_ = saturatingAdd(plannerConfig_.clock(), kGopRetryInterval);
 		}
 	}
 }
