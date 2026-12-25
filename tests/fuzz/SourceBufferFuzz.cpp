@@ -39,8 +39,10 @@ struct SyncModel {
 	bool synced = false;
 	Nanoseconds lastTime{0};
 	int64_t lastDts = 0;
+	Nanoseconds gopStart{0};
 	uint64_t dropped = 0;
 	uint64_t discontinuities = 0;
+	uint64_t droppedOpenGops = 0;
 	VideoCodec codec = VideoCodec::H264;
 	CodecConfig codecConfig;
 	// Every codec and configuration set so far, and which of them each kept frame was
@@ -66,16 +68,30 @@ struct SyncModel {
 		return synced && (packet.time <= lastTime || packet.dts < lastDts);
 	}
 
+	// The GOP being built would span too long with the packet.
+	bool outgrowsGop(const EncodedPacket &packet) const
+	{
+		return synced && !breaksRun(packet) && !packet.keyframe &&
+		       tapeloop::saturatingSub(packet.time, gopStart) > tapeloop::kMaxOpenGop;
+	}
+
 	// True when the buffer must keep the packet.
 	bool push(const EncodedPacket &packet)
 	{
 		if (breaksRun(packet)) {
 			++discontinuities;
 			synced = false;
+		} else if (outgrowsGop(packet)) {
+			++discontinuities;
+			++droppedOpenGops;
+			synced = false;
 		}
 		if (!synced && !packet.keyframe) {
 			++dropped;
 			return false;
+		}
+		if (packet.keyframe) {
+			gopStart = packet.time;
 		}
 		synced = true;
 		lastTime = packet.time;
@@ -177,6 +193,7 @@ void checkBuffer(const SourceBuffer &buffer, const SyncModel &model)
 
 	require(stats.droppedBeforeKeyframe == model.dropped);
 	require(stats.discontinuities == model.discontinuities);
+	require(stats.droppedOpenGops == model.droppedOpenGops);
 	require(all.gops().size() == stats.gopCount);
 	require(all.byteSize() == stats.bytes);
 	checkCodecConfigs(all, stats, model);
@@ -201,6 +218,7 @@ void checkBuffer(const SourceBuffer &buffer, const SyncModel &model)
 			first = false;
 		}
 		require(offset == gop->byteSize());
+		require(tapeloop::saturatingSub(gop->lastTime(), gop->startTime()) <= tapeloop::kMaxOpenGop);
 	}
 }
 
@@ -329,7 +347,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				before.pop_back();
 			}
 
+			const bool dropsOpen = model.outgrowsGop(packet);
 			buffer.push(packet);
+			if (dropsOpen) {
+				// Only the GOP being built goes.
+				require(heldGops(buffer) == before);
+			}
 			if (model.push(packet)) {
 				checkKept(buffer, packet, model.codec, model.codecConfig);
 				if (keyframe) {
@@ -363,6 +386,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			model.synced = false;
 			model.dropped = 0;
 			model.discontinuities = 0;
+			model.droppedOpenGops = 0;
 			model.configOfFrame.clear();
 			break;
 		}

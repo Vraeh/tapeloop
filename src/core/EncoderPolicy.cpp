@@ -3,6 +3,8 @@
 
 #include "core/EncoderPolicy.hpp"
 
+#include "core/Gop.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -19,8 +21,6 @@ constexpr int32_t kReferencePixels = 1920 * 1080;
 constexpr int32_t kReferenceFramesPerSecond = 60;
 // Wider than any video OBS can render, small enough that width times height fits.
 constexpr int64_t kMaxDimension = int64_t{1} << 20;
-// The longest keyframe interval the OBS encoder properties offer anywhere.
-constexpr Nanoseconds kLongestGop = std::chrono::seconds(10);
 // Keeps the bitrate and 1.3 times it within the 16 bits the QSV plugin stores them in.
 constexpr int64_t kMaxQsvBitrateKbps = 50'000;
 

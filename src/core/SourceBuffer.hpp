@@ -17,13 +17,18 @@
 
 namespace tapeloop {
 
+// The longest time a GOP being built may span, well past the longest an encoder is asked
+// for: one that gets there has no keyframe coming.
+inline constexpr Nanoseconds kMaxOpenGop = 2 * kLongestGop;
+
 struct SourceBufferConfig {
 	// How much history to keep, back from the newest keyframe. A GOP goes once it ends
 	// before that, so eviction by age never leaves less than this and never keeps a GOP
 	// that only older history needs; the byte budget and discontinuities can leave less.
 	Nanoseconds window{0};
 	// Upper bound for the packet data of the sealed GOPs; the newest one is kept even if
-	// it alone is larger. Codec configurations do not count.
+	// it alone is larger. Codec configurations do not count, and neither does the GOP being
+	// built, which kMaxOpenGop bounds.
 	size_t maxBytes = 0;
 	// Used for the end time of the last frame of each GOP. Must be positive.
 	Nanoseconds frameDuration{0};
@@ -40,6 +45,8 @@ struct SourceBufferStats {
 	Nanoseconds newestTime{0};
 	uint64_t droppedBeforeKeyframe = 0;
 	uint64_t discontinuities = 0;
+	// GOPs dropped unfinished at kMaxOpenGop, each of them a discontinuity too.
+	uint64_t droppedOpenGops = 0;
 };
 
 // The ring buffer of one replay source. The encoder thread pushes packets while any
@@ -55,6 +62,8 @@ public:
 	SourceBuffer(SourceBuffer &&) = delete;
 	SourceBuffer &operator=(SourceBuffer &&) = delete;
 
+	// A packet that would make the GOP being built span more than kMaxOpenGop drops that
+	// GOP, and the next packet kept is a keyframe.
 	void push(const EncodedPacket &packet);
 
 	// Starts a new run of the encoder's codec, with a copy of the codec configuration it
@@ -78,8 +87,8 @@ public:
 	// keyframe again.
 	void clear();
 	// Lets go of what ends before the window back from now, for a buffer that gets no
-	// packets: eviction runs only at keyframes, and a capture can take none of it. When
-	// that is everything, the next packet kept is a keyframe.
+	// keyframes: eviction runs only at them, and a capture can take none of it. When that
+	// is everything, the next packet kept is a keyframe.
 	void expire(Nanoseconds now);
 
 	// Replaces the configured byte budget; eviction applies it at the next keyframe.
@@ -111,6 +120,7 @@ private:
 	int64_t lastDts_ = 0;
 	uint64_t droppedBeforeKeyframe_ = 0;
 	uint64_t discontinuities_ = 0;
+	uint64_t droppedOpenGops_ = 0;
 };
 
 } // namespace tapeloop

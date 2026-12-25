@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 
+using tapeloop::CountedFailurePacer;
 using tapeloop::FailurePacer;
 using tapeloop::Nanoseconds;
 using namespace std::chrono_literals;
@@ -48,4 +49,36 @@ TEST_CASE("A failure paced over no interval is always said")
 	CHECK(pacer.fail(1s) == std::optional<uint64_t>{0});
 	CHECK(pacer.fail(1s) == std::optional<uint64_t>{0});
 	CHECK(pacer.fail(Nanoseconds{std::numeric_limits<int64_t>::min()}) == std::optional<uint64_t>{0});
+}
+
+TEST_CASE("A count of failures is said when it goes up, not while it stays")
+{
+	CountedFailurePacer pacer;
+	CHECK_FALSE(pacer.read(0, 5s).has_value());
+	CHECK(pacer.read(1, 6s) == std::optional<uint64_t>{0});
+	// The failure was said; that its count is still there minutes later is not another one.
+	for (int second = 7; second < 600; ++second) {
+		REQUIRE_FALSE(pacer.read(1, std::chrono::seconds{second}).has_value());
+	}
+	CHECK(pacer.read(2, 600s) == std::optional<uint64_t>{0});
+}
+
+TEST_CASE("A count of failures that starts over says only what comes after")
+{
+	CountedFailurePacer pacer;
+	CHECK(pacer.read(3, 0s) == std::optional<uint64_t>{2});
+	CHECK_FALSE(pacer.read(0, 5min).has_value());
+	CHECK(pacer.read(4, 10min) == std::optional<uint64_t>{3});
+	// Emptied and failed again between two reads.
+	CHECK(pacer.read(1, 20min) == std::optional<uint64_t>{0});
+}
+
+TEST_CASE("A count of failures says how many went unsaid within the minute")
+{
+	CountedFailurePacer pacer;
+	CHECK(pacer.read(1, 0s) == std::optional<uint64_t>{0});
+	CHECK_FALSE(pacer.read(2, 25s).has_value());
+	CHECK_FALSE(pacer.read(4, 50s).has_value());
+	CHECK_FALSE(pacer.read(4, 70s).has_value());
+	CHECK(pacer.read(5, 75s) == std::optional<uint64_t>{3});
 }

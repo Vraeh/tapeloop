@@ -9,6 +9,7 @@
 #endif
 
 #include <obs-module.h>
+#include <util/platform.h>
 
 #include <cmath>
 #include <cstring>
@@ -18,24 +19,32 @@
 namespace tapeloop::obs {
 namespace {
 
-struct Makers {
+// What the type was registered with.
+struct ReplayType {
 	ReplayPlayer::DecoderFactory decoders;
+	std::optional<PlayerMemory> memory;
 	GpuPicturesFactory pictures;
 };
 
 // Lives and dies inside the graphics context, for the renderer and the GPU pictures.
 struct ReplaySource {
-	explicit ReplaySource(const Makers &makers) : gpu(makers.pictures()), player(makers.decoders, {}, gpu.get()) {}
+	explicit ReplaySource(const ReplayType &type)
+		: gpu(type.pictures()),
+		  player(type.decoders,
+			 type.memory ? *type.memory : playerMemory(renderAdapterMemory(), os_get_sys_total_size()),
+			 gpu.get())
+	{
+	}
 
 	std::unique_ptr<GpuPictures> gpu;
 	ReplayPlayer player;
 	PictureRenderer renderer;
 };
 
-std::unique_ptr<ReplaySource> makeSource(const Makers &makers) noexcept
+std::unique_ptr<ReplaySource> makeSource(const ReplayType &type) noexcept
 {
 	try {
-		return std::make_unique<ReplaySource>(makers);
+		return std::make_unique<ReplaySource>(type);
 	} catch (...) {
 		return nullptr;
 	}
@@ -48,12 +57,12 @@ const char *name(void *) noexcept
 
 void *create(obs_data_t *, obs_source_t *source) noexcept
 {
-	const auto *makers = static_cast<const Makers *>(obs_source_get_type_data(source));
-	if (!makers) {
+	const auto *type = static_cast<const ReplayType *>(obs_source_get_type_data(source));
+	if (!type) {
 		return nullptr;
 	}
 	obs_enter_graphics();
-	std::unique_ptr<ReplaySource> replay = makeSource(*makers);
+	std::unique_ptr<ReplaySource> replay = makeSource(*type);
 	obs_leave_graphics();
 	if (!replay) {
 		return nullptr;
@@ -104,9 +113,9 @@ void render(void *data, gs_effect_t *) noexcept
 	replay.player.render(replay.renderer, state.width, state.height);
 }
 
-void freeMakers(void *typeData) noexcept
+void freeType(void *typeData) noexcept
 {
-	const std::unique_ptr<Makers> makers(static_cast<Makers *>(typeData));
+	const std::unique_ptr<ReplayType> type(static_cast<ReplayType *>(typeData));
 }
 
 } // namespace
@@ -120,9 +129,23 @@ std::unique_ptr<GpuPictures> makeGpuPictures()
 #endif
 }
 
-void registerReplaySource(ReplayPlayer::DecoderFactory decoders, GpuPicturesFactory pictures)
+PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t system) noexcept
 {
-	auto typeData = std::make_unique<Makers>(Makers{std::move(decoders), pictures});
+	PlayerMemory memory;
+	if (system != 0) {
+		memory.sizes.system = system;
+	}
+	if (adapter && !adapter->integrated && adapter->dedicated >= kDefaultDecodedCacheBytes) {
+		memory.sizes.dedicatedVideo = adapter->dedicated;
+		memory.onGpu = FrameMemory::Video;
+	}
+	return memory;
+}
+
+void registerReplaySource(ReplayPlayer::DecoderFactory decoders, std::optional<PlayerMemory> memory,
+			  GpuPicturesFactory pictures)
+{
+	auto typeData = std::make_unique<ReplayType>(ReplayType{std::move(decoders), memory, pictures});
 	obs_source_info info = {};
 	info.id = kReplaySourceId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
@@ -136,7 +159,7 @@ void registerReplaySource(ReplayPlayer::DecoderFactory decoders, GpuPicturesFact
 	info.video_render = render;
 	// libobs frees it with the type at shutdown, or at once when it refuses the type.
 	info.type_data = typeData.release();
-	info.free_type_data = freeMakers;
+	info.free_type_data = freeType;
 	obs_register_source(&info);
 }
 

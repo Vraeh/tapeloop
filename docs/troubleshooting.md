@@ -231,6 +231,14 @@ Other reasons a buffer does not start:
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
 - `[tapeloop] A captured source changed size, restarting its capture` is
   informational.
+- `[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source
+  can be kept until one arrives`: a replay can only start at a keyframe, and the encoder
+  stopped making them. What it sent since its last keyframe is lost, and so is what it
+  sends before the next. The line is said once and not again while this lasts, and at most
+  once a minute when keyframes come and stop again. Once the length of the buffer has
+  passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
+  do not go up again, or the line comes back, pick another encoder, then stop and start the
+  buffers, and send the log.
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
@@ -404,7 +412,16 @@ Dock messages:
   Something else uses the output channel the replay needs. See "Putting a replay on
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
-  read, so it cannot go on air`. Check the replay in the list; its files may be gone.
+  read, so it cannot go on air`. Check the replay in the list; its files, or some of the
+  footage in its `data` folder, may be gone. Putting it on air again reads it again, and
+  the message goes if that works: then ask once more. Log at that press: `Replay %llu
+  could not be read, so it does not go on air; reading it again`. A replay listed as "not
+  saved" has no files: once the buffers no longer hold it, it cannot be brought back.
+- "That replay is still being read from disk, so it did not go on air. Try again in a
+  moment." A saved replay older than the buffer length, or from an earlier session, is
+  read from disk when you select it. The message goes once it is read, and it goes on
+  air only when you ask again. If it stays long, the disk or network folder is slow or
+  does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
   cannot go on air`. See "Replay list and files".
 - "That replay has no shown source that can play, so it did not go on air." Usually
@@ -419,7 +436,8 @@ Dock messages:
   already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
-  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
+  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
+  settings looks for the file again at once.
 
 Log lines:
 
@@ -431,9 +449,14 @@ Log lines:
 - `[tapeloop] OBS has no %s, so the replay cuts`: OBS could not make the transition.
 - `[tapeloop] A transition is not ready yet, so it may run short this once` is a
   one-off.
-- `[tapeloop] OBS has no %s, so the replay goes on air without %s` and
-  `[tapeloop] %s is not there, so the replay goes on air without %s`: the intro or
-  outro could not be made, or its file is missing.
+- `[tapeloop] OBS has no %s, so there is no %s` and
+  `[tapeloop] %s is not there, so there is no %s`: the intro or outro could not be made,
+  or its file is missing.
+- `[tapeloop] %s %s, so the replay goes on air without %s`: a replay went on air without
+  its intro or outro, because the file is missing or cannot be opened, or because the
+  disk had not answered yet whether it is there.
+- `[tapeloop] Taking what was read from disk failed` (error): something went wrong inside
+  Tapeloop and was caught. Send the log.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
 - `[tapeloop] Waiting for the replays being written failed as OBS exits` (error): send
