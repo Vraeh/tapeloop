@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
@@ -56,6 +58,16 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	// What refresh() updates on its own, so that one part that fails leaves the others
+	// following the backend.
+	enum class Part { StartStop, AirStatus, Sources, Settings, Player, Memory, Encoders, Replays, Exports };
+	static constexpr size_t kPartCount = 9;
+
+	// Logs a failure once, until the part has worked again.
+	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
+	static const char *partName(Part part);
+	void reportFailure(Part part, const char *reason) noexcept;
+	void updateStartStop();
 	void rebuildSources(const std::vector<DockSource> &sources);
 	void updateSources(const std::vector<DockSource> &sources);
 	void updateReplays();
@@ -139,6 +151,8 @@ private:
 	std::vector<std::string> shownTags_;
 	// The last capture the list has seen, to tell a new capture from a pick.
 	uint64_t lastCaptureSeen_ = 0;
+	// By part, whether its last failure is in the log already.
+	std::array<bool, kPartCount> reported_{};
 	bool refreshQueued_ = false;
 	bool leftButtonHeld_ = false;
 	// The replay to show next when the left button was pressed on the list, until the

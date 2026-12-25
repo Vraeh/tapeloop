@@ -64,6 +64,7 @@ public:
 	ui::DockPlayer player() const override;
 	void controlPlayer(ui::PlayerControl control, bool pressed) override;
 	void seekPlayer(Nanoseconds position, uint64_t clip) override;
+	void log(const std::string &message) override;
 
 private:
 	// Adds the listed sources the sequence does not have yet after its own, in the order

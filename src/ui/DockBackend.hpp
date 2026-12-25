@@ -19,8 +19,9 @@
 namespace tapeloop::ui {
 
 // Waiting: the source has no picture yet, as display, window and game captures do until
-// something shows them.
-enum class SourceState { Stopped, Waiting, Running, Failed };
+// something shows them. WaitingForVideoMemory is tried again on its own; NoVideoMemory was,
+// and now needs the user. TooLarge starts once the source is smaller.
+enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory, TooLarge, Running, Failed };
 
 // A video source of the current scene collection as the dock lists it.
 struct DockSource {
@@ -48,6 +49,8 @@ struct DockSource {
 	// It holds less than its length, as the buffers together need more memory than they
 	// may use.
 	bool budgetLimited = false;
+	// It runs with so little video memory left that OBS may stutter.
+	bool lowVideoMemory = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
 };
@@ -202,6 +205,9 @@ public:
 	// From the first frame of the clip, which is the one player() gave. Does nothing once
 	// the player was given another, even one player() does not tell of yet.
 	virtual void seekPlayer(Nanoseconds position, uint64_t clip) = 0;
+
+	// Writes a warning to the log, for a failure the dock has no place to show.
+	virtual void log(const std::string &message) = 0;
 };
 
 } // namespace tapeloop::ui
