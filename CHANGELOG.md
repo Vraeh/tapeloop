@@ -61,6 +61,8 @@ can still change from one version to the next.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live. The dock says when the file of one is
   missing, or when a video could not be played.
+- An advanced setting for the memory a replay may use to keep playing in reverse and
+  stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
   speed, frames, scrubbing, skipping to the next source and moving between replays. None
   has a key until you set one in the OBS hotkey settings.

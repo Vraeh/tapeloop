@@ -134,6 +134,8 @@ target_sources(
     ClipDecoder.hpp
     DecodeTests.cpp
     DockBackendTests.cpp
+    HeldStops.cpp
+    HeldStops.hpp
     HotkeyTests.cpp
     LogCounter.hpp
     ManagerTests.cpp

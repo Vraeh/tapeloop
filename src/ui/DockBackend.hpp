@@ -116,6 +116,8 @@ struct DockPlayer {
 	// From the clip's first frame.
 	Nanoseconds position{0};
 	Nanoseconds length{0};
+	// A number that changes with the clip the player holds.
+	uint64_t clip = 0;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture
@@ -152,8 +154,13 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// Whether replays waiting to be written were dropped since OBS started, as the disk
+	// fell behind.
+	virtual bool writesDropped() const = 0;
 	// Whether the current replay leaves the buffers less than the memory set for them.
 	virtual bool replayTakesMemory() const = 0;
+	// The sizes the memory for decoded frames may be set to on this computer.
+	virtual DecodedCacheBounds decodedCacheBounds() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;
@@ -205,8 +212,9 @@ public:
 	// which the dock holds from its press to its release. The release lets go of the
 	// dock's hold only: a scrub the keys hold goes on.
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
-	// From the clip's first frame.
-	virtual void seekPlayer(Nanoseconds position) = 0;
+	// From the first frame of the clip, which is the one player() gave. Does nothing once
+	// the player was given another, even one player() does not tell of yet.
+	virtual void seekPlayer(Nanoseconds position, uint64_t clip) = 0;
 
 	// Writes a warning to the log, for a failure the dock has no place to show.
 	virtual void log(const std::string &message) = 0;

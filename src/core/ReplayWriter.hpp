@@ -64,8 +64,9 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
-	// Why the folder that the capture made its own in could not be opened to flush it, so
-	// that they may not outlive a power loss. Empty when nothing was left unflushed.
+	// Set when this capture made new folders and the existing folder that holds them
+	// refused to be flushed, so they may not survive a power loss: why it refused. Empty
+	// otherwise.
 	std::string warning;
 };
 
