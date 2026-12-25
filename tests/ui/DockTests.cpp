@@ -45,6 +45,7 @@
 #include <initializer_list>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -96,6 +97,56 @@ AirSettingsDialog *airDialog(const QWidget &dock)
 {
 	return static_cast<AirSettingsDialog *>(dock.findChild<QDialog *>("airSettingsDialog"));
 }
+
+// Throws from the calls a test says fail.
+class FailingBackend : public FakeBackend {
+public:
+	bool sourcesFail = false;
+	bool settingsFail = false;
+	bool encodersFail = false;
+	bool replaysFail = false;
+	bool runningFails = false;
+	bool logFails = false;
+
+	std::vector<DockSource> sources() const override
+	{
+		failIf(sourcesFail);
+		return FakeBackend::sources();
+	}
+	BufferSettings settings() const override
+	{
+		failIf(settingsFail);
+		return FakeBackend::settings();
+	}
+	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override
+	{
+		failIf(encodersFail);
+		return FakeBackend::encoderChoices();
+	}
+	std::vector<tapeloop::ui::DockReplay> replays(const std::string &tag = {}) const override
+	{
+		failIf(replaysFail);
+		return FakeBackend::replays(tag);
+	}
+	bool running() const override
+	{
+		failIf(runningFails);
+		return FakeBackend::running();
+	}
+	void log(const std::string &message) override
+	{
+		FakeBackend::log(message);
+		failIf(logFails);
+	}
+
+private:
+	static void failIf(bool fails)
+	{
+		if (fails) {
+			throw std::runtime_error("out of order");
+		}
+	}
+};
 
 template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 {
@@ -1545,6 +1596,101 @@ TEST_CASE("every string the dock asks for is in the locale file")
 
 	// The plugin looks the dock's title up itself, when it adds the dock.
 	CHECK(tapeloop::test::localeStrings().contains("Dock.Title"));
+}
+
+TEST_CASE("a part of the dock that fails leaves the others following the backend")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	REQUIRE(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Start"));
+
+	SECTION("the encoders")
+	{
+		backend.encodersFail = true;
+	}
+	SECTION("the settings")
+	{
+		backend.settingsFail = true;
+	}
+	SECTION("the sources")
+	{
+		backend.sourcesFail = true;
+	}
+
+	backend.isRunning = true;
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.captureReplay();
+	tapeloop::ui::DockExport failed;
+	failed.state = tapeloop::ui::DockExport::State::Failed;
+	backend.exportList = {failed};
+	dock.refresh();
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
+	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
+	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(backend.logged.size() == 1);
+}
+
+TEST_CASE("the start and stop button failing leaves the rest of the dock working")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.runningFails = true;
+	TapeloopDock dock(backend, localeText());
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.current.length = 120s;
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
+	CHECK(child<QTableWidget>(dock, "sources")->rowCount() == 3);
+	CHECK(child<QSpinBox>(dock, "length")->value() == 120);
+}
+
+TEST_CASE("the dock logs a part that fails once until it works again")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	CHECK(backend.logged.empty());
+
+	backend.encodersFail = true;
+	dock.refresh();
+	dock.refresh();
+	REQUIRE(backend.logged.size() == 1);
+	CHECK(backend.logged[0] == "The dock could not update the list of encoders: out of order");
+
+	// Another part has a line of its own.
+	backend.replaysFail = true;
+	dock.refresh();
+	dock.refresh();
+	REQUIRE(backend.logged.size() == 2);
+	CHECK(backend.logged[1] == "The dock could not update the replays: out of order");
+
+	backend.encodersFail = false;
+	dock.refresh();
+	CHECK(backend.logged.size() == 2);
+	backend.encodersFail = true;
+	dock.refresh();
+	dock.refresh();
+	CHECK(backend.logged.size() == 3);
+}
+
+TEST_CASE("a log that fails does not stop the dock")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.logFails = true;
+	backend.sourcesFail = true;
+	TapeloopDock dock(backend, localeText());
+	backend.isRunning = true;
+	backend.captureReplay();
+	dock.refresh();
+	CHECK_FALSE(backend.logged.empty());
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
 }
 
 TEST_CASE("refreshing the dock changes nothing")

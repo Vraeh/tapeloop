@@ -246,6 +246,11 @@ void ManagerDockBackend::seekPlayer(Nanoseconds position)
 	}
 }
 
+void ManagerDockBackend::log(const std::string &message)
+{
+	blog(LOG_WARNING, "[tapeloop] %s", message.c_str());
+}
+
 std::vector<ui::DockExport> ManagerDockBackend::exports() const
 {
 	std::vector<ui::DockExport> exports;
