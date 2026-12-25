@@ -98,20 +98,22 @@ struct AudioTimelineConfig {
 	Nanoseconds fade = std::chrono::milliseconds(10);
 	// libobs moves audio stamped closer than this to the end of the last back onto that end.
 	Nanoseconds gap = std::chrono::milliseconds(70);
-	// Added to the gap. libobs counts that end by itself, in rounded lengths and without what
-	// its resampler holds back, which so far only makes it earlier.
-	Nanoseconds gapMargin = std::chrono::milliseconds(1);
+	// Added to the gap. libobs counts that end by itself, without what its resampler holds
+	// back. What is taken off here for that is half a frame off at each change of rate, either
+	// way, so after some hundreds of them its end may be a few milliseconds later than ours.
+	Nanoseconds gapMargin = std::chrono::milliseconds(5);
 };
 
 // Turns the ticks of a player into the audio to push to OBS, so that each sample plays when
 // the playhead is on it. Audio that reaches OBS late delays the audio of the whole program
 // until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the sample
-// where the last one ended. What was pushed cannot be taken back, so when the audio stops
-// or moves elsewhere it first fades out from there. Audio that starts before the last has
-// played continues it. Any later one starts at the next tick, or further on to leave a gap
-// that OBS does not close. Slowed down, the frames of a clip stay as they are and only
-// declare a lower rate, which OBS resamples. It never reads a clock and does not allocate
-// after construction. Used from one thread.
+// where the last one ended, or a little before when the rate or the format changes, which
+// loses the end of the silence between them. What was pushed cannot be taken back, so when
+// the audio stops or moves elsewhere it first fades out from there. Audio that starts before
+// the last has played continues it. Any later one starts at the next tick, or further on to
+// leave a gap that OBS does not close. Slowed down, the frames of a clip stay as they are and
+// only declare a lower rate, which OBS resamples. It never reads a clock and does not
+// allocate after construction. Used from one thread.
 class AudioTimeline {
 public:
 	static constexpr size_t kMaxChunkFrames = 1024;
@@ -130,7 +132,7 @@ public:
 private:
 	bool playing() const noexcept { return ahead_ > 0; }
 	bool follows(const AudioTick &tick) const noexcept;
-	Nanoseconds nextStart(Nanoseconds videoTime, Nanoseconds interval) const noexcept;
+	Nanoseconds nextStart(Nanoseconds videoTime, Nanoseconds interval, bool newResampler) const noexcept;
 	std::span<float> plane(size_t channel) noexcept
 	{
 		return std::span{samples_}.subspan(channel * planeFrames_, planeFrames_);
@@ -140,7 +142,8 @@ private:
 	void fadeOut(AudioSink &sink) noexcept;
 	void pushTail(AudioSink &sink) noexcept;
 	void pushSilence(int64_t frames, AudioSink &sink) noexcept;
-	int64_t heldFrames() const noexcept;
+	int64_t flushFrames() const noexcept;
+	Nanoseconds lostTime() const noexcept;
 
 	void readAhead(PcmProvider &pcm, int64_t frames) noexcept;
 	void applyFades(int64_t frames, int64_t untilSilence) noexcept;

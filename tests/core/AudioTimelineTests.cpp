@@ -47,13 +47,21 @@ constexpr int64_t kFade = 480;
 // The frame at 48 kHz where a playing tick starts: half a second and an interval in.
 constexpr int64_t kFirstFrame = 24'800;
 // What libobs closes by itself, and a margin.
-constexpr Nanoseconds kGap = 71ms;
+constexpr Nanoseconds kLibobsCloses = 70ms;
+constexpr Nanoseconds kGap = kLibobsCloses + 5ms;
+constexpr uint32_t kOutputRate = 48'000;
 // What goes out ahead of a tick, past the two intervals.
 constexpr Nanoseconds kLeadMargin = 1ms;
 
 Nanoseconds timeOf(int64_t frames, uint32_t sampleRate)
 {
 	return Nanoseconds{rescale(frames, {1, static_cast<int32_t>(sampleRate)}, tapeloop::kNanosecondTimebase)};
+}
+
+// What the resampler of libobs holds back at a rate, and loses when the next one is made.
+Nanoseconds lostTime(uint32_t sampleRate)
+{
+	return sampleRate == kOutputRate ? 0ns : timeOf(16, std::min(sampleRate, kOutputRate));
 }
 
 Nanoseconds distance(Nanoseconds a, Nanoseconds b)
@@ -132,17 +140,19 @@ class Recorder final : public AudioSink {
 public:
 	void push(const AudioChunk &chunk) noexcept override
 	{
-		if (!chunks.empty() && chunk.time != end()) {
+		const PcmFormat format{chunk.sampleRate, chunk.channels, chunk.layout};
+		const bool changes = format != format_;
+		if (!chunks.empty() && chunk.time != end() - (changes ? lostTime(format_.sampleRate) : 0ns)) {
 			contiguous = false;
 			shortestGap = std::min(shortestGap, chunk.time - end());
 		}
-		if (chunks.empty() || chunk.time != end() || chunk.sampleRate != chunks.back().sampleRate) {
+		if (chunks.empty() || chunk.time != end() || changes) {
 			pieceStart_ = chunk.time;
 			pieceFrames_ = 0;
 		}
 		pieceFrames_ += chunk.frames;
 		frames += chunk.frames;
-		sampleRate_ = chunk.sampleRate;
+		format_ = format;
 		chunks.push_back(chunk);
 		for (uint32_t frame = 0; keepSamples && frame < chunk.frames; ++frame) {
 			keep(chunk, frame);
@@ -157,7 +167,10 @@ public:
 		shortestGap = Nanoseconds::max();
 	}
 
-	Nanoseconds end() const { return pieceStart_ + (pieceFrames_ == 0 ? 0ns : timeOf(pieceFrames_, sampleRate_)); }
+	Nanoseconds end() const
+	{
+		return pieceStart_ + (pieceFrames_ == 0 ? 0ns : timeOf(pieceFrames_, format_.sampleRate));
+	}
 	// The largest change of gain between neighbours, from silence before the first.
 	double largestStep() const
 	{
@@ -207,7 +220,56 @@ private:
 
 	Nanoseconds pieceStart_{0};
 	int64_t pieceFrames_ = 0;
-	uint32_t sampleRate_ = 0;
+	PcmFormat format_;
+};
+
+// Where libobs takes the audio of a source to end. It moves a chunk stamped close to that
+// end onto it, and counts the frames that came out of its resampler.
+class LibobsEnd final : public AudioSink {
+public:
+	void push(const AudioChunk &chunk) noexcept override
+	{
+		const PcmFormat format{chunk.sampleRate, chunk.channels, chunk.layout};
+		if (format != format_) {
+			format_ = format;
+			in_ = 0;
+			out_ = 0;
+		}
+		const bool first = pushed == 0;
+		const Nanoseconds off = distance(chunk.time, end);
+		++pushed;
+		if (first || off >= kLibobsCloses) {
+			++kept;
+			end = chunk.time;
+		} else {
+			furthest = std::max(furthest, off);
+		}
+		in_ += chunk.frames;
+		const int64_t held = rescale(lostTime(chunk.sampleRate).count(), tapeloop::kNanosecondTimebase,
+					     {1, static_cast<int32_t>(kOutputRate)});
+		const int64_t out = std::max(
+			rescale(in_, {static_cast<int32_t>(kOutputRate), static_cast<int32_t>(chunk.sampleRate)},
+				{1, 1}) -
+				held,
+			int64_t{0});
+		end += timeOf(out - out_, kOutputRate);
+		out_ = out;
+		soundEnd = chunk.planes[0][chunk.frames - 1] != 0.0f ? end + timeOf(held, kOutputRate) : soundEnd;
+	}
+
+	Nanoseconds end{0};
+	// Where the last sound ends, once it is out of the resampler.
+	Nanoseconds soundEnd{0};
+	int pushed = 0;
+	// The chunks that stayed at their own time.
+	int kept = 0;
+	// The most any other was moved.
+	Nanoseconds furthest{0};
+
+private:
+	PcmFormat format_;
+	int64_t in_ = 0;
+	int64_t out_ = 0;
 };
 
 // Ten seconds of clip played at 1x and 60 fps from half a second in.
@@ -232,12 +294,25 @@ void playFor(AudioTick &tick, Nanoseconds elapsed)
 	tick.position += Nanoseconds{elapsed.count() * tick.rate / 1000};
 }
 
-void playTicks(AudioTimeline &timeline, AudioTick &tick, Recorder &recorder, int ticks)
+void playTicks(AudioTimeline &timeline, AudioTick &tick, AudioSink &sink, int ticks)
 {
 	for (int i = 0; i < ticks; ++i) {
-		timeline.tick(tick, recorder);
+		timeline.tick(tick, sink);
 		playFor(tick, tick.interval);
 	}
+}
+
+// Takes the rate from 1x to 0.25x and back, one change every some ticks.
+void dragRate(AudioTimeline &timeline, AudioTick &tick, AudioSink &sink, Nanoseconds length, int each)
+{
+	const int64_t ticks = length / tick.interval;
+	for (int64_t i = 0; i < ticks; ++i) {
+		if (i % each == 0) {
+			tick.rate = static_cast<int32_t>(250 + std::abs(ticks - 2 * i) * 750 / ticks);
+		}
+		playTicks(timeline, tick, sink, 1);
+	}
+	tick.rate = 1000;
 }
 
 // The frame a playhead at the tick's place reaches at a time.
@@ -1609,7 +1684,8 @@ TEST_CASE("AudioTimeline stops and starts when slow motion loses and gets its au
 	// The silence is over whatever the rate that follows it.
 	tick.slowMotion = true;
 	tick.rate = GENERATE(500, 750);
-	const Nanoseconds start = atOnce ? end : tick.videoTime + tick.interval;
+	const Nanoseconds lost = tick.rate == 500 ? 0ns : lostTime(24'000);
+	const Nanoseconds start = atOnce ? end - lost : tick.videoTime + tick.interval;
 	const AudioTick again = tick;
 	playTicks(timeline, tick, recorder, 10);
 	REQUIRE(recorder.frames > stopped);
@@ -1664,6 +1740,77 @@ TEST_CASE("AudioTimeline keeps its bounds while the rate is dragged")
 	playTicks(timeline, tick, recorder, 20);
 	CHECK(recorder.samples.back().gain == 1.0f);
 	CHECK(std::abs(recorder.samples.back().frame - frameAt(tick, recorder.samples.back().time)) <= 2);
+}
+
+TEST_CASE("AudioTimeline stays with the end of libobs while the rate is dragged")
+{
+	const uint32_t sampleRate = GENERATE(48'000u, 44'100u);
+	const Nanoseconds interval = GENERATE(Nanoseconds{8'333'333}, Nanoseconds{16'666'667}, Nanoseconds{33'333'333});
+	const Nanoseconds length = GENERATE(Nanoseconds{500ms}, Nanoseconds{2s}, Nanoseconds{5s});
+	const int each = GENERATE(1, 3);
+	CAPTURE(sampleRate, interval.count(), length.count(), each);
+	NumberedPcm pcm({sampleRate, 2, 2});
+	LibobsEnd libobs;
+	AudioTimeline timeline;
+	AudioTick tick = playingTick(pcm);
+	tick.interval = interval;
+	tick.slowMotion = true;
+	playTicks(timeline, tick, libobs, 10);
+	dragRate(timeline, tick, libobs, length, each);
+	// One hole or one overlap of any of the changes would be a click.
+	CHECK(libobs.kept == 1);
+	CHECK(libobs.furthest < 2ms);
+
+	SECTION("then it plays on")
+	{
+		playTicks(timeline, tick, libobs, 20);
+		CHECK(libobs.kept == 1);
+	}
+	SECTION("then it pauses")
+	{
+		tick.playing = false;
+		playTicks(timeline, tick, libobs, 1);
+		CHECK(libobs.end - libobs.soundEnd >= timeOf(1024, kOutputRate) - 1us);
+		playTicks(timeline, tick, libobs, 30);
+		tick.playing = true;
+		playTicks(timeline, tick, libobs, 10);
+		CHECK(libobs.kept == 2);
+	}
+	SECTION("then it stalls")
+	{
+		// The first of these leave no more than the gap before what comes next.
+		const Nanoseconds late = GENERATE(Nanoseconds{2ms}, Nanoseconds{40ms}, Nanoseconds{1s});
+		playFor(tick, libobs.end + late - tick.videoTime);
+		playTicks(timeline, tick, libobs, 20);
+		CHECK(libobs.kept == 2);
+	}
+	CHECK(libobs.furthest < 2ms);
+}
+
+TEST_CASE("AudioTimeline changes its rate on the tick at the soonest")
+{
+	NumberedPcm pcm(kStereo);
+	Recorder recorder;
+	AudioTimeline timeline;
+	AudioTick tick = playingTick(pcm);
+	tick.slowMotion = true;
+	tick.rate = 250;
+	playTicks(timeline, tick, recorder, 5);
+	tick.playing = false;
+	timeline.tick(tick, recorder);
+	const Nanoseconds end = recorder.end();
+	recorder.clear();
+
+	const Nanoseconds lost = lostTime(12'000);
+	const Nanoseconds before = GENERATE_COPY(Nanoseconds{1}, lost - 1ns, lost, lost + 1ns, Nanoseconds{5ms});
+	CAPTURE(before.count());
+	tick.playing = true;
+	tick.rate = 500;
+	tick.videoTime = end - before;
+	timeline.tick(tick, recorder);
+	REQUIRE_FALSE(recorder.chunks.empty());
+	CHECK(recorder.chunks.front().time == std::max(tick.videoTime, end - lost));
+	CHECK(std::abs(recorder.samples.front().frame - frameAt(tick, recorder.chunks.front().time)) <= 1);
 }
 
 TEST_CASE("AudioTimeline follows a rate that rounds to the one it plays at")

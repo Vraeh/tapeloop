@@ -45,8 +45,9 @@ constexpr Int128 kMaxTime = std::numeric_limits<int64_t>::max();
 
 constexpr double kTolerance = 5e6;
 constexpr int64_t kMixFrames = 1024;
-// What a resampler of libobs holds back, in frames of its lower rate, and the most silence
-// that is worth pushing for it.
+// What a resampler of libobs holds back, in frames of its lower rate, and the least and the
+// most silence that is worth pushing for it.
+constexpr int64_t kHeld = 16;
 constexpr int64_t kLeastHeld = 17;
 constexpr int64_t kMostHeld = 33;
 
@@ -112,6 +113,46 @@ struct Stretch {
 	}
 };
 
+// The end that libobs counts for the audio of a source, from what comes out of its resampler.
+class LibobsEnd {
+public:
+	explicit LibobsEnd(Int128 outputRate) : outputRate_(outputRate) {}
+
+	Int128 end() const { return end_; }
+	// Whether the last chunk was moved to where the one before it ended.
+	bool moved() const { return moved_; }
+
+	void push(const AudioChunk &chunk)
+	{
+		const PcmFormat format{chunk.sampleRate, chunk.channels, chunk.layout};
+		if (format != format_) {
+			format_ = format;
+			in_ = 0;
+			out_ = 0;
+		}
+		const Int128 stamp = chunk.time.count();
+		const Int128 off = stamp < end_ ? end_ - stamp : stamp - end_;
+		moved_ = off < 70'000'000;
+		in_ += chunk.frames;
+		Int128 out = in_;
+		if (format.sampleRate != outputRate_) {
+			const Int128 held =
+				divideRounded(kHeld * outputRate_, std::min<Int128>(format.sampleRate, outputRate_));
+			out = std::max<Int128>(divideRounded(in_ * outputRate_, format.sampleRate) - held, 0);
+		}
+		end_ = (moved_ ? end_ : stamp) + (out - out_) * kSecond / outputRate_;
+		out_ = out;
+	}
+
+private:
+	Int128 outputRate_;
+	PcmFormat format_;
+	Int128 in_ = 0;
+	Int128 out_ = 0;
+	Int128 end_ = 2 * kMinTime;
+	bool moved_ = false;
+};
+
 // The rules of the timeline, checked against what it reads and pushes in each tick.
 class Model final : public AudioSink {
 public:
@@ -120,7 +161,8 @@ public:
 		  fade_(std::clamp<Nanoseconds>(config.fade, 1ms, 100ms).count()),
 		  gap_((std::clamp<Nanoseconds>(config.gap, 0ns, 1s) +
 			std::clamp<Nanoseconds>(config.gapMargin, 0ns, 1s))
-			       .count())
+			       .count()),
+		  libobs_(outputRate_)
 	{
 	}
 
@@ -186,7 +228,8 @@ public:
 			require(!resamplerChanges() || silentFrames_ >= heldBack(kLeastHeld));
 			checkSilenceBetween();
 		}
-		if (ranOut_ || rate_ != stretch_.rate) {
+		followStart();
+		if (ranOut_ || resamplerChanges()) {
 			pieceStart_ = start();
 			pieceFrames_ = 0;
 		}
@@ -230,6 +273,7 @@ public:
 		samples_ += int64_t{chunk.frames} * chunk.channels;
 		pieceFrames_ += chunk.frames;
 		end_ = clampTime(pieceStart_ + divideRounded(pieceFrames_ * kSecond, stretch_.rate));
+		checkLibobs(chunk);
 		if (silentFrames_ == 0) {
 			heardEnd_ = *end_;
 			require(!current || heardEnd_ <= horizon_ + oneFrame());
@@ -269,12 +313,12 @@ public:
 	}
 
 private:
-	// Where new audio starts: after what has not played yet, else at the next tick and a gap
-	// away from it.
+	// Where new audio starts: after what has not played yet, less what libobs loses of it, else
+	// at the next tick and a gap away from it.
 	Int128 start() const
 	{
 		if (end_ && *end_ > now_) {
-			return *end_;
+			return resamplerChanges() ? std::max(now_, *end_ - lost()) : *end_;
 		}
 		const Int128 nextTick = clampTime(now_ + interval_);
 		return end_ ? std::max(nextTick, clampTime(*end_ + gap_)) : nextTick;
@@ -304,7 +348,51 @@ private:
 		return std::max<Int128>(kMixFrames, divideUp(kMixFrames * stretch_.rate, outputRate_));
 	}
 
+	// How long what the resampler loses when it changes lasts.
+	Int128 lost() const
+	{
+		return stretch_.rate == outputRate_
+			       ? 0
+			       : divideRounded(kHeld * kSecond, std::min<Int128>(stretch_.rate, outputRate_));
+	}
+
 	bool resamplerChanges() const { return format_ != stretch_.format || rate_ != stretch_.rate; }
+
+	// What the end of libobs may be off by from here on. New audio after a gap starts afresh,
+	// and else each change of rate rounds, and may come too late to go back by all it lost.
+	void followStart()
+	{
+		const Int128 frame = divideUp(kSecond, outputRate_);
+		if (ranOut_) {
+			mustMove_ = false;
+			// With a gap of less, libobs moves the start back onto the last audio.
+			const bool apart = gap_ - wander_ >= 70'000'000;
+			mustStay_ = libobsKnown_ && apart;
+			libobsKnown_ = exact_ && (apart || !end_);
+			// The same resampler still holds the end of the last audio, and loses no more.
+			wander_ = frame + (resamplerChanges() ? 0 : lost());
+		} else if (resamplerChanges()) {
+			wander_ += frame + start() - (*end_ - lost());
+		}
+	}
+
+	void checkLibobs(const AudioChunk &chunk)
+	{
+		libobs_.push(chunk);
+		require(!mustStay_ || !libobs_.moved());
+		mustStay_ = false;
+		// Slower than any real audio, what is held lasts longer than libobs closes.
+		if (!libobsKnown_ || !exact_ || lost() + wander_ >= 70'000'000) {
+			libobsKnown_ = false;
+			return;
+		}
+		require(!mustMove_ || libobs_.moved());
+		mustMove_ = true;
+		// Each chunk rounds down by less than a nanosecond.
+		++wander_;
+		const Int128 behind = *end_ - libobs_.end();
+		require(behind >= -wander_ && behind <= lost() + wander_);
+	}
 
 	// Audio that continues the last leaves no silence before it but what the resampler needs.
 	void checkSilenceBetween() const
@@ -396,6 +484,13 @@ private:
 	Int128 pieceStart_ = 0;
 	Int128 pieceFrames_ = 0;
 	std::optional<Int128> end_;
+	LibobsEnd libobs_;
+	// How far the end of libobs may be from where it should.
+	Int128 wander_ = 0;
+	bool libobsKnown_ = false;
+	// Whether libobs has to put the next chunk after the last, or must not.
+	bool mustMove_ = false;
+	bool mustStay_ = false;
 	Int128 heardEnd_ = kMinTime;
 	double lastGain_ = 0.0;
 	double lastSteepest_ = 0.0;

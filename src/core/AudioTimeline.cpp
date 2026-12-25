@@ -40,9 +40,8 @@ constexpr uint32_t kMinOutputRate = 8'000;
 // pushing when it is less, so the end of a fade out is only heard with as much after it.
 constexpr int64_t kMixFrames = 1024;
 // Its resampler also holds back about 16 frames of the lower rate, and loses them when the
-// rate or the format of the chunks changes. Twice that is safe, and covers the rounding
-// between rates.
-constexpr int64_t kResamplerFrames = 32;
+// rate or the format of the chunks changes.
+constexpr int64_t kResamplerFrames = 16;
 
 Rational frameTimebase(uint32_t sampleRate) noexcept
 {
@@ -126,13 +125,14 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		pushTail(sink);
 		return;
 	}
-	if (!playing() && tailDue_ && (format != format_ || rate != rate_)) {
-		pushSilence(heldFrames(), sink);
+	const bool newResampler = format != format_ || rate != rate_;
+	if (!playing() && tailDue_ && newResampler) {
+		pushSilence(flushFrames(), sink);
 	}
 
 	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
-	const Nanoseconds start = nextStart(tick.videoTime, interval);
-	const bool newPiece = ranOut || rate != rate_;
+	const Nanoseconds start = nextStart(tick.videoTime, interval, newResampler);
+	const bool newPiece = ranOut || newResampler;
 	const Nanoseconds pieceStart = newPiece ? start : pieceStart_;
 	const int64_t pieceFrames = newPiece ? 0 : pieceFrames_;
 	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval + kLeadMargin);
@@ -174,14 +174,19 @@ bool AudioTimeline::follows(const AudioTick &tick) const noexcept
 	return saturatingSub(media, planned) <= kMappingTolerance && saturatingSub(planned, media) <= kMappingTolerance;
 }
 
-// Audio that has not played yet is continued. Once it has, what comes next must not land
-// within the gap: libobs would move it back onto an end it may have mixed past already. Nor
-// may it start on the tick, whose video time has passed when the audio reaches libobs, by up
-// to an interval after a late frame: a window mixed in between would find it missing.
-Nanoseconds AudioTimeline::nextStart(Nanoseconds videoTime, Nanoseconds interval) const noexcept
+// Audio that has not played yet is continued. For libobs it ends before the silence that its
+// resampler lost, and the next audio goes there. Counted from the end of what was pushed it
+// would come that much too early, and more with each change, until a stamp was a gap away
+// from the end of libobs and left a hole.
+//
+// Once the audio has played, what comes next must not land within the gap: libobs would move
+// it back onto an end it may have mixed past already. Nor may it start on the tick, whose
+// video time has passed when the audio reaches libobs, by up to an interval after a late
+// frame: a window mixed in between would find it missing.
+Nanoseconds AudioTimeline::nextStart(Nanoseconds videoTime, Nanoseconds interval, bool newResampler) const noexcept
 {
 	if (end_ > videoTime) {
-		return end_;
+		return newResampler ? std::max(videoTime, saturatingSub(end_, lostTime())) : end_;
 	}
 	const Nanoseconds nextTick = saturatingAdd(videoTime, interval);
 	return end_ == Nanoseconds::min() ? nextTick : std::max(nextTick, saturatingAdd(end_, gap_));
@@ -217,7 +222,7 @@ void AudioTimeline::pushTail(AudioSink &sink) noexcept
 	if (!tailDue_) {
 		return;
 	}
-	pushSilence(std::max(kMixFrames, framesAtRate(kMixFrames, outputRate_, rate_)) + heldFrames(), sink);
+	pushSilence(std::max(kMixFrames, framesAtRate(kMixFrames, outputRate_, rate_)) + flushFrames(), sink);
 	tailDue_ = false;
 }
 
@@ -234,9 +239,17 @@ void AudioTimeline::pushSilence(int64_t frames, AudioSink &sink) noexcept
 	}
 }
 
-int64_t AudioTimeline::heldFrames() const noexcept
+// The silence that brings the last audio out of the resampler. Twice what it holds is safe,
+// and covers the rounding between rates.
+int64_t AudioTimeline::flushFrames() const noexcept
 {
-	return rate_ == outputRate_ ? 0 : framesAtRate(kResamplerFrames, std::min(rate_, outputRate_), rate_);
+	return rate_ == outputRate_ ? 0 : framesAtRate(2 * kResamplerFrames, std::min(rate_, outputRate_), rate_);
+}
+
+// How long what the resampler holds lasts.
+Nanoseconds AudioTimeline::lostTime() const noexcept
+{
+	return rate_ == outputRate_ ? 0ns : timeOfFrames(kResamplerFrames, std::min(rate_, outputRate_));
 }
 
 // Brings the frames held up to a number, or to the end of the clip.
