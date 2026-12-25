@@ -215,7 +215,15 @@ void CaptureManager::poll()
 	takeExportResults();
 	library_.releaseExpired();
 
-	for (const auto &gone : stopIf([](const std::string &, Entry &entry) { return entry.removed.load(); })) {
+	const auto sourceGone = [](const std::string &uuid, Entry &entry) {
+		// The signal is only connected once a start worked, which a restart can fail to do.
+		if (entry.source || !entry.recovery.failed) {
+			return entry.removed.load();
+		}
+		const OBSSourceAutoRelease source = sourceByUuid(uuid);
+		return !source || obs_source_removed(source);
+	};
+	for (const auto &gone : stopIf(sourceGone)) {
 		entries_.erase(gone);
 	}
 
@@ -350,7 +358,7 @@ SourceStatus CaptureManager::status(const std::string &uuid) const
 		const Entry &entry = *found->second;
 		status.stats = entry.capture.stats();
 		// A restart that did not start leaves the capture stopped until the next one.
-		if (entry.recovery.failed && !entry.retry && status.stats.state == CaptureState::Stopped) {
+		if (entry.recovery.failed && status.stats.state == CaptureState::Stopped) {
 			status.stats.state = CaptureState::Failed;
 		}
 		status.activationLeftOut = entry.activationLeftOut;
@@ -735,14 +743,18 @@ void CaptureManager::applyBudget()
 {
 	std::vector<Entry *> running;
 	std::vector<size_t> needs;
+	uint64_t budget = memoryBudget();
 	for (auto &[uuid, entry] : entries_) {
 		entry->budgetLimited = false;
 		if (const size_t need = entry->capture.byteNeed(); need != 0) {
 			running.push_back(entry.get());
 			needs.push_back(need);
+		} else if (const SourceBuffer *kept = entry->capture.buffer()) {
+			// One that waits for its next restart, say, holds what it has until that expires.
+			budget -= std::min<uint64_t>(budget, kept->stats().bytes);
 		}
 	}
-	const std::vector<size_t> shares = shareBudget(needs, memoryBudget());
+	const std::vector<size_t> shares = shareBudget(needs, budget);
 	for (size_t i = 0; i < running.size(); ++i) {
 		running[i]->capture.limitBytes(shares[i]);
 		// The margin of a need is for a bitrate that runs over; a share without it still
@@ -833,7 +845,12 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 		return StartOutcome::Failed;
 	}
 
-	const StartResult result = entry.capture.start(source, captureSettings(uuid, candidates), keepBuffer);
+	CaptureSettings settings = captureSettings(uuid, candidates);
+	// Another length would take another buffer, so a new one waits for a start that empties it.
+	if (const SourceBuffer *kept = entry.capture.buffer(); kept && keepBuffer) {
+		settings.bufferLength = kept->window();
+	}
+	const StartResult result = entry.capture.start(source, settings, keepBuffer);
 	if (result != StartResult::Started) {
 		entry.retry = result == StartResult::NoSourceSize;
 		if (!entry.retry) {
@@ -882,7 +899,8 @@ bool CaptureManager::takeRestart(const std::string &uuid, Entry &entry, Nanoseco
 		     nameOf(uuid).c_str(), entry.recovery.restarts, kMaxRestarts);
 		return true;
 	}
-	if (!entry.capture.active() || entry.capture.sourceSizeMatches()) {
+	// The restart after a failure takes the source's size of then, and is counted.
+	if (entry.recovery.failed || !entry.capture.active() || entry.capture.sourceSizeMatches()) {
 		return false;
 	}
 	// The view keeps the size it started with, so the capture restarts on the source's new

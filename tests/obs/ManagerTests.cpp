@@ -808,6 +808,25 @@ struct NvencCapture {
 		manager.setSettings(settings);
 	}
 
+	void resize(uint32_t width, uint32_t height)
+	{
+		OBSDataAutoRelease size = obs_data_create();
+		obs_data_set_int(size, "width", width);
+		obs_data_set_int(size, "height", height);
+		obs_source_update(pattern, size);
+		REQUIRE(waitFor([&] { return obs_source_get_width(pattern) == width; }, 5s));
+	}
+
+	// Its encoder fails and no encoder takes the restart, so it waits for the next one.
+	void failRestart()
+	{
+		failEncoding();
+		tapeloop::test::refuseCaptureStarts(true);
+		manager.poll();
+		tapeloop::test::refuseCaptureStarts(false);
+		REQUIRE(state() == CaptureState::Failed);
+	}
+
 	CaptureState state() const { return manager.status(uuid).stats.state; }
 };
 
@@ -821,6 +840,7 @@ struct RestartWait {
 
 constexpr const char *kRestarting = "restarting its capture (try";
 constexpr const char *kGaveUp = "is not restarted again after its encoder failed";
+constexpr const char *kResized = "changed size, restarting its capture";
 
 TEST_CASE_METHOD(ObsFixture, "a source whose HEVC encoder fails uses that vendor's H.264 from its next start",
 		 "[obs][manager]")
@@ -1101,34 +1121,176 @@ TEST_CASE_METHOD(ObsFixture, "a restart no encoder takes counts and the next one
 
 TEST_CASE_METHOD(ObsFixture, "a restart that finds no picture waits for one as a single try", "[obs][manager]")
 {
+	int tries = 1;
+	SECTION("the first one") {}
+	SECTION("the last one")
+	{
+		tries = 3;
+	}
 	const RestartWait wait(0ms);
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
 	LogCounter restarts(kRestarting);
+	LogCounter gaveUp(kGaveUp);
+	for (int restart = 1; restart < tries; ++restart) {
+		capture.failEncoding();
+		manager.poll();
+		REQUIRE(capture.state() == CaptureState::Running);
+	}
 	capture.failEncoding();
 	const tapeloop::SourceBuffer *buffer = manager.buffer(capture.uuid);
 	const tapeloop::SourceBufferStats held = buffer->stats();
 
-	const auto resize = [&](uint32_t width, uint32_t height) {
-		OBSDataAutoRelease size = obs_data_create();
-		obs_data_set_int(size, "width", width);
-		obs_data_set_int(size, "height", height);
-		obs_source_update(capture.pattern, size);
-		REQUIRE(waitFor([&] { return obs_source_get_width(capture.pattern) == width; }, 5s));
-	};
-	resize(0, 0);
+	capture.resize(0, 0);
 	for (int poll = 0; poll < 4; ++poll) {
 		manager.poll();
 		CHECK(capture.state() == CaptureState::Waiting);
 	}
 	manager.setSettings(capture.settings);
-	CHECK(restarts.lines == 1);
+	CHECK(restarts.lines == tries);
+	CHECK(gaveUp.lines == 0);
 
-	resize(320, 180);
+	capture.resize(320, 180);
 	manager.poll();
 	REQUIRE(capture.state() == CaptureState::Running);
 	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, held.gopCount + 2); }, 60s));
 	CHECK(buffer->stats().oldestTime == held.oldestTime);
+	CHECK(restarts.lines == tries);
+	CHECK(gaveUp.lines == 0);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source that changes size after its encoder failed waits for its restart",
+		 "[obs][manager]")
+{
+	const RestartWait wait(1h);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter resized(kResized);
+	LogCounter gaveUp(kGaveUp);
+	capture.failEncoding();
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+
+	capture.failEncoding();
+	capture.resize(640, 360);
+	manager.poll();
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(restarts.lines == 1);
+
+	CaptureManager::setRestartWait(0ms);
+	SECTION("the restart takes the new size")
+	{
+		manager.poll();
+		REQUIRE(capture.state() == CaptureState::Running);
+		CHECK(restarts.lines == 2);
+		CHECK(manager.status(capture.uuid).stats.outputSize == FrameSize{640, 360});
+	}
+	SECTION("none is left")
+	{
+		for (int restart = 2; restart <= 3; ++restart) {
+			manager.poll();
+			REQUIRE(capture.state() == CaptureState::Running);
+			capture.failEncoding();
+		}
+		capture.resize(320, 180);
+		manager.poll();
+		manager.poll();
+		CHECK(capture.state() == CaptureState::Failed);
+		CHECK(restarts.lines == 3);
+		CHECK(gaveUp.lines == 1);
+	}
+	CHECK(resized.lines == 0);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length", "[obs][manager]")
+{
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	capture.settings.length = 2 * length;
+	manager.setSettings(capture.settings);
+	SECTION("after its encoder failed")
+	{
+		capture.failEncoding();
+	}
+	SECTION("after its source changed size")
+	{
+		capture.resize(640, 360);
+	}
+	const tapeloop::SourceBufferStats held = manager.buffer(capture.uuid)->stats();
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, held.gopCount + 2); }, 60s));
+	CHECK(manager.buffer(capture.uuid)->stats().discontinuities == 1);
+	CHECK(manager.buffer(capture.uuid)->stats().oldestTime == held.oldestTime);
+	CHECK(manager.buffer(capture.uuid)->window() == length);
+
+	// The operator's own start takes the length set since.
+	REQUIRE(manager.manualStop());
+	REQUIRE(manager.manualStart());
+	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a buffer that waits for its restart counts in the budget", "[obs][manager]")
+{
+	const RestartWait wait(1h);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	capture.settings.bufferMemoryMiB = 1;
+	manager.setSettings(capture.settings);
+	capture.failRestart();
+
+	OBSSourceAutoRelease other = createTestPattern(320, 180, "Other");
+	const std::string otherUuid = uuidOf(other);
+	capture.settings.sources[otherUuid].selected = true;
+	manager.setSettings(capture.settings);
+	REQUIRE(manager.status(otherUuid).stats.state == CaptureState::Running);
+	const auto held = [&] {
+		return manager.buffer(capture.uuid)->stats().bytes;
+	};
+	const auto otherLimit = [&] {
+		return manager.buffer(otherUuid)->byteBudget();
+	};
+	REQUIRE(held() > 0);
+	CHECK(held() + otherLimit() <= manager.memoryBudget());
+	manager.poll();
+	CHECK(held() + otherLimit() <= manager.memoryBudget());
+	CHECK(manager.status(otherUuid).budgetLimited);
+
+	CaptureManager::setRestartWait(0ms);
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK(manager.buffer(capture.uuid)->byteBudget() + otherLimit() <= manager.memoryBudget());
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source removed while it waits for a restart gives up its buffer", "[obs][manager]")
+{
+	const RestartWait wait(1h);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	capture.failRestart();
+	REQUIRE(manager.buffer(capture.uuid) != nullptr);
+	obs_source_remove(capture.pattern);
+	SECTION("something still holds the source") {}
+	SECTION("nothing holds the source")
+	{
+		OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(capture.pattern);
+		capture.pattern = nullptr;
+		REQUIRE(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
+	}
+	CaptureManager::setRestartWait(0ms);
+	for (int poll = 0; poll < 3; ++poll) {
+		manager.poll();
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		CHECK(capture.state() == CaptureState::Stopped);
+	}
 	CHECK(restarts.lines == 1);
 	manager.manualStop();
 }
