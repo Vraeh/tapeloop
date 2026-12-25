@@ -22,6 +22,9 @@ function(set_target_properties_plugin target)
     ${target}
     PROPERTIES VERSION ${PLUGIN_VERSION} SOVERSION ${PLUGIN_VERSION_MAJOR} PREFIX ""
   )
+  # CMake pads a build RPATH with a trailing ':', an empty entry that the loader reads as
+  # the working directory. The install RPATH has no padding.
+  set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE)
 
   install(
     TARGETS ${target}
