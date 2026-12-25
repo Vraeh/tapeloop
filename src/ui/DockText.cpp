@@ -58,9 +58,10 @@ int indexOfResolution(ReplayResolution resolution)
 QString shownName(const std::string &name)
 {
 	QString shown = QString::fromStdString(name);
-	// Every character isLayoutControl names is in the Basic Multilingual Plane.
+	// Every control character and every character isLayoutControl names is in the Basic
+	// Multilingual Plane.
 	for (QChar &c : shown) {
-		if (isLayoutControl(c.unicode())) {
+		if (c.category() == QChar::Other_Control || isLayoutControl(c.unicode())) {
 			c = QChar(kLayoutMark);
 		}
 	}

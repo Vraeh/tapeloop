@@ -759,8 +759,14 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 	const auto withMark = [](char16_t code) {
 		return QStringLiteral("Liga") + QChar(code) + QStringLiteral("12:00:00, 3 sources");
 	};
-	const char16_t codes[] = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
-				  u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+	std::vector<char16_t> codes = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
+				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+	// The control characters, among them the newline a folder name can hold outside Windows.
+	for (char16_t code = 0; code <= 0x9F; ++code) {
+		if (code < 0x20 || code >= 0x7F) {
+			codes.push_back(code);
+		}
+	}
 	TapeloopDock dock(backend, localeText());
 	dock.show();
 	auto *list = child<QListWidget>(dock, "replays");

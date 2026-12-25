@@ -23,8 +23,9 @@ ReplayResolution resolutionAt(int index);
 int indexOfResolution(ReplayResolution resolution);
 
 // A folder or file name, or a message that may hold one, as the dock shows it: with
-// kLayoutMark in place of every character isLayoutControl names, which could draw one row of
-// a list as two or reorder what it says. Only for showing; the name itself stays as it is.
+// kLayoutMark in place of every control character, a newline among them, and of every
+// character isLayoutControl names, which could draw one row of a list as two or reorder what
+// it says. Only for showing; the name itself stays as it is.
 inline constexpr char16_t kLayoutMark = u'\uFFFD';
 QString shownName(const std::string &name);
 
