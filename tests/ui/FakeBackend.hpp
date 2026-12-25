@@ -59,6 +59,8 @@ public:
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
 	std::string introMissing;
 	std::string outroMissing;
+	std::string introUnplayable;
+	std::string outroUnplayable;
 	std::vector<std::string> logged;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
@@ -211,6 +213,8 @@ public:
 	tapeloop::AirRefusal airRefusal() const override { return refusal; }
 	std::string missingIntro() const override { return introMissing; }
 	std::string missingOutro() const override { return outroMissing; }
+	std::string unplayableIntro() const override { return introUnplayable; }
+	std::string unplayableOutro() const override { return outroUnplayable; }
 	void pickReplay(uint64_t id) override
 	{
 		++picks;

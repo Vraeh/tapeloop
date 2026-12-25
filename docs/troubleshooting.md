@@ -412,13 +412,13 @@ Dock messages:
   does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
   cannot go on air`. See "Replay list and files".
-- "That replay has no shown source that can play, so it did not go on air." Usually
-  every source the replay has is unticked under "Shown" in the dock, or has fewer than
-  two frames in it. Log: `No shown source of replay %llu has anything to play, so it
-  cannot go on air`. If the log says instead `No shown source of replay %llu could be
-  loaded`, `The replay player could not be made` or `A hotkey failed`, the computer may
-  be out of memory: send the log. With an intro this may show only once the intro ends;
-  the replay then goes back to live without its outro.
+- "That replay has no shown source that can play, so it was not shown." Usually every
+  source the replay has is unticked under "Shown" in the dock, or has fewer than two
+  frames in it. Log: `No shown source of replay %llu has anything to play, so it cannot
+  go on air`. If the log says instead `No shown source of replay %llu could be loaded, so
+  it was not shown`, `The replay player could not be made` or `A hotkey failed`, the
+  computer may be out of memory: send the log. With an intro this may show only once the
+  intro ends; the replay then goes back to live without its outro.
 - "A replay is already on air. Take it off air to put another one on." The replay on air
   goes on undisturbed, and the message goes when it is back to live. Log: `A replay is
   already on air, so replay %llu does not go on air`.
@@ -426,6 +426,15 @@ Dock messages:
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
   settings looks for the file again at once.
+- "The intro could not be played and only delays replays. Fix the file or pick another:
+  %1" and "The outro could not be played and only delays the way back to live. Fix the
+  file or pick another: %1". The file is there, but in the last replay that got to it OBS
+  showed nothing of it, for up to 5 seconds, or for its whole length when OBS can read
+  that. Try it in a Media Source of OBS: it may be damaged, still being copied, in a
+  format OBS does not play, hold only sound, or be on a drive too slow to open it in
+  time. The message goes once the file plays in a replay, or when you pick another. Log:
+  `%s could not be played, so the %s showed nothing`, with OBS's own lines about the
+  file, which start with `MP:`, before it.
 
 Log lines:
 

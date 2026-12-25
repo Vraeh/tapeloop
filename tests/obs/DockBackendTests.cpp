@@ -40,6 +40,7 @@
 #include <vector>
 
 using tapeloop::AirMediaKind;
+using tapeloop::AirPhase;
 using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
@@ -436,6 +437,69 @@ TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches th
 	sequence.destroyAir();
 	CHECK(backend.missingIntro().empty());
 	CHECK(backend.missingOutro().empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "an intro or outro that could not be played reaches the dock", "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OfflineHost host;
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const std::filesystem::path intro = host.dir.path() / "intro.mp4";
+	const std::filesystem::path outro = host.dir.path() / "outro.mp4";
+	std::ofstream(intro) << tapeloop::test::kUnplayableFile;
+	std::ofstream(outro) << tapeloop::test::kUnplayableFile;
+	BufferSettings settings = backend.settings();
+	settings.startWithOutputs = false;
+	settings.sources[obs_source_get_uuid(camera)].selected = true;
+	settings.air.intro.kind = AirMediaKind::Video;
+	settings.air.intro.path = tapeloop::utf8FromPath(intro);
+	settings.air.outro.kind = AirMediaKind::Video;
+	settings.air.outro.path = tapeloop::utf8FromPath(outro);
+	backend.setSettings(settings);
+	REQUIRE(runUntil([&] { return sequence.air().hasIntro() && sequence.air().hasOutro(); }));
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(tapeloop::test::waitFor(
+		[&] {
+			const tapeloop::SourceBuffer *buffer = manager.buffer(obs_source_get_uuid(camera));
+			return buffer && buffer->stats().gopCount >= 2;
+		},
+		std::chrono::seconds(60)));
+	const uint64_t replay = backend.captureReplay();
+	REQUIRE(replay != 0);
+	CHECK(backend.unplayableIntro().empty());
+	CHECK(backend.unplayableOutro().empty());
+
+	// An end before the video started counts for nothing.
+	const auto endPart = [&](AirPhase part) {
+		return runUntil([&] {
+			if (sequence.state().phase() == part) {
+				obs_source_media_ended(sequence.air().partSource(part));
+			}
+			return sequence.state().phase() != part;
+		});
+	};
+	REQUIRE(sequence.putOnAir(replay));
+	REQUIRE(sequence.state().phase() == AirPhase::Intro);
+	REQUIRE(endPart(AirPhase::Intro));
+	CHECK(backend.unplayableIntro() == settings.air.intro.path);
+	CHECK(backend.unplayableOutro().empty());
+	sequence.takeOffAir();
+	REQUIRE(sequence.state().phase() == AirPhase::Outro);
+	REQUIRE(endPart(AirPhase::Outro));
+	CHECK(backend.unplayableIntro() == settings.air.intro.path);
+	CHECK(backend.unplayableOutro() == settings.air.outro.path);
+	// Without a sequence nothing goes on air, so nothing failed to play.
+	CHECK(ManagerDockBackend(manager).unplayableIntro().empty());
+	CHECK(ManagerDockBackend(manager).unplayableOutro().empty());
+
+	// With the composition gone, nothing goes on air any more.
+	sequence.destroyAir();
+	CHECK(backend.unplayableIntro().empty());
+	CHECK(backend.unplayableOutro().empty());
 }
 
 TEST_CASE_METHOD(ObsFixture, "a dock edit waits for the replay on air to go off air", "[obs][dock][air]")
