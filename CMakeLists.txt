@@ -83,6 +83,7 @@ set_target_properties(
   ${CMAKE_PROJECT_NAME}
   PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
 )
+tapeloop_core_warnings(${CMAKE_PROJECT_NAME})
 
 # FrontendBridge needs obs-frontend-api, which the libobs tests do not link, so it is
 # not part of tapeloop-obs.
