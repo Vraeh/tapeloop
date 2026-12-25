@@ -19,6 +19,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -28,6 +29,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
@@ -229,8 +231,41 @@ protected:
 		}
 	}
 
+	// The note under the list makes room for itself out of the list, which would leave the
+	// row it belongs to out of view. A row that was out of view already is where the user
+	// scrolled away from it, and stays there. Not during a press, so that a row about to be
+	// dragged stays under the pointer.
+	void resizeEvent(QResizeEvent *event) override
+	{
+		const QRect row = visualRect(currentIndex());
+		const bool inView = row.isValid() && row.top() >= 0 && row.bottom() < event->oldSize().height();
+		QTableWidget::resizeEvent(event);
+		if (inView && QGuiApplication::mouseButtons() == Qt::NoButton) {
+			scrollTo(currentIndex());
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *event) override
+	{
+		heightAtPress_ = viewport()->height();
+		QTableWidget::mousePressEvent(event);
+	}
+
+	// Makes up for a resize during the press. The row pressed may have been in view only in
+	// part.
+	void mouseReleaseEvent(QMouseEvent *event) override
+	{
+		QTableWidget::mouseReleaseEvent(event);
+		const QRect row = visualRect(currentIndex());
+		const bool wasInView = row.isValid() && row.bottom() >= 0 && row.top() < heightAtPress_;
+		if (wasInView && viewport()->height() != heightAtPress_) {
+			scrollTo(currentIndex());
+		}
+	}
+
 private:
 	std::function<void(int from, int to)> moved_;
+	int heightAtPress_ = 0;
 };
 
 // A wheel turned over the dock does not change a setting that lacks the focus, nor give it
@@ -259,6 +294,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  backend_(backend),
 	  text_(std::move(text)),
 	  sources_(new SourceTable([this](int from, int to) { moveSource(from, to); }, this)),
+	  sourceNote_(new QLabel(this)),
 	  sourceSettings_(new QPushButton(text_("Dock.SourceSettings"), this)),
 	  length_(new QSpinBox(this)),
 	  resolution_(new QComboBox(this)),
@@ -296,6 +332,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 {
 	sources_->setObjectName("sources");
 	sources_->setHorizontalHeaderLabels({text_("Dock.Source"), text_("Dock.Shown"), text_("Dock.Status")});
+	sources_->horizontalHeaderItem(kSourceColumn)
+		->setData(Qt::AccessibleDescriptionRole, text_("Dock.Source.Description"));
 	sources_->horizontalHeaderItem(kShownColumn)->setToolTip(text_("Dock.Shown.Tooltip"));
 	sources_->horizontalHeader()->setSectionResizeMode(kSourceColumn, QHeaderView::Stretch);
 	sources_->horizontalHeader()->setSectionResizeMode(kShownColumn, QHeaderView::ResizeToContents);
@@ -311,6 +349,14 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Moves without a button reach the filter only with tracking on.
 	replays_->viewport()->setMouseTracking(true);
 
+	sourceNote_->setObjectName("sourceNote");
+	sourceNote_->setWordWrap(true);
+	sourceNote_->setTextFormat(Qt::PlainText);
+	// A label is at least as wide as its longest word, which would widen the dock.
+	QSizePolicy anyWidth = sourceNote_->sizePolicy();
+	anyWidth.setHorizontalPolicy(QSizePolicy::Ignored);
+	sourceNote_->setSizePolicy(anyWidth);
+	sourceNote_->hide();
 	sourceSettings_->setObjectName("sourceSettings");
 	sourceSettings_->setEnabled(false);
 	length_->setObjectName("length");
@@ -429,6 +475,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(sources_, 1);
+	layout->addWidget(sourceNote_);
 	layout->addWidget(sourceSettings_);
 	layout->addLayout(form);
 	layout->addWidget(advancedSettings_);
@@ -481,6 +528,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 		if (row >= 0 && column == kStatusColumn) {
 			sources_->setCurrentCell(row, kShownColumn);
 		}
+		guarded([this] { updateSourceNote(); });
 	});
 	connect(sourceSettings_, &QPushButton::clicked, this, [this] { openSourceSettings(sources_->currentRow()); });
 	connect(length_, &QSpinBox::valueChanged, this, [this](int value) {
@@ -679,6 +727,7 @@ void TapeloopDock::refresh()
 			shownNames_ = std::move(names);
 		} else {
 			updateSources(sources);
+			updateSourceNote();
 		}
 	});
 	refreshPart(Part::Settings, [this] {
@@ -994,6 +1043,7 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 		name->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable |
 			       Qt::ItemIsDragEnabled);
 		name->setData(Qt::UserRole, QString::fromStdString(sources[i].uuid));
+		name->setData(Qt::AccessibleDescriptionRole, text_("Dock.Source.Capture.Description"));
 		sources_->setItem(row, kSourceColumn, name);
 		auto *shown = new QTableWidgetItem;
 		shown->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable |
@@ -1015,6 +1065,7 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 		sources_->setCurrentCell(-1, -1);
 	}
 	sourceSettings_->setEnabled(restored >= 0);
+	updateSourceNote();
 }
 
 void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
@@ -1082,7 +1133,19 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		}
 		status->setIcon(note.isEmpty() ? QIcon() : style()->standardIcon(QStyle::SP_MessageBoxInformation));
 		status->setToolTip(note);
+		// Assistive technology does not get the tooltip of a cell.
+		status->setData(Qt::AccessibleDescriptionRole, note);
 	}
+}
+
+void TapeloopDock::updateSourceNote()
+{
+	const QTableWidgetItem *status = sources_->item(sources_->currentRow(), kStatusColumn);
+	const QString note = status ? status->toolTip() : QString();
+	if (sourceNote_->text() != note) {
+		sourceNote_->setText(note);
+	}
+	sourceNote_->setVisible(!note.isEmpty());
 }
 
 QString TapeloopDock::statusText(const DockSource &source) const
