@@ -20,6 +20,8 @@ class FakeBackend : public tapeloop::ui::DockBackend {
 public:
 	std::vector<tapeloop::ui::DockSource> shown;
 	BufferSettings current;
+	uint64_t collections = 0;
+	mutable int settingsReads = 0;
 	std::vector<std::string> transitionNames;
 	bool isRunning = false;
 	bool manualEnabled = true;
@@ -38,6 +40,7 @@ public:
 	uint64_t memory = uint64_t{16} << 30;
 	uint64_t needed = 0;
 	uint64_t budget = uint64_t{4} << 30;
+	bool replayTakes = false;
 	std::vector<tapeloop::ui::EncoderChoice> choices = {{"obs_nvenc_hevc_tex", "NVIDIA NVENC HEVC"},
 							    {"obs_x264", "x264"}};
 	bool mp4 = true;
@@ -52,6 +55,7 @@ public:
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
 	std::string introMissing;
 	std::string outroMissing;
+	std::vector<std::string> logged;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
 	{
@@ -99,13 +103,19 @@ public:
 		return true;
 	}
 
-	BufferSettings settings() const override { return current; }
+	BufferSettings settings() const override
+	{
+		++settingsReads;
+		return current;
+	}
 
 	void setSettings(const BufferSettings &settings) override
 	{
 		current = settings;
 		++settingsChanges;
 	}
+
+	uint64_t collectionsOpened() const override { return collections; }
 
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override { return choices; }
 	std::vector<std::string> transitions() const override { return transitionNames; }
@@ -140,6 +150,7 @@ public:
 	uint64_t physicalMemory() const override { return memory; }
 	uint64_t memoryNeeded() const override { return needed; }
 	uint64_t memoryBudget() const override { return budget; }
+	bool replayTakesMemory() const override { return replayTakes; }
 	bool tagReplay(uint64_t id, const std::string &tag) override
 	{
 		for (auto &replay : captured) {
@@ -214,6 +225,7 @@ public:
 		controls.emplace_back(control, pressed);
 	}
 	void seekPlayer(tapeloop::Nanoseconds position) override { seeks.push_back(position); }
+	void log(const std::string &message) override { logged.push_back(message); }
 	bool toggleRunning() override
 	{
 		if (!manualEnabled) {
