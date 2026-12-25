@@ -186,6 +186,18 @@ can set in MiB. When what the buffers need for their windows exceeds the budget,
 gets a share in proportion to its need. The user guide has the details under [Settings
 and the RAM budget](user-guide.md#settings-and-the-ram-budget).
 
+The replay loaded in the player, cued or on air, takes its part first. Once a second
+the UI thread's poll works out the most compressed video that playing it may hold
+besides the buffers: its GOPs no longer in memory, up to the size of the read cache,
+the chunk they are read through, and one more GOP, which the player may keep after its
+buffer drops it. The figure does not follow what the cache holds at each moment, so
+scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
+taken without looking at the disk. A replay copied from elsewhere may give any size, so
+each GOP counts for at most the size of the cache, and the buffers always keep at least
+half of the budget. Both bound what is set aside, not what the replay holds: one with
+GOPs larger than the cache, or one that needs more than half of a small budget, can take
+the total over the budget. Decoded pictures are not counted.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that

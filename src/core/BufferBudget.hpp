@@ -16,6 +16,11 @@ namespace tapeloop {
 uint64_t bufferBudget(int64_t settingMiB, uint64_t physicalMemory) noexcept;
 uint64_t automaticBufferBudget(uint64_t physicalMemory) noexcept;
 
+// What the buffers may share of a budget while playing a replay may hold playback bytes: at
+// least half, as a replay from another computer may have GOPs of any size. Without a limit
+// there is none after it either.
+uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept;
+
 // Above half of the computer's memory a budget leaves OBS and everything else running
 // short, and the setting says so.
 bool budgetAboveSafeShare(uint64_t budget, uint64_t physicalMemory) noexcept;

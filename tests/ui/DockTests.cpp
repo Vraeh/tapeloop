@@ -272,6 +272,17 @@ TEST_CASE("the advanced settings set the memory the buffers may use")
 	backend.needed = uint64_t{4} << 30;
 	dock.refresh();
 	CHECK_FALSE(short_->isVisible());
+	// A replay cued leaves the buffers less than the memory set, and the text says why.
+	backend.budget = (uint64_t{4} << 30) - (uint64_t{64} << 20);
+	backend.replayTakes = true;
+	dock.refresh();
+	CHECK(short_->isVisible());
+	CHECK(short_->text() ==
+	      localeText()("Dock.MemoryShort").arg(4096).arg(4032) + " " + localeText()("Dock.ReplayTakesMemory"));
+	backend.budget = uint64_t{4} << 30;
+	backend.replayTakes = false;
+	dock.refresh();
+	CHECK_FALSE(short_->isVisible());
 
 	// With the computer's memory unknown, automatic sets no limit.
 	backend.memory = 0;
@@ -491,6 +502,11 @@ TEST_CASE("a source on an encoder path that is not the optimal one says so")
 	backend.shown[2].budgetLimited = true;
 	dock.refresh();
 	CHECK(table->item(2, 2)->toolTip() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	backend.replayTakes = true;
+	dock.refresh();
+	CHECK(table->item(2, 2)->toolTip() ==
+	      localeText()("Dock.Status.BudgetLimited.Tooltip") + " " + localeText()("Dock.ReplayTakesMemory"));
+	backend.replayTakes = false;
 	backend.shown[2].budgetLimited = false;
 
 	// A choice that could not start, whatever path the encoder after it takes.
@@ -2047,6 +2063,16 @@ TEST_CASE("the dock says why a replay did not go on air")
 	backend.refusal = AirRefusal::Damaged;
 	dock.refresh();
 	CHECK(status->text() == localeText()("Dock.Air.Damaged"));
+
+	backend.refusal = AirRefusal::CannotPlay;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
 
 	backend.refusal = AirRefusal::None;
 	dock.refresh();

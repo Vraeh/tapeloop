@@ -81,7 +81,9 @@ Dock texts:
   room." The dock itself gives the remedy. The tooltip "This buffer holds less than
   its length: the buffers together need more memory than they may use, which the
   advanced settings set. The seconds it shows are the ones it holds." marks the
-  buffers that hold less.
+  buffers that hold less. Both end with "The current replay takes part of the memory
+  for buffers." while a replay is cued or on air: its part comes back when it no longer
+  is.
 
 ## Buffers and encoders
 
@@ -283,7 +285,18 @@ Dock messages:
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
   read, so it cannot go on air`. Check the replay in the list; its files may be gone.
-- "That replay is damaged, so it did not go on air." See "Replay list and files".
+- "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
+  cannot go on air`. See "Replay list and files".
+- "That replay has no shown source that can play, so it did not go on air." Usually
+  every source the replay has is unticked under "Shown" in the dock, or has fewer than
+  two frames in it. Log: `No shown source of replay %llu has anything to play, so it
+  cannot go on air`. If the log says instead `No shown source of replay %llu could be
+  loaded`, `The replay player could not be made` or `A hotkey failed`, the computer may
+  be out of memory: send the log. With an intro this may show only once the intro ends;
+  the replay then goes back to live without its outro.
+- "A replay is already on air. Take it off air to put another one on." The replay on air
+  goes on undisturbed, and the message goes when it is back to live. Log: `A replay is
+  already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
