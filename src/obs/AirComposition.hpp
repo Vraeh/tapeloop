@@ -247,15 +247,20 @@ private:
 	std::mutex mutex_;
 	uint64_t watch_ = 0;
 	obs_source_t *watchedMedia_ = nullptr;
+	bool outroWatched_ = false;
 	bool started_ = false;
-	uint64_t startedAt_ = 0;
 	bool probe_ = false;
 	bool ended_ = false;
+	// The outro said it ended with no picture yet, which may be the end of its last stop. It
+	// did end if its time, which was this when it was last asked, stands still.
+	bool blindEnd_ = false;
+	int64_t time_ = 0;
+	uint64_t stillSince_ = 0;
 	obs_source_t *watchedTransition_ = nullptr;
 	bool stopped_ = false;
 	// os_gettime_ns() time; zero for none.
 	uint64_t deadline_ = 0;
-	// The deadline asks the video its length again rather than ending it.
+	// The deadline asks the video its length and its time again rather than ending it.
 	bool reprobe_ = false;
 	// The outro held back, for the graphics thread, which may still be at it when the UI
 	// thread releases its own.

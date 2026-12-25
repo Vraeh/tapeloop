@@ -2693,6 +2693,30 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video intro plays from its start each tim
 	}
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "an intro of sound alone gives way as its sound ends", "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp3")};
+	setup.sequence->setAir(air);
+	obs_source_t *source = setup.sequence->air().partSource(AirPhase::Intro);
+	REQUIRE(source);
+	AsyncMedia &intro = AsyncMedia::of(source);
+	setup.putOnAir();
+	REQUIRE(runUntil([&] { return intro.starts() == 1; }));
+	waitForPasses(2);
+	CHECK(setup.phase() == AirPhase::Intro);
+
+	Passes passes;
+	REQUIRE(intro.finish());
+	for (int i = 0; i < 3; ++i) {
+		passes.next([] {});
+		UiTasks::run();
+	}
+	CHECK(setup.phase() == AirPhase::Source);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay closed just after another source took its channel leaves that source there",
 		 "[obs][sequence][air]")
 {
@@ -3535,7 +3559,10 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all 
 {
 	registerFade();
 	VideoOutroSetup setup(kOutroWait);
-	SECTION("having started") {}
+	SECTION("still opening its file")
+	{
+		setup.outro().delayOpening();
+	}
 	SECTION("never having started")
 	{
 		setup.outro().refuse();
@@ -3569,7 +3596,6 @@ TEST_CASE_METHOD(AsyncMediaFixture, "an outro of sound alone plays from its star
 	VideoOutroSetup setup(kOutroWait);
 	setup.putOnAir();
 	CHECK(playing(*setup.sequence) == "a");
-	const auto start = std::chrono::steady_clock::now();
 	setup.sequence->takeOffAir();
 	// The UI thread is not let cut to it here.
 	REQUIRE(waitFor([&] { return setup.outro().starts() == 1; }, 10s));
@@ -3585,9 +3611,9 @@ TEST_CASE_METHOD(AsyncMediaFixture, "an outro of sound alone plays from its star
 	CHECK(holdsFor(200ms, [&] { return setup.phase() == AirPhase::Outro; }));
 
 	REQUIRE(setup.outro().finish());
+	const auto end = std::chrono::steady_clock::now();
 	REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Outro; }));
-	// Its end, not that nothing came of it.
-	CHECK(std::chrono::steady_clock::now() - start < 4900ms);
+	CHECK(std::chrono::steady_clock::now() - end < 1500ms);
 	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
 	CHECK(setup.outro().starts() == 2);
 	setup.checkLetGo(1);
@@ -3633,11 +3659,11 @@ struct CompositionSetup {
 		int ends = 0;
 	};
 
-	CompositionSetup()
+	explicit CompositionSetup(std::chrono::milliseconds outroWait = 60s)
 	{
 		registerFade();
 		REQUIRE(replay);
-		air.emplace(replay, listener, 60s);
+		air.emplace(replay, listener, outroWait);
 		AirSettings settings;
 		settings.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 20000ms};
 		settings.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
@@ -3726,6 +3752,46 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with nothing to wait behind g
 	CHECK(setup.outro().starts() == 2);
 	CHECK(setup.outro().stops() == 1);
 	CHECK_FALSE(obs_source_showing(setup.source));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro on air before its file is open plays whole", "[obs][sequence][air]")
+{
+	CompositionSetup setup(100ms);
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	outro.delayOpening();
+	const bool pictured = GENERATE(true, false);
+	const int length = pictured ? GENERATE(0, 1000) : 1000;
+	CAPTURE(pictured, length);
+	outro.setLength(length);
+	if (pictured) {
+		// As a slideshow, whose time stands still from one frame to the next.
+		outro.setFrameTime(5000);
+	}
+	air.prepare();
+	SECTION("shown at once") {}
+	SECTION("cut to after the wait")
+	{
+		air.show(AirPhase::Source);
+	}
+	air.show(AirPhase::Outro);
+	REQUIRE(runUntil([&] { return air.shown() == AirPhase::Outro && outro.starts() > 0; }));
+
+	const auto goesOn = [&] {
+		return setup.listener.ends == 0;
+	};
+	CHECK(holdsFor(1000ms, goesOn));
+	outro.open();
+	REQUIRE(outro.finishStopped());
+	if (pictured) {
+		REQUIRE(outro.give(kFirstColor));
+	}
+	// Past the end of a play of its length that counted from the start.
+	CHECK(holdsFor(pictured && length > 0 ? 2500ms : 1000ms, goesOn));
+	REQUIRE(outro.finish());
+	const auto end = std::chrono::steady_clock::now();
+	REQUIRE(runUntil([&] { return setup.listener.ends == 1; }));
+	CHECK(std::chrono::steady_clock::now() - end < 1500ms);
 }
 
 TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it is shown", "[obs][sequence][air]")
@@ -3837,6 +3903,7 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro of a single frame shows befor
 	CompositionSetup setup;
 	AirComposition &air = *setup.air;
 	AsyncMedia &outro = setup.outro();
+	outro.setLength(GENERATE(0, 40));
 	air.prepare();
 	Passes passes;
 	const auto pass = [&] {
@@ -3858,10 +3925,17 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro of a single frame shows befor
 		CHECK_FALSE(air.outroPending());
 		CHECK(shownName() == "Tapeloop outro");
 		CHECK(setup.listener.outros == play);
-		CHECK(setup.listener.ends == 0);
-		if (play == 2) {
-			pass();
+		CHECK(setup.listener.ends == play - 1);
+		if (play == 1) {
+			// OBS had no size for it yet as it ended.
+			const auto limit = std::chrono::steady_clock::now() + 4s;
+			while (setup.listener.ends == 0 && std::chrono::steady_clock::now() < limit) {
+				pass();
+			}
 			CHECK(setup.listener.ends == 1);
+		} else {
+			pass();
+			CHECK(setup.listener.ends == 2);
 		}
 		air.cut();
 		pass();

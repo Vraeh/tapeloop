@@ -89,6 +89,16 @@ void tick(void *data, float) noexcept
 	self(data).tick();
 }
 
+int64_t length(void *data) noexcept
+{
+	return self(data).length();
+}
+
+int64_t time(void *data) noexcept
+{
+	return self(data).time();
+}
+
 } // namespace
 
 AsyncMedia::AsyncMedia(obs_source_t *source) : source_(source), stoppedAt_(os_gettime_ns()), thread_([this] { run(); })
@@ -142,6 +152,30 @@ void AsyncMedia::refuse()
 {
 	const std::lock_guard lock(mutex_);
 	refusing_ = true;
+}
+
+void AsyncMedia::delayOpening()
+{
+	const std::lock_guard lock(mutex_);
+	opening_ = true;
+}
+
+void AsyncMedia::open()
+{
+	const std::lock_guard lock(mutex_);
+	opening_ = false;
+}
+
+void AsyncMedia::setLength(int64_t milliseconds)
+{
+	const std::lock_guard lock(mutex_);
+	length_ = milliseconds;
+}
+
+void AsyncMedia::setFrameTime(int64_t milliseconds)
+{
+	const std::lock_guard lock(mutex_);
+	frameTime_ = milliseconds;
 }
 
 int AsyncMedia::starts() const
@@ -225,6 +259,22 @@ void AsyncMedia::tick()
 	playSound();
 }
 
+int64_t AsyncMedia::length() const
+{
+	const std::lock_guard lock(mutex_);
+	return opening_ ? 0 : length_;
+}
+
+int64_t AsyncMedia::time() const
+{
+	const std::lock_guard lock(mutex_);
+	if (opening_) {
+		return 0;
+	}
+	const int64_t played = playing_ ? static_cast<int64_t>((os_gettime_ns() - playedFrom_) / 1'000'000) : 0;
+	return (played / frameTime_ + 1) * frameTime_;
+}
+
 void AsyncMedia::start()
 {
 	{
@@ -247,7 +297,7 @@ void AsyncMedia::play()
 			playedFrom_ = os_gettime_ns();
 			soundGiven_ = 0;
 		}
-		stoppedEnd_ = stoppedAtTick_ == ticks_;
+		stoppedEnd_ = stoppedAtTick_ && (opening_ || *stoppedAtTick_ == ticks_);
 	}
 	obs_source_media_started(source_);
 	playSound();
@@ -335,6 +385,8 @@ void registerAsyncMedia()
 	info.media_restart = restart;
 	info.media_stop = stop;
 	info.video_tick = tick;
+	info.media_get_duration = length;
+	info.media_get_time = time;
 	obs_register_source(&info);
 }
 

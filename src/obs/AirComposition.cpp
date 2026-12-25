@@ -23,7 +23,8 @@ constexpr const char *kFadeId = "fade_transition";
 constexpr uint64_t kStartWait = 5'000'000'000;
 constexpr uint64_t kEndSlack = 2'000'000'000;
 constexpr uint64_t kStopSlack = 30'000'000'000;
-// How often a video that started without telling its length is asked again.
+// How often a video that started without telling its length is asked again, and for how long
+// the time of one with no picture stands still once it ended.
 constexpr uint64_t kProbeEvery = 250'000'000;
 // How long going on air waits for a transition just made to read its settings and for
 // a video of its own to open.
@@ -577,10 +578,12 @@ void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64
 	const std::lock_guard lock(mutex_);
 	++watch_;
 	watchedMedia_ = media;
+	outroWatched_ = media && media == outro_;
 	started_ = false;
-	startedAt_ = 0;
 	probe_ = false;
 	ended_ = false;
+	blindEnd_ = false;
+	stillSince_ = 0;
 	watchedTransition_ = transition;
 	stopped_ = false;
 	deadline_ = deadline;
@@ -656,13 +659,25 @@ void AirComposition::probeDuration()
 	obs_source_t *media = partSource(shown_);
 	const int64_t length = media ? obs_source_media_get_duration(media) : 0;
 	const int64_t time = media ? obs_source_media_get_time(media) : 0;
+	const bool framed = media && obs_source_get_width(media) != 0;
 	const uint64_t now = os_gettime_ns();
 	const std::lock_guard lock(mutex_);
 	if (!started_) {
 		return;
 	}
+	if (blindEnd_ && (!framed || length <= 0)) {
+		if (stillSince_ == 0 || time != time_) {
+			time_ = time;
+			stillSince_ = now;
+		}
+		// Its time moves with each frame, which may be a while apart.
+		reprobe_ = now < stillSince_ + (framed ? kEndSlack : kProbeEvery);
+		deadline_ = reprobe_ ? now + kProbeEvery : now;
+		return;
+	}
 	if (length > 0) {
-		deadline_ = startedAt_ + nanoseconds(length) + kEndSlack;
+		// From now, as it has none until its file is open, however long that took.
+		deadline_ = now + nanoseconds(length) + kEndSlack;
 	} else if (time > 0) {
 		// It plays without a length to go by, so only its end ends it.
 		deadline_ = 0;
@@ -806,13 +821,11 @@ void AirComposition::handleMediaStarted(void *data, calldata_t *call) noexcept
 {
 	auto &self = *static_cast<AirComposition *>(data);
 	obs_source_t *source = sourceOf(call);
-	const uint64_t now = os_gettime_ns();
 	const std::lock_guard lock(self.mutex_);
 	if (source != self.watchedMedia_ || self.started_) {
 		return;
 	}
 	self.started_ = true;
-	self.startedAt_ = now;
 	if (self.cutPending_) {
 		// The cut asks for its length.
 		return;
@@ -828,10 +841,19 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 	const bool framed = obs_source_get_width(source) != 0;
 	const std::lock_guard lock(self.mutex_);
 	// A video taken off air ends late, from its own thread; only an end after it started
-	// again counts. Stopped and started in the same tick it does so even later, but ahead
-	// of its first frame.
-	if (source == self.watchedMedia_ && self.started_ && (framed || !self.cutPending_)) {
+	// again counts.
+	if (source != self.watchedMedia_ || !self.started_) {
+		return;
+	}
+	if (framed || !self.outroWatched_) {
 		self.ended_ = true;
+		return;
+	}
+	// The outro is stopped instead. Started again in the same tick, or with its file still to
+	// open, it says the end of that stop later still, but ahead of its first frame.
+	self.blindEnd_ = true;
+	if (!self.cutPending_) {
+		self.probe_ = true;
 	}
 }
 

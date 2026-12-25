@@ -26,7 +26,11 @@ namespace tapeloop::test {
 // - Its thread takes a stop in late: when it starts again in the same tick, "media_ended"
 //   for the play before comes after "media_started", and ahead of the first frame.
 // - It takes some ticks to open its file, on that thread. An update before then frees what
-//   the thread reads, whatever it changes, so none may come.
+//   the thread reads, whatever it changes, so none may come. A stop before then is taken in
+//   only as the file opens, however long that takes, with the same "media_ended" if it has
+//   started again since.
+// - Its length and its time are zero until the file is open. Its time moves with each frame,
+//   or block of sound, as it plays, and else is that of the first.
 // - It has silence for sound, a block of it as it starts and the rest as time goes by. A
 //   play is stamped from the last stop or end, whenever it starts, and on a clock of the
 //   media's own, for libobs to match with its own.
@@ -53,6 +57,12 @@ public:
 	bool finishStopped();
 	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
 	void refuse();
+	// Its file is not open until open().
+	void delayOpening();
+	void open();
+	// Unless told, it has no length to say, as a file muxed live.
+	void setLength(int64_t milliseconds);
+	void setFrameTime(int64_t milliseconds);
 
 	// Since it was made, each counted once it was said. The play it may begin with and the
 	// stop that ends that one are left out.
@@ -69,6 +79,8 @@ public:
 	void restart();
 	void stop();
 	void tick();
+	int64_t length() const;
+	int64_t time() const;
 
 private:
 	enum class Order { Frame, End, StoppedEnd };
@@ -94,6 +106,9 @@ private:
 	bool playing_ = false;
 	bool stoppedEnd_ = false;
 	bool refusing_ = false;
+	bool opening_ = false;
+	int64_t length_ = 0;
+	int64_t frameTime_ = 40;
 	bool closing_ = false;
 	// os_gettime_ns() times: of the last stop, end or the making, and of the first play since.
 	uint64_t stoppedAt_;
