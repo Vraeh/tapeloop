@@ -152,7 +152,8 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
 goes on air from where the player stands, playing forward at the speed it has, even
-when the player was paused or in reverse.
+when the player was paused or in reverse. With the player on the last frame, as after
+playing to the end, it starts from the first frame.
 
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
@@ -172,10 +173,16 @@ follows when a clip plays forward to its end, and after the last the replay goes
 to live. Changing the order or the Shown boxes while a replay plays affects what has
 not played yet.
 
-The order and the Shown boxes are not kept when OBS closes or the scene collection
-changes. They start again from the dock list, in order of source name, without regard
-to case for the letters A to Z (accented letters sort after Z), with every source
-shown.
+When you drag a row or change a Shown box, the whole list is saved with the scene
+collection as it then stands. Sources that are not in the saved list, which is all of
+them until your first change, come after it, shown and in order of name (without regard
+to case for the letters A to Z; accented letters sort after Z). When a replay goes on
+air, those it plays join the end of the list, above the others. Unless you then change
+the list, they lose that place when OBS restarts or the scene collection changes.
+
+A source you delete from the collection stays in the replays that hold it. Once OBS
+restarts or the scene collection changes, it counts as one that is not in the list, so
+those replays play it even if its Shown box was off.
 
 ## Hotkeys
 
@@ -215,8 +222,9 @@ replay. What you stream and record shows it. The replay is scaled to the canvas 
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
 for an intro or outro. Replays play without audio for now, and the program audio goes
-on as it was. The sound of an intro or outro video, or of a stinger transition that is
-not set to "Monitor Only", is added to it, but this has not been tried yet.
+on as it was. The sound of an intro or outro video, or of a stinger transition whose
+"Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
+been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
@@ -235,7 +243,7 @@ Take replay off air", through the outro when there is one.
 The replay is taken off air at once, without an outro or a way back, in these cases:
 
 - The program goes to black with Fade to Black, so the whole output is black.
-- The scene collection changes. The sequence list is forgotten as well.
+- The scene collection changes.
 - Another source takes channel 32.
 - OBS closes.
 
@@ -305,8 +313,8 @@ says that the current replay takes part of it. The buffers always keep at least 
 the memory you set. A replay that needs more than the other half still plays, and then
 the total goes over it.
 
-Buffer settings and on-air settings are saved with the scene collection. Replays are
-saved in the recording folder.
+Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
+with the scene collection. Replays are saved in the recording folder.
 
 ## Limits of this alpha
 
@@ -314,7 +322,6 @@ saved in the recording folder.
   the MP4 files.
 - No overlays on replays yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
-- The order of the sources and the Shown boxes are not kept (see "The sequence").
 - Putting on air and taking off air have no dock button.
 - Replays cannot be deleted from the dock, and old ones are never deleted (see
   "Capturing a replay").

@@ -69,12 +69,15 @@ jobs:
               echo 'prerelease=false' >> $GITHUB_OUTPUT
               echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
               ;;
-            +([0-9]).+([0-9]).+([0-9])-@(beta|rc)*([0-9]) )
+            +([0-9]).+([0-9]).+([0-9])-@(alpha|beta|rc).[1-9]*([0-9]) )
               echo 'validTag=true' >> $GITHUB_OUTPUT
               echo 'prerelease=true' >> $GITHUB_OUTPUT
               echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
               ;;
-            *) echo 'validTag=false' >> $GITHUB_OUTPUT ;;
+            *)
+              echo "::error::Tag ${GITHUB_REF_NAME} is not X.Y.Z, X.Y.Z-alpha.N, X.Y.Z-beta.N or X.Y.Z-rc.N"
+              exit 1
+              ;;
           esac
 
       - name: Download Build Artifacts 📥
@@ -93,10 +96,11 @@ jobs:
           root_dir="$(pwd)"
           commit_hash="${GITHUB_SHA:0:9}"
 
+          # Only what is listed here goes with the release. The macOS and Ubuntu packages
+          # are not ready for one and stay workflow artifacts. To bring the Ubuntu ones
+          # back, add 'ubuntu-24.04-x86_64;deb|ddeb' and name them in the FFmpeg note below.
           variants=(
-            'windows-x64;zip|exe'
-            'macos-universal;tar.xz|pkg'
-            'ubuntu-24.04-x86_64;tar.xz|deb|ddeb'
+            'windows-x64;zip'
             'sources;tar.xz'
           )
 
@@ -110,8 +114,8 @@ jobs:
             done
           done
 
-      # The exact FFmpeg source the packages were built from goes with the release, as
-      # the LGPL asks of a static link; the build script checks its SHA-256.
+      # The exact FFmpeg source the package was built from goes with the release, as the
+      # LGPL asks of a static link; the build script checks its SHA-256.
       - name: Attach the FFmpeg source
         if: fromJSON(steps.check.outputs.validTag)
         run: cmake -DDOWNLOAD_SOURCE="${GITHUB_WORKSPACE}" -P cmake/ffmpeg/BuildFFmpeg.cmake
@@ -128,8 +132,8 @@ jobs:
             echo "    ${file##*/}: $(sha256sum "${file}" | cut -d " " -f 1)" >> ${{ github.workspace }}/CHECKSUMS.txt
           done
 
-      # The Windows and Linux packages link FFmpeg statically; the notes say which and
-      # where its source is.
+      # The Windows package links FFmpeg statically; the notes say which and where its
+      # source is.
       - name: Name third-party code
         if: fromJSON(steps.check.outputs.validTag)
         run: |
@@ -139,7 +143,7 @@ jobs:
             echo
             echo "### Third-party code"
             echo
-            echo "The Windows and Linux packages include FFmpeg ${version}, linked statically, under the LGPL 2.1 or later. Its source, the tarball they were built from (${url}), is attached as ffmpeg-${version}.tar.xz; with it and Tapeloop's own source, Tapeloop can be built again against a modified FFmpeg. FFmpeg's license and notices, among them the READMEs the Independent JPEG Group's license asks to go with three of FFmpeg's files, come with the packages and with Tapeloop's source."
+            echo "The Windows package includes FFmpeg ${version}, linked statically, under the LGPL 2.1 or later. Its source, the tarball it was built from (${url}), is attached as ffmpeg-${version}.tar.xz; with it and Tapeloop's own source, Tapeloop can be built again against a modified FFmpeg. FFmpeg's license and notices, among them the READMEs the Independent JPEG Group's license asks to go with three of FFmpeg's files, come with the package and with Tapeloop's source."
           } >> "${GITHUB_WORKSPACE}/CHECKSUMS.txt"
 
       - name: Create Release 🛫
