@@ -558,6 +558,182 @@ TEST_CASE("only the refusal to open the recording folder leaves it unflushed")
 	}
 }
 
+TEST_CASE("segment names planted at the top of the numbers leave the numbering as it was")
+{
+	TempDirectory dir;
+	const Gops a = makeGops(2);
+	const Gops b = makeGops(2, 40);
+	ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", a)}, "before"));
+	// Anyone who can write to the folder can add these, with keys read from the names of
+	// other segments: kOwnFile - 1 and kOwnFile itself, and a run of numbers up to it.
+	for (const char *name : {"a-4294967294.tpls", "a-4294967295.tpls", "b-4294967293.tpls", "b-4294967294.tpls"}) {
+		File(dir.path() / "data" / name, File::Mode::CreateNew).close();
+	}
+	const WrittenReplay after =
+		ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", a), sourceOf("b", b)}, "after"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-4294967294.tpls",
+								 "a-4294967295.tpls", "b-000001.tpls",
+								 "b-4294967293.tpls", "b-4294967294.tpls"});
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(after.manifest);
+	REQUIRE(index);
+	REQUIRE(index->sources.size() == 2);
+	CHECK(index->sources[0].gops.front().segment == 2);
+	CHECK(index->sources[1].gops.front().segment == 1);
+	requireReadsBack(after.manifest, index->sources[0], a);
+	requireReadsBack(after.manifest, index->sources[1], b);
+}
+
+TEST_CASE("a segment name taken since the writer listed the folder is passed over")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	// One GOP per segment.
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	ReplayWriter writer(config);
+	writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 1))}, "one"));
+	File(dir.path() / "data" / "a-000002.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-000003.tpls"});
+	CHECK(fs::file_size(dir.path() / "data" / "a-000002.tpls") == 0);
+	const std::optional<ReplayIndex> index = readManifest(two.manifest);
+	REQUIRE(index);
+	CHECK(index->sources[0].gops[0].segment == 1);
+	CHECK(index->sources[0].gops[1].segment == 3);
+	requireReadsBack(two.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("a gap among segment names planted at the top of the numbers is not used")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	fs::create_directories(dir.path() / "data");
+	// 4294967293 is free, but nothing is past 4294967294 for the second segment.
+	File(dir.path() / "data" / "a-4294967292.tpls", File::Mode::CreateNew).close();
+	File(dir.path() / "data" / "a-4294967294.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay written = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}));
+	CHECK(segmentsOf(dir.path()) ==
+	      std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-4294967292.tpls", "a-4294967294.tpls"});
+	const std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	requireReadsBack(written.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("a writer numbers segments past the middle without touching those of a replay there")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	fs::create_directories(dir.path() / "data");
+	// The highest number that counts.
+	File(dir.path() / "data" / "a-2147483646.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay before = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}, "before"));
+	const std::vector<uint8_t> first = fileBytes(dir.path() / "data" / "a-2147483647.tpls");
+	const std::vector<uint8_t> second = fileBytes(dir.path() / "data" / "a-2147483648.tpls");
+
+	// Another writer does not count the two segments, and finds their names taken.
+	const WrittenReplay after = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}, "after"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-2147483646.tpls", "a-2147483647.tpls",
+								 "a-2147483648.tpls", "a-2147483649.tpls",
+								 "a-2147483650.tpls"});
+	CHECK(fileBytes(dir.path() / "data" / "a-2147483647.tpls") == first);
+	CHECK(fileBytes(dir.path() / "data" / "a-2147483648.tpls") == second);
+	for (const fs::path &manifest : {before.manifest, after.manifest}) {
+		const std::optional<ReplayIndex> index = readManifest(manifest);
+		REQUIRE(index);
+		requireReadsBack(manifest, index->sources[0], gops);
+	}
+}
+
+namespace {
+
+std::string lowerCase(std::string text)
+{
+	for (char &c : text) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	return text;
+}
+
+// Creates fail as on a file system that ignores letter case, as NTFS and APFS do by
+// default, when the folder holds the name in any case.
+int ignoringCaseHook(std::string_view call, const fs::path &path)
+{
+	if (call != "create") {
+		return 0;
+	}
+	const std::string name = lowerCase(path.filename().string());
+	for (const fs::directory_entry &entry : fs::directory_iterator(path.parent_path())) {
+		if (lowerCase(entry.path().filename().string()) == name) {
+#ifdef _WIN32
+			return 80; // ERROR_FILE_EXISTS
+#else
+			return EEXIST;
+#endif
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
+TEST_CASE("a segment name taken in another letter case does not fail a capture")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	fs::create_directories(dir.path() / "data");
+	// The listing counts only names in the writer's own case, so 4294967294 looks free.
+	File(dir.path() / "data" / "a-4294967293.tpls", File::Mode::CreateNew).close();
+	File(dir.path() / "data" / "a-4294967294.TPLS", File::Mode::CreateNew).close();
+	// The name after the first segment's looks free too.
+	File(dir.path() / "data" / "a-000002.TPLS", File::Mode::CreateNew).close();
+	const ClaimHookScope hook(ignoringCaseHook);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	const WrittenReplay written = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.TPLS", "a-000003.tpls",
+								 "a-4294967293.tpls", "a-4294967294.TPLS"});
+	const std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	requireReadsBack(written.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("planted segment names that alternate between letter cases fail no capture")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	fs::create_directories(dir.path() / "data");
+	for (uint32_t pair = 0; pair < 4; ++pair) {
+		const uint32_t number = 4294967294 - 2 * pair;
+		File(dir.path() / "data" / ("a-" + std::to_string(number) + ".TPLS"), File::Mode::CreateNew).close();
+		File(dir.path() / "data" / ("a-" + std::to_string(number - 1) + ".tpls"), File::Mode::CreateNew).close();
+	}
+	const ClaimHookScope hook(ignoringCaseHook);
+	uint32_t captures = 0;
+	// The second writer stands for OBS after a restart.
+	for (int session = 0; session < 2; ++session) {
+		ReplayWriter writer;
+		for (int capture = 0; capture < 3; ++capture) {
+			CAPTURE(session, capture);
+			const std::string stem = "replay " + std::to_string(++captures);
+			std::optional<WrittenReplay> written;
+			CHECK_NOTHROW(written = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, stem)));
+			if (!written) {
+				continue;
+			}
+			const std::optional<ReplayIndex> index = readManifest(written->manifest);
+			REQUIRE(index);
+			CHECK(index->sources[0].gops.front().segment == static_cast<uint32_t>(session + 1));
+			requireReadsBack(written->manifest, index->sources[0], gops);
+		}
+	}
+}
+
 TEST_CASE("a writer starts over in another broadcast folder")
 {
 	TempDirectory dir;
