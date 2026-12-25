@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
@@ -470,6 +471,44 @@ TEST_CASE_METHOD(ObsFixture, "a capture reports an encoder that fails while runn
 	CHECK(capture.active());
 	capture.stop();
 	CHECK(capture.stats().state == CaptureState::Stopped);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a stop waits until libobs is done with an encoder that failed", "[obs][capture]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("what libobs does with an encoder that failed is only seen on Linux");
+	}
+	EncoderInfo encoder = testEncoder(tapeloop::test::kNvencH264Id);
+	tapeloop::EncoderPath path = tapeloop::EncoderPath::Software;
+	SECTION("one that takes no textures") {}
+	SECTION("one that takes textures and handed over to one that does not")
+	{
+		encoder = {tapeloop::test::kReroutedEncoderId, "h264", Vendor::Nvidia, true};
+		path = tapeloop::EncoderPath::Texture;
+	}
+	tapeloop::test::enableTestNvenc();
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180);
+	SourceCapture capture;
+	CaptureSettings settings;
+	settings.candidates = {encoder};
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	CHECK(capture.stats().encoderPath == path);
+	REQUIRE(waitFor([&] { return hasGops(capture, 1); }, 60s));
+
+	const OBSWeakEncoderAutoRelease failed =
+		obs_encoder_get_weak_encoder(obs_output_get_video_encoder(HeldStops::outputs().at(0)));
+	const auto released = std::make_shared<std::promise<bool>>();
+	std::future<bool> releasedEarly = released->get_future();
+	tapeloop::test::onNextDisconnect([released, &failed] {
+		released->set_value(
+			waitFor([&] { return !OBSEncoderAutoRelease(obs_weak_encoder_get_encoder(failed)); }, 300ms));
+	});
+	tapeloop::test::failTestNvenc(true);
+	REQUIRE(waitFor([&] { return capture.stats().state == CaptureState::Failed; }, 60s));
+	capture.stop();
+	REQUIRE(releasedEarly.wait_for(60s) == std::future_status::ready);
+	CHECK_FALSE(releasedEarly.get());
+	CHECK(waitFor([&] { return !OBSEncoderAutoRelease(obs_weak_encoder_get_encoder(failed)); }, 5s));
 }
 
 TEST_CASE_METHOD(ObsFixture, "a capture gives up on an encoder that never stops", "[obs][capture]")

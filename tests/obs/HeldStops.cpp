@@ -17,11 +17,16 @@
 #include <mutex>
 #include <utility>
 
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
+
 namespace tapeloop::test {
 namespace {
 
 std::mutex heldMutex;
 std::function<void()> held;
+std::function<void()> beforeDisconnect;
 std::atomic<bool> startsRefused{false};
 std::atomic<bool> endHeld{false};
 
@@ -79,6 +84,12 @@ void refuseCaptureStarts(bool refuse)
 	startsRefused = refuse;
 }
 
+void onNextDisconnect(std::function<void()> action)
+{
+	const std::lock_guard lock(heldMutex);
+	beforeDisconnect = std::move(action);
+}
+
 HeldStops::HeldStops(std::function<void()> onStop)
 {
 	hold(std::move(onStop));
@@ -125,3 +136,21 @@ size_t HeldStops::endOutputs()
 }
 
 } // namespace tapeloop::test
+
+#ifdef __linux__
+// In place of libobs's own, which it goes on to.
+bool video_output_disconnect2(video_t *video, void (*callback)(void *param, video_data *frame), void *param)
+{
+	std::function<void()> action;
+	{
+		const std::lock_guard lock(tapeloop::test::heldMutex);
+		action.swap(tapeloop::test::beforeDisconnect);
+	}
+	if (action) {
+		action();
+	}
+	static const auto real =
+		reinterpret_cast<decltype(&video_output_disconnect2)>(dlsym(RTLD_NEXT, "video_output_disconnect2"));
+	return real(video, callback, param);
+}
+#endif

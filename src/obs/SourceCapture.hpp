@@ -150,6 +150,9 @@ private:
 	std::string encoderId_;
 	EncoderPath encoderPath_ = EncoderPath::Texture;
 	ReadbackReason readbackReason_ = ReadbackReason::None;
+	// libobs gives the encoder its frames through memory, which encoderPath_ does not always
+	// tell: a texture encoder that cannot open can hand over to the one without textures.
+	bool rawFrames_ = false;
 	size_t byteNeed_ = 0;
 	size_t encoderNeed_ = 0;
 	Nanoseconds keptNeedUntil_{0};

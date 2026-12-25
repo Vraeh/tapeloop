@@ -15,6 +15,17 @@ void registerHeldCaptureOutput();
 // While set, no capture output starts, as when every encoder refuses to open.
 void refuseCaptureStarts(bool refuse);
 
+// Whether onNextDisconnect works: only on Linux does libobs call a function of its own that
+// the executable defines too in the executable.
+#ifdef __linux__
+inline constexpr bool kDisconnectsSeen = true;
+#else
+inline constexpr bool kDisconnectsSeen = false;
+#endif
+// Runs action once, on the thread that next takes an encoder off its raw frames, before it
+// does. After an encoder error that is the thread that was encoding.
+void onNextDisconnect(std::function<void()> action);
+
 // While holding, a capture output told to stop goes on, as if libobs never got its encoder
 // to stop, and captures give up on it after a moment. The destructor ends the outputs that
 // captures left, which libobs would otherwise wait for at shutdown; it belongs before the

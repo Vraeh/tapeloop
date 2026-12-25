@@ -68,6 +68,11 @@ const char *nvencName(void *) noexcept
 	return "Tapeloop NVENC test encoder";
 }
 
+const char *reroutedName(void *) noexcept
+{
+	return "Tapeloop rerouted test encoder";
+}
+
 struct NvencState {
 	int64_t frames = 0;
 };
@@ -81,6 +86,11 @@ void destroyNvenc(void *data) noexcept
 {
 	nvencDestroyHeld.wait(true);
 	delete static_cast<NvencState *>(data);
+}
+
+void *reroute(obs_data_t *, obs_encoder_t *encoder) noexcept
+{
+	return obs_encoder_create_rerouted(encoder, kNvencH264Id);
 }
 
 bool encodeNvenc(void *data, encoder_frame *frame, encoder_packet *packet, bool *received) noexcept
@@ -185,6 +195,13 @@ void registerTestEncoders()
 		nvenc.encode = encodeNvenc;
 		obs_register_encoder(&nvenc);
 	}
+
+	obs_encoder_info rerouted = videoEncoder(kReroutedEncoderId, "h264");
+	rerouted.get_name = reroutedName;
+	rerouted.create = reroute;
+	rerouted.caps = OBS_ENCODER_CAP_PASS_TEXTURE;
+	rerouted.encode_texture2 = encodeTextureKeyframe;
+	obs_register_encoder(&rerouted);
 }
 
 void enableTestNvenc()

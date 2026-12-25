@@ -24,6 +24,9 @@ inline constexpr const char *kHevcTextureEncoderId = "tapeloop_test_hevc_texture
 // would try them, the tests that do not use them get x264 as before.
 inline constexpr const char *kNvencHevcId = "obs_nvenc_hevc_tex";
 inline constexpr const char *kNvencH264Id = "obs_nvenc_h264_tex";
+// A texture encoder that hands over to kNvencH264Id when it opens, as the hardware ones do
+// to their versions without textures when they cannot open.
+inline constexpr const char *kReroutedEncoderId = "tapeloop_test_rerouted";
 
 void registerTestEncoders();
 void enableTestNvenc();

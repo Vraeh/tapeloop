@@ -198,6 +198,10 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 			obs_output_set_video_encoder(output_, encoder);
 			if (obs_output_start(output_)) {
 				encoder_ = encoder;
+				// Set before anything that throws, because stop() reads it. An encoder that
+				// failed at once is off the mix already, so what it takes counts as well.
+				const bool textures = obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12);
+				rawFrames_ = !candidate.passTexture || !textures || video_output_active(mix);
 				if (!reuse) {
 					buffer_ = std::move(replacement);
 				}
@@ -222,7 +226,6 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 				outputSize_ = *outputSize;
 				encoderId_ = candidate.id;
 				const Vendor renderVendor = renderAdapterVendor();
-				const bool textures = obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12);
 				encoderPath_ = encoderPathOf(candidate, renderVendor, textures);
 				readbackReason_ = readbackReasonOf(candidate, renderVendor, textures);
 				blog(LOG_INFO, "[tapeloop] Capturing '%s' at %ux%u with %s", name, outputSize->width,
@@ -286,9 +289,12 @@ void SourceCapture::stop()
 {
 	if (output_) {
 		obs_output_stop(output_);
-		// Encoders stop on a libobs thread. Until they have, the view's mix must stay.
+		// Encoders stop on a libobs thread. Until they have, the view's mix must stay. One
+		// that failed on raw frames is taken off them by the thread that encodes, which goes
+		// on using the encoder and the mix after the output has ended. One that failed on
+		// textures never goes inactive, and waiting for it would always run out of time.
 		const auto deadline = std::chrono::steady_clock::now() + stopTimeout_;
-		while (obs_output_active(output_)) {
+		while (obs_output_active(output_) || (rawFrames_ && obs_encoder_active(encoder_))) {
 			if (std::chrono::steady_clock::now() >= deadline) {
 				leaveEncoder();
 				break;
@@ -340,6 +346,7 @@ void SourceCapture::tearDown()
 	encoderId_.clear();
 	encoderPath_ = EncoderPath::Texture;
 	readbackReason_ = ReadbackReason::None;
+	rawFrames_ = false;
 	byteNeed_ = 0;
 	encoderNeed_ = 0;
 	keptNeedUntil_ = Nanoseconds{0};
