@@ -63,6 +63,16 @@ else()
   # -fPIC: the static libraries end up in a shared object.
   list(APPEND options --enable-pthreads --enable-pic)
 endif()
+if(CMAKE_HOST_LINUX)
+  # The plugin's own hardening (cmake/linux/compilerconfig.cmake). Static libraries are not
+  # linked, so what the linker adds comes with the plugin's.
+  set(hardening "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection")
+  cmake_host_system_information(RESULT processor QUERY OS_PLATFORM)
+  if(processor MATCHES "^(x86_64|i[3-6]86)$")
+    string(APPEND hardening " -fcf-protection=full")
+  endif()
+  list(APPEND options "--extra-cflags='${hardening}'")
+endif()
 
 # Files of FFmpeg that carry a license other than the LGPL, alone or next to it, among
 # everything the build above compiles or includes. Each comes with that license and
