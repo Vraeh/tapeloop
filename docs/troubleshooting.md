@@ -248,10 +248,27 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 
 ## Playback
 
+Replays decoded on the CPU. When the graphics card could have kept a replay's pictures
+and did not, the dock says so under the player with an information icon. The note goes
+away once a replay is decoded on the graphics card. Each one ends with "Replays work,
+but it costs CPU time: it is not the optimal path."
+
+- "Replays are decoded on the CPU, because this graphics card or OBS's renderer cannot
+  share their pictures with the decoder. ..."
+- "Replays are decoded on the CPU, because the textures that would keep their pictures
+  on the graphics card could not be made. ..." Restart OBS to try again.
+- "The replay shown last was decoded on the CPU, because the graphics card did not
+  decode it. ..." Log, once until OBS restarts: `The graphics card did not decode a
+  replay, so the CPU does. Replays work, but this costs CPU time: it is not the optimal
+  path`. The card may not decode the codec of that source, or it gave no decoder.
+
+In the log:
+
 - `[tapeloop] A replay player cannot show pictures decoded on the GPU, so it decodes
   them in memory from now on. Replays work, but this costs CPU time: it is not the
   optimal path`. From then on replays decode on the CPU, in the player and on
-  air, until OBS restarts.
+  air, until OBS restarts. The dock shows a note under the player, with one of the
+  first two reasons below.
 - `[tapeloop] This graphics card or OBS's renderer gives no shared NV12 textures, so
   replay pictures are copied through memory. Replays work, but this costs CPU time
   and memory bandwidth: it is not the optimal path`.

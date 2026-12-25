@@ -8,9 +8,12 @@
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
 
+#include "core/DecodeFallback.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
+#include "decode/FFmpegDecoder.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/GpuPictures.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -580,11 +583,30 @@ TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when 
 	picture.reset();
 }
 
+namespace {
+
+// Never given a picture on the GPU, for a decoder that has none.
+class UnusedGpuPictures final : public tapeloop::obs::GpuPictures {
+public:
+	bool prepare(uint32_t, uint32_t) noexcept override { return false; }
+	tapeloop::DecodeFallback refusal() const noexcept override { return tapeloop::DecodeFallback::None; }
+	bool publish(const tapeloop::decode::Picture &, Tag) noexcept override { return false; }
+	std::optional<Tag> latch() noexcept override { return std::nullopt; }
+	bool draw(tapeloop::obs::PictureRenderer &, uint32_t, uint32_t) noexcept override { return false; }
+	uint64_t generation() const noexcept override { return 0; }
+};
+
+} // namespace
+
 TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay and on air", "[obs][dock][replay]")
 {
+	using tapeloop::DecodeFallback;
 	using tapeloop::ui::DockPlayer;
 	using tapeloop::ui::PlayerControl;
-	tapeloop::obs::registerReplaySource({});
+	tapeloop::obs::registerReplaySource([](bool) { return std::make_unique<tapeloop::decode::FFmpegDecoder>(); },
+					    []() -> std::unique_ptr<tapeloop::obs::GpuPictures> {
+						    return std::make_unique<UnusedGpuPictures>();
+					    });
 	const tapeloop::test::UiTasks ui;
 	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
 	OfflineHost host;
@@ -617,6 +639,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	CHECK_FALSE(player.onAir);
 	CHECK_FALSE(player.playing);
 	CHECK(player.position.count() == 0);
+	CHECK(player.fallback == DecodeFallback::None);
 
 	backend.controlPlayer(PlayerControl::Faster, true);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 2000; }));
@@ -646,7 +669,16 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::ScrubForward, false);
 	REQUIRE(tapeloop::test::waitFor([&] { return !sequence.player()->state().scrubbing; },
 					std::chrono::seconds(10)));
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.fallback == DecodeFallback::NotDecodedOnGpu; }));
 	sequence.takeOffAir();
+
+	// Why it was decoded in memory stays with no replay loaded.
+	REQUIRE(sequence.setShown(obs_source_get_uuid(camera), false));
+	player = backend.player();
+	CHECK_FALSE(player.loaded);
+	CHECK(player.fallback == DecodeFallback::NotDecodedOnGpu);
+	sequence.close();
+	CHECK(backend.player().fallback == DecodeFallback::None);
 
 	REQUIRE(backend.toggleRunning());
 	manager.finishWrites();

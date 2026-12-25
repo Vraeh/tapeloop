@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodeFallback.hpp"
 #include "core/DecodePlanner.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
@@ -48,6 +49,9 @@ struct PlayerState {
 	// The size of the picture last drawn.
 	uint32_t width = 0;
 	uint32_t height = 0;
+	// Why the picture last drawn was decoded in memory. A load does not clear it, so it
+	// changes only once a picture comes another way.
+	DecodeFallback fallback = DecodeFallback::None;
 	// The number load() gave the clip the playhead holds, zero before the first.
 	uint64_t clip = 0;
 	// The clip played forward to its last frame and stopped there, and nothing moved it
@@ -177,6 +181,7 @@ private:
 		uint32_t width = 0;
 		uint32_t height = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 	// What the decoding side takes in one go. republish asks for the frame on screen
 	// again, and inMemory for pictures in memory from now on.
@@ -197,6 +202,7 @@ private:
 		uint64_t clip = 0;
 		size_t frame = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 
 	// The controls of a tick are far fewer than this; one past them is dropped.
@@ -266,6 +272,7 @@ private:
 	std::shared_ptr<GopSource> gops_;
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
+	bool saidNotOnGpu_ = false;
 	std::unique_ptr<DecodePlanner> planner_;
 	uint64_t handled_ = 0;
 	uint64_t decodingClip_ = 0;

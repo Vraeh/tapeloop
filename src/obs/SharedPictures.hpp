@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodeFallback.hpp"
 #include "core/FailurePacer.hpp"
 #include "decode/Picture.hpp"
 #include "obs/GpuPictures.hpp"
@@ -11,7 +12,6 @@
 #include <obs.h>
 
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -53,11 +53,9 @@ public:
 	std::optional<Tag> latch() noexcept override;
 	bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept override;
 	uint64_t generation() const noexcept override;
-	// Whether the last prepare() could not give shared textures, so that pictures have
-	// to be copied through memory: the adapter or renderer has no shared NV12 textures,
-	// said once in the log for all, or making them failed, said when it starts. A
-	// prepare() that succeeds clears it. Read from any thread.
-	bool copiesThroughMemory() const noexcept { return copiesThroughMemory_.load(std::memory_order_relaxed); }
+	// The log says once for all that there are no shared NV12 textures, and each time
+	// making them starts to fail.
+	DecodeFallback refusal() const noexcept override { return refusal_; }
 
 private:
 	struct Opened;
@@ -89,7 +87,9 @@ private:
 
 	// Decoder thread only: the textures as its device opened them.
 	std::unique_ptr<Opened> opened_;
-	std::atomic<bool> copiesThroughMemory_{false};
+
+	// Graphics thread only.
+	DecodeFallback refusal_ = DecodeFallback::None;
 };
 
 } // namespace tapeloop::obs

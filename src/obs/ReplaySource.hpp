@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "obs/GpuPictures.hpp"
 #include "obs/ReplayPlayer.hpp"
 
 #include <obs.h>
+
+#include <memory>
 
 namespace tapeloop::obs {
 
@@ -16,8 +19,13 @@ namespace tapeloop::obs {
 // load.
 inline constexpr const char *kReplaySourceId = "tapeloop_replay_player";
 
-// Every player of the type makes its decoders with a copy of decoders.
-void registerReplaySource(ReplayPlayer::DecoderFactory decoders);
+// Where a player keeps pictures on the GPU; null where nothing can.
+using GpuPicturesFactory = std::unique_ptr<GpuPictures> (*)();
+std::unique_ptr<GpuPictures> makeGpuPictures();
+
+// Every player of the type makes its decoders with a copy of decoders, and its GPU
+// pictures with pictures, inside the graphics context.
+void registerReplaySource(ReplayPlayer::DecoderFactory decoders, GpuPicturesFactory pictures = makeGpuPictures);
 
 // Creates a private source of kReplaySourceId, its player started. Null when libobs
 // refuses, or the player cannot be made or started.

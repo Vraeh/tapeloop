@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/BufferSettings.hpp"
+#include "core/DecodeFallback.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayPlayerState.hpp"
@@ -113,6 +114,8 @@ struct DockPlayer {
 	// From the clip's first frame.
 	Nanoseconds position{0};
 	Nanoseconds length{0};
+	// Why the replay drawn last was decoded in memory, kept while none is loaded.
+	DecodeFallback fallback = DecodeFallback::None;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture

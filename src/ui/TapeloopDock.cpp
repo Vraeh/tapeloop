@@ -74,6 +74,21 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+const char *fallbackNote(DecodeFallback fallback)
+{
+	switch (fallback) {
+	case DecodeFallback::NoSharedTextures:
+		return "Dock.Player.Fallback.NoSharedTextures";
+	case DecodeFallback::TexturesFailed:
+		return "Dock.Player.Fallback.TexturesFailed";
+	case DecodeFallback::NotDecodedOnGpu:
+		return "Dock.Player.Fallback.NotDecodedOnGpu";
+	case DecodeFallback::None:
+		break;
+	}
+	return nullptr;
+}
+
 // Qt cannot let an exception through its event loop; a failed change is dropped and the
 // next refresh shows the state as it is.
 template<typename Function> void guarded(Function &&function) noexcept
@@ -205,6 +220,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  exportReplay_(new QPushButton(text_("Dock.ExportReplay"), this)),
 	  showPlayer_(new QPushButton(text_("Dock.Player.ShowWindow"), this)),
 	  playerSlot_(new QWidget(this)),
+	  decodeNote_(new QWidget(this)),
+	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
 	  mainWindow_(mainWindow),
@@ -291,6 +308,17 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Names and errors come from files and the system, and are shown as they are.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
+	decodeNote_->setObjectName("decodeNote");
+	auto *decodeIcon = new QLabel(decodeNote_);
+	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
+	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
+	decodeNoteText_->setObjectName("decodeNoteText");
+	decodeNoteText_->setWordWrap(true);
+	auto *decodeRow = new QHBoxLayout(decodeNote_);
+	decodeRow->setContentsMargins(0, 0, 0, 0);
+	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
+	decodeRow->addWidget(decodeNoteText_, 1);
+	decodeNote_->hide();
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -363,6 +391,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addLayout(exporting);
 	layout->addWidget(showPlayer_);
 	layout->addWidget(playerSlot_);
+	layout->addWidget(decodeNote_);
 	layout->addWidget(airStatus_);
 	layout->addWidget(exportStatus_);
 
@@ -621,6 +650,7 @@ void TapeloopDock::refresh()
 
 		updateReplays();
 		updateExports();
+		updateDecodeNote();
 		updateAirStatus();
 
 		startStop_->setText(backend_.running() ? text_("Dock.Stop") : text_("Dock.Start"));
@@ -1130,6 +1160,16 @@ void TapeloopDock::updateExports()
 	exportStatus_->setVisible(!text.isEmpty());
 	if (exportStatus_->text() != text) {
 		exportStatus_->setText(text);
+	}
+}
+
+void TapeloopDock::updateDecodeNote()
+{
+	const char *note = fallbackNote(backend_.player().fallback);
+	const QString text = note ? text_(note) : QString();
+	decodeNote_->setVisible(note != nullptr);
+	if (decodeNoteText_->text() != text) {
+		decodeNoteText_->setText(text);
 	}
 }
 

@@ -58,6 +58,7 @@ private:
 	void updateSources(const std::vector<DockSource> &sources);
 	void updateReplays();
 	void updateExports();
+	void updateDecodeNote();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
@@ -114,6 +115,8 @@ private:
 	QPushButton *exportReplay_;
 	QPushButton *showPlayer_;
 	QWidget *playerSlot_;
+	QWidget *decodeNote_;
+	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QWidget *mainWindow_;
