@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fails when the plugin exports anything besides the functions OBS looks up in a module,
-# or lacks one of them. OBS loads its own FFmpeg and other plugins into the same process,
+# Fails when the plugin exports anything besides obs_module functions, or lacks one of
+# those it defines. OBS loads its own FFmpeg and other plugins into the same process,
 # and an exported copy of a library's symbol could stand in for theirs.
 # Usage: check-plugin-exports <plugin>
 set -euo pipefail
@@ -17,12 +17,24 @@ expected=(
   obs_module_ver
 )
 
-# A versioned symbol reads name@@VERSION; the name is what counts.
-exported="$(nm -D --defined-only "${plugin}" | awk '{ sub(/@.*/, "", $NF); print $NF }' | sort -u)"
+if [[ ! -f "${plugin}" ]]; then
+  echo "::error::No plugin found at '${plugin}'"
+  exit 1
+fi
+if [[ ! -s "${plugin}" ]]; then
+  echo "::error::${plugin} is an empty file"
+  exit 1
+fi
+# The dynamic table can hold local symbols too, which nothing outside can bind to.
+exported="$(nm -D --defined-only --extern-only "${plugin}" | awk '{ print $NF }' | sort -u)"
+if [[ -z "${exported}" ]]; then
+  echo "::error::${plugin} exports nothing"
+  exit 1
+fi
 status=0
 if others="$(grep -v '^obs_module_' <<< "${exported}")"; then
   echo "${others}"
-  echo "::error::${plugin} exports more than the functions of an OBS module"
+  echo "::error::${plugin} exports more than obs_module functions"
   status=1
 fi
 for name in "${expected[@]}"; do
@@ -34,4 +46,4 @@ done
 if [[ ${status} != 0 ]]; then
   exit "${status}"
 fi
-echo "${plugin}: $(stat -L -c %s "${plugin}") bytes, $(wc -l <<< "${exported}") exported symbols, all of an OBS module"
+echo "${plugin}: $(stat -L -c %s "${plugin}") bytes, $(wc -l <<< "${exported}") exported symbols, all obs_module functions"
