@@ -8,6 +8,7 @@
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,11 @@ inline constexpr size_t kDefaultDecodedCacheBytes = size_t{512} << 20;
 
 // How long a GOP that was unavailable is left alone before it is read again, at least and
 // at most: four times what the read took, since one that fails on a share or a disk that is
-// gone may take seconds, and whatever the caller wants next waits for it.
+// gone may take seconds, and whatever the caller wants next waits for it. A replay paused
+// on such a disk spends a fifth of the time in failed reads, or under a third in reverse,
+// where the GOP before is read ahead too, until the longest wait cuts that short. One that
+// plays on comes to GOPs that have not failed yet, which wait only as long as the last
+// failed read took, so it spends up to half.
 inline constexpr Nanoseconds kGopRetryInterval = std::chrono::milliseconds{250};
 inline constexpr Nanoseconds kMaxGopRetryInterval = std::chrono::seconds{30};
 
@@ -213,14 +218,18 @@ private:
 	bool flushed_ = false;
 	bool fresh_ = true;
 	std::optional<size_t> lastGop_;
-	// The GOPs found unavailable since reads were last free, the last of them, and when
-	// they are free again. The first holds back only itself, so that the GOPs around it
-	// play on; a second one holds back every read but those of GOPs in memory, for twice
-	// kGopRetryInterval at least and no less than the first, which leaves about four failed
-	// reads a second at most however many GOPs are asked for.
-	int unavailable_ = 0;
-	size_t unavailableGop_ = 0;
-	Nanoseconds readsFreeAt_{0};
+	// The GOPs found unavailable last, and when each may be read again. One holds back only
+	// itself, so that the GOPs around it play on. Beyond these, the one that would be free
+	// first is forgotten, and waits only as the GOPs that never failed do.
+	struct UnavailableGop {
+		size_t gop = 0;
+		Nanoseconds freeAt = Nanoseconds::min();
+	};
+	std::array<UnavailableGop, 3> unavailable_;
+	// When any GOP may be read again after one failed while another still waited: twice
+	// kGopRetryInterval later at least, which leaves about four failed reads a second at
+	// most however many GOPs are asked for. GOPs in memory never wait.
+	Nanoseconds readsFreeAt_ = Nanoseconds::min();
 	// What the call under way found of the GOP asked for, for DecodeResult::retryAt.
 	std::optional<Nanoseconds> retryAt_;
 };

@@ -89,7 +89,8 @@ void DecodePlanner::load(std::unique_ptr<GopSource> gops)
 	gops_ = std::move(gops);
 	streamGop_.reset();
 	lastGop_.reset();
-	unavailable_ = 0;
+	unavailable_.fill({});
+	readsFreeAt_ = Nanoseconds::min();
 }
 
 DecodeResult DecodePlanner::frameAt(Nanoseconds t)
@@ -409,24 +410,34 @@ DecodeStatus DecodePlanner::fail(DecodeStatus status) noexcept
 GopRead DecodePlanner::readGop(size_t gop) noexcept
 {
 	const Nanoseconds before = config_.clock();
-	if (unavailable_ > 0 && before >= readsFreeAt_) {
-		unavailable_ = 0;
+	Nanoseconds freeAt = readsFreeAt_;
+	bool anotherWaits = false;
+	for (const UnavailableGop &unavailable : unavailable_) {
+		if (unavailable.gop == gop) {
+			freeAt = std::max(freeAt, unavailable.freeAt);
+		}
+		anotherWaits = anotherWaits || before < unavailable.freeAt;
 	}
-	const bool heldBack = unavailable_ > 1 || (unavailable_ == 1 && gop == unavailableGop_);
-	if (heldBack && !gops_->inMemory(gop)) {
-		retryAt_ = readsFreeAt_;
+	if (before < freeAt && !gops_->inMemory(gop)) {
+		retryAt_ = freeAt;
 		return {nullptr, GopFailure::Unavailable};
 	}
 	GopRead read = gops_->read(gop);
 	if (!read && read.failure == GopFailure::Unavailable) {
 		const Nanoseconds after = config_.clock();
-		const Nanoseconds slow = 4 * std::min(saturatingSub(after, before), kMaxGopRetryInterval / 4);
-		const int failures = unavailable_ > 0 ? 2 : 1;
-		const Nanoseconds until = saturatingAdd(after, std::max(slow, failures * kGopRetryInterval));
-		readsFreeAt_ = failures > 1 ? std::max(readsFreeAt_, until) : until;
-		unavailable_ = failures;
-		unavailableGop_ = gop;
-		retryAt_ = readsFreeAt_;
+		const Nanoseconds took = std::min(saturatingSub(after, before), kMaxGopRetryInterval);
+		if (anotherWaits) {
+			const Nanoseconds pause = std::max(took, 2 * kGopRetryInterval);
+			readsFreeAt_ = std::max(readsFreeAt_, saturatingAdd(after, pause));
+		}
+		const Nanoseconds ownPause = std::clamp(4 * took, kGopRetryInterval, kMaxGopRetryInterval);
+		// This GOP's own entry, if it had one, is over by now, so it never waits in two.
+		const auto soonest = std::min_element(unavailable_.begin(), unavailable_.end(),
+						      [](const UnavailableGop &a, const UnavailableGop &b) {
+							      return a.freeAt < b.freeAt;
+						      });
+		*soonest = {gop, saturatingAdd(after, ownPause)};
+		retryAt_ = std::max(soonest->freeAt, readsFreeAt_);
 	}
 	return read;
 }

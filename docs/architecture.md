@@ -224,8 +224,10 @@ A GOP that is damaged is remembered as such while it is one of the kept GOPs, so
 not read on every frame. A GOP that could not be read for a reason that may pass, such
 as a file that did not open or memory running out, takes no kept slot and is read again
 after 250 ms, or four times what the read took, up to 30 s, so that a disk that takes
-seconds to fail does not keep the decode thread waiting. Such reads are paced together,
-at about four a second at most. GOPs that are still in memory are never held back.
+seconds to fail does not keep the decode thread waiting. Once a second GOP fails in that
+time, the others wait too, but only as long as the last failed read took, 500 ms at
+least, so that a healthy part of the replay shows soon. That makes about four failed
+reads a second at most. GOPs that are still in memory are never held back.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports

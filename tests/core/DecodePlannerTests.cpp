@@ -1276,11 +1276,13 @@ TEST_CASE("DecodePlanner leaves GOPs alone for longer when their reads take long
 		CHECK(planner.frameAt(timeOf(kGopLength + 1)).retryAt == slow.takes + slow.held);
 		CHECK(gops.reads[1] == 1);
 
-		// Another that fails at once does not bring the slow one back sooner.
+		// Another that fails at once waits less, and does not bring the slow one back
+		// sooner.
 		testTime = slow.takes;
 		takes = 0ns;
-		const Nanoseconds both = std::max<Nanoseconds>(slow.held, 2 * tapeloop::kGopRetryInterval);
-		CHECK(planner.frameAt(timeOf(3 * kGopLength)).retryAt == slow.takes + both);
+		const Nanoseconds shared = 2 * tapeloop::kGopRetryInterval;
+		CHECK(planner.frameAt(timeOf(3 * kGopLength)).retryAt == slow.takes + shared);
+		const Nanoseconds both = std::max<Nanoseconds>(slow.held, shared);
 		testTime = slow.takes + both - 1ns;
 		CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == slow.takes + both);
 		CHECK(gops.reads[1] == 1);
@@ -1298,6 +1300,79 @@ TEST_CASE("DecodePlanner leaves GOPs alone for longer when their reads take long
 		CHECK(shows(planner, decoder, 0));
 		CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == testTime + tapeloop::kGopRetryInterval);
 	}
+}
+
+TEST_CASE("DecodePlanner soon reads a GOP that has not failed after two that failed slowly")
+{
+	using namespace std::chrono_literals;
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 7}}));
+	CopiedGops &gops = *owned;
+	gops.unavailable = {1, 2};
+	gops.whenUnavailable = [] {
+		testTime += 5s;
+	};
+	planner.load(std::move(owned));
+
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == 25s);
+	CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt == 30s);
+	// A third waits as long as the last read took to fail, and not four times that.
+	CHECK(planner.frameAt(timeOf(4 * kGopLength)).retryAt == 15s);
+	testTime = 15s - 1ns;
+	CHECK(planner.frameAt(timeOf(4 * kGopLength)).retryAt == 15s);
+	CHECK(gops.reads[4] == 0);
+	testTime = 15s;
+	CHECK(shows(planner, decoder, 4 * kGopLength));
+	CHECK(shows(planner, decoder, 5 * kGopLength));
+
+	// Those that failed wait their own time, each from its own read.
+	testTime = 25s - 1ns;
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == 25s);
+	CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt == 30s);
+	CHECK(gops.unavailableReads == 2);
+	gops.unavailable.clear();
+	testTime = 25s;
+	CHECK(shows(planner, decoder, kGopLength));
+	CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt == 30s);
+	testTime = 30s;
+	CHECK(shows(planner, decoder, 2 * kGopLength));
+}
+
+TEST_CASE("DecodePlanner forgets the GOP free soonest when a fourth fails")
+{
+	using namespace std::chrono_literals;
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 4}}));
+	CopiedGops &gops = *owned;
+	gops.unavailable = {0, 1, 2, 3};
+	Nanoseconds takes{0};
+	gops.whenUnavailable = [&takes] {
+		testTime += takes;
+	};
+	planner.load(std::move(owned));
+	const auto retryAfter = [&](int64_t gop, Nanoseconds readTakes) {
+		takes = readTakes;
+		return planner.frameAt(timeOf(gop * kGopLength)).retryAt;
+	};
+
+	CHECK(retryAfter(0, 7s) == 35s);
+	CHECK(retryAfter(1, 3s) == 22s);
+	testTime = 13s;
+	CHECK(retryAfter(2, 2s) == 23s);
+	testTime = 17s;
+	CHECK(retryAfter(3, 1s) == 22s);
+	REQUIRE(gops.unavailableReads == 4);
+	// The second waits only for the pause all share now, the first and the third their own.
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == 19s);
+	testTime = 19s;
+	CHECK(planner.frameAt(timeOf(0)).retryAt == 35s);
+	CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt == 23s);
+	CHECK(planner.frameAt(timeOf(3 * kGopLength)).retryAt == 22s);
+	CHECK(gops.unavailableReads == 4);
+	gops.unavailable.clear();
+	CHECK(shows(planner, decoder, kGopLength));
 }
 
 TEST_CASE("DecodePlanner decodes a frame again after its decoder ran out of memory")
@@ -1323,29 +1398,42 @@ TEST_CASE("DecodePlanner shows GOPs in memory while it leaves the files alone")
 {
 	const tapeloop::test::TempDirectory dir;
 	const tapeloop::test::Gops written = tapeloop::test::makeGops(4);
-	const tapeloop::WrittenReplay replay = tapeloop::ReplayWriter().write(
-		tapeloop::test::captureOf(dir.path(), {tapeloop::test::sourceOf("a", written)}));
+	const tapeloop::ReplayCapture capture =
+		tapeloop::test::captureOf(dir.path(), {tapeloop::test::sourceOf("a", written)});
+	const tapeloop::WrittenReplay replay = tapeloop::ReplayWriter().write(capture);
 	const tapeloop::StoredSource &source = replay.index.sources.front();
-	const auto show = [&](DecodePlanner &planner, size_t gop) {
-		return planner.frameAt(written[gop]->packets()[0].time);
-	};
+	const std::filesystem::path segment =
+		tapeloop::segmentPath(replay.manifest, source, source.gops.front().segment);
+	const std::filesystem::path away = dir.path() / "away";
+	// The buffer still holds the last GOP.
+	const std::vector<std::weak_ptr<const tapeloop::Gop>> live{{}, {}, {}, written[3]};
 
-	FakeDecoder decoder([](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0);
-	DecodePlannerConfig config = pacedConfig();
-	config.keptGops = 1;
-	DecodePlanner planner(decoder, config);
-	// The buffer still holds the last GOP, and the first is read before the file goes.
-	planner.load(std::make_unique<tapeloop::StoredGops>(
-		replay.manifest, source, std::vector<std::weak_ptr<const tapeloop::Gop>>{{}, {}, {}, written[3]}));
-	REQUIRE(show(planner, 0).status == DecodeStatus::Ok);
-	std::filesystem::rename(tapeloop::segmentPath(replay.manifest, source, source.gops.front().segment),
-				dir.path() / "away");
-	CHECK(show(planner, 1).retryAt);
-	CHECK(show(planner, 2).retryAt);
-	CHECK(show(planner, 3).status == DecodeStatus::Ok);
-	CHECK(show(planner, 0).status == DecodeStatus::Ok);
-	CHECK(show(planner, 1).retryAt);
-	CHECK(decoder.violations == 0);
+	// Files known from the start, and files that come once it plays, as in the plugin.
+	for (const bool late : {false, true}) {
+		CAPTURE(late);
+		FakeDecoder decoder([](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0);
+		DecodePlannerConfig config = pacedConfig();
+		config.keptGops = 1;
+		DecodePlanner planner(decoder, config);
+		const auto show = [&](size_t gop) {
+			return planner.frameAt(written[gop]->packets()[0].time);
+		};
+		const auto files = std::make_shared<tapeloop::ReplayFiles>();
+		planner.load(late ? std::make_unique<tapeloop::StoredGops>(
+					    files, tapeloop::indexOf(capture).sources.front(), live)
+				  : std::make_unique<tapeloop::StoredGops>(replay.manifest, source, live));
+		files->set(replay.manifest, std::make_shared<const tapeloop::ReplayIndex>(replay.index));
+		// The first is read before the file goes.
+		REQUIRE(show(0).status == DecodeStatus::Ok);
+		std::filesystem::rename(segment, away);
+		CHECK(show(1).retryAt);
+		CHECK(show(2).retryAt);
+		CHECK(show(3).status == DecodeStatus::Ok);
+		CHECK(show(0).status == DecodeStatus::Ok);
+		CHECK(show(1).retryAt);
+		CHECK(decoder.violations == 0);
+		std::filesystem::rename(away, segment);
+	}
 }
 
 TEST_CASE("DecodePlanner decodes a GOP it kept in part ahead once it is no longer unavailable")
