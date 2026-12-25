@@ -157,6 +157,7 @@ void ManagerDockBackend::setSettings(const BufferSettings &settings)
 {
 	manager_.setSettings(settings);
 	if (sequence_) {
+		sequence_->setDecodedCache(manager_.settings().decodedCacheMiB);
 		sequence_->setAir(manager_.settings().air);
 	}
 }

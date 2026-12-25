@@ -216,9 +216,15 @@ and 2000.
 
 DecodePlanner decides what to feed a FrameDecoder so that the frame the playhead is on
 is ready. Decoding starts at the keyframe of that frame's GOP and goes no further than
-needed. The decoded frames of the last GOPs are kept, by default two GOPs within
-512 MiB, so stepping back costs nothing while they fit. Playing in reverse decodes the
-previous GOP ahead of time. A GOP is read from its source when a pass over it starts.
+needed. The decoded frames of the last two GOPs are kept, within a cap in bytes, so
+stepping back costs nothing while they fit. Playing in reverse decodes the previous GOP
+ahead of time. A GOP is read from its source when a pass over it starts.
+
+The cap is 512 MiB unless the settings say otherwise, and never more than a quarter of
+the memory the frames live in or 4 GiB, nor less than 128 MiB. A discrete adapter keeps
+the frames it decodes in its own video memory; an integrated one, and the CPU path, keep
+them in system memory. The player works the cap out for each clip it loads, so a changed
+setting leaves the clip on screen alone.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports

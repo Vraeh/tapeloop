@@ -44,6 +44,7 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::VideoCodec;
@@ -53,6 +54,7 @@ using tapeloop::decode::PictureDecoder;
 using tapeloop::decode::PixelLayout;
 using tapeloop::obs::GpuPictures;
 using tapeloop::obs::PictureRenderer;
+using tapeloop::obs::PlayerMemory;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::test::AllocationCounter;
@@ -1558,4 +1560,98 @@ TEST_CASE_METHOD(ObsFixture, "a replay player whose GPU pictures cannot be prepa
 	CHECK(meter.gpuDecoders == 1);
 	CHECK(meter.memoryDecoders == 1);
 	CHECK(said.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player bounds its decoded cache by the memory its frames are in",
+		 "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// A discrete adapter of 1 GiB in a computer of 8 GiB.
+	const PlayerMemory discrete{{1024 * kMiB, 8192 * kMiB}, FrameMemory::Video};
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	{
+		// The default does not fit either, and no size set does better.
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &gpu);
+		CHECK(player.cacheBounds().leastMiB == 128);
+		CHECK(player.cacheBounds().mostMiB == 256);
+		CHECK(player.cacheBytes() == 0);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, true);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+	}
+	{
+		// An integrated adapter keeps them in system memory.
+		ReplayPlayer player(GpuDecoder::factory(meter), {discrete.sizes, FrameMemory::System}, &gpu);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(4096);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
+	CHECK(meter.memoryDecoders == 0);
+	{
+		// So does a decoder on the CPU, whatever the adapter has.
+		ReplayPlayer player(makeDecoder, discrete);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+	}
+	{
+		// And the decoder made in place of one whose pictures cannot be shown on the GPU,
+		// with the size the clip was loaded with.
+		FakeGpuPictures refusing;
+		refusing.refuse = true;
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &refusing);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.setCacheSize(2048);
+		CHECK_FALSE(screen.frame(player, 0ns).drawn);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		checkTick(screen, player, expected, 0ns);
+		CHECK(meter.memoryDecoders == 1);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a size set for the decoded cache waits for the next clip", "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+
+	Screen screen;
+	ReplayPlayer player(makeDecoder, PlayerMemory{{0, 16384 * kMiB}, FrameMemory::System});
+	REQUIRE(player.load(gopsOf(clip)));
+	// Given after the load, before any of the clip is decoded.
+	player.setCacheSize(1024);
+	checkTick(screen, player, expected, 0ns);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// While it is on screen, the clip goes on as it was.
+	player.setCacheSize(128);
+	player.step(1);
+	checkTick(screen, player, expected);
+	player.step(-1);
+	CHECK(checkTick(screen, player, expected).frame == 0);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// The last size set is the one the next clip gets, and the ones after it.
+	player.setCacheSize(2048);
+	for (int loads = 0; loads < 2; ++loads) {
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
 }

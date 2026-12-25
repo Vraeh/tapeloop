@@ -13,6 +13,7 @@
 #include "obs/PictureRenderer.hpp"
 
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +57,16 @@ struct PlayerState {
 	bool ended = false;
 };
 
+// The memory of the machine a player keeps decoded frames in, which bounds how much of it
+// they may take.
+struct PlayerMemory {
+	// A system size nobody could read leaves room for the default cache and no more.
+	MemorySizes sizes{0, uint64_t{4} * kDefaultDecodedCacheBytes};
+	// Where a decoder asked for pictures on the GPU keeps its frames. One asked for
+	// pictures in memory keeps them in system memory.
+	FrameMemory onGpu = FrameMemory::System;
+};
+
 // Plays one clip at a time. tick() moves the playhead by the elapsed time it is given,
 // the decoder decodes the frame the playhead is on, and render() draws the last frame
 // decoded for the current clip. Decoding runs on a thread of the player's own once
@@ -93,7 +104,7 @@ public:
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 
 	// The GpuPictures, if any, outlives the player.
-	explicit ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner = {}, GpuPictures *gpu = nullptr);
+	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr);
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
 
@@ -115,6 +126,15 @@ public:
 	// state() reports once a tick took the clip in, or zero, with nothing changed, when
 	// memory for the clip's frame times runs out.
 	uint64_t load(std::unique_ptr<GopSource> gops) noexcept;
+
+	// The memory decoded frames may take, in MiB, for every clip loaded from now on; the
+	// one loaded last keeps what it had. Kept within cacheBounds(). From any thread, as
+	// the two below.
+	void setCacheSize(int64_t mib) noexcept;
+	// The sizes this machine allows, by the memory the frames are decoded into.
+	DecodedCacheBounds cacheBounds() const noexcept;
+	// What the clip the decoder took last may take, in bytes; zero before the first.
+	size_t cacheBytes() const noexcept { return cacheBytes_; }
 
 	void play() noexcept;
 	void pause() noexcept;
@@ -193,6 +213,7 @@ private:
 		std::optional<Wanted> wanted;
 		bool republish = false;
 		bool inMemory = false;
+		int64_t cacheMiB = 0;
 	};
 	// A picture in memory of the player's own: the decoding side fills one while
 	// render() reads another, and the third holds the newest one ready. A picture on the
@@ -223,7 +244,7 @@ private:
 	void decodeLoop() noexcept;
 
 	DecoderFactory decoders_;
-	DecodePlannerConfig plannerConfig_;
+	PlayerMemory memory_;
 	GpuPictures *gpu_;
 
 	// Under mutex_: the controls given since the last tick, the clip loaded last, what
@@ -242,6 +263,9 @@ private:
 	std::optional<Wanted> wanted_;
 	bool republish_ = false;
 	bool inMemory_ = false;
+	// The size set last, and the one the clip loaded last was loaded with.
+	int64_t cacheMiB_ = kDefaultDecodedCacheMiB;
+	int64_t loadedCacheMiB_ = kDefaultDecodedCacheMiB;
 	uint64_t requests_ = 0;
 	bool stopping_ = false;
 	PlayerState state_;
@@ -274,6 +298,8 @@ private:
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
 	std::unique_ptr<DecodePlanner> planner_;
+	// Read from any thread.
+	std::atomic<size_t> cacheBytes_{0};
 	uint64_t handled_ = 0;
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;

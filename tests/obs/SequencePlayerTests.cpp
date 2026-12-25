@@ -21,6 +21,7 @@
 #include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -1296,6 +1297,64 @@ TEST_CASE_METHOD(ObsFixture, "an end that reaches the UI thread after the sequen
 	sequence.reset();
 	obs_wait_for_destroy_queue();
 	CHECK(UiTasks::run() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the size set for the decoded cache reaches the clips the sequence loads",
+		 "[obs][sequence]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	// Declared before the source, whose decoding thread writes it until it is destroyed.
+	std::atomic<int64_t> newest{-1};
+	registerReplaySource(
+		[&newest](bool) -> std::unique_ptr<PictureDecoder> { return std::make_unique<NewestDecoder>(newest); },
+		tapeloop::obs::PlayerMemory{{0, 8192 * kMiB}, tapeloop::FrameMemory::System});
+	const UiTasks ui;
+	EventHost host;
+	CaptureManager manager(host);
+	ReplayLibrary library;
+	const Captured first(library, {"a"}, 2);
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	const tapeloop::obs::ReplayPlayer &player = *sequence->player();
+	tapeloop::obs::ManagerDockBackend backend(manager, &*sequence);
+	const auto takes = [&](size_t mib) {
+		return waitFor([&] { return player.cacheBytes() == mib * kMiB; }, 10s);
+	};
+
+	sequence->cueCurrent();
+	REQUIRE(sequence->cuedReplay() == first.id());
+	CHECK(takes(512));
+
+	tapeloop::BufferSettings settings = backend.settings();
+	settings.decodedCacheMiB = 1024;
+	backend.setSettings(settings);
+	// The replay cued before keeps its own.
+	const uint64_t cued = player.state().clip;
+	sequence->cueCurrent();
+	CHECK(player.state().clip == cued);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+	const Captured second(library, {"a"}, 2);
+	sequence->cueCurrent();
+	REQUIRE(sequence->cuedReplay() == second.id());
+	CHECK(takes(1024));
+
+	// More than the computer allows is kept in the settings and bounded in the player.
+	settings.decodedCacheMiB = 8192;
+	backend.setSettings(settings);
+	const Captured third(library, {"a"}, 2);
+	sequence->cueCurrent();
+	CHECK(takes(2048));
+	CHECK(backend.settings().decodedCacheMiB == 8192);
+
+	// The next collection starts from the default until it loads its own.
+	handleAirEvent(AirEvent::CollectionChanging, *sequence, manager);
+	handleAirEvent(AirEvent::CollectionCleanup, *sequence, manager);
+	handleAirEvent(AirEvent::CollectionChanged, *sequence, manager);
+	REQUIRE(sequence->cuedReplay() == third.id());
+	CHECK(takes(512));
+
+	sequence.reset();
+	obs_wait_for_destroy_queue();
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay put on air while written plays its next sources from its files",

@@ -229,6 +229,7 @@ void FrontendBridge::handleSave(obs_data_t *collection, bool saving, void *data)
 			manager.save(collection);
 		} else {
 			manager.load(collection);
+			bridge.sequence_->setDecodedCache(manager.settings().decodedCacheMiB);
 			bridge.sequence_->setAir(manager.settings().air);
 		}
 	} catch (...) {

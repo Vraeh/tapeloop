@@ -49,9 +49,9 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 
 } // namespace
 
-ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
+ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu)
 	: decoders_(std::move(decoders)),
-	  plannerConfig_(planner),
+	  memory_(memory),
 	  gpu_(gpu)
 {
 }
@@ -117,11 +117,24 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 		pendingTimes_.swap(times);
 		gopsPending_ = true;
 		superseded = std::exchange(pendingGops_, std::move(gops));
+		loadedCacheMiB_ = cacheMiB_;
 		++requests_;
 		ahead_.load({});
 	}
 	wake_.notify_one();
 	return clip;
+}
+
+void ReplayPlayer::setCacheSize(int64_t mib) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	cacheMiB_ = mib;
+}
+
+DecodedCacheBounds ReplayPlayer::cacheBounds() const noexcept
+{
+	const std::lock_guard lock(mutex_);
+	return decodedCacheBounds(gpu_ && !inMemory_ ? memory_.onGpu : FrameMemory::System, memory_.sizes);
 }
 
 void ReplayPlayer::play() noexcept
@@ -428,6 +441,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
+	request.cacheMiB = loadedCacheMiB_;
 	request.newClip = std::exchange(gopsPending_, false);
 	if (request.newClip) {
 		request.clip = loads_;
@@ -471,10 +485,13 @@ void ReplayPlayer::decode(Request &request) noexcept
 				decoder_ = decoders_(decoderOnGpu_);
 			}
 			if (decoder_) {
-				planner_ = std::make_unique<DecodePlanner>(*decoder_, plannerConfig_);
+				planner_ = std::make_unique<DecodePlanner>(*decoder_);
 			}
 		}
 		if (opening && planner_) {
+			planner_->setMaxBytes(decodedCacheBytes(
+				request.cacheMiB, decoderOnGpu_ ? memory_.onGpu : FrameMemory::System, memory_.sizes));
+			cacheBytes_ = planner_->maxBytes();
 			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
 		}
 		loading = false;

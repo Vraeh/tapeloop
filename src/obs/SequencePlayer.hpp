@@ -58,6 +58,14 @@ public:
 	const ReplayPlayerState &state() const noexcept { return state_; }
 	const AirComposition &air() const noexcept { return air_; }
 
+	// The memory the replay source may keep decoded frames in, as its player's
+	// setCacheSize() says.
+	void setDecodedCache(int64_t mib) noexcept
+	{
+		if (player_) {
+			player_->setCacheSize(mib);
+		}
+	}
 	// How the next replay goes on air and back, as AirComposition's setSettings() says.
 	void setAir(const AirSettings &settings) { air_.setSettings(settings); }
 	// The user's transitions; null, or one that outlives the sequence player.
