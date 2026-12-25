@@ -3,6 +3,7 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "AllocationCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
@@ -232,6 +233,44 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys reach the UI thread in order while they la
 	REQUIRE(UiTasks::pending() == 1);
 	UiTasks::run();
 	CHECK(heard.size() == 4);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scrub key's release reaches the UI thread though memory runs out", "[obs][hotkey]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const UiTasks ui;
+	const Keys keys;
+	std::vector<std::pair<HotkeyAction, bool>> heard;
+	const ReplayHotkeys hotkeys([&](HotkeyAction action, bool pressed) { heard.emplace_back(action, pressed); },
+				    localeText);
+	const obs_hotkey_id scrub = hotkeys.id(HotkeyAction::ScrubBackward);
+
+	obs_hotkey_trigger_routed_callback(scrub, true);
+	{
+		// Another press before the release is dropped alone: the first keeps its release.
+		const tapeloop::test::AllocationFailure failure;
+		obs_hotkey_trigger_routed_callback(scrub, true);
+		CHECK(failure.triggered());
+	}
+	{
+		const tapeloop::test::AllocationFailure failure;
+		obs_hotkey_trigger_routed_callback(scrub, false);
+		CHECK_FALSE(failure.triggered());
+	}
+	// A press without room for itself, and then one with room for itself but not for its
+	// release, is dropped, and so is its release then.
+	for (size_t skip = 0; skip < 2; ++skip) {
+		const tapeloop::test::AllocationFailure failure(skip);
+		obs_hotkey_trigger_routed_callback(scrub, true);
+		CHECK(failure.triggered());
+	}
+	obs_hotkey_trigger_routed_callback(scrub, false);
+	handOver();
+	UiTasks::run();
+	CHECK(heard == std::vector<std::pair<HotkeyAction, bool>>{{HotkeyAction::ScrubBackward, true},
+								  {HotkeyAction::ScrubBackward, false}});
 }
 
 TEST_CASE_METHOD(ObsFixture, "hotkeys run once libobs has let go of its hotkeys", "[obs][hotkey]")

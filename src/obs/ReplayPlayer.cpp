@@ -220,10 +220,18 @@ void ReplayPlayer::releaseScrub(ScrubHolder holder, ScrubDirection direction) no
 void ReplayPlayer::command(Control control, int64_t value) noexcept
 {
 	const std::lock_guard lock(mutex_);
-	if (commandCount_ < commands_.size()) {
-		commands_[commandCount_++] = {control, value};
-		apply(ahead_, {control, value});
+	if (commandCount_ >= kMaxCommands) {
+		// No hold is taken past the limit, so a second release of the same one there lets
+		// go of nothing, and the room fits one of each.
+		const auto late = std::span(commands_).subspan(kMaxCommands, commandCount_ - kMaxCommands);
+		if (control != Control::ReleaseScrub ||
+		    std::any_of(late.begin(), late.end(),
+				[value](const Command &release) { return release.value == value; })) {
+			return;
+		}
 	}
+	commands_[commandCount_++] = {control, value};
+	apply(ahead_, {control, value});
 }
 
 void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept

@@ -130,7 +130,8 @@ public:
 	// right after load() lands in the new clip, which state() reports only after a tick.
 	void seekFromStart(Nanoseconds offset) noexcept;
 	// As the Playhead's: a scrub nothing holds, and the holds of the inputs that can
-	// scrub at the same time.
+	// scrub at the same time. The release of a hold is never dropped, however many
+	// controls came before it.
 	void beginScrub(ScrubDirection direction) noexcept;
 	void endScrub() noexcept;
 	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
@@ -205,8 +206,11 @@ private:
 		bool onGpu = false;
 	};
 
-	// The controls of a tick are far fewer than this; one past them is dropped.
+	// The controls of a tick are far fewer than this; one past them is dropped, but for
+	// the release of a scrub hold, as a scrub must not outlast the input that held it. The
+	// room past them fits one release of each hold.
 	static constexpr size_t kMaxCommands = 64;
+	static constexpr size_t kCommandRoom = kMaxCommands + kScrubHolders * kScrubDirections;
 
 	void command(Control control, int64_t value) noexcept;
 	static void apply(Playhead &playhead, const Command &command) noexcept;
@@ -230,7 +234,7 @@ private:
 	// the decoding side is asked for, and the state.
 	mutable std::mutex mutex_;
 	std::condition_variable wake_;
-	std::array<Command, kMaxCommands> commands_{};
+	std::array<Command, kCommandRoom> commands_{};
 	size_t commandCount_ = 0;
 	uint64_t loads_ = 0;
 	bool timesPending_ = false;
@@ -251,7 +255,7 @@ private:
 
 	// The thread of tick() and render() only.
 	Playhead playhead_;
-	std::array<Command, kMaxCommands> applying_{};
+	std::array<Command, kCommandRoom> applying_{};
 	std::vector<Nanoseconds> loadingTimes_;
 	uint64_t clip_ = 0;
 	size_t frames_ = 0;

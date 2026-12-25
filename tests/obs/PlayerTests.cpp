@@ -645,6 +645,41 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		CHECK_FALSE(player.state().scrubbing);
 	}
 
+	SECTION("letting go of a scrub is never dropped, past all the controls a tick takes")
+	{
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		// A tick takes 64 controls; what comes after them is dropped but for a release.
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		// A key pressed again and again meanwhile leaves room for the others' releases.
+		for (int press = 0; press < 8; ++press) {
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		const PlayerState state = checkTick(screen, player, expected);
+		CHECK_FALSE(state.scrubbing);
+		CHECK(state.frame == starts[1]);
+
+		// A load given after such a release forgets the holds all the same, and the release
+		// does not linger for the next hold.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(kTick);
+		CHECK_FALSE(player.state().scrubbing);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.tick(kTick);
+		CHECK(player.state().scrubbing);
+	}
+
 	SECTION("reversing turns play around where it is")
 	{
 		player.seek(expected[starts[1] + 5].time);
