@@ -1791,6 +1791,129 @@ TEST_CASE_METHOD(ObsFixture, "a replay that cannot be loaded after its intro goe
 	CHECK(logged.lines == before);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay whose first source cannot be loaded after its intro plays the next one",
+		 "[obs][sequence][air]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	const Captured pair(setup.library, {"a", "b"}, 120);
+	// Cued instead of the replay put on air, so that this one loads its clips after the intro.
+	const Captured newer(setup.library, {"z"}, 2);
+	setAir(*setup.sequence, air);
+	const tapeloop::test::LogCounter logged("could be loaded");
+	bool nextPlayed = false;
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(setup.sequence->putOnAir(pair.id()));
+		REQUIRE(setup.phase() == AirPhase::Intro);
+		bool triggered = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			setup.sequence->skip();
+			triggered = failure.triggered();
+		}
+		REQUIRE(setup.phase() == AirPhase::Source);
+		CHECK(setup.sequence->air().shown() == AirPhase::Source);
+		CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+		if (setup.sequence->state().source() == "b") {
+			nextPlayed = true;
+			CHECK(playing(*setup.sequence) == "b");
+		}
+		setup.sequence->programWentBlack();
+		if (!triggered) {
+			break;
+		}
+	}
+	CHECK(nextPlayed);
+	CHECK(logged.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a part that ends as memory runs out never stays on air", "[obs][sequence][air]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	AirSetup setup;
+	// As long as the UUID of a source, so that every copy of one allocates.
+	const std::string first = "1b1c7a52-3f0e-4a0b-9a53-0c4de2f1a7b8";
+	const std::string second = "2b1c7a52-3f0e-4a0b-9a53-0c4de2f1a7b8";
+	const Captured replay(setup.library, {first, second}, 2);
+	AirSettings air;
+	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
+	setAir(*setup.sequence, air);
+	obs_source_t *intro = setup.sequence->air().partSource(AirPhase::Intro);
+	REQUIRE(intro);
+	setLength(intro, 60000);
+	bool fromIntro = true;
+	bool skipped = true;
+	SECTION("an intro skipped") {}
+	SECTION("an intro that played out")
+	{
+		skipped = false;
+	}
+	SECTION("a source skipped")
+	{
+		fromIntro = false;
+	}
+	SECTION("a source that played out")
+	{
+		fromIntro = false;
+		skipped = false;
+	}
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		const SignalCount started(intro, "media_started");
+		REQUIRE(setup.sequence->putOnAir(replay.id()));
+		REQUIRE(runUntil([&] { return started.value() > 0; }));
+		if (!fromIntro) {
+			setup.sequence->skip();
+			REQUIRE(playing(*setup.sequence) == first);
+		} else if (!skipped) {
+			obs_source_media_ended(intro);
+		}
+		const uint64_t part = setup.sequence->state().token();
+		const auto giveUp = std::chrono::steady_clock::now() + 10s;
+		bool threw = false;
+		bool triggered = false;
+		{
+			// Nothing of the test's own may allocate in here.
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				if (skipped) {
+					setup.sequence->skip();
+				}
+				while (setup.sequence->state().token() == part &&
+				       std::chrono::steady_clock::now() < giveUp) {
+					UiTasks::run();
+					std::this_thread::sleep_for(1ms);
+				}
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK_FALSE(threw);
+		REQUIRE(setup.sequence->state().token() != part);
+		// Only what loads the next clip can fail: then the source after it plays, or the
+		// replay is over.
+		const bool live = setup.phase() == AirPhase::Live;
+		CHECK((live || setup.phase() == AirPhase::Source));
+		CHECK_FALSE((live && fromIntro));
+		CHECK(setup.sequence->air().shown() == setup.phase());
+		CHECK(setup.sequence->air().onAir() == !live);
+		CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+		setup.sequence->programWentBlack();
+		if (!triggered) {
+			CHECK_FALSE(live);
+			break;
+		}
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "a closed sequence goes back to live and forgets its list until opened", "[obs][sequence]")
 {
 	registerReplaySource({});

@@ -355,13 +355,13 @@ Dock messages:
   does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
   cannot go on air`. See "Replay list and files".
-- "That replay has no shown source that can play, so it did not go on air." Usually
-  every source the replay has is unticked under "Shown" in the dock, or has fewer than
-  two frames in it. Log: `No shown source of replay %llu has anything to play, so it
-  cannot go on air`. If the log says instead `No shown source of replay %llu could be
-  loaded`, `The replay player could not be made` or `A hotkey failed`, the computer may
-  be out of memory: send the log. With an intro this may show only once the intro ends;
-  the replay then goes back to live without its outro.
+- "That replay has no shown source that can play, so it was not shown." Usually every
+  source the replay has is unticked under "Shown" in the dock, or has fewer than two
+  frames in it. Log: `No shown source of replay %llu has anything to play, so it cannot
+  go on air`. If the log says instead `No shown source of replay %llu could be loaded, so
+  it was not shown`, `The replay player could not be made` or `A hotkey failed`, the
+  computer may be out of memory: send the log. With an intro this may show only once the
+  intro ends; the replay then goes back to live without its outro.
 - "A replay is already on air. Take it off air to put another one on." The replay on air
   goes on undisturbed, and the message goes when it is back to live. Log: `A replay is
   already on air, so replay %llu does not go on air`.

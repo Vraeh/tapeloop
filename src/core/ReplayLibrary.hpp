@@ -50,8 +50,8 @@ struct Replay {
 	// it. Empty for a replay found on disk.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live;
 	// For a replay captured since OBS started, until it lets go of live: where its files
-	// are, set by the store's thread as soon as they are written, for the sources playing
-	// it to switch to before the buffers let go of its GOPs. Null for one found on disk.
+	// are, set by the store as soon as they are written, for the sources playing it to
+	// switch to before the buffers let go of its GOPs. Null for one found on disk.
 	std::shared_ptr<ReplayFiles> files;
 	// Sorted.
 	std::vector<std::string> tags;
