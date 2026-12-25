@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -240,6 +241,9 @@ private:
 		Recovery recovery;
 	};
 
+	// By the UUID of the source.
+	using Entries = std::map<std::string, std::unique_ptr<Entry>>;
+
 	// What a start found out about the source.
 	enum class StartOutcome { Started, Failed, SourceRemoved };
 
@@ -254,15 +258,18 @@ private:
 	// Takes in an encoder that failed, and says so once when no restart is left for it.
 	static void noteFailure(const std::string &uuid, Entry &entry, const CaptureStats &stats);
 	static bool restartDue(const Entry &entry, Nanoseconds now) noexcept;
-	StartOutcome restartFailed(const std::string &uuid, Entry &entry,
-				   std::optional<std::vector<EncoderInfo>> &candidates);
+	// Whether poll restarts the capture now, which the log then says with the reason.
+	static bool takeRestart(const std::string &uuid, Entry &entry, Nanoseconds now);
 	// What a start of the source is given, candidates filled as for start.
 	CaptureSettings captureSettings(const std::string &uuid,
 					std::optional<std::vector<EncoderInfo>> &candidates) const;
 	// The vendor of the adapter OBS renders on, asked once: it stays until OBS restarts,
 	// and asking enters the graphics context, which the dock would do every second.
 	Vendor renderVendor() const;
-	void stop(const std::string &uuid, Entry &entry);
+	// Stops the captures it applies to, and gives their entries. They share one wait, so
+	// OBS is held up once however many encoders never stop.
+	std::vector<Entries::iterator>
+	stopIf(const std::function<bool(const std::string &uuid, Entry &entry)> &applies);
 	// Holds the source active or lets go of it, as the settings and the source's own
 	// restart setting now say.
 	void updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source);
@@ -290,7 +297,7 @@ private:
 	mutable std::optional<Vendor> renderVendor_;
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;
-	std::map<std::string, std::unique_ptr<Entry>> entries_;
+	Entries entries_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
 	std::map<std::string, std::string> savedNames_;

@@ -89,7 +89,7 @@ public:
 	// one. Does nothing while running; stop() lets go of the source.
 	void hold(obs_source_t *source);
 
-	// How long stop() waits for an encoder.
+	// How long a stop waits for an encoder.
 	static constexpr std::chrono::milliseconds kStopTimeout = std::chrono::seconds(5);
 
 	// Stops encoding and tears the view down. An encoder that has not stopped after
@@ -97,7 +97,13 @@ public:
 	// encoder, its output and its view to libobs for good and says Failed until it starts
 	// again, which it can at once. The buffer keeps its content either way.
 	void stop();
-	// Changes what stop() waits in every capture, for tests.
+	// The halves of stop(), for captures that stop together: each is asked first, and then
+	// they all share one wait. Nothing else is called on a capture between the two.
+	void askToStop();
+	void finishStop(std::chrono::steady_clock::time_point deadline);
+	// When a wait for encoders that starts now is over.
+	static std::chrono::steady_clock::time_point stopDeadline() noexcept;
+	// Changes what a stop waits in every capture, for tests.
 	static void setStopTimeout(std::chrono::milliseconds timeout) noexcept { stopTimeout_ = timeout; }
 
 	// Running, or failed and still to be stopped.

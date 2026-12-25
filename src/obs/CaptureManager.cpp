@@ -215,13 +215,8 @@ void CaptureManager::poll()
 	takeExportResults();
 	library_.releaseExpired();
 
-	for (auto it = entries_.begin(); it != entries_.end();) {
-		if (it->second->removed) {
-			stop(it->first, *it->second);
-			it = entries_.erase(it);
-		} else {
-			++it;
-		}
+	for (const auto &gone : stopIf([](const std::string &, Entry &entry) { return entry.removed.load(); })) {
+		entries_.erase(gone);
 	}
 
 	const Nanoseconds now{static_cast<int64_t>(os_gettime_ns())};
@@ -241,6 +236,21 @@ void CaptureManager::poll()
 	}
 
 	std::optional<std::vector<EncoderInfo>> candidates;
+	for (const auto &restarting :
+	     stopIf([now](const std::string &uuid, Entry &entry) { return takeRestart(uuid, entry, now); })) {
+		Entry &entry = *restarting->second;
+		const bool failed = entry.recovery.failed;
+		if (failed && entry.recovery.encoderLeft) {
+			continue;
+		}
+		const StartOutcome outcome = start(restarting->first, entry, true, false, candidates);
+		if (failed) {
+			entry.recovery.lastRestart = Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
+		}
+		if (outcome == StartOutcome::SourceRemoved) {
+			entries_.erase(restarting);
+		}
+	}
 	for (const std::string &uuid : settings_.selectedSources()) {
 		auto found = entries_.find(uuid);
 		const bool fresh = found == entries_.end();
@@ -251,18 +261,10 @@ void CaptureManager::poll()
 		StartOutcome outcome = StartOutcome::Started;
 		if (fresh) {
 			outcome = start(uuid, entry, false, true, candidates);
-		} else if (restartDue(entry, now)) {
-			outcome = restartFailed(uuid, entry, candidates);
 		} else if (!entry.capture.active()) {
 			if (entry.retry) {
 				outcome = start(uuid, entry, entry.retryKeepsBuffer, true, candidates);
 			}
-		} else if (!entry.capture.sourceSizeMatches()) {
-			// The view keeps the size it started with, so the capture restarts on the
-			// source's new size; the buffer sees the restart as a discontinuity.
-			blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
-			stop(uuid, entry);
-			outcome = start(uuid, entry, true, false, candidates);
 		} else {
 			// What leaves a source out of activation can change while it is captured.
 			updateActivation(uuid, entry, entry.source);
@@ -693,20 +695,17 @@ void CaptureManager::reconcile()
 	}
 	wasRunning_ = lifecycle_.running();
 
-	for (auto it = entries_.begin(); it != entries_.end();) {
-		const auto source = settings_.sources.find(it->first);
-		if (source == settings_.sources.end() || !source->second.selected) {
-			stop(it->first, *it->second);
-			it = entries_.erase(it);
-		} else {
-			++it;
-		}
+	const auto unselected = [this](const std::string &uuid, Entry &) {
+		const auto source = settings_.sources.find(uuid);
+		return source == settings_.sources.end() || !source->second.selected;
+	};
+	for (const auto &gone : stopIf(unselected)) {
+		entries_.erase(gone);
 	}
 
 	if (!lifecycle_.running()) {
-		for (auto &[uuid, entry] : entries_) {
-			stop(uuid, *entry);
-			entry->recovery = {};
+		for (const auto &stopping : stopIf([](const std::string &, Entry &) { return true; })) {
+			stopping->second->recovery = {};
 		}
 		applyBudget();
 		if (stopped) {
@@ -875,18 +874,21 @@ bool CaptureManager::restartDue(const Entry &entry, Nanoseconds now) noexcept
 	return recovery.restarts == 0 || now - recovery.lastRestart >= restartWait_;
 }
 
-CaptureManager::StartOutcome CaptureManager::restartFailed(const std::string &uuid, Entry &entry,
-							   std::optional<std::vector<EncoderInfo>> &candidates)
+bool CaptureManager::takeRestart(const std::string &uuid, Entry &entry, Nanoseconds now)
 {
-	Recovery &recovery = entry.recovery;
-	++recovery.restarts;
-	blog(LOG_WARNING, "[tapeloop] The encoder of '%s' failed, restarting its capture (try %d of %d)",
-	     nameOf(uuid).c_str(), recovery.restarts, kMaxRestarts);
-	stop(uuid, entry);
-	const StartOutcome outcome = recovery.encoderLeft ? StartOutcome::Failed
-							  : start(uuid, entry, true, false, candidates);
-	recovery.lastRestart = Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
-	return outcome;
+	if (restartDue(entry, now)) {
+		++entry.recovery.restarts;
+		blog(LOG_WARNING, "[tapeloop] The encoder of '%s' failed, restarting its capture (try %d of %d)",
+		     nameOf(uuid).c_str(), entry.recovery.restarts, kMaxRestarts);
+		return true;
+	}
+	if (!entry.capture.active() || entry.capture.sourceSizeMatches()) {
+		return false;
+	}
+	// The view keeps the size it started with, so the capture restarts on the source's new
+	// size; the buffer sees the restart as a discontinuity.
+	blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
+	return true;
 }
 
 void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats)
@@ -908,21 +910,36 @@ void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry
 	     stats.encoderId.c_str(), name ? name : uuid.c_str());
 }
 
-void CaptureManager::stop(const std::string &uuid, Entry &entry)
+std::vector<CaptureManager::Entries::iterator>
+CaptureManager::stopIf(const std::function<bool(const std::string &uuid, Entry &entry)> &applies)
 {
-	// A failure is noted before the capture forgets its encoder, whenever it stops.
-	noteHevcFailure(uuid, entry, entry.capture.stats());
-	if (entry.source) {
-		signal_handler_disconnect(obs_source_get_signal_handler(entry.source), "remove", handleRemove,
-					  &entry.removed);
-		entry.source = nullptr;
+	std::vector<Entries::iterator> stopped;
+	for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+		auto &[uuid, entry] = *it;
+		if (!applies(uuid, *entry)) {
+			continue;
+		}
+		stopped.push_back(it);
+		// A failure is noted before the capture forgets its encoder, whenever it stops.
+		noteHevcFailure(uuid, *entry, entry->capture.stats());
+		if (entry->source) {
+			signal_handler_disconnect(obs_source_get_signal_handler(entry->source), "remove", handleRemove,
+						  &entry->removed);
+			entry->source = nullptr;
+		}
+		entry->capture.askToStop();
 	}
-	entry.capture.stop();
-	if (entry.capture.stats().state == CaptureState::Failed) {
-		entry.recovery.encoderLeft = true;
+	const auto deadline = SourceCapture::stopDeadline();
+	for (const Entries::iterator &it : stopped) {
+		Entry &entry = *it->second;
+		entry.capture.finishStop(deadline);
+		if (entry.capture.stats().state == CaptureState::Failed) {
+			entry.recovery.encoderLeft = true;
+		}
+		entry.activation.reset();
+		entry.activationLeftOut = false;
 	}
-	entry.activation.reset();
-	entry.activationLeftOut = false;
+	return stopped;
 }
 
 void CaptureManager::updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source)
@@ -961,9 +978,7 @@ void CaptureManager::Activation::reset() noexcept
 
 void CaptureManager::releaseAll()
 {
-	for (auto &[uuid, entry] : entries_) {
-		stop(uuid, *entry);
-	}
+	stopIf([](const std::string &, Entry &) { return true; });
 	entries_.clear();
 }
 

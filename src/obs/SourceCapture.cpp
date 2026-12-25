@@ -287,13 +287,29 @@ void SourceCapture::hold(obs_source_t *source)
 
 void SourceCapture::stop()
 {
+	askToStop();
+	finishStop(stopDeadline());
+}
+
+void SourceCapture::askToStop()
+{
 	if (output_) {
 		obs_output_stop(output_);
+	}
+}
+
+std::chrono::steady_clock::time_point SourceCapture::stopDeadline() noexcept
+{
+	return std::chrono::steady_clock::now() + stopTimeout_;
+}
+
+void SourceCapture::finishStop(std::chrono::steady_clock::time_point deadline)
+{
+	if (output_) {
 		// Encoders stop on a libobs thread. Until they have, the view's mix must stay. One
 		// that failed on raw frames is taken off them by the thread that encodes, which goes
 		// on using the encoder and the mix after the output has ended. One that failed on
 		// textures never goes inactive, and waiting for it would always run out of time.
-		const auto deadline = std::chrono::steady_clock::now() + stopTimeout_;
 		while (obs_output_active(output_) || (rawFrames_ && obs_encoder_active(encoder_))) {
 			if (std::chrono::steady_clock::now() >= deadline) {
 				leaveEncoder();

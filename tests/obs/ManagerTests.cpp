@@ -25,11 +25,13 @@
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 #include "obs/SettingsData.hpp"
+#include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -63,6 +65,7 @@ using tapeloop::obs::createSettingsData;
 using tapeloop::obs::kAirChannel;
 using tapeloop::obs::readSettingsData;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::obs::SourceCapture;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
@@ -1235,6 +1238,104 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 		CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
 	}
 	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "captures that stop together wait once for the encoders that never stop", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	LogCounter left("never stopped and was left as it is");
+	int askedLate = 0;
+	HeldStops stops([&] { askedLate += left.lines; });
+	SourceCapture::setStopTimeout(1s);
+	tapeloop::test::enableTestNvenc();
+	std::array<OBSSourceAutoRelease, 3> patterns;
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings;
+	settings.startWithOutputs = false;
+	settings.replayEncoder = tapeloop::test::kNvencH264Id;
+	for (OBSSourceAutoRelease &pattern : patterns) {
+		pattern = createTestPattern(320, 180, "Pattern");
+		settings.sources[uuidOf(pattern)].selected = true;
+	}
+	manager.setSettings(settings);
+	const auto all = [&](CaptureState state) {
+		return std::all_of(patterns.begin(), patterns.end(), [&](obs_source_t *pattern) {
+			return manager.status(uuidOf(pattern)).stats.state == state;
+		});
+	};
+	REQUIRE(manager.manualStart());
+	REQUIRE(all(CaptureState::Running));
+
+	std::function<void()> stop;
+	CaptureState after = CaptureState::Stopped;
+	SECTION("encoders that failed")
+	{
+		for (const OBSOutputAutoRelease &output : HeldStops::outputs()) {
+			HeldStops::holdEnd(output);
+		}
+		tapeloop::test::failTestNvenc(true);
+		REQUIRE(waitFor([&] { return all(CaptureState::Failed); }, 60s));
+		tapeloop::test::failTestNvenc(false);
+		stop = [&] {
+			manager.poll();
+		};
+		after = CaptureState::Failed;
+	}
+	SECTION("sources that changed size")
+	{
+		OBSDataAutoRelease size = obs_data_create();
+		obs_data_set_int(size, "width", 640);
+		obs_data_set_int(size, "height", 360);
+		for (obs_source_t *pattern : patterns) {
+			obs_source_update(pattern, size);
+			REQUIRE(waitFor([&] { return obs_source_get_width(pattern) == 640; }, 5s));
+		}
+		stop = [&] {
+			manager.poll();
+		};
+		after = CaptureState::Running;
+	}
+	SECTION("sources that were removed")
+	{
+		for (obs_source_t *pattern : patterns) {
+			obs_source_remove(pattern);
+		}
+		stop = [&] {
+			manager.poll();
+		};
+	}
+	SECTION("sources that were unticked")
+	{
+		stop = [&] {
+			manager.setSettings({});
+		};
+	}
+	SECTION("the buffers stopped")
+	{
+		stop = [&] {
+			manager.manualStop();
+		};
+		after = CaptureState::Failed;
+	}
+	SECTION("the scene collection cleared")
+	{
+		stop = [&] {
+			manager.onSceneCollectionCleanup();
+		};
+	}
+	const auto began = std::chrono::steady_clock::now();
+	stop();
+	CHECK(std::chrono::steady_clock::now() - began < 2s);
+	CHECK(left.lines == 3);
+	CHECK(askedLate == 0);
+	CHECK(all(after));
+
+	HeldStops::letGo();
+	SourceCapture::setStopTimeout(SourceCapture::kStopTimeout);
+	manager.onSceneCollectionCleanup();
+	CHECK(left.lines == 3);
+	CHECK(HeldStops::endOutputs() == 3);
 }
 
 TEST_CASE_METHOD(ObsFixture, "exit writes the replays before it stops the captures", "[obs][manager][replay]")
