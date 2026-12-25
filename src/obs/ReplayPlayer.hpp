@@ -97,7 +97,7 @@ public:
 	// or an exception, leaves the clip without pictures, and the next load() tries again.
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 
-	// The GpuPictures, if any, outlives the player.
+	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
 	explicit ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner = {}, GpuPictures *gpu = nullptr);
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
@@ -238,6 +238,8 @@ private:
 	DecoderFactory decoders_;
 	DecodePlannerConfig plannerConfig_;
 	GpuPictures *gpu_;
+	// Why the GpuPictures takes no picture at all, if it said so as the player was made.
+	const DecodeFallback neverOnGpu_;
 
 	// Under mutex_: the controls given since the last tick and the pace of the log line
 	// for those dropped, the clip loaded last, what the decoding side is asked for, and
@@ -288,7 +290,7 @@ private:
 	std::shared_ptr<GopSource> gops_;
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
-	// The clip last said not to be decoded on the GPU.
+	// The clip last said not to be decoded on the GPU; zero before the first.
 	uint64_t saidNotOnGpu_ = 0;
 	std::unique_ptr<DecodePlanner> planner_;
 	uint64_t handled_ = 0;

@@ -95,7 +95,8 @@ ScrubDirection scrubDirectionOf(int64_t value) noexcept
 ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
 	: decoders_(std::move(decoders)),
 	  plannerConfig_(planner),
-	  gpu_(gpu)
+	  gpu_(gpu),
+	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None)
 {
 }
 
@@ -601,14 +602,20 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	if (picture.texture) {
 		return handOffGpu(picture, wanted);
 	}
-	DecodeFallback fallback = DecodeFallback::None;
-	if (decoderOnGpu_) {
+	DecodeFallback fallback = neverOnGpu_;
+	if (decoderOnGpu_ && neverOnGpu_ == DecodeFallback::None) {
 		fallback = picture.refusal.kind == decode::GpuRefusal::Kind::Stream ? DecodeFallback::NotDecodedOnGpu
 										    : DecodeFallback::NoGpuDevice;
 		if (saidNotOnGpu_ != wanted.clip) {
 			saidNotOnGpu_ = wanted.clip;
 			logNotOnGpu(picture.refusal);
 		}
+	} else if (decoderOnGpu_ && saidNotOnGpu_ == 0) {
+		// It holds for every clip, so the first says it for all.
+		saidNotOnGpu_ = wanted.clip;
+		blog(LOG_WARNING,
+		     "[tapeloop] This graphics card or OBS's renderer cannot share pictures with the decoder, so the "
+		     "CPU decodes replays. Replays work, but this costs CPU time: it is not the optimal path");
 	}
 	const bool nv12 = picture.layout == decode::PixelLayout::Nv12;
 	const uint32_t chromaWidth = (picture.width + 1) / 2;

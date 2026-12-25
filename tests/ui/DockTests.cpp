@@ -2643,6 +2643,7 @@ TEST_CASE("the dock says why replays are decoded on the CPU")
 	dock.show();
 	auto *note = child<QWidget>(dock, "decodeNote");
 	auto *text = child<QLabel>(dock, "decodeNoteText");
+	const auto *icon = child<QLabel>(dock, "decodeNoteIcon");
 	CHECK_FALSE(note->isVisible());
 
 	const std::pair<DecodeFallback, const char *> reasons[] = {
@@ -2659,6 +2660,8 @@ TEST_CASE("the dock says why replays are decoded on the CPU")
 			backend.playerState.fallback = reason;
 			dock.refresh();
 			CHECK(note->isVisible());
+			CHECK(icon->isVisible());
+			CHECK_FALSE(icon->pixmap().isNull());
 			CHECK(text->text().contains(words));
 			CHECK(text->text().contains("Replays work"));
 			CHECK(text->text().contains("not the optimal path"));

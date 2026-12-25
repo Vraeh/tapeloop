@@ -55,8 +55,9 @@ public:
 	std::optional<Tag> latch() noexcept override;
 	bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept override;
 	uint64_t generation() const noexcept override;
-	// The log says once for all that there are no shared NV12 textures, and each time
-	// making them starts to fail.
+	// Known before the first prepare() where there are no shared NV12 textures, as with
+	// OBS on OpenGL. The log says that once for all, and each time making them starts to
+	// fail.
 	DecodeFallback refusal() const noexcept override { return refusal_; }
 
 private:
