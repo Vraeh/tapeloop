@@ -67,6 +67,17 @@ one version to the next.
   Sync and AMD AMF can be used too, but have not been tried yet. Without any of them
   Tapeloop falls back to x264, which costs CPU time.
 
+## Documentation
+
+The [user guide](docs/user-guide.md) walks through installing the plugin, capturing
+replays, the sequence and its hotkeys, putting a replay on air and exporting.
+
+The [troubleshooting page](docs/troubleshooting.md) says where the logs are and what
+the warnings in the dock and in the log mean.
+
+The [file format page](docs/file-format.md) describes the replay files byte by byte
+and what a program that reads them must check.
+
 ## Building
 
 Tapeloop uses the build system of the
