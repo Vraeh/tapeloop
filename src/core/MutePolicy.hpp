@@ -10,6 +10,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tapeloop {
@@ -69,7 +70,13 @@ struct MuteSelection {
 // UUID could not be found again to give it back, so it is left out.
 MuteSelection selectMutes(std::span<const WalkedSource> walk);
 
-// The mutes of the sources in OBS, by UUID.
+// A source in OBS as it is now.
+struct SourceState {
+	std::string name;
+	bool muted = false;
+};
+
+// The names and mutes of the sources in OBS, by UUID.
 class ProgramSources {
 public:
 	ProgramSources() = default;
@@ -80,11 +87,13 @@ public:
 	ProgramSources(ProgramSources &&) = delete;
 	ProgramSources &operator=(ProgramSources &&) = delete;
 
-	// Empty when the source is gone.
-	virtual std::optional<bool> muted(const std::string &uuid) = 0;
+	// Empty when the source is gone. One removed from OBS is gone, even while someone still
+	// holds a reference to it. Short of memory, the name may be left empty, but not the
+	// state: a source taken for gone is not given back.
+	virtual std::optional<SourceState> state(const std::string &uuid) noexcept = 0;
 	// OBS signals the change before this returns, and whoever listens may call back into
 	// the ProgramMute that asked for it.
-	virtual void setMuted(const std::string &uuid, bool muted) = 0;
+	virtual void setMuted(const std::string &uuid, bool muted) noexcept = 0;
 };
 
 // A source muted by Tapeloop, as saved with the scene collection: OBS keeps each of the two
@@ -136,19 +145,24 @@ public:
 	// says it, which is whenever the file's journal had anything.
 	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
 
-	// What a save has to write: the public sources held muted now.
+	// What a save has to write: the public sources held muted now, with the names they have
+	// now. One that is gone has no name, or another source that took it could be taken for
+	// this one; undoing its removal brings it back with its UUID.
 	std::vector<MuteJournalEntry> journal() const;
 	// The collection was saved with the journal as it is now.
 	void saved();
 
 private:
 	struct HeldSource {
-		std::string name;
 		bool isPrivate = false;
+		// Every name a public one was seen with, since a copy has the one of when it was
+		// made.
+		std::set<std::string> names;
 	};
 
 	void mute(std::span<const WalkedSource> walk);
-	std::set<std::string> heldPublicNames() const;
+	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
+	std::set<std::string_view> namesOfHeld();
 
 	ProgramSources &sources_;
 	bool airing_ = false;

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -19,6 +20,7 @@ using tapeloop::decodeMuteJournal;
 using tapeloop::MuteJournalEntry;
 using tapeloop::ProgramMute;
 using tapeloop::ProgramSources;
+using tapeloop::SourceState;
 using tapeloop::WalkedSource;
 using tapeloop::fuzz::FuzzInput;
 using tapeloop::fuzz::require;
@@ -45,8 +47,8 @@ struct Source {
 	uint64_t since = 0;
 	// Its mute is Tapeloop's, to give back.
 	bool held = false;
-	// As Tapeloop last met it: nothing tells it of a rename.
-	std::string heldName;
+	// The names it had when the policy could look at them, since it is held.
+	std::set<std::string> names;
 	// The user changed its mute during this airing, or had muted it.
 	bool theirs = false;
 	// The user changed its mute on another thread, and the notice is still on its way.
@@ -130,7 +132,7 @@ public:
 		require(!mutesInFile_);
 	}
 
-	std::optional<bool> muted(const std::string &uuid) override
+	std::optional<SourceState> state(const std::string &uuid) noexcept override
 	{
 		Source *source = find(uuid);
 		if (!source || !source->there) {
@@ -140,10 +142,10 @@ public:
 		if (source->facts.muted && !source->held && airing_ && metUnmuted(uuid)) {
 			source->theirs = true;
 		}
-		return source->facts.muted;
+		return SourceState{.name = source->facts.name, .muted = source->facts.muted};
 	}
 
-	void setMuted(const std::string &uuid, bool muted) override
+	void setMuted(const std::string &uuid, bool muted) noexcept override
 	{
 		require(!calls_.empty() && !uuid.empty());
 		const Call &call = calls_.back();
@@ -152,7 +154,7 @@ public:
 		if (muted) {
 			const Meeting *met = metUnmuted(uuid);
 			require(airing_ && !source->held && met && sounds(met->first));
-			source->heldName = met->first.name;
+			source->names = {source->facts.name};
 		} else {
 			require(call.kind == Call::Kind::GiveBack && !airing_ && source->held);
 		}
@@ -401,21 +403,14 @@ private:
 	// Whose each source found muted is.
 	void judgeMuted(const std::vector<Meeting> &met)
 	{
-		// A copy has the name its original had when it was made, which is the one of the
-		// last walk or the one of now.
-		std::vector<std::string> heldNames;
-		for (const Source &source : sources_) {
+		// A copy has the name its original had when it was made.
+		std::set<std::string> heldNames;
+		for (Source &source : sources_) {
 			if (source.held && !source.facts.isPrivate) {
-				heldNames.push_back(source.heldName);
-			}
-		}
-		for (const Meeting &meeting : met) {
-			Source *source = find(meeting.first.uuid);
-			if (meeting.everMuted && source->held) {
-				source->heldName = meeting.first.name;
-				if (!source->facts.isPrivate) {
-					heldNames.push_back(source->heldName);
+				if (source.there) {
+					source.names.insert(source.facts.name);
 				}
+				heldNames.insert(source.names.begin(), source.names.end());
 			}
 		}
 		for (const Meeting &meeting : met) {
@@ -424,10 +419,8 @@ private:
 				continue;
 			}
 			const std::string &name = meeting.first.name;
-			if (source->facts.isPrivate && !name.empty() &&
-			    std::find(heldNames.begin(), heldNames.end(), name) != heldNames.end()) {
+			if (source->facts.isPrivate && !name.empty() && heldNames.contains(name)) {
 				source->held = true;
-				source->heldName = name;
 			} else {
 				source->theirs = true;
 			}
@@ -529,6 +522,16 @@ private:
 		return journal;
 	}
 
+	// Whether no other public input has its name.
+	bool hasOwnName(const WalkedSource &source) const
+	{
+		const auto sharesName = [&](const Source &other) {
+			return !other.facts.uuid.empty() && !other.facts.isPrivate && other.facts.input &&
+			       other.facts.name == source.name;
+		};
+		return !source.name.empty() && std::count_if(sources_.begin(), sources_.end(), sharesName) == 1;
+	}
+
 	// Whether the journal plainly names a source of the collection: by its UUID or, in an
 	// entry whose UUID nothing has, by a name that no other public input has.
 	bool named(const WalkedSource &source, const Journal &journal) const
@@ -536,11 +539,7 @@ private:
 		if (source.uuid.empty() || source.isPrivate || !source.input) {
 			return false;
 		}
-		const auto sharesName = [&](const Source &other) {
-			return !other.facts.uuid.empty() && !other.facts.isPrivate && other.facts.input &&
-			       other.facts.name == source.name;
-		};
-		const bool onlyOne = std::count_if(sources_.begin(), sources_.end(), sharesName) == 1;
+		const bool onlyOne = hasOwnName(source);
 		for (size_t i = 0; i < journal.size(); ++i) {
 			const MuteJournalEntry entry = merged(journal, i);
 			if (entry.uuid == source.uuid) {
@@ -550,7 +549,7 @@ private:
 				!entry.uuid.empty() &&
 				std::any_of(sources_.begin(), sources_.end(),
 					    [&](const Source &other) { return other.facts.uuid == entry.uuid; });
-			if (!uuidIsThere && onlyOne && !entry.name.empty() && entry.name == source.name) {
+			if (!uuidIsThere && onlyOne && entry.name == source.name) {
 				return true;
 			}
 		}
@@ -583,12 +582,15 @@ private:
 			loaded.push_back(source.facts);
 		}
 		for (Source &source : sources_) {
-			const bool heldInFile = source.held;
-			source.held = source.facts.muted && named(source.facts, journal);
-			if (ownJournal && fromFile && !duplicated) {
-				require(source.held || !heldInFile);
+			bool owed = named(source.facts, journal);
+			if (ownJournal && fromFile) {
+				// Nobody edited the file, so it owes what was held when it was saved. A
+				// duplicate has only the names to say it, when they can.
+				require(owed == source.held || (duplicated && !owed));
+				owed = source.held && (!duplicated || hasOwnName(source.facts));
 			}
-			source.heldName = source.facts.name;
+			source.held = owed && source.facts.muted;
+			source.names = {source.facts.name};
 			source.theirs = false;
 			source.untold = false;
 			source.since = ++clock_;
@@ -601,17 +603,17 @@ private:
 		checkGivenBack(mute_->load(journal, loaded));
 	}
 
-	// The journal has every public source held and no other. It can already lack one that
-	// the policy found changed before it was told, or gone while it was giving back.
+	// The journal has every public source held, with its name of now, and no other. It can
+	// already lack one that the policy found changed before it was told, or gone while it was
+	// giving back.
 	void checkJournal()
 	{
 		const Journal journal = mute_->journal();
 		size_t explained = 0;
 		for (Source &source : sources_) {
-			const bool listed = std::find(journal.begin(), journal.end(),
-						      MuteJournalEntry{source.facts.uuid, source.heldName}) !=
-					    journal.end();
-			if (listed) {
+			const MuteJournalEntry listed{.uuid = source.facts.uuid,
+						      .name = source.there ? source.facts.name : ""};
+			if (std::find(journal.begin(), journal.end(), listed) != journal.end()) {
 				require(source.held && !source.facts.isPrivate);
 				++explained;
 			} else if (source.held && !source.facts.isPrivate) {

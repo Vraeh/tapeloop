@@ -24,6 +24,7 @@ using tapeloop::ProgramMuteRules;
 using tapeloop::ProgramSources;
 using tapeloop::selectMutes;
 using tapeloop::soundsUnlessMuted;
+using tapeloop::SourceState;
 using tapeloop::WalkedSource;
 using namespace std::chrono_literals;
 
@@ -52,13 +53,16 @@ WalkedSource privateInput(const std::string &uuid, const std::string &name)
 // The sources of a collection, which note every mute set by Tapeloop as "+uuid" or "-uuid".
 class FakeSources final : public ProgramSources {
 public:
-	std::optional<bool> muted(const std::string &uuid) override
+	std::optional<SourceState> state(const std::string &uuid) noexcept override
 	{
-		const auto source = sources_.find(uuid);
-		return source == sources_.end() ? std::nullopt : std::optional(source->second.muted);
+		std::optional<SourceState> state;
+		if (const auto source = sources_.find(uuid); source != sources_.end()) {
+			state = {.name = source->second.name, .muted = source->second.muted};
+		}
+		return state;
 	}
 
-	void setMuted(const std::string &uuid, bool muted) override
+	void setMuted(const std::string &uuid, bool muted) noexcept override
 	{
 		calls.push_back((muted ? "+" : "-") + uuid);
 		if (const auto source = sources_.find(uuid); source != sources_.end()) {
@@ -614,6 +618,48 @@ TEST_CASE("a private copy of a source renamed since its mute is given back")
 	CHECK(program.mute.journal() == Journal{{"a", "new name"}});
 	program.mute.restore();
 	CHECK(program.sources.calls == Calls{"-a", "-copy"});
+}
+
+TEST_CASE("the journal has the names of when it is asked for")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.rename("a", "new name");
+	CHECK(program.mute.journal() == Journal{{"a", "new name"}, entryOf("b")});
+	program.sources.remove("a");
+	CHECK(program.mute.journal() == Journal{{"a", ""}, entryOf("b")});
+}
+
+TEST_CASE("a crash during the replay does not open a source the user muted")
+{
+	Program program;
+	program.sources.rename("a", "Mic");
+	program.sources.rename("c", "Off the program");
+	program.sources.set("c", true);
+	program.mute.start(program.sources.walk({"a", "b"}));
+
+	LoadedCollection after;
+	SECTION("that took the name of one removed")
+	{
+		program.sources.remove("a");
+		program.sources.rename("c", "Mic");
+		for (const WalkedSource &source : program.sources.all()) {
+			after.sources.add(source);
+		}
+		after.load(program.mute.journal());
+		CHECK(after.sources.calls == Calls{"-b"});
+	}
+	SECTION("that took the name of one renamed, in a duplicate of the collection")
+	{
+		program.sources.rename("a", "Mic old");
+		program.sources.rename("c", "Mic");
+		for (WalkedSource source : program.sources.all()) {
+			source.uuid += "2";
+			after.sources.add(source);
+		}
+		after.load(program.mute.journal());
+		CHECK(after.sources.calls == Calls{"-a2", "-b2"});
+	}
 }
 
 TEST_CASE("an inherited copy met while the program is given back is given back too")
