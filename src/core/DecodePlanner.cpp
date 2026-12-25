@@ -16,6 +16,9 @@ constexpr size_t kWholeGop = std::numeric_limits<size_t>::max();
 // The index of no GOP, for a kept slot between two GOPs.
 constexpr size_t kNoGop = std::numeric_limits<size_t>::max();
 constexpr size_t kNoPacket = std::numeric_limits<size_t>::max();
+// Passes over a GOP the decoder may refuse something in before the planner stops trying:
+// once may be a passing trouble of the decoder's own, twice is the GOP.
+constexpr int kMostFailures = 2;
 
 size_t distance(size_t a, size_t b) noexcept
 {
@@ -96,13 +99,17 @@ DecodeResult DecodePlanner::frameAt(Nanoseconds t)
 	if (at.gop >= gops_->gopCount() || at.packet >= gops_->packetCount(at.gop)) {
 		return {DecodeStatus::InvalidData, {}};
 	}
+	KeptGop *kept = find(at.gop);
+	if (kept && lastGop_ != at.gop) {
+		// Coming back to a GOP allows it another try.
+		kept->failures = std::min(kept->failures, kMostFailures - 1);
+	}
 	lastGop_ = at.gop;
 
-	KeptGop *kept = find(at.gop);
 	// A frame no pass has reached in a GOP the decoder has not given all it will give
 	// needs decoding, and so does one given back to stay within maxBytes; any other frame
-	// not held is one the decoder does not give.
-	if (!kept || (!kept->frames[at.packet] &&
+	// not held is one the decoder does not give, or one past where its passes fail.
+	if (!kept || (!kept->frames[at.packet] && !givenUp(*kept, at.packet) &&
 		      ((!kept->complete && at.packet >= kept->reached) || kept->dropped[at.packet]))) {
 		const DecodeStatus status = decode(at.gop, at.packet);
 		if (status != DecodeStatus::Ok) {
@@ -127,7 +134,7 @@ DecodeStatus DecodePlanner::prefetch(PlayDirection direction)
 	}
 	const size_t previous = current - 1;
 	const KeptGop *kept = find(previous);
-	if (kept && kept->complete) {
+	if (kept && (kept->complete || kept->failures > 0)) {
 		return DecodeStatus::Ok;
 	}
 	// With the GOP on screen filling the cap, frames decoded ahead would only be given
@@ -187,6 +194,7 @@ DecodePlanner::KeptGop &DecodePlanner::keep(size_t gop)
 	slot->received = 0;
 	slot->reached = 0;
 	slot->complete = false;
+	slot->failures = 0;
 	const size_t count = gops_->packetCount(gop);
 	slot->frames.assign(count, std::nullopt);
 	slot->dropped.assign(count, char{0});
@@ -202,6 +210,11 @@ DecodePlanner::KeptGop *DecodePlanner::find(size_t gop) noexcept
 	const auto found =
 		std::find_if(kept_.begin(), kept_.end(), [gop](const KeptGop &kept) { return kept.gop == gop; });
 	return found != kept_.end() ? &*found : nullptr;
+}
+
+bool DecodePlanner::givenUp(const KeptGop &kept, size_t packet) noexcept
+{
+	return kept.failures >= kMostFailures && packet >= kept.failedFrom;
 }
 
 void DecodePlanner::release(KeptGop &kept) noexcept
@@ -365,6 +378,11 @@ DecodeStatus DecodePlanner::decode(size_t gop, size_t packet)
 			status = receiveAll(kept, packet);
 		}
 		if (status != DecodeStatus::Ok) {
+			// Running out of memory or losing the device says nothing about the GOP.
+			if (status == DecodeStatus::Unsupported || status == DecodeStatus::InvalidData) {
+				++kept.failures;
+				kept.failedFrom = passNext_;
+			}
 			return fail(status);
 		}
 		if (flushed_) {
