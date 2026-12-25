@@ -81,7 +81,8 @@ can still change from one version to the next.
   air while another source is there.
 - Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. To free
   the space, close OBS and delete the folder of a whole broadcast, with any exports in
-  it. Its replays share the files in `data`, so they cannot be deleted one by one.
+  it. Its replays share the files in `data`: deleting the `.tplp` of one frees almost no
+  space, and deleting files in `data` damages every replay that uses them.
 - There is no import button for `.tplp` files.
 - NVIDIA NVENC is the only hardware encoder tried so far. Intel Quick Sync and AMD AMF
   can be used but have not been tried.

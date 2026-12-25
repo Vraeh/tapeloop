@@ -219,8 +219,9 @@ replay. What you stream and record shows it. The replay is scaled to the canvas 
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
 for an intro or outro. Replays play without audio for now, and the program audio goes
-on as it was. The sound of an intro or outro video, or of a stinger transition that is
-not set to "Monitor Only", is added to it, but this has not been tried yet.
+on as it was. The sound of an intro or outro video, or of a stinger transition whose
+"Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
+been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
