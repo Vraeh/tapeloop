@@ -203,26 +203,6 @@ bool hasRun(const std::vector<std::pair<uint32_t, Nanoseconds>> &runs, const std
 	return std::find(runs.begin(), runs.end(), run) != runs.end();
 }
 
-// The number of a source's next segment: one past the highest number its segments in the
-// folder have. kOwnFile is not a segment number. No writer comes near it, as that takes
-// billions of segments, so a run of taken numbers that reaches it was planted; it leaves
-// nothing free above it, and the numbers below it count instead.
-uint32_t nextSequenceAfter(std::vector<uint32_t> taken)
-{
-	std::sort(taken.begin(), taken.end(), std::greater<>());
-	uint32_t runStart = kOwnFile;
-	for (const uint32_t sequence : taken) {
-		if (sequence >= runStart) {
-			continue;
-		}
-		if (sequence + 1 < runStart) {
-			return sequence + 1;
-		}
-		runStart = sequence;
-	}
-	return 1;
-}
-
 } // namespace
 
 ReplayId newReplayId()
@@ -289,7 +269,6 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 	}
 	if (capture.folder != folder_) {
 		sources_.clear();
-		takenSequences_.clear();
 		folder_ = capture.folder;
 		broadcast_ = newReplayId();
 	}
@@ -363,23 +342,21 @@ ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
 	if (found != sources_.end()) {
 		return found->second;
 	}
-	// Segments of this source already in the folder are left as they are.
-	std::vector<uint32_t> taken;
+	// Segments of this source already in the folder are left as they are. Numbers from the
+	// upper half are not counted: a writer gets there only after billions of segments or
+	// past a planted name, and counting them could leave no number free before kOwnFile.
+	// openSegment passes over the names they take.
+	SourceState state;
 	std::vector<std::string> errors;
 	for (const std::filesystem::path &path : listDirectory(folder_ / pathFromUtf8(kDataFolder), errors)) {
-		if (const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key)) {
-			taken.push_back(*sequence);
+		const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key);
+		if (sequence && *sequence < kOwnFile / 2) {
+			state.nextSequence = std::max(state.nextSequence, *sequence + 1);
 		}
 	}
 	if (!errors.empty()) {
 		throw std::runtime_error(errors.front());
 	}
-	const auto remembered = takenSequences_.find(key);
-	if (remembered != takenSequences_.end()) {
-		taken.insert(taken.end(), remembered->second.begin(), remembered->second.end());
-	}
-	SourceState state;
-	state.nextSequence = nextSequenceAfter(std::move(taken));
 	return sources_.emplace(key, std::move(state)).first->second;
 }
 
@@ -455,9 +432,11 @@ void ReplayWriter::writeBatch(SourceState &state)
 ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const CaptureSource &source)
 {
 	Segment segment;
-	// A name taken since the folder was listed, or one the listing missed, is passed over and
-	// remembered. Numbers never go back down to a free one: it can be the name of a segment of
-	// this writer, deleted since, that the places of the GOPs it wrote still refer to.
+	// A name can be taken without being counted: since the folder was listed, with a number
+	// from the upper half, or in another letter case where the file system ignores it, as
+	// NTFS and APFS do by default. It is passed over. Numbers never go back down to a free
+	// one: it can be the name of a segment of this writer, deleted since, that the places of
+	// the GOPs it wrote still refer to.
 	while (!segment.file.isOpen()) {
 		if (state.nextSequence == kOwnFile) {
 			throw std::runtime_error("no free segment number for a source in " + utf8FromPath(folder_));
@@ -471,7 +450,6 @@ ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const Captu
 			if (error.code() != std::errc::file_exists) {
 				throw;
 			}
-			takenSequences_[source.key].insert(segment.sequence);
 		}
 	}
 	newSegments_ = true;

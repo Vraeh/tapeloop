@@ -66,19 +66,6 @@ void beforeStep(FileStep step, uint64_t offset, size_t size)
 	}
 }
 
-std::atomic<CreateHook> &createHook() noexcept
-{
-	static std::atomic<CreateHook> hook{nullptr};
-	return hook;
-}
-
-void beforeCreate(const std::filesystem::path &path)
-{
-	if (const CreateHook hook = createHook().load()) {
-		hook(path);
-	}
-}
-
 std::atomic<ClaimHook> &claimHook() noexcept
 {
 	static std::atomic<ClaimHook> hook{nullptr};
@@ -197,16 +184,6 @@ void setFileHook(FileHook hook) noexcept
 {
 	fileHook().store(hook);
 }
-
-void setCreateHook(CreateHook hook) noexcept
-{
-	createHook().store(hook);
-}
-
-void setClaimHook(ClaimHook hook) noexcept
-{
-	claimHook().store(hook);
-}
 #endif
 
 #ifdef _WIN32
@@ -266,6 +243,15 @@ bool nameTaken(const std::filesystem::path &path) noexcept
 	return !std::filesystem::status_known(status) || std::filesystem::exists(status);
 }
 
+#ifdef TAPELOOP_FILE_HOOK
+
+void setClaimHook(ClaimHook hook) noexcept
+{
+	claimHook().store(hook);
+}
+
+#endif
+
 File::File(File &&other) noexcept
 #ifdef _WIN32
 	: handle_(std::exchange(other.handle_, nullptr))
@@ -297,11 +283,6 @@ File::~File()
 
 File::File(const std::filesystem::path &path, Mode mode)
 {
-#ifdef TAPELOOP_FILE_HOOK
-	if (mode == Mode::CreateNew) {
-		beforeCreate(path);
-	}
-#endif
 	const DWORD access = mode == Mode::ReadOnly ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE;
 	const DWORD disposition = mode == Mode::CreateNew ? CREATE_NEW : OPEN_EXISTING;
 	// Readers share with the writer that appends to the same segment.
@@ -437,11 +418,6 @@ bool lowerThreadIoPriority() noexcept
 
 File::File(const std::filesystem::path &path, Mode mode)
 {
-#ifdef TAPELOOP_FILE_HOOK
-	if (mode == Mode::CreateNew) {
-		beforeCreate(path);
-	}
-#endif
 	int flags = O_RDONLY;
 	if (mode == Mode::CreateNew) {
 		flags = O_RDWR | O_CREAT | O_EXCL;

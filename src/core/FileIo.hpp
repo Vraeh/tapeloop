@@ -70,17 +70,6 @@ enum class FileStep {
 };
 using FileHook = void (*)(FileStep step, uint64_t offset, size_t size);
 void setFileHook(FileHook hook) noexcept;
-// A File created new calls this hook first, so that a test can make the creation fail by
-// throwing, as a file system would. Null removes it.
-using CreateHook = void (*)(const std::filesystem::path &path);
-void setCreateHook(CreateHook hook) noexcept;
-// Called right before a file is created by CreateNew ("create"), renamed without
-// replacing ("exclusive rename") or hard linked ("link"), with the path the call makes.
-// It can put something at that path first, as another writer would, and makes the call
-// fail by returning an error code (errno, or a Windows error code) instead of 0.
-// Exclusive renames are tried on Linux and Windows, links on Linux and macOS.
-using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
-void setClaimHook(ClaimHook hook) noexcept;
 #endif
 
 // Makes a new or renamed entry of the directory durable. Windows has nothing to do here:
@@ -104,5 +93,16 @@ bool nameTaken(const std::filesystem::path &path) noexcept;
 // recording on a shared disk. Best effort: false where the platform refuses or has no
 // such setting.
 bool lowerThreadIoPriority() noexcept;
+
+#ifdef TAPELOOP_FILE_HOOK
+// Test builds only. Called right before a file is created by CreateNew ("create"),
+// renamed without replacing ("exclusive rename") or hard linked ("link"), with the path
+// the call makes. It can put something at that path first, as another writer would, and
+// makes the call fail by returning an error code (errno, or a Windows error code)
+// instead of 0. Exclusive renames are tried on Linux and Windows, links on Linux and
+// macOS.
+using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
+void setClaimHook(ClaimHook hook) noexcept;
+#endif
 
 } // namespace tapeloop
