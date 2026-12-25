@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/LeaseHolder.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
@@ -84,6 +85,7 @@ public:
 	tapeloop::test::TempDirectory dir;
 	std::string folder = tapeloop::utf8FromPath(dir.path());
 	std::string collection = "F\xC3\xBAtbol: Liga/2026";
+	uint64_t playing = 0;
 
 	bool streamingActive() const override { return streaming; }
 	bool recordingActive() const override { return recording; }
@@ -97,6 +99,8 @@ public:
 			onStop();
 		}
 	}
+
+	uint64_t replayPlaying() const override { return playing; }
 
 	int saves = 0;
 	int stops = 0;
@@ -2448,16 +2452,30 @@ TEST_CASE_METHOD(ObsFixture, "captures the store keeps up with say nothing of th
 	CaptureManager manager(host);
 	BufferSettings settings = selecting(uuid);
 	settings.startWithOutputs = false;
+	settings.length = 60s;
+	// The smallest budget, so that a part of it kept for writes would show.
+	settings.bufferMemoryMiB = 1;
 	manager.setSettings(settings);
 	REQUIRE(manager.manualStart());
 	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+	REQUIRE(manager.buffer(uuid)->byteBudget() == manager.memoryBudget());
 
 	LogCounter behind("The disk falls behind");
+	LogCounter notSaved("[tapeloop] Replay %llu could not be saved: %s");
+	std::vector<uint64_t> ids;
 	for (int capture = 0; capture < 4; ++capture) {
-		CHECK(manager.captureReplay() != 0);
+		ids.push_back(manager.captureReplay());
+		CHECK(ids.back() != 0);
 		manager.finishWrites();
 	}
 	CHECK(behind.lines == 0);
+	CHECK(notSaved.lines == 0);
+	CHECK_FALSE(manager.writesDropped());
+	for (const uint64_t id : ids) {
+		CHECK(manager.library().find(id)->state == ReplayState::Stored);
+	}
+	manager.poll();
+	CHECK(manager.buffer(uuid)->byteBudget() == manager.memoryBudget());
 	manager.manualStop();
 }
 
@@ -2491,6 +2509,209 @@ TEST_CASE_METHOD(ObsFixture, "captures that pile up on a slow disk say so once",
 	manager.finishWrites();
 	manager.manualStop();
 }
+
+TEST_CASE_METHOD(ObsFixture, "a poll without memory to look at the writes takes in what is written",
+		 "[obs][manager][replay]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail here");
+	}
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuid);
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(id != 0);
+	// A poll looks at the writes first, so its first allocation is theirs.
+	CHECK(waitFor(
+		[&] {
+			const tapeloop::test::AllocationFailure failure;
+			manager.poll();
+			return failure.triggered() && manager.library().find(id)->state == ReplayState::Stored;
+		},
+		10s));
+	manager.manualStop();
+}
+
+#ifdef __linux__
+namespace {
+
+// Two sources buffered, the second with more in its buffer than the captures waiting to be
+// written may keep beyond the buffers, and a store held up as a slow disk would: a tag edit
+// on a stored replay whose manifest has a lease on it waits for the lease each time, and so
+// do the captures behind it.
+struct SlowDisk {
+	SlowDisk()
+	{
+		settings.sources[freedUuid].selected = true;
+		settings.startWithOutputs = false;
+		settings.length = 60s;
+		settings.bufferMemoryMiB = 1;
+		manager.setSettings(settings);
+		REQUIRE(manager.manualStart());
+		const uint64_t bound = manager.memoryBudget() / 4;
+		REQUIRE(waitFor([&] { return manager.buffer(freedUuid)->stats().bytes > bound + bound / 4; }, 60s));
+
+		const uint64_t stored = manager.captureReplay();
+		manager.finishWrites();
+		REQUIRE(state(stored) == ReplayState::Stored);
+		lease.emplace(manager.library().find(stored)->manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s);
+		if (!lease->held()) {
+			SKIP("no lease can be taken here");
+		}
+		for (int edit = 0; edit < 4; ++edit) {
+			CHECK(manager.tagReplay(stored, "Edit " + std::to_string(edit)));
+		}
+	}
+
+	SlowDisk(const SlowDisk &) = delete;
+	SlowDisk &operator=(const SlowDisk &) = delete;
+	SlowDisk(SlowDisk &&) = delete;
+	SlowDisk &operator=(SlowDisk &&) = delete;
+
+	ReplayState state(uint64_t id) const { return manager.library().find(id)->state; }
+
+	// Leaves what the captures hold of the second source to them alone.
+	void deselectFreed()
+	{
+		settings.sources[freedUuid].selected = false;
+		manager.setSettings(settings);
+	}
+
+	void finish()
+	{
+		lease->letGo();
+		manager.finishWrites();
+	}
+
+	const OBSSourceAutoRelease kept = createTestPattern(320, 180, "Kept");
+	const OBSSourceAutoRelease freed = createTestPattern(320, 180, "Freed");
+	const std::string keptUuid = uuidOf(kept);
+	const std::string freedUuid = uuidOf(freed);
+	BufferSettings settings = selecting(keptUuid);
+	FakeHost host;
+	CaptureManager manager{host};
+	std::optional<tapeloop::test::LeaseHolder> lease;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "captures waiting on a slow disk drop the oldest past a quarter of the budget",
+		 "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const tapeloop::obs::ManagerDockBackend backend(manager);
+	LogCounter dropped("[tapeloop] Replay %llu could not be saved: %s");
+	const uint64_t oldest = manager.captureReplay();
+	REQUIRE(oldest != 0);
+	disk.deselectFreed();
+	manager.poll();
+	// It is the newest too, and what it keeps takes nothing from the buffers.
+	CHECK(disk.state(oldest) == ReplayState::Writing);
+	CHECK_FALSE(backend.writesDropped());
+	CHECK(manager.buffer(disk.keptUuid)->byteBudget() == manager.memoryBudget());
+
+	uint64_t newest = 0;
+	SECTION("as another is captured")
+	{
+		newest = manager.captureReplay();
+		CHECK(backend.writesDropped());
+	}
+	SECTION("once it no longer plays")
+	{
+		disk.host.playing = oldest;
+		newest = manager.captureReplay();
+		manager.poll();
+		CHECK(disk.state(oldest) == ReplayState::Writing);
+		CHECK_FALSE(backend.writesDropped());
+		disk.host.playing = 0;
+	}
+	REQUIRE(newest != 0);
+	manager.poll();
+	const Replay *lost = manager.library().find(oldest);
+	CHECK(lost->state == ReplayState::NotSaved);
+	CHECK(lost->error == tapeloop::ReplayStore::kDropped);
+	CHECK(dropped.lines == 1);
+	CHECK(backend.writesDropped());
+	CHECK(disk.state(newest) == ReplayState::Writing);
+
+	disk.finish();
+	CHECK(disk.state(newest) == ReplayState::Stored);
+	CHECK(dropped.lines == 1);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay in the player leaves the captures waiting their part of the budget",
+		 "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const uint64_t older = manager.captureReplay();
+	REQUIRE(older != 0);
+	// What it keeps beyond the buffers once the second source goes: that footage, and its
+	// own copy of the GOP the first one was building.
+	uint64_t beyond = 0;
+	const Replay *waiting = manager.library().find(older);
+	REQUIRE(waiting->sources.size() == waiting->live.size());
+	for (size_t i = 0; i < waiting->live.size(); ++i) {
+		const auto &gops = waiting->live[i];
+		REQUIRE_FALSE(gops.empty());
+		const bool freed = waiting->sources[i].key == disk.freedUuid;
+		for (size_t gop = freed ? 0 : gops.size() - 1; gop < gops.size(); ++gop) {
+			const std::shared_ptr<const tapeloop::Gop> held = gops[gop].lock();
+			REQUIRE(held);
+			beyond += held->byteSize();
+		}
+	}
+	// Within a quarter of this budget, but not of the half that playback leaves the buffers.
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	disk.settings.bufferMemoryMiB = static_cast<int64_t>((4 * beyond + kMiB - 1) / kMiB);
+	disk.deselectFreed();
+	const uint64_t budget = manager.memoryBudget();
+	manager.setPlaybackBytes(uint64_t{1} << 40);
+	REQUIRE(manager.memoryBudget() == budget / 2);
+	REQUIRE(beyond > manager.memoryBudget() / 4);
+	REQUIRE(beyond <= budget / 4);
+
+	const uint64_t newer = manager.captureReplay();
+	REQUIRE(newer != 0);
+	manager.poll();
+	CHECK(disk.state(older) == ReplayState::Writing);
+	CHECK_FALSE(manager.writesDropped());
+
+	disk.finish();
+	CHECK(disk.state(older) == ReplayState::Stored);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "captures a moment apart are not dropped as a buffer goes", "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const uint64_t older = manager.captureReplay();
+	const uint64_t newer = manager.captureReplay();
+	REQUIRE(older != 0);
+	REQUIRE(newer != 0);
+	// Both keep the same footage of the second source, which no drop would free.
+	disk.deselectFreed();
+	manager.poll();
+	CHECK(disk.state(older) == ReplayState::Writing);
+	CHECK_FALSE(manager.writesDropped());
+	CHECK(manager.buffer(disk.keptUuid)->byteBudget() == manager.memoryBudget());
+
+	disk.finish();
+	CHECK(disk.state(older) == ReplayState::Stored);
+	CHECK(disk.state(newer) == ReplayState::Stored);
+	manager.manualStop();
+}
+#endif
 
 TEST_CASE("the advanced switch is saved with the settings", "[obs][manager]")
 {

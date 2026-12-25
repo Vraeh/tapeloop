@@ -222,6 +222,10 @@ half of the budget. Both bound what is set aside, not what the replay holds: one
 GOPs larger than the cache, or one that needs more than half of a small budget, can take
 the total over the budget. Decoded pictures are not counted.
 
+Captures waiting to be written can keep up to a quarter of the whole budget on top of what
+the buffers and the player share, and the ones that are never dropped can keep more, as
+the next section explains.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
@@ -233,9 +237,17 @@ stored yet to the source's open segment, flushes, writes the replay's manifest u
 temporary name and renames it. A GOP already stored by an earlier capture is not
 written again. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played meanwhile finds every GOP in the buffer or in a file. Once written, a
-replay holds no picture in memory. The file layout is in
+replay played while it is written finds every GOP in memory or in a file. Once written,
+a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
+
+When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
+the buffers have already let go of. After each capture and at each poll, the
+CaptureManager has the store check how much dropping them would free, and past a quarter
+of the budget the store drops some of the older ones. A dropped replay is never saved,
+and it plays only what the buffers still hold of it. The capture being written, the
+newest one and the one of the replay that plays are never dropped, and while the disk
+stalls each can keep as much as the buffers do.
 
 ### Reading back
 
@@ -278,9 +290,12 @@ a changed setting leaves the one on screen alone.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
-that it lost its device, the planner lets go of every frame and opens it again. Once
-warm, the planner allocates nothing unless a GOP is longer than any before it. It runs
-on the caller's thread, which in the plugin is the player's decoding thread.
+that it lost its device, the planner lets go of every frame and opens it again. A GOP
+the decoder refuses something in is tried until two passes in a row fail at the same
+place, or four in all. Each time the playhead turns round it is tried again: once if it
+fails where it last did, and four times at most. Once warm, the planner allocates
+nothing unless a GOP is longer than any before it. It runs on the caller's thread, which
+in the plugin is the player's decoding thread.
 
 ### Decoders
 

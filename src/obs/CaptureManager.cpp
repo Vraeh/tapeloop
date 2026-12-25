@@ -43,6 +43,12 @@ constexpr size_t kStoreBacklogWarning = 3;
 // so the reason fits a string's own buffer in every standard library.
 constexpr std::string_view kNotHandedOver = "not handed over";
 static_assert(kNotHandedOver.size() <= 15);
+// The captures waiting to be written may keep this part of the memory budget beyond the
+// buffers, on top of what the buffers and the replay in the player share. A capture keeps
+// the GOPs its buffer lets go of while it waits, so on a disk that falls behind they would
+// grow without limit. Those never dropped are not in this part: each can keep as much as
+// every buffer holds.
+constexpr uint64_t kWritesShare = 4;
 
 bool addInput(void *param, obs_source_t *source) noexcept
 {
@@ -261,6 +267,8 @@ void CaptureManager::poll()
 	if (exiting_ || gs_get_context()) {
 		return;
 	}
+	// Before the results are taken, so a capture dropped shows at once.
+	boundWrites();
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
@@ -501,6 +509,7 @@ uint64_t CaptureManager::captureReplay()
 		     backlog);
 		backlogLogged_ = true;
 	}
+	boundWrites();
 	return id;
 }
 
@@ -836,6 +845,39 @@ void CaptureManager::applyBudget()
 		// The margin of a need is for a bitrate that runs over; a share without it still
 		// holds the length.
 		running[i]->budgetLimited = shares[i] < nominalReplayBytes(needs[i]);
+	}
+}
+
+std::vector<KeyedBuffer> CaptureManager::keyedBuffers() const
+{
+	std::vector<KeyedBuffer> buffers;
+	buffers.reserve(entries_.size());
+	for (const auto &[uuid, entry] : entries_) {
+		buffers.push_back({uuid, entry->capture.buffer()});
+	}
+	return buffers;
+}
+
+void CaptureManager::boundWrites() noexcept
+{
+	try {
+		// Of the whole budget, or cueing a replay would lower the bound and drop captures.
+		const uint64_t budget = bufferBudget(settings_.bufferMemoryMiB, physicalMemory_);
+		const auto bound = static_cast<size_t>(
+			std::min<uint64_t>(budget / kWritesShare, std::numeric_limits<size_t>::max()));
+		std::vector<uint64_t> playing;
+		if (const uint64_t id = host_.replayPlaying(); id != 0) {
+			for (const auto &[ticket, replay] : writing_) {
+				if (replay == id) {
+					playing.push_back(ticket);
+				}
+			}
+		}
+		if (store_.dropWaiting(bound, keyedBuffers(), playing) != 0) {
+			writesDropped_ = true;
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): the next poll looks again.
+	} catch (...) {
 	}
 }
 

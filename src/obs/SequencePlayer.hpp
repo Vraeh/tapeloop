@@ -119,15 +119,19 @@ public:
 	// Zero and empty while nothing is cued.
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
+	// The replay whose footage the player may still read: the one on air, or the one the
+	// way back fades out, or else the one cued. Zero when there is none.
+	uint64_t replayPlaying() const noexcept { return replay_ != 0 ? replay_ : loaded_.replay; }
 
 	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
 	// tapeloop::playbackBytes() counts it; zero with none loaded.
 	uint64_t playbackBytes() const;
 
 private:
-	// What tells the memory of the clip the player holds, which on the way back outlasts
-	// files_, index_ and live_.
+	// What tells the memory of the clip the player holds, and its replay. On the way back it
+	// outlasts replay_, files_, index_ and live_.
 	struct LoadedClip {
+		uint64_t replay = 0;
 		// Its GOPs have no sizes until the store has written them.
 		std::shared_ptr<const ReplayFiles> files;
 		std::string source;
