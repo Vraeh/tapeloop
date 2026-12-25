@@ -172,6 +172,29 @@ allow, then x264. The capture's output, an encoded video output the plugin regis
 load, gives the SourceBuffer the codec's configuration when it starts, then every
 packet.
 
+A view takes video memory, so before creating one the CaptureManager asks a
+ViewMemoryGate, with an estimate of what the view and the textures queued for its
+encoder take and of the video memory left to OBS. The second comes from Windows, when
+OBS renders with Direct3D 11. Where it is unknown, as on other systems, only failures
+count. The gate gives one of three answers:
+
+- Start, when the view fits: it leaves 128 MiB free, counting what the one it replaces
+  gives back, or takes no more than that one.
+- Rehearse, when it does not fit but takes at most 96 MiB, or no more than the last view
+  that ran for the source. ViewRehearsal creates the same textures, all at once, and
+  releases them, and the view is created only if that worked. A view that fits is
+  rehearsed too when its source's last try failed, or for five minutes after any source
+  failed.
+- Wait, for any other view that does not fit, which is looked at again every 10 seconds,
+  or sooner if the source's size or the settings change.
+
+A source that failed also waits, 10 seconds at first and twice as long after each
+failure of a view with the same estimate, up to five minutes, or less if enough memory
+is freed. After three views in a row that failed although their rehearsal worked, it
+waits until the buffers start again, or until the source is unticked and ticked again.
+The gate never stops a running capture, but a source that changes size restarts its
+capture, which asks again.
+
 A GopBuilder groups packets into GOPs, each starting at a keyframe. A finished Gop is
 immutable and carries its codec, H.264 or HEVC, and a shared copy of the codec
 configuration. The SourceBuffer keeps a ring of them, bounded by a time window and a
@@ -232,8 +255,10 @@ Playhead is deterministic and never reads a clock: it is moved by the elapsed ti
 is given. Speeds are in thousandths of real time, from 50 to 4000, negative for
 reverse. Stepping pauses and moves by whole frames. Scrubbing runs at half speed for
 the first 250 ms it is held, then speeds up to four times real time at 1500 ms. The
-speed presets that the faster and slower controls move between are 250, 500, 750, 1000
-and 2000.
+hotkeys and the dock's buttons can hold a scrub at the same time: it goes the way of the
+latest hold still there and ends with the last one, or when a clip is loaded. Each new
+hold and each change of direction begins the speeding up again. The speed presets that
+the faster and slower controls move between are 250, 500, 750, 1000 and 2000.
 
 ### The decode planner
 

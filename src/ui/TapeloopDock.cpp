@@ -4,6 +4,7 @@
 #include "ui/TapeloopDock.hpp"
 
 #include "core/BufferBudget.hpp"
+#include "core/ReplayLibrary.hpp"
 
 #include "ui/AirSettingsDialog.hpp"
 #include "ui/MiniPlayer.hpp"
@@ -31,8 +32,10 @@
 #include <QSpinBox>
 #include <QStringList>
 #include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QTableWidget>
 #include <QTimer>
+#include <QValidator>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -165,6 +168,45 @@ protected:
 	}
 };
 
+// Ends a tag wider than the closed list with an ellipsis, where Qt would cut it unmarked.
+class TagFilter : public QComboBox {
+public:
+	using QComboBox::QComboBox;
+
+protected:
+	void initStyleOption(QStyleOptionComboBox *option) const override
+	{
+		QComboBox::initStyleOption(option);
+		// Styles leave a pixel free on each side of the text.
+		const int width =
+			style()->subControlRect(QStyle::CC_ComboBox, option, QStyle::SC_ComboBoxEditField, this)
+				.width() -
+			2;
+		option->currentText = option->fontMetrics.elidedText(option->currentText, Qt::ElideRight, width);
+	}
+};
+
+// Keeps the tag field to the characters a tag may have, counted as the library counts them:
+// QLineEdit's own limit takes an emoji for two. Like that limit, it drops the end of what
+// was typed or pasted and leaves the rest of the text alone.
+class TagLength : public QValidator {
+public:
+	using QValidator::QValidator;
+
+	State validate(QString &input, int &cursor) const override
+	{
+		qsizetype over = input.toUcs4().size() - static_cast<qsizetype>(kMaxTagLength);
+		for (; over > 0 && cursor > 0; --over) {
+			const bool pair = cursor > 1 && input[cursor - 1].isLowSurrogate() &&
+					  input[cursor - 2].isHighSurrogate();
+			const int units = pair ? 2 : 1;
+			cursor -= units;
+			input.remove(cursor, units);
+		}
+		return Acceptable;
+	}
+};
+
 // A row dragged onto another takes its place. The table only asks for the move: Qt's own
 // would move the items and leave the order of the replay behind, so the rows come back
 // from the backend instead.
@@ -254,7 +296,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  startStop_(new QPushButton(this)),
 	  followsOutputs_(new QLabel(text_("Dock.FollowsOutputs"), this)),
 	  captureReplay_(new QPushButton(text_("Dock.CaptureReplay"), this)),
-	  tagFilter_(new QComboBox(this)),
+	  tagFilter_(new TagFilter(this)),
 	  deleteTag_(new QPushButton(text_("Dock.DeleteTag"), this)),
 	  replays_(new ReplayList(this)),
 	  tagName_(new QLineEdit(this)),
@@ -332,7 +374,11 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	tagFilter_->setObjectName("tagFilter");
 	tagFilter_->setToolTip(text_("Dock.TagFilter.Tooltip"));
 	tagFilter_->addItem(text_("Dock.TagFilter.All"), QString());
+	// By default the list would be as wide as its longest tag, and the dock with it.
+	tagFilter_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	tagFilter_->setMinimumContentsLength(static_cast<int>(tagFilter_->itemText(0).size()));
 	tagName_->setObjectName("tagName");
+	tagName_->setValidator(new TagLength(tagName_));
 	tagName_->setPlaceholderText(text_("Dock.TagName"));
 	addTag_->setObjectName("addTag");
 	addTag_->setToolTip(text_("Dock.AddTag.Tooltip"));
@@ -346,7 +392,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	exportReplay_->setToolTip(text_("Dock.ExportReplay.Tooltip"));
 	exportStatus_->setObjectName("exportStatus");
 	exportStatus_->setWordWrap(true);
-	// Names and errors come from files and the system, and are shown as they are.
+	// Names and errors come from files and the system, and are not markup.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
 	decodeNote_->setObjectName("decodeNote");
@@ -1141,7 +1187,7 @@ void TapeloopDock::updateReplays()
 		}
 		if (!replay.broadcast.empty() && (i == 0 || replays[i - 1].broadcast != replay.broadcast)) {
 			ids.push_back(0);
-			texts.push_back(QString::fromStdString(replay.broadcast));
+			texts.push_back(shownName(replay.broadcast));
 			tips.emplace_back();
 			damaged.push_back(false);
 		}
@@ -1164,7 +1210,7 @@ void TapeloopDock::updateReplays()
 			tip = text_("Dock.Replay.NotSaved.Tooltip");
 			break;
 		case ReplayState::Damaged:
-			text = text_("Dock.Replay.Damaged").arg(QString::fromStdString(replay.fileName));
+			text = text_("Dock.Replay.Damaged").arg(shownName(replay.fileName));
 			tip = text_("Dock.Replay.Damaged.Tooltip");
 			break;
 		}
@@ -1287,7 +1333,7 @@ void TapeloopDock::updateExports()
 	}
 	QString text;
 	if (active) {
-		const QString name = QString::fromStdString(active->name);
+		const QString name = shownName(active->name);
 		const QString percent =
 			QString::number(static_cast<int>(std::clamp(active->progress, 0.0, 1.0) * 100.0));
 		// In one call each, so that a name with %2 in it is not taken for a placeholder.
@@ -1297,11 +1343,12 @@ void TapeloopDock::updateExports()
 	} else if (!exports.empty()) {
 		// None runs or waits, so the one asked for last is the one that finished last.
 		const DockExport &last = exports.back();
-		const QString name = QString::fromStdString(last.name);
+		const QString name = shownName(last.name);
 		text = last.state == DockExport::State::Done
-			       ? text_("Dock.Export.Done").arg(name, QString::fromStdString(last.folder))
-			       : text_("Dock.Export.Failed").arg(name, QString::fromStdString(last.error));
+			       ? text_("Dock.Export.Done").arg(name, shownName(last.folder))
+			       : text_("Dock.Export.Failed").arg(name, shownName(last.error));
 	}
+	text = breakLongWords(text);
 	exportStatus_->setVisible(!text.isEmpty());
 	if (exportStatus_->text() != text) {
 		exportStatus_->setText(text);
@@ -1341,7 +1388,7 @@ void TapeloopDock::updateAirStatus()
 		break;
 	}
 	const auto fileName = [](const std::string &path) {
-		return QFileInfo(QString::fromStdString(path)).fileName();
+		return QFileInfo(shownName(path)).fileName();
 	};
 	const std::string intro = backend_.missingIntro();
 	if (!intro.empty()) {
@@ -1351,7 +1398,7 @@ void TapeloopDock::updateAirStatus()
 	if (!outro.empty()) {
 		lines << text_("Dock.Air.OutroMissing").arg(fileName(outro));
 	}
-	const QString text = lines.join('\n');
+	const QString text = breakLongWords(lines.join('\n'));
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {
 		airStatus_->setText(text);

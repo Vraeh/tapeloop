@@ -3,7 +3,10 @@
 
 #include "ui/DockText.hpp"
 
+#include "core/Text.hpp"
+
 #include <QComboBox>
+#include <QTextBoundaryFinder>
 
 #include <array>
 
@@ -50,6 +53,39 @@ int indexOfResolution(ReplayResolution resolution)
 		break;
 	}
 	return 0;
+}
+
+QString shownName(const std::string &name)
+{
+	QString shown = QString::fromStdString(name);
+	// Every control character and every character isLayoutControl names is in the Basic
+	// Multilingual Plane.
+	for (QChar &c : shown) {
+		if (c.category() == QChar::Other_Control || isLayoutControl(c.unicode())) {
+			c = QChar(kLayoutMark);
+		}
+	}
+	return shown;
+}
+
+QString breakLongWords(const QString &text)
+{
+	QString broken;
+	// Whole characters as a reader sees them, so that no accent or surrogate is split off.
+	QTextBoundaryFinder characters(QTextBoundaryFinder::Grapheme, text);
+	int length = 0;
+	qsizetype start = 0;
+	for (qsizetype end = characters.toNextBoundary(); end > start; end = characters.toNextBoundary()) {
+		if (text[start].isSpace()) {
+			length = 0;
+		} else if (++length > kLongestWord) {
+			broken += QChar(0x200B);
+			length = 1;
+		}
+		broken += QStringView(text).mid(start, end - start);
+		start = end;
+	}
+	return broken;
 }
 
 } // namespace tapeloop::ui
