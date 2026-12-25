@@ -34,6 +34,10 @@ can still change from one version to the next.
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
   with the reason.
+- Buffers that wait while there is too little free video memory for them. Tapeloop tries
+  them again on its own, and the other buffers go on. The dock says when a source waits,
+  and what to do if Tapeloop stops trying. A buffer that can still start when video
+  memory is short does, with a note in the dock.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
