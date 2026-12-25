@@ -9,8 +9,8 @@
 namespace tapeloop::obs {
 
 // The LUID of the adapter OBS renders with, so that a decoder can sit on the same GPU and
-// share textures with OBS. Graphics thread, inside the graphics context. Empty unless OBS
-// renders with Direct3D 11.
+// share textures with OBS. Call inside the graphics context, on whichever thread entered
+// it. Empty unless OBS renders with Direct3D 11.
 std::optional<uint64_t> renderAdapterLuid() noexcept;
 
 // The video memory OBS can still take, as Windows reports it for this process: what is left
