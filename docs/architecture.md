@@ -72,7 +72,10 @@ object is gone.
 
 Capture calls are never made from inside a render callback or with the graphics
 context entered. SourceCapture's `stop()` waits, polling, until libobs has stopped its
-output.
+output, for five seconds at most. After an encoder error libobs can wait on itself
+forever, so an output still running by then is left: the capture takes its source off
+the view and its buffer away from the output, gives the output the view and the encoder,
+and never touches the three again. The next start makes new ones.
 
 ### Graphics thread
 
@@ -108,9 +111,11 @@ packet's data belongs to the encoder and is only valid during the call. On an en
 error, or a packet that cannot be stored, it sets an atomic flag and stops the output;
 the UI thread's poll sees the flag and restarts or reports.
 
-Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure shared
-with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
-the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
+Two structures are shared with the encoder thread. A CaptureTarget, which the capture and
+its output both own, has the atomic flags and the pointer to the buffer; its mutex lets
+the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
+the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
+eviction never invalidates a clip.
 
 ### The store's thread
 
@@ -222,6 +227,10 @@ half of the budget. Both bound what is set aside, not what the replay holds: one
 GOPs larger than the cache, or one that needs more than half of a small budget, can take
 the total over the budget. Decoded pictures are not counted.
 
+Captures waiting to be written can keep up to a quarter of the whole budget on top of what
+the buffers and the player share, and the ones that are never dropped can keep more, as
+the next section explains.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
@@ -233,9 +242,17 @@ stored yet to the source's open segment, flushes, writes the replay's manifest u
 temporary name and renames it. A GOP already stored by an earlier capture is not
 written again. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played meanwhile finds every GOP in the buffer or in a file. Once written, a
-replay holds no picture in memory. The file layout is in
+replay played while it is written finds every GOP in memory or in a file. Once written,
+a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
+
+When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
+the buffers have already let go of. After each capture and at each poll, the
+CaptureManager has the store check how much dropping them would free, and past a quarter
+of the budget the store drops some of the older ones. A dropped replay is never saved,
+and it plays only what the buffers still hold of it. The capture being written, the
+newest one and the one of the replay that plays are never dropped, and while the disk
+stalls each can keep as much as the buffers do.
 
 ### Reading back
 
@@ -270,9 +287,12 @@ previous GOP ahead of time. A GOP is read from its source when a pass over it st
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
-that it lost its device, the planner lets go of every frame and opens it again. Once
-warm, the planner allocates nothing unless a GOP is longer than any before it. It runs
-on the caller's thread, which in the plugin is the player's decoding thread.
+that it lost its device, the planner lets go of every frame and opens it again. A GOP
+the decoder refuses something in is tried until two passes in a row fail at the same
+place, or four in all. Each time the playhead turns round it is tried again: once if it
+fails where it last did, and four times at most. Once warm, the planner allocates
+nothing unless a GOP is longer than any before it. It runs on the caller's thread, which
+in the plugin is the player's decoding thread.
 
 ### Decoders
 
@@ -332,12 +352,13 @@ What the sequence answers, all on the UI thread:
 
 | Event | What happens |
 |---|---|
-| Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
 | Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
+| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's

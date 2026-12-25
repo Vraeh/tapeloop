@@ -57,7 +57,8 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short.
+  or video memory is short. The same note shows below the list for the
+  selected row.
 
 Below the list are the settings every buffer shares:
 

@@ -61,6 +61,7 @@ public:
 	std::string recordingFolder() const override { return tapeloop::utf8FromPath(dir.path()); }
 	std::string sceneCollectionName() const override { return "Liga"; }
 	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 
 	int saves = 0;
 	tapeloop::test::TempDirectory dir;
@@ -901,7 +902,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	CHECK_FALSE(backend.player().loaded);
 	// Without a replay the controls reach nothing.
 	backend.controlPlayer(PlayerControl::Faster, true);
-	backend.seekPlayer(std::chrono::seconds(1));
+	backend.seekPlayer(std::chrono::seconds(1), backend.player().clip);
 
 	BufferSettings settings = backend.settings();
 	settings.startWithOutputs = false;
@@ -923,6 +924,8 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	CHECK_FALSE(player.onAir);
 	CHECK_FALSE(player.playing);
 	CHECK(player.position.count() == 0);
+	CHECK(player.clip != 0);
+	CHECK(player.clip == sequence.player()->state().clip);
 
 	backend.controlPlayer(PlayerControl::Faster, true);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 2000; }));
@@ -934,9 +937,9 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::Reverse, true);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 1000; }));
 	// The last frame is as far as a seek goes, and the clip's length is where it is.
-	backend.seekPlayer(player.length + std::chrono::seconds(5));
+	backend.seekPlayer(player.length + std::chrono::seconds(5), player.clip);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position == state.length; }));
-	backend.seekPlayer(tapeloop::Nanoseconds{0});
+	backend.seekPlayer(tapeloop::Nanoseconds{0}, player.clip);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position.count() == 0; }));
 	backend.controlPlayer(PlayerControl::NextFrame, true);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position.count() > 0; }));

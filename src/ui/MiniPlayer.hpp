@@ -8,6 +8,7 @@
 
 #include <QWidget>
 
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -51,6 +52,8 @@ private:
 	void control(PlayerControl control, bool pressed) noexcept;
 	// Lets go of the dock's scrub still held, as when its button lets go.
 	void releaseScrub() noexcept;
+	// Sends the seek still waiting, for the clip the slider shows.
+	void sendSeek() noexcept;
 
 	DockBackend &backend_;
 	TextLookup text_;
@@ -63,6 +66,14 @@ private:
 	QLabel *state_ = nullptr;
 	QTimer *timer_ = nullptr;
 	std::optional<PlayerControl> scrubbing_;
+	// The place in milliseconds the slider was last moved to, until the player is asked
+	// for it.
+	std::optional<int> pendingSeek_;
+	QTimer *seekTimer_ = nullptr;
+	// The clip the slider shows.
+	uint64_t shownClip_ = 0;
+	// The clip the slider showed when the mouse button now down on it was pressed.
+	std::optional<uint64_t> heldClip_;
 };
 
 } // namespace tapeloop::ui
