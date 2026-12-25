@@ -14,6 +14,7 @@
 #include "TempDirectory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -29,7 +30,12 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
@@ -428,6 +434,42 @@ bool wasSynced(const fs::path &directory)
 	return std::find(syncedDirectories.begin(), syncedDirectories.end(), directory) != syncedDirectories.end();
 }
 
+struct SyncFailure {
+	fs::path directory{};
+	std::errc error{};
+};
+
+SyncFailure syncFailure;
+
+void failSync(const fs::path &directory)
+{
+	if (directory == syncFailure.directory) {
+		throw std::system_error(std::make_error_code(syncFailure.error), "cannot flush");
+	}
+}
+
+#ifndef _WIN32
+// Leaves the owner of a folder only these permissions for as long as the object lives,
+// and all of them after, so that it can be removed.
+class FolderPermissions {
+public:
+	FolderPermissions(fs::path folder, fs::perms permissions) : folder_(std::move(folder))
+	{
+		fs::permissions(folder_, permissions);
+	}
+	~FolderPermissions()
+	{
+		std::error_code ignored;
+		fs::permissions(folder_, fs::perms::owner_all, ignored);
+	}
+	FolderPermissions(const FolderPermissions &) = delete;
+	FolderPermissions &operator=(const FolderPermissions &) = delete;
+
+private:
+	fs::path folder_;
+};
+#endif
+
 } // namespace
 
 TEST_CASE("a new base folder is made durable in the folder that holds it")
@@ -456,6 +498,64 @@ TEST_CASE("a new base folder is made durable in the folder that holds it")
 	CHECK(wasSynced(second));
 	CHECK(wasSynced(second / "data"));
 	CHECK_FALSE(wasSynced(recordings));
+}
+
+#ifndef _WIN32
+TEST_CASE("a recording folder that cannot be read still takes a new base folder")
+{
+	if (::geteuid() == 0) {
+		SKIP("root reads every folder");
+	}
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const FolderPermissions permissions(recordings, fs::perms::owner_write | fs::perms::owner_exec);
+	const fs::path base = recordings / "Tapeloop";
+	const fs::path folder = base / "Liga 2026-10-09 21-00";
+	const DirectorySyncHookScope hook(recordSync);
+
+	syncedDirectories.clear();
+	ReplayWriter writer;
+	const Gops gops = makeGops(2);
+	const WrittenReplay first = writer.write(captureOf(folder, {sourceOf("a", gops)}, "one"));
+	CHECK(readManifest(first.manifest));
+	CHECK(first.warning.find(tapeloop::utf8FromPath(recordings)) != std::string::npos);
+	CHECK_FALSE(wasSynced(recordings));
+	CHECK(wasSynced(base));
+	CHECK(wasSynced(folder));
+
+	// The folder is there now, so there is nothing more to warn of.
+	CHECK(writer.write(captureOf(folder, {sourceOf("a", gops)}, "two")).warning.empty());
+}
+#endif
+
+TEST_CASE("only the refusal to open the recording folder leaves it unflushed")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const fs::path base = recordings / "Tapeloop";
+	const ReplayCapture capture = captureOf(base / "Liga 2026-10-09 21-00", {sourceOf("a", makeGops(2))});
+	const DirectorySyncHookScope hook(failSync);
+	ReplayWriter writer;
+
+	SECTION("refused for the recording folder")
+	{
+		syncFailure = {recordings, GENERATE(std::errc::permission_denied, std::errc::operation_not_permitted)};
+		const WrittenReplay written = writer.write(capture);
+		CHECK(readManifest(written.manifest));
+		CHECK_FALSE(written.warning.empty());
+	}
+	SECTION("refused for a folder the capture made")
+	{
+		syncFailure = {base, std::errc::permission_denied};
+		CHECK_THROWS_AS(writer.write(capture), std::system_error);
+	}
+	SECTION("a disk error in the recording folder")
+	{
+		syncFailure = {recordings, std::errc::io_error};
+		CHECK_THROWS_AS(writer.write(capture), std::system_error);
+	}
 }
 
 TEST_CASE("a writer starts over in another broadcast folder")
