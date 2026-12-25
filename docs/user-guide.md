@@ -57,7 +57,8 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short.
+  or video memory is short. The same note shows below the list for the
+  selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -169,7 +170,9 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 - "< Frame" and "Frame >" step one frame.
 - "<< Hold" and "Hold >>" scrub while held. A scrub starts at 0.5x, speeds up after a
   quarter of a second and reaches 4x after a second and a half, and stops when
-  released.
+  released. With more than one scrub button or hotkey held, it goes the way of the last
+  one pressed that is still held, and stops when none is. It also stops when the player
+  goes on to another source or replay.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -180,6 +183,11 @@ playing to the end, it starts from the first frame.
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
 only". Both are saved with the scene collection.
+
+In a scene collection that has the player in its own window, that window opens by itself
+when OBS starts and each time you switch to the collection, even if you had closed it
+and with the dock closed. With OBS in the system tray, it opens once OBS's main window
+shows.
 
 Playback reads from the buffer while it still holds the replay and from disk after.
 
