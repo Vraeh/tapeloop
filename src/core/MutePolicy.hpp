@@ -32,7 +32,8 @@ struct ProgramMuteRules {
 	static constexpr bool kMuteSharedSources = true;
 };
 
-// A source met in a walk of what the program mixes, as it was then.
+// A source met in a walk of what the program mixes, or among those of a loaded collection,
+// as it was then.
 struct WalkedSource {
 	std::string uuid;
 	std::string name;
@@ -87,14 +88,21 @@ public:
 	virtual void setMuted(const std::string &uuid, bool muted) = 0;
 };
 
-// A source muted by Tapeloop, as saved with the scene collection. The name finds it when
-// its UUID is gone.
+// A source muted by Tapeloop, as saved with the scene collection: OBS keeps each of the two
+// strings in a field of its own, so they are written and read as they are. The name finds
+// the source when its UUID is gone.
 struct MuteJournalEntry {
 	std::string uuid;
 	std::string name;
 
 	bool operator==(const MuteJournalEntry &) const = default;
 };
+
+// The journal in the entries read from a collection's file, which anyone can edit; a string
+// missing there is empty here. Entries with neither string are left out. Of those with the
+// same UUID the first one stays, with the first name any of them has, and of those with
+// only a name, one for each name. What ProgramMute::journal() gives comes out unchanged.
+std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry> saved);
 
 // Mutes the program of one scene collection while a replay plays its own sound, and gives
 // it back. Not thread safe: a change signaled on another thread has to be brought to the
@@ -122,6 +130,13 @@ public:
 	// while the collection's file has mutes of Tapeloop's in it, which takes a save to undo.
 	bool restore();
 
+	// A scene collection was loaded, with these entries in its file and these sources, each
+	// once. What was held in the one before is forgotten, since its sources are gone. Of
+	// what the journal names, the public inputs still muted are given back: the one with
+	// the UUID or, when no source has it, the only one with the name. True as restore()
+	// says it, which is whenever the file's journal had anything.
+	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
+
 	// What a save has to write: the public sources held muted now.
 	std::vector<MuteJournalEntry> journal() const;
 	// The collection was saved with the journal as it is now.
@@ -134,7 +149,7 @@ private:
 	};
 
 	void mute(std::span<const WalkedSource> walk);
-	bool holdsPublicNamed(std::string_view name) const;
+	std::set<std::string_view> heldPublicNames() const;
 
 	ProgramSources &sources_;
 	bool airing_ = false;

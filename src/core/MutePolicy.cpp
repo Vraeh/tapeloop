@@ -3,10 +3,10 @@
 
 #include "core/MutePolicy.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -16,6 +16,12 @@ namespace {
 
 // OBS has six tracks, but a source it has just created has the bits above them set too.
 constexpr uint32_t kTrackBits = 0x3F;
+
+// What a journal can name: only inputs are muted, and OBS does not save private sources.
+bool isPublicInput(const WalkedSource &source) noexcept
+{
+	return !source.isPrivate && source.input;
+}
 
 } // namespace
 
@@ -52,6 +58,28 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk)
 	return selection;
 }
 
+std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry> saved)
+{
+	std::vector<MuteJournalEntry> journal;
+	std::map<std::string_view, size_t> places;
+	std::set<std::string_view> namesAlone;
+	for (const MuteJournalEntry &entry : saved) {
+		if (entry.uuid.empty()) {
+			if (!entry.name.empty() && namesAlone.insert(entry.name).second) {
+				journal.push_back(entry);
+			}
+			continue;
+		}
+		const auto [place, first] = places.try_emplace(entry.uuid, journal.size());
+		if (first) {
+			journal.push_back(entry);
+		} else if (journal[place->second].name.empty()) {
+			journal[place->second].name = entry.name;
+		}
+	}
+	return journal;
+}
+
 void ProgramMute::start(std::span<const WalkedSource> walk)
 {
 	if (!airing_) {
@@ -72,13 +100,14 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
 	const MuteSelection selection = selectMutes(walk);
 
+	const std::set<std::string_view> heldNames = heldPublicNames();
 	for (const WalkedSource &source : selection.alreadyMuted) {
 		if (held_.contains(source.uuid) || users_.contains(source.uuid)) {
 			continue;
 		}
 		// OBS copies the mute with the source, and studio mode puts private copies on the
 		// program. Left to the user, a copy of a source held here would stay silent.
-		if (source.isPrivate && holdsPublicNamed(source.name)) {
+		if (source.isPrivate && heldNames.contains(source.name)) {
 			held_.emplace(source.uuid, HeldSource{.name = source.name, .isPrivate = true});
 		} else {
 			users_.insert(source.uuid);
@@ -130,6 +159,45 @@ bool ProgramMute::restore()
 	return mutesInFile_;
 }
 
+bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources)
+{
+	held_.clear();
+	users_.clear();
+
+	std::map<std::string_view, const WalkedSource *> byUuid;
+	// Null for a name that several have.
+	std::map<std::string_view, const WalkedSource *> byName;
+	for (const WalkedSource &source : sources) {
+		if (source.uuid.empty()) {
+			continue;
+		}
+		byUuid.emplace(source.uuid, &source);
+		if (!isPublicInput(source)) {
+			continue;
+		}
+		const auto [place, first] = byName.emplace(source.name, &source);
+		if (!first) {
+			place->second = nullptr;
+		}
+	}
+
+	const std::vector<MuteJournalEntry> journal = decodeMuteJournal(saved);
+	mutesInFile_ = !journal.empty();
+	for (const MuteJournalEntry &entry : journal) {
+		const WalkedSource *source = nullptr;
+		if (const auto found = byUuid.find(entry.uuid); found != byUuid.end()) {
+			source = found->second;
+		} else if (const auto named = byName.find(entry.name); !entry.name.empty() && named != byName.end()) {
+			source = named->second;
+		}
+		if (source && isPublicInput(*source) && source->muted) {
+			held_.emplace(source->uuid, HeldSource{.name = source->name});
+		}
+	}
+	// Held as if this run had muted them, they are given back with the same care.
+	return restore();
+}
+
 std::vector<MuteJournalEntry> ProgramMute::journal() const
 {
 	std::vector<MuteJournalEntry> entries;
@@ -146,12 +214,17 @@ void ProgramMute::saved()
 	mutesInFile_ = !journal().empty();
 }
 
-bool ProgramMute::holdsPublicNamed(std::string_view name) const
+std::set<std::string_view> ProgramMute::heldPublicNames() const
 {
-	// Plugins make private sources without a name, which says nothing of where they come from.
-	return !name.empty() && std::any_of(held_.begin(), held_.end(), [name](const auto &held) {
-		return !held.second.isPrivate && held.second.name == name;
-	});
+	std::set<std::string_view> names;
+	for (const auto &[uuid, source] : held_) {
+		// Plugins make private sources without a name, which says nothing of where they
+		// come from.
+		if (!source.isPrivate && !source.name.empty()) {
+			names.insert(source.name);
+		}
+	}
+	return names;
 }
 
 } // namespace tapeloop

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <vector>
 
 using tapeloop::AirMoment;
+using tapeloop::decodeMuteJournal;
 using tapeloop::MuteJournalEntry;
 using tapeloop::MuteSelection;
 using tapeloop::ProgramMute;
@@ -83,6 +85,15 @@ public:
 		return met;
 	}
 
+	std::vector<WalkedSource> all() const
+	{
+		std::vector<WalkedSource> listed;
+		for (const auto &[uuid, source] : sources_) {
+			listed.push_back(source);
+		}
+		return listed;
+	}
+
 	std::vector<std::string> takeCalls() { return std::exchange(calls, {}); }
 
 	std::vector<std::string> calls;
@@ -99,6 +110,22 @@ MuteJournalEntry entryOf(const std::string &uuid)
 {
 	return {.uuid = uuid, .name = "name of " + uuid};
 }
+
+WalkedSource mutedInput(const std::string &uuid, const std::string &name)
+{
+	WalkedSource source = audibleInput(uuid);
+	source.name = name;
+	source.muted = true;
+	return source;
+}
+
+// A collection just loaded from its file, with whatever the test adds to it.
+struct LoadedCollection {
+	bool load(const Journal &saved) { return mute.load(saved, sources.all()); }
+
+	FakeSources sources;
+	ProgramMute mute{sources};
+};
 
 // A collection with four inputs, which sort as a, b, c and d.
 struct Program {
@@ -793,4 +820,419 @@ TEST_CASE("a replay that starts while the program is given back finds it muted")
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
 	program.mute.restore();
 	CHECK(program.sources.calls == Calls{"-a", "-b"});
+}
+
+TEST_CASE("a journal read from a file loses what names nothing and what repeats")
+{
+	SECTION("nothing")
+	{
+		CHECK(decodeMuteJournal({}).empty());
+	}
+	SECTION("entries with neither string")
+	{
+		const Journal saved{{"", ""}, {"a", "Mic"}, {"", ""}};
+		CHECK(decodeMuteJournal(saved) == Journal{{"a", "Mic"}});
+	}
+	SECTION("entries with one of the two stay")
+	{
+		const Journal saved{{"a", ""}, {"", "Mic"}};
+		CHECK(decodeMuteJournal(saved) == saved);
+	}
+	SECTION("the same UUID, with the first name it has")
+	{
+		const Journal saved{{"a", ""}, {"b", "Camera"}, {"a", "Mic"}, {"a", "Game"}, {"b", ""}};
+		CHECK(decodeMuteJournal(saved) == Journal{{"a", "Mic"}, {"b", "Camera"}});
+	}
+	SECTION("the same name without a UUID")
+	{
+		const Journal saved{{"", "Mic"}, {"", "Camera"}, {"", "Mic"}};
+		CHECK(decodeMuteJournal(saved) == Journal{{"", "Mic"}, {"", "Camera"}});
+	}
+	SECTION("the same name with other UUIDs is another source")
+	{
+		const Journal saved{{"a", "Mic"}, {"", "Mic"}, {"b", "Mic"}};
+		CHECK(decodeMuteJournal(saved) == saved);
+	}
+}
+
+TEST_CASE("the journal comes back from the file as it was, whatever the names")
+{
+	const std::vector<std::string> names{" Mic ",
+					     "Mic",
+					     "mic",
+					     "Mic, \"Camera\"; {a}: [b]\\",
+					     "one\ntwo\tthree",
+					     "a",
+					     "b",
+					     "C\xC3\xA1mara 1 \xF0\x9F\x8E\xA4",
+					     "\x01\x7F",
+					     "../%s%n",
+					     std::string(5000, 'x')};
+	FakeSources sources;
+	std::vector<std::string> uuids;
+	for (const std::string &name : names) {
+		uuids.push_back("uuid " + std::to_string(uuids.size()));
+		WalkedSource source = audibleInput(uuids.back());
+		source.name = name;
+		sources.add(source);
+	}
+	ProgramMute mute(sources);
+	mute.start(sources.walk(uuids));
+	const Journal journal = mute.journal();
+	REQUIRE(journal.size() == names.size());
+	CHECK(decodeMuteJournal(journal) == journal);
+
+	// And each name finds its source in a duplicate of the collection.
+	LoadedCollection duplicate;
+	for (const std::string &name : names) {
+		duplicate.sources.add(mutedInput("copy of " + name, name));
+	}
+	duplicate.load(journal);
+	for (const std::string &name : names) {
+		CAPTURE(name);
+		CHECK_FALSE(duplicate.sources.isMuted("copy of " + name));
+	}
+}
+
+TEST_CASE("a load gives back what the file left muted")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("a", "Mic"));
+	collection.sources.add(mutedInput("b", "Camera"));
+	collection.sources.add(mutedInput("c", "Game"));
+	CHECK(collection.load({{"b", "Camera"}, {"a", "Mic"}}));
+	CHECK(collection.sources.calls == Calls{"-a", "-b"});
+	CHECK(collection.sources.isMuted("c"));
+	CHECK(collection.mute.journal().empty());
+}
+
+TEST_CASE("a journaled source is found by its UUID whatever its name")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("other", "Mic"));
+
+	SECTION("renamed since")
+	{
+		collection.sources.add(mutedInput("a", "Commentary"));
+		collection.load({{"a", "Mic"}});
+		CHECK(collection.sources.calls == Calls{"-a"});
+	}
+	SECTION("saved without one")
+	{
+		collection.sources.add(mutedInput("a", "Commentary"));
+		collection.load({{"a", ""}});
+		CHECK(collection.sources.calls == Calls{"-a"});
+	}
+	SECTION("no longer muted, which leaves nothing to look for")
+	{
+		collection.sources.add(audibleInput("a"));
+		collection.load({{"a", "Mic"}});
+		CHECK(collection.sources.calls.empty());
+	}
+	CHECK(collection.sources.isMuted("other"));
+}
+
+TEST_CASE("a journaled source whose UUID is gone is found by its name")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("new", "Mic"));
+	collection.sources.add(mutedInput("camera", "Camera"));
+
+	Journal saved;
+	SECTION("in a duplicate of the collection")
+	{
+		saved = {{"old", "Mic"}};
+	}
+	SECTION("with a UUID that no source can have")
+	{
+		saved = {{std::string(100'000, 'n'), "Mic"}};
+	}
+	SECTION("with the start of a UUID")
+	{
+		saved = {{"ne", "Mic"}};
+	}
+	SECTION("saved without a UUID")
+	{
+		saved = {{"", "Mic"}};
+	}
+	SECTION("when two entries give the name")
+	{
+		// One was renamed during the replay, and another took its name and was muted too.
+		saved = {{"old", "Mic"}, {"older", "Mic"}};
+	}
+	SECTION("when another entry has the source's UUID")
+	{
+		saved = {{"old", "Mic"}, {"new", "Commentary"}};
+	}
+	CHECK(collection.load(saved));
+	CHECK(collection.sources.calls == Calls{"-new"});
+	CHECK(collection.sources.isMuted("camera"));
+}
+
+TEST_CASE("a journal entry that names no source plainly gives nothing back")
+{
+	LoadedCollection collection;
+	Journal saved{{"old", "Mic"}};
+
+	SECTION("two have the name")
+	{
+		collection.sources.add(mutedInput("a", "Mic"));
+		collection.sources.add(mutedInput("b", "Mic"));
+	}
+	SECTION("three have the name")
+	{
+		collection.sources.add(mutedInput("a", "Mic"));
+		collection.sources.add(mutedInput("b", "Mic"));
+		collection.sources.add(mutedInput("c", "Mic"));
+	}
+	SECTION("two have the name and one is not muted")
+	{
+		WalkedSource heard = audibleInput("a");
+		heard.name = "Mic";
+		collection.sources.add(heard);
+		collection.sources.add(mutedInput("b", "Mic"));
+	}
+	SECTION("the name is not exact")
+	{
+		collection.sources.add(mutedInput("a", "mic"));
+		collection.sources.add(mutedInput("b", "Mic 2"));
+		collection.sources.add(mutedInput("c", "Mi"));
+	}
+	SECTION("the name is another source's UUID")
+	{
+		collection.sources.add(mutedInput("Mic", "Camera"));
+	}
+	SECTION("the UUID is another source's name")
+	{
+		collection.sources.add(mutedInput("a", "old"));
+	}
+	SECTION("neither the entry nor the source has a name")
+	{
+		collection.sources.add(mutedInput("a", ""));
+		saved = {{"old", ""}};
+	}
+	SECTION("neither the entry nor the source has a UUID")
+	{
+		collection.sources.add(mutedInput("", "Camera"));
+		saved = {{"", "Mic"}};
+	}
+	CHECK(collection.load(saved));
+	CHECK(collection.sources.calls.empty());
+	CHECK(collection.mute.journal().empty());
+}
+
+TEST_CASE("a load only gives back public inputs")
+{
+	LoadedCollection collection;
+	WalkedSource scene = mutedInput("scene", "Mic");
+	scene.input = false;
+	collection.sources.add(scene);
+	WalkedSource copy = mutedInput("copy", "Mic");
+	copy.isPrivate = true;
+	collection.sources.add(copy);
+	collection.load({{"scene", "Scene"}, {"copy", "Copy"}, {"old", "Mic"}});
+	CHECK(collection.sources.calls.empty());
+
+	// Nor do the others keep the name from being the input's alone.
+	collection.sources.add(mutedInput("a", "Mic"));
+	SECTION("whose name is found")
+	{
+		collection.load({{"old", "Mic"}});
+		CHECK(collection.sources.calls == Calls{"-a"});
+	}
+	SECTION("but not by an entry whose UUID one of them has")
+	{
+		collection.load({{"scene", "Mic"}, {"copy", "Mic"}});
+		CHECK(collection.sources.calls.empty());
+	}
+}
+
+TEST_CASE("a load asks for a save until one is made")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("a", "Mic"));
+
+	SECTION("after giving something back")
+	{
+		CHECK(collection.load({{"a", "Mic"}}));
+		CHECK(collection.mute.restore());
+		collection.mute.saved();
+		CHECK_FALSE(collection.mute.restore());
+	}
+	SECTION("also when nothing in the journal was found")
+	{
+		CHECK(collection.load({{"gone", "Gone"}}));
+	}
+	SECTION("not when the journal was empty")
+	{
+		CHECK_FALSE(collection.load({}));
+		CHECK_FALSE(collection.mute.restore());
+	}
+	SECTION("not when its entries said nothing")
+	{
+		CHECK_FALSE(collection.load({{"", ""}}));
+	}
+	CHECK(collection.mute.journal().empty());
+}
+
+TEST_CASE("a load forgets the collection before it")
+{
+	Program program;
+	program.sources.set("c", true);
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	program.mute.saved();
+	program.sources.takeCalls();
+
+	SECTION("while a replay is on air")
+	{
+		CHECK_FALSE(program.mute.load({}, program.sources.all()));
+		CHECK(program.sources.calls.empty());
+	}
+	SECTION("after the replay")
+	{
+		CHECK(program.mute.restore());
+		program.sources.takeCalls();
+		CHECK_FALSE(program.mute.load({}, program.sources.all()));
+	}
+
+	CHECK(program.mute.journal().empty());
+	program.mute.walkAgain(program.sources.walk({"d"}));
+	CHECK_FALSE(program.mute.restore());
+	CHECK(program.sources.calls.empty());
+
+	// What was the user's in the replay before is not in the next one.
+	program.sources.set("c", false);
+	program.mute.start(program.sources.walk({"c"}));
+	CHECK(program.sources.calls == Calls{"+c"});
+}
+
+TEST_CASE("a copy that was the user's before a load is not after it")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of b");
+	copy.muted = true;
+	program.sources.add(copy);
+	program.mute.start(program.sources.walk({"copy"}));
+
+	program.sources.set("a", true);
+	program.sources.set("b", true);
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			program.mute.walkAgain(program.sources.walk({"copy"}));
+		}
+	};
+	program.mute.load(Journal{entryOf("a"), entryOf("b")}, program.sources.all());
+	CHECK(program.sources.calls == Calls{"-a", "-b", "-copy"});
+}
+
+TEST_CASE("a collection loaded with the journal of a replay on air is given back")
+{
+	// Renaming the collection saves it during the replay and loads the copy.
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	const Journal saved = program.mute.journal();
+	program.mute.saved();
+	program.sources.takeCalls();
+
+	SECTION("with the replay still on")
+	{
+		CHECK(program.mute.load(saved, program.sources.all()));
+		CHECK(program.sources.calls == Calls{"-a", "-b"});
+	}
+	SECTION("with the replay ended by then")
+	{
+		const std::vector<WalkedSource> loaded = program.sources.all();
+		program.mute.restore();
+		for (const WalkedSource &source : loaded) {
+			program.sources.add(source);
+		}
+		program.sources.takeCalls();
+		CHECK(program.mute.load(saved, program.sources.all()));
+		CHECK(program.sources.calls == Calls{"-a", "-b"});
+	}
+	CHECK(program.mute.journal().empty());
+}
+
+TEST_CASE("a mute changed while a load gives others back stays as it was set")
+{
+	Program program;
+	program.sources.set("a", true);
+	program.sources.set("b", true);
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			CHECK(program.mute.journal() == Journal{entryOf("b")});
+			program.changeOutside("b", true);
+			// Heard in the file, and muted by the user since.
+			program.sources.set("c", true);
+		}
+	};
+	program.mute.load(Journal{entryOf("a"), entryOf("b"), entryOf("c")}, program.sources.all());
+	CHECK(program.sources.calls == Calls{"-a"});
+	CHECK(program.sources.isMuted("b"));
+	CHECK(program.sources.isMuted("c"));
+}
+
+TEST_CASE("a replay that starts while a load gives the program back mutes all of it")
+{
+	Program program;
+	program.sources.set("a", true);
+	program.sources.set("b", true);
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.mute.start(program.sources.walk({"a", "b", "c"}));
+	};
+	program.mute.load(Journal{entryOf("a"), entryOf("b"), entryOf("c")}, program.sources.all());
+	CHECK(program.sources.takeCalls() == Calls{"-a", "+a", "+c"});
+	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b"), entryOf("c")});
+	program.mute.restore();
+	CHECK(program.sources.calls == Calls{"-a", "-b", "-c"});
+}
+
+// Comparing every entry with every other would take minutes. Processor time, so that other
+// programs do not count.
+TEST_CASE("a hundred thousand sources do not hang a load or a walk")
+{
+	constexpr size_t kCount = 100'000;
+	FakeSources collection;
+	std::vector<WalkedSource> sources;
+	for (size_t i = 0; i < kCount; ++i) {
+		const std::string number = std::to_string(i);
+		sources.push_back(audibleInput("new " + number));
+		sources.back().name = "name " + number;
+	}
+	ProgramMute mute(collection);
+	std::clock_t start = 0;
+
+	SECTION("a load that finds every source by its name")
+	{
+		Journal saved;
+		for (WalkedSource &source : sources) {
+			source.muted = true;
+			collection.add(source);
+			saved.push_back({"old " + source.uuid, source.name});
+			saved.push_back({"", source.name});
+			saved.push_back(saved.front());
+		}
+		start = std::clock();
+		mute.load(saved, sources);
+		CHECK(collection.calls.size() == kCount);
+	}
+	SECTION("a walk that finds a private copy of every source")
+	{
+		std::vector<WalkedSource> copies;
+		for (const WalkedSource &source : sources) {
+			collection.add(source);
+			copies.push_back(source);
+			copies.back().uuid = "copy of " + source.uuid;
+			copies.back().isPrivate = true;
+			copies.back().muted = true;
+			collection.add(copies.back());
+		}
+		mute.start(sources);
+		start = std::clock();
+		mute.walkAgain(copies);
+		mute.restore();
+		CHECK(collection.calls.size() == 3 * kCount);
+	}
+	CHECK((std::clock() - start) / CLOCKS_PER_SEC < 20);
 }
