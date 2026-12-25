@@ -40,7 +40,7 @@ package() {
   local buildspec_file=${project_root}/buildspec.json
 
   fpath=("${SCRIPT_HOME}/utils.zsh" ${fpath})
-  autoload -Uz set_loglevel log_info log_group log_error log_output check_${host_os}
+  autoload -Uz set_loglevel log_info log_warning log_group log_error log_output check_${host_os}
 
   if [[ ! -r ${buildspec_file} ]] {
     log_error \
@@ -150,10 +150,18 @@ ${_usage_host:-}"
   local -a cmake_args=()
   if (( _loglevel > 1 )) cmake_args+=(--verbose)
 
-  log_group "Creating source tarball for ${product_name}..."
-  pushd ${project_root}
-  cmake --build build_${target##*-} --config ${config} -t package_source ${cmake_args}
-  popd
+  # The files of the commit and nothing else: no build output, and with .github, whose
+  # scripts build and package the releases. Sources unpacked from that tarball have no
+  # commit to make it from again.
+  if [[ ! -e ${project_root}/.git ]] && (( ! ${+CI} )) {
+    log_warning 'Not a git checkout, no source tarball created'
+  } else {
+    log_group "Creating source tarball for ${product_name}..."
+    local source_name="${product_name}-${product_version}"
+    mkdir -p ${project_root}/release
+    git -C ${project_root} archive --format=tar --prefix=${source_name}/ HEAD \
+      | xz -T0 > ${project_root}/release/${source_name}-source.tar.xz
+  }
 
   if (( package )) {
     log_group "Packaging ${product_name}..."
