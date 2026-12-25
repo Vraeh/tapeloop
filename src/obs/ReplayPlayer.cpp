@@ -48,13 +48,32 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 	return rate < 0 ? -next : next;
 }
 
+// A scrub hold as the value of a command: the holder in the second bit, the direction in
+// the first.
+static_assert(kScrubHolders == 2 && kScrubDirections == 2);
+int64_t scrubHoldValue(ScrubHolder holder, ScrubDirection direction) noexcept
+{
+	return (holder == ScrubHolder::Dock ? 2 : 0) + (direction == ScrubDirection::Forward ? 1 : 0);
+}
+
+ScrubHolder scrubHolderOf(int64_t value) noexcept
+{
+	return (value & 2) != 0 ? ScrubHolder::Dock : ScrubHolder::Hotkeys;
+}
+
+ScrubDirection scrubDirectionOf(int64_t value) noexcept
+{
+	return (value & 1) != 0 ? ScrubDirection::Forward : ScrubDirection::Backward;
+}
+
 } // namespace
 
-ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
+ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu)
 	: decoders_(std::move(decoders)),
-	  plannerConfig_(planner),
+	  memory_(memory),
 	  gpu_(gpu),
-	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None)
+	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None),
+	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
 }
 
@@ -119,11 +138,23 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 		pendingTimes_.swap(times);
 		gopsPending_ = true;
 		superseded = std::exchange(pendingGops_, std::move(gops));
+		loadedCacheMiB_ = cacheMiB_;
 		++requests_;
 		ahead_.load({});
 	}
 	wake_.notify_one();
 	return clip;
+}
+
+void ReplayPlayer::setCacheSize(int64_t mib) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	cacheMiB_ = mib;
+}
+
+DecodedCacheBounds ReplayPlayer::cacheBounds() const noexcept
+{
+	return decodedCacheBounds(framesIn_, memory_.sizes);
 }
 
 void ReplayPlayer::play() noexcept
@@ -176,26 +207,29 @@ void ReplayPlayer::seek(Nanoseconds time) noexcept
 	command(Control::Seek, time.count());
 }
 
-void ReplayPlayer::seekFromStart(Nanoseconds offset) noexcept
+void ReplayPlayer::seekFromStart(Nanoseconds offset, std::optional<uint64_t> clip) noexcept
 {
-	command(Control::SeekFromStart, offset.count());
+	command(Control::SeekFromStart, offset.count(), clip);
 }
 
-void ReplayPlayer::beginScrub(ScrubDirection direction) noexcept
+void ReplayPlayer::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::BeginScrub, direction == ScrubDirection::Forward ? 1 : -1);
+	command(Control::HoldScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::endScrub() noexcept
+void ReplayPlayer::releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::EndScrub, 0);
+	command(Control::ReleaseScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::command(Control control, int64_t value) noexcept
+void ReplayPlayer::command(Control control, int64_t value, std::optional<uint64_t> clip) noexcept
 {
 	std::optional<uint64_t> unsaid;
 	{
 		const std::lock_guard lock(mutex_);
+		if (clip && *clip != loads_) {
+			return;
+		}
 		// Of the seeks given one after another only the last one counts, so it takes the
 		// place of the one before: dragging a slider while OBS does not tick then leaves
 		// room for the controls that follow. One given before a load is of another clip.
@@ -204,7 +238,18 @@ void ReplayPlayer::command(Control control, int64_t value) noexcept
 		    commands_[commandCount_ - 1].control == Control::SeekFromStart) {
 			--commandCount_;
 		}
-		if (commandCount_ < commands_.size()) {
+		bool taken = commandCount_ < kMaxCommands;
+		if (!taken && control == Control::ReleaseScrub) {
+			// No hold is taken past the limit, so a second release of the same one there
+			// lets go of nothing, and the room fits one of each.
+			const auto late = std::span(commands_).subspan(kMaxCommands, commandCount_ - kMaxCommands);
+			if (std::any_of(late.begin(), late.end(),
+					[value](const Command &release) { return release.value == value; })) {
+				return;
+			}
+			taken = true;
+		}
+		if (taken) {
 			commands_[commandCount_++] = {control, value};
 			apply(ahead_, {control, value});
 			return;
@@ -263,11 +308,11 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 	case Control::SeekFromStart:
 		playhead.seek(saturatingAdd(playhead.firstTime(), Nanoseconds{command.value}));
 		break;
-	case Control::BeginScrub:
-		playhead.beginScrub(command.value > 0 ? ScrubDirection::Forward : ScrubDirection::Backward);
+	case Control::HoldScrub:
+		playhead.holdScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
-	case Control::EndScrub:
-		playhead.endScrub();
+	case Control::ReleaseScrub:
+		playhead.releaseScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
 	}
 }
@@ -463,6 +508,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
+	request.cacheMiB = loadedCacheMiB_;
 	request.newClip = std::exchange(gopsPending_, false);
 	if (request.newClip) {
 		request.clip = loads_;
@@ -506,10 +552,19 @@ void ReplayPlayer::decode(Request &request) noexcept
 				decoder_ = decoders_(decoderOnGpu_);
 			}
 			if (decoder_) {
-				planner_ = std::make_unique<DecodePlanner>(*decoder_, plannerConfig_);
+				planner_ = std::make_unique<DecodePlanner>(*decoder_);
 			}
 		}
 		if (opening && planner_) {
+			// A decoder asked for the GPU may answer in memory, which only its pictures
+			// tell. Until the first one the frames fit in either, since lowering the cap
+			// later would give none back at once.
+			size_t bytes = decodedCacheBytes(request.cacheMiB, FrameMemory::System, memory_.sizes);
+			if (decoderOnGpu_) {
+				bytes = std::min(bytes,
+						 decodedCacheBytes(request.cacheMiB, memory_.onGpu, memory_.sizes));
+			}
+			setCacheBytes(bytes);
 			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
 		}
 		loading = false;
@@ -525,9 +580,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 		const DecodeResult result = planner_->frameAt(wanted.time);
 		// A frame that cannot be decoded leaves the one before on screen.
 		if (result.status == DecodeStatus::Ok && !(handedOff_ && handedOff_->frame == wanted.frame)) {
-			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame);
-			    picture && handOff(*picture, wanted)) {
-				handedOff_ = wanted;
+			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame)) {
+				framesIn_ = picture->texture ? memory_.onGpu : FrameMemory::System;
+				setCacheBytes(decodedCacheBytes(request.cacheMiB, framesIn_, memory_.sizes));
+				if (handOff(*picture, wanted)) {
+					handedOff_ = wanted;
+				}
 			}
 		}
 		planner_->prefetch(wanted.direction);
@@ -539,6 +597,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 			gops_.reset();
 		}
 	}
+}
+
+void ReplayPlayer::setCacheBytes(size_t bytes) noexcept
+{
+	planner_->setMaxBytes(bytes);
+	cacheBytes_ = bytes;
 }
 
 bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)

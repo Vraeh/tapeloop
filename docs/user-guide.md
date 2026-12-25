@@ -57,7 +57,8 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short.
+  or video memory is short. The same note shows below the list for the
+  selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -135,14 +136,26 @@ Tags help to find a replay later: type a name in the "Tag" field and press "Add 
 "Remove tag" takes the tag typed in the field off the selected replay. Tags show
 after the replay in the list, as `#name`.
 
-A tag is trimmed of spaces and tabs at both ends, cannot be empty or hold control
-characters, and is matched without regard to case for the letters A to Z: typing
-"Goal" when "goal" exists uses "goal". Accented letters are matched as typed, so
-"Ñuble" and "ñuble" are two tags. All the tags of one replay must fit in about 4 KB.
+A tag is trimmed of spaces and tabs at both ends and is matched without regard to
+case for the letters A to Z: typing "Goal" when "goal" exists uses "goal". Accented
+letters are matched as typed, so "Ñuble" and "ñuble" are two tags.
+
+A tag has at most 64 characters. It cannot be empty or hold control characters, line
+separators or the invisible marks that change the direction of the text. A replay
+takes up to 32 tags, which must also fit in about 4 KB, and there can be up to 2000
+tags in all. The field stops at 64 characters, and a tag that breaks another of these
+rules is not added and stays in the field.
+
+A replay file from elsewhere can hold tags that break them. The dock leaves those out
+of its lists, and they stay in the file: editing the other tags of the replay keeps
+them, and so does "Export replay file". The OBS log says how many were left out for
+being too many or too long; see "Replay list and files" in
+[troubleshooting](troubleshooting.md#replay-list-and-files).
 
 The filter above the list ("All replays" or a tag) shows only the replays that carry
 the tag. "Delete tag" takes the filtered tag off every replay and deletes it, after
-asking. The replays stay. Tags are saved with the replay.
+asking, and also takes it out of the files that hold it past a limit. The replays
+stay. Tags are saved with the replay.
 
 ## The player
 
@@ -157,7 +170,9 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 - "< Frame" and "Frame >" step one frame.
 - "<< Hold" and "Hold >>" scrub while held. A scrub starts at 0.5x, speeds up after a
   quarter of a second and reaches 4x after a second and a half, and stops when
-  released.
+  released. With more than one scrub button or hotkey held, it goes the way of the last
+  one pressed that is still held, and stops when none is. It also stops when the player
+  goes on to another source or replay.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -168,6 +183,11 @@ playing to the end, it starts from the first frame.
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
 only". Both are saved with the scene collection.
+
+In a scene collection that has the player in its own window, that window opens by itself
+when OBS starts and each time you switch to the collection, even if you had closed it
+and with the dock closed. With OBS in the system tray, it opens once OBS's main window
+shows.
 
 Playback reads from the buffer while it still holds the replay and from disk after.
 
@@ -236,12 +256,15 @@ on as it was. The sound of an intro or outro video, or of a stinger transition w
 "Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
 been tried yet.
 
-Only one replay can be on air at a time. A replay does not go on air if another
-source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources can play. In each case the dock says why, for instance
-"Another source is on the replay's channel, so the replay did not go on air." When a
-replay is already on air, it goes on undisturbed and the dock says so until it goes back
-to live. With no replay to put on air, nothing happens.
+Only one replay can be on air at a time. A replay does not go on air if another source
+is already on the channel, if the replay cannot be read or is damaged, or if none of its
+shown sources can play. In each case the dock says why, for instance "Another source is
+on the replay's channel, so the replay did not go on air." A saved replay older than
+the buffer length, or from an earlier session, is read from disk when you select it,
+which a slow disk or network folder can delay: until it is read it does not go on air
+either, and you ask again once the dock stops saying so. When a replay is already on
+air, it goes on undisturbed and the dock says so until it goes back to live. With no
+replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -280,6 +303,10 @@ program showing for up to 5 seconds, before the replay or before going back to l
 and an image does the same for its time. Check a new file by putting a replay on air
 before the match. These settings are saved with the scene collection.
 
+Once a missing file is back, save the on-air settings again to use it from the next
+replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
+the first replay after the file is back may still go without it.
+
 ## Export
 
 Both buttons work on the selected replay, once it is saved on disk, and write to an
@@ -300,7 +327,7 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows four more settings:
+"Advanced settings" shows five more settings:
 
 | Setting | What it does |
 |---|---|
@@ -308,6 +335,7 @@ replays are listed when the buffers next start.
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
+| Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The

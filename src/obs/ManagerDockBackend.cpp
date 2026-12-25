@@ -181,8 +181,16 @@ void ManagerDockBackend::setSettings(const BufferSettings &settings)
 {
 	manager_.setSettings(settings);
 	if (sequence_) {
+		sequence_->setDecodedCache(manager_.settings().decodedCacheMiB);
 		sequence_->setAir(manager_.settings().air);
 	}
+}
+
+DecodedCacheBounds ManagerDockBackend::decodedCacheBounds() const
+{
+	const ReplayPlayer *player = sequence_ ? sequence_->player() : nullptr;
+	return player ? player->cacheBounds()
+		      : tapeloop::decodedCacheBounds(FrameMemory::System, {0, manager_.physicalMemory()});
 }
 
 std::unique_ptr<ui::PictureSurface> ManagerDockBackend::pictureSurface()
@@ -211,6 +219,7 @@ ui::DockPlayer ManagerDockBackend::player() const
 	shown.rate = state.rate;
 	shown.position = std::clamp(state.position, state.start, state.end) - state.start;
 	shown.length = state.end - state.start;
+	shown.clip = state.clip;
 	return shown;
 }
 
@@ -243,20 +252,20 @@ void ManagerDockBackend::controlPlayer(ui::PlayerControl control, bool pressed)
 		action = HotkeyAction::NormalSpeed;
 		break;
 	case ui::PlayerControl::ScrubBackward:
-		action = HotkeyAction::ScrubBackward;
-		break;
+		runScrub(ScrubHolder::Dock, ScrubDirection::Backward, pressed, *sequence_);
+		return;
 	case ui::PlayerControl::ScrubForward:
-		action = HotkeyAction::ScrubForward;
-		break;
+		runScrub(ScrubHolder::Dock, ScrubDirection::Forward, pressed, *sequence_);
+		return;
 	}
 	runHotkey(action, pressed, manager_, *sequence_);
 }
 
-void ManagerDockBackend::seekPlayer(Nanoseconds position)
+void ManagerDockBackend::seekPlayer(Nanoseconds position, uint64_t clip)
 {
 	ReplayPlayer *player = sequence_ ? controlledPlayer(*sequence_) : nullptr;
 	if (player) {
-		player->seekFromStart(position);
+		player->seekFromStart(position, clip);
 	}
 }
 

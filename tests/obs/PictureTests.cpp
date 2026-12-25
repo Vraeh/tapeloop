@@ -273,12 +273,14 @@ TEST_CASE_METHOD(ObsFixture, "the picture renderer draws NV12 planes held elsewh
 	obs_leave_graphics();
 }
 
-TEST_CASE_METHOD(ObsFixture, "only Direct3D 11 names an adapter for the decoder", "[obs][picture]")
+TEST_CASE_METHOD(ObsFixture, "only Direct3D 11 names an adapter for the decoder and tells its memory", "[obs][picture]")
 {
 	obs_enter_graphics();
 	// On Windows the harness renders with Direct3D 11, on WARP when there is no GPU, which
 	// is an adapter with a LUID too.
-	CHECK(tapeloop::obs::renderAdapterLuid().has_value() == (gs_get_device_type() == GS_DEVICE_DIRECT3D_11));
+	const bool direct3D11 = gs_get_device_type() == GS_DEVICE_DIRECT3D_11;
+	CHECK(tapeloop::obs::renderAdapterLuid().has_value() == direct3D11);
+	CHECK(tapeloop::obs::renderAdapterMemory().has_value() == direct3D11);
 	obs_leave_graphics();
 }
 

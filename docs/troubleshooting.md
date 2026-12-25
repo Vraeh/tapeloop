@@ -231,8 +231,12 @@ Other reasons a buffer does not start:
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
 - `[tapeloop] A captured source changed size, restarting its capture` is
   informational.
-- `[tapeloop] Still waiting for the encoder to stop after %lld s` repeats every five
-  seconds while a buffer stops. If it goes on, OBS may look stuck: send the log.
+- `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
+  replays are not affected and the source can be buffered again, but only restarting OBS
+  frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
+  not stopped five seconds after its buffer did, usually after an error of its own. The
+  source shows "Encoder failed" until its buffer starts again. Restart OBS when you can,
+  and send the log.
 
 A source that restarts when it becomes active:
 
@@ -250,10 +254,11 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
 - `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
-  %s`, on macOS and Linux only: the replay is saved and plays as usual, but Tapeloop may
-  not read the folder it made the new one in, which it needs to do to be sure that the
-  new folder has reached the disk. Give OBS permission to read the folder that the line
-  names.
+  %s`, on macOS and Linux only: the replay is saved and plays as usual, but OBS is not
+  allowed to read the folder where Tapeloop made the new one, so Tapeloop could not make
+  sure that the new folder reached the disk. The line comes only when a folder is made.
+  Giving OBS permission to read the folder that the line names helps the next folder made
+  there, not the one already made.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:
@@ -262,11 +267,21 @@ A source that restarts when it becomes active:
   - `Replay %llu could not be saved: it could not be handed to the writer`. The code
     gives no remedy. Send the log.
   - `Replay %llu could not be saved: %s`. The reason follows; it often names the
-    folder or the disk. If it does not explain itself, send the log.
+    folder or the disk. `disk too slow` means the replay was dropped while it waited to
+    be written, as described below. If the reason does not explain itself, send the log.
 - `[tapeloop] The disk falls behind: the writer has %zu replays, tag edits or scans
   to do, and every replay among them keeps its footage in memory`: the disk
   is writing slower than replays are captured, and the unsaved ones stay in memory
-  meanwhile. The code gives no remedy; send the log if it persists.
+  meanwhile. When the ones waiting keep more than a quarter of the memory for buffers
+  beyond what the buffers hold, some older ones are dropped and not saved. The replay
+  being written, the newest one and the one on air or cued are never dropped, so while
+  the disk stalls each of them can still take as much memory as the buffers do. Set the
+  OBS recording folder on a faster disk.
+- "The disk fell behind. Some older replays waiting to be saved were not saved, so that
+  they would not fill the memory. They play only while the buffers still hold them. An
+  OBS recording folder on a faster disk avoids it." in the dock: at least one replay was
+  dropped that way since OBS started. Each has its own `disk too slow` line in the log,
+  and the message stays until OBS restarts.
 - `[tapeloop] Replays are written at normal I/O priority: the system refused a lower
   one`: replays still save, written at the normal priority.
 
@@ -284,6 +299,13 @@ A source that restarts when it becomes active:
 - `[tapeloop] Deleted '%s', which a crash left half written` is informational.
 - `[tapeloop] The tags of '%s' could not be saved: %s`: the tag edit did not reach
   the disk. Check the reason that follows.
+- `[tapeloop] Left %zu tags of replays on disk out of the tag list, %zu for being past
+  %zu on a replay, %zu for being past %zu in all and %zu for being longer than %zu
+  characters; their files keep them`: replay files hold more tags, or longer ones, than
+  the dock lists. The counts add up every replay read, and the replays play as usual. To
+  list a tag that was one too many, take another off that replay, or delete one if there
+  are 2000 in all, and add it by its name. One that is too long cannot be listed. See
+  "Tags" in the [user guide](user-guide.md#tags).
 
 A `.tplp` file is listed only when it sits in a folder inside the `Tapeloop` folder,
 such as `Tapeloop\Imported\`, after OBS starts or after the buffers next start with a
@@ -347,10 +369,11 @@ In the log:
 - `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
   next frame`, and the same with `, as they were %llu more times since this was last
   said`: OBS drew no frame for a while, and so many controls came meanwhile that the
-  last ones were dropped. They can be anything you press in the player or with its
-  hotkeys, or the start of a replay that goes on air. The log repeats the line at most
-  once a minute. Once OBS draws again, repeat what did not take effect; if a replay on
-  air stands still, press play. If OBS keeps stopping like this, send the log.
+  last ones were dropped. They can be anything you do in the player or with its hotkeys,
+  other than letting go of a scrub. The start of a replay on air, or of its next source,
+  can be dropped too. The log repeats the line at most once a minute. Once OBS draws
+  again, repeat what did not take effect; if a replay on air stands still, press play.
+  If OBS keeps stopping like this, send the log.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.
@@ -366,7 +389,16 @@ Dock messages:
   Something else uses the output channel the replay needs. See "Putting a replay on
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
-  read, so it cannot go on air`. Check the replay in the list; its files may be gone.
+  read, so it cannot go on air`. Check the replay in the list; its files, or some of the
+  footage in its `data` folder, may be gone. Putting it on air again reads it again, and
+  the message goes if that works: then ask once more. Log at that press: `Replay %llu
+  could not be read, so it does not go on air; reading it again`. A replay listed as "not
+  saved" has no files: once the buffers no longer hold it, it cannot be brought back.
+- "That replay is still being read from disk, so it did not go on air. Try again in a
+  moment." A saved replay older than the buffer length, or from an earlier session, is
+  read from disk when you select it. The message goes once it is read, and it goes on
+  air only when you ask again. If it stays long, the disk or network folder is slow or
+  does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
   cannot go on air`. See "Replay list and files".
 - "That replay has no shown source that can play, so it did not go on air." Usually
@@ -381,7 +413,8 @@ Dock messages:
   already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
-  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
+  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
+  settings looks for the file again at once.
 
 Log lines:
 
@@ -393,11 +426,18 @@ Log lines:
 - `[tapeloop] OBS has no %s, so the replay cuts`: OBS could not make the transition.
 - `[tapeloop] A transition is not ready yet, so it may run short this once` is a
   one-off.
-- `[tapeloop] OBS has no %s, so the replay goes on air without %s` and
-  `[tapeloop] %s is not there, so the replay goes on air without %s`: the intro or
-  outro could not be made, or its file is missing.
+- `[tapeloop] OBS has no %s, so there is no %s` and
+  `[tapeloop] %s is not there, so there is no %s`: the intro or outro could not be made,
+  or its file is missing.
+- `[tapeloop] %s %s, so the replay goes on air without %s`: a replay went on air without
+  its intro or outro, because the file is missing or cannot be opened, or because the
+  disk had not answered yet whether it is there.
+- `[tapeloop] Taking what was read from disk failed` (error): something went wrong inside
+  Tapeloop and was caught. Send the log.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
+- `[tapeloop] Waiting for the replays being written failed as OBS exits` (error): send
+  the log.
 
 ## Export
 

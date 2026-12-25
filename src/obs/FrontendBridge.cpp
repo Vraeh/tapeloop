@@ -69,7 +69,7 @@ void runTask(void *param) noexcept
 
 FrontendBridge::FrontendBridge()
 	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers())),
-	  sequence_(std::make_unique<SequencePlayer>(manager_->library())),
+	  sequence_(std::make_unique<SequencePlayer>(manager_->library(), manager_->store())),
 	  // A hotkey pressed now runs on a later pass of the UI thread, once all of this is
 	  // built.
 	  hotkeys_(std::make_unique<ReplayHotkeys>(
@@ -138,6 +138,11 @@ void FrontendBridge::requestSave()
 void FrontendBridge::buffersStopped()
 {
 	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_);
+}
+
+uint64_t FrontendBridge::replayPlaying() const
+{
+	return sequence_ ? sequence_->replayPlaying() : 0;
 }
 
 std::optional<TransitionTemplate> FrontendBridge::find(const std::string &name) const

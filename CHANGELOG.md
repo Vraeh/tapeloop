@@ -34,6 +34,10 @@ can still change from one version to the next.
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
   with the reason.
+- Buffers that wait while there is too little free video memory for them. Tapeloop tries
+  them again on its own, and the other buffers go on. The dock says when a source waits,
+  and what to do if Tapeloop stops trying. A buffer that can still start when video
+  memory is short does, with a note in the dock.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
@@ -56,6 +60,8 @@ can still change from one version to the next.
   It goes back to live when the replay ends, or earlier with another hotkey.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live.
+- An advanced setting for the memory a replay may use to keep playing in reverse and
+  stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
   speed, frames, scrubbing, skipping to the next source and moving between replays. None
   has a key until you set one in the OBS hotkey settings.
