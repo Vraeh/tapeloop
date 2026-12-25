@@ -257,7 +257,7 @@ TEST_CASE("decoding uses the FFmpeg built for the plugin", "[decode]")
 }
 
 #ifdef _WIN32
-TEST_CASE("the FFmpeg built for the plugin decodes H.264 and HEVC on a D3D11 device", "[decode]")
+TEST_CASE("the FFmpeg built for the plugin offers D3D11 decoding for H.264 and HEVC", "[decode]")
 {
 	// FFmpeg's configure can keep a hwaccel whose code its Makefile then leaves out, and
 	// the decoders offer AV_PIX_FMT_D3D11 only when the older d3d11va hwaccels are in.
