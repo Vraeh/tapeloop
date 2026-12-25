@@ -74,12 +74,15 @@ public:
 	// is left out. False while closed or a replay is on air, while another source holds
 	// the channel the replay goes on air through or takes it during this call, for an
 	// unknown or damaged replay or one whose index cannot be read, and when none of its
-	// shown sources has a clip or none can be loaded. The replay cued goes on from where
-	// the playhead of its first source stands, forward at the speed it has.
+	// shown sources has a clip or none can be loaded. After an intro its sources load only
+	// once that ends: when none can, the replay goes back to live without its outro. The
+	// replay cued goes on from where the playhead of its first source stands, forward at
+	// the speed it has.
 	bool putOnAir(uint64_t replay);
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
-	// One that throws leaves CannotPlay, and AlreadyOnAir goes once the replay is off air.
+	// One that throws leaves the replay live with CannotPlay, as does a replay with nothing
+	// to show after its intro. AlreadyOnAir goes once the replay is off air.
 	AirRefusal airRefusal() const noexcept;
 	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
 	void takeOffAir();
@@ -156,6 +159,8 @@ private:
 	// intro.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
+	// Whether a source of the replay on air has had its clip.
+	bool anyLoaded_ = false;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
 	// end only then; an end off air is seen and ignored, so that it is not taken for a new
 	// one once the clip goes on air. Relaxed is enough: the flag only gates a look at the
