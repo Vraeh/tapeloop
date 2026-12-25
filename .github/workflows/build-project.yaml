@@ -242,10 +242,10 @@ jobs:
           target: x86_64
           config: ${{ needs.check-event.outputs.config }}
 
-      # The plugin links FFmpeg statically while OBS loads its own; none of ours may be
-      # visible outside the plugin.
+      # The plugin links FFmpeg statically while OBS loads its own; nothing but the
+      # functions OBS looks up may be visible outside the plugin.
       - name: Check exported symbols
-        run: .github/scripts/check-ffmpeg-exports "$(find build_x86_64 -name tapeloop.so -print -quit)"
+        run: .github/scripts/check-plugin-exports "$(find build_x86_64 -name tapeloop.so -print -quit)"
 
       # Kept even when the plugin fails to build, once FFmpeg itself was complete.
       - name: Save FFmpeg
