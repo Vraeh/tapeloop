@@ -1,0 +1,130 @@
+name: AAC Benchmark
+on:
+  push:
+    branches: [feature/aac-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    name: ${{ matrix.preset }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: linux-bench
+            runner: ubuntu-24.04
+            binary: build_tests/linux-bench/tapeloop-aac-bench
+            base-binary: build_tests/base/tapeloop-aac-bench
+          - preset: windows-bench
+            runner: windows-2022
+            binary: build_tests/windows-bench/Release/tapeloop-aac-bench.exe
+            base-binary: build_tests/base/Release/tapeloop-aac-bench.exe
+          - preset: macos-bench
+            runner: macos-15
+            binary: build_tests/macos-bench/tapeloop-aac-bench
+            base-binary: build_tests/base/tapeloop-aac-bench
+    env:
+      # Where this branch left dev, before FFmpeg had AAC.
+      BASE: ade837b75dd5c4306e9f3c663c1fc9ff8f4fba3e
+    # Whatever builds FFmpeg runs in the runner's default shell: on Windows bash is Git's,
+    # whose environment would reach the MSYS2 shell of FFmpeg's build.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install nasm
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm
+
+      - name: Install nasm
+        if: runner.os == 'macOS'
+        run: command -v nasm || brew install nasm
+
+      - name: Install MSYS2 tools
+        if: runner.os == 'Windows'
+        run: C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed --noprogressbar make nasm diffutils
+
+      - name: Print the CPU
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) lscpu ;;
+            macOS) sysctl -n machdep.cpu.brand_string hw.ncpu ;;
+            Windows) powershell -Command 'Get-CimInstance Win32_Processor | Format-List Name, MaxClockSpeed, NumberOfCores, NumberOfLogicalProcessors' ;;
+          esac
+
+      # Builds FFmpeg into .deps first.
+      - name: Configure
+        working-directory: tests/bench
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        working-directory: tests/bench
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      # With the notices of the FFmpeg that is linked into it.
+      - name: Collect the Windows executable
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir aac-bench
+          cp "${{ matrix.binary }}" .deps/ffmpeg-*/FFmpeg-* cmake/ffmpeg/FFmpeg-IJG-README-*.txt aac-bench/
+
+      - name: Upload the Windows executable
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tapeloop-aac-bench-windows-x64
+          path: aac-bench
+
+      - name: Run the benchmark
+        shell: bash
+        run: |
+          "${{ matrix.binary }}" | tee table.txt
+          {
+            echo '### AAC on ${{ matrix.runner }}'
+            echo '```'
+            cat table.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The same benchmark against the FFmpeg of BASE, only to compare the sizes: without
+      # AAC it has nothing to measure.
+      - name: Take the FFmpeg build of the base
+        shell: bash
+        run: git show "${BASE}:cmake/ffmpeg/BuildFFmpeg.cmake" > cmake/ffmpeg/BuildFFmpeg.cmake
+
+      - name: Configure against the base
+        working-directory: tests/bench
+        run: cmake --preset ${{ matrix.preset }} -B ../../build_tests/base
+
+      - name: Build against the base
+        run: cmake --build build_tests/base --config Release --target tapeloop-aac-bench
+
+      # MSVC keeps symbols out of the executable, so there is nothing to strip there.
+      - name: Compare the sizes
+        shell: bash
+        run: |
+          cp "${{ matrix.binary }}" with-aac.exe
+          cp "${{ matrix.base-binary }}" without-aac.exe
+          if [[ "$RUNNER_OS" != Windows ]]; then
+            strip with-aac.exe without-aac.exe
+          fi
+          with=$(($(wc -c < with-aac.exe)))
+          without=$(($(wc -c < without-aac.exe)))
+          {
+            echo "Stripped size with AAC:    $with bytes"
+            echo "Stripped size without AAC: $without bytes"
+            echo "Growth: $((with - without)) bytes"
+          } | tee sizes.txt
+          {
+            echo '```'
+            cat sizes.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
