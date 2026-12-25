@@ -17,6 +17,7 @@
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/Picture.hpp"
 #include "decode/PictureDecoder.hpp"
+#include "obs/RenderAdapter.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -839,9 +840,11 @@ TEST_CASE_METHOD(ObsFixture, "a replay source bounds its decoded cache by this m
 	registerReplaySource({});
 	const std::unique_ptr<obs_source_t, ReleaseAndWait> source(createReplaySource("replay"));
 	REQUIRE(source);
-	// There is no GPU path here, so the frames are in system memory.
+	// System memory's, except on Windows with a discrete card, which has its own.
+	obs_enter_graphics();
+	const PlayerMemory memory = playerMemory(tapeloop::obs::renderAdapterMemory(), os_get_sys_total_size());
+	obs_leave_graphics();
 	const tapeloop::DecodedCacheBounds bounds = replayPlayer(source.get())->cacheBounds();
 	CHECK(bounds.leastMiB == 128);
-	CHECK(bounds.mostMiB ==
-	      tapeloop::decodedCacheBounds(FrameMemory::System, {0, os_get_sys_total_size()}).mostMiB);
+	CHECK(bounds.mostMiB == tapeloop::decodedCacheBounds(memory.onGpu, memory.sizes).mostMiB);
 }
