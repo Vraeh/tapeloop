@@ -469,6 +469,36 @@ TEST_CASE_METHOD(ObsFixture, "a capture reports an encoder that fails while runn
 	CHECK(capture.stats().state == CaptureState::Stopped);
 }
 
+// Once no encoder runs, OBS lets the video be reset. That frees the video the failed encoder
+// was given, and the encoder still points at it.
+TEST_CASE_METHOD(ObsFixture, "a failed capture still gives its stats after a video reset", "[obs][capture]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360, "camera");
+	SourceCapture capture;
+	CaptureSettings settings;
+	settings.candidates = {testEncoder(tapeloop::test::kBrokenEncoderId)};
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	REQUIRE(waitFor([&] { return capture.stats().state == CaptureState::Failed; }, 30s));
+
+	// libobs ends the output on a thread of its own, which must be done with the video.
+	OBSOutputAutoRelease output = obs_get_output_by_name("tapeloop: camera");
+	REQUIRE(output);
+	REQUIRE(waitFor([&] { return !obs_output_active(output); }, 30s));
+	REQUIRE(waitFor([] { return ObsFixture::resetCanvas({1280, 720, 30}) == OBS_VIDEO_SUCCESS; }, 30s));
+
+	const auto stats = capture.stats();
+	CHECK(stats.state == CaptureState::Failed);
+	CHECK(stats.encoderFailed);
+	CHECK(stats.totalFrames == 0);
+	CHECK(stats.skippedFrames == 0);
+
+	output = nullptr;
+	capture.stop();
+	REQUIRE(capture.start(pattern, {}) == StartResult::Started);
+	CHECK(waitFor([&] { return capture.stats().totalFrames > 0; }, 60s));
+	capture.stop();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a capture notices when its source changes size", "[obs][capture]")
 {
 	OBSSourceAutoRelease pattern = createTestPattern(640, 360);

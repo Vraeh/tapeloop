@@ -24,9 +24,8 @@
 namespace tapeloop::test {
 namespace {
 
-// libobs only logs the objects and views it frees at shutdown because nobody else did.
-// The format strings are matched, not the messages, so that names in a message cannot
-// match.
+// At shutdown libobs logs the objects and views it frees because nobody else did. The
+// format strings are matched, not the messages, so that names in a message cannot match.
 std::atomic<int> leftovers{0};
 
 void logHandler(int level, const char *format, va_list args, void *) noexcept
@@ -53,7 +52,6 @@ void loadModule(const std::string &name)
 
 ObsFixture::ObsFixture() : allocationsBefore_(bnum_allocs())
 {
-	leftovers = 0;
 	base_set_log_handler(logHandler, nullptr);
 	if (!obs_startup("en-US", nullptr, nullptr)) {
 		throw std::runtime_error("obs_startup failed");
@@ -84,6 +82,8 @@ ObsFixture::ObsFixture() : allocationsBefore_(bnum_allocs())
 
 ObsFixture::~ObsFixture()
 {
+	// A video reset logs the views there are too, which a test may still be using.
+	leftovers = 0;
 	obs_shutdown();
 	CHECK(bnum_allocs() == allocationsBefore_);
 	CHECK(leftovers == 0);
