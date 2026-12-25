@@ -22,6 +22,7 @@
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 
 extern "C" {
@@ -259,7 +260,7 @@ TEST_CASE("decoding uses the FFmpeg built for the plugin", "[decode]")
 }
 
 #ifdef _WIN32
-TEST_CASE("the FFmpeg built for the plugin decodes H.264 and HEVC on a D3D11 device", "[decode]")
+TEST_CASE("the FFmpeg built for the plugin offers D3D11 decoding for H.264 and HEVC", "[decode]")
 {
 	// FFmpeg's configure can keep a hwaccel whose code its Makefile then leaves out, and
 	// the decoders offer AV_PIX_FMT_D3D11 only when the older d3d11va hwaccels are in.
@@ -421,6 +422,83 @@ TEST_CASE_METHOD(ObsFixture, "the FFmpeg decoder follows a clip from an HEVC run
 	checkEveryWay(planner, decoder, expected);
 	// Across the change and back, more than once.
 	CHECK(planner.work().opens >= 4);
+}
+
+TEST_CASE_METHOD(ObsFixture, "packets without a picture cost no other frame of their GOP", "[decode]")
+{
+	// OBS's encoders write no such packets, but a replay file can hold them.
+	const Clip captured = captureClip(2);
+	const Gop &h264 = *captured.gops().front();
+	REQUIRE(h264.codecConfig());
+	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
+	const std::vector<Expected> numbers = expectedFrames(captured);
+	std::vector<std::vector<uint8_t>> h264Packets;
+	std::vector<uint32_t> h264Numbers;
+	for (size_t i = 0; i < h264.packets().size(); ++i) {
+		const std::span<const uint8_t> data = h264.packetData(i);
+		h264Packets.emplace_back(data.begin(), data.end());
+		h264Numbers.push_back(numbers[i].number);
+	}
+	std::vector<std::vector<uint8_t>> hevcPackets;
+	std::vector<uint32_t> hevcNumbers;
+	for (const RecordedPacket &packet : hevc.packets) {
+		if (packet.keyframe && !hevcPackets.empty()) {
+			break;
+		}
+		hevcNumbers.push_back(static_cast<uint32_t>(hevcPackets.size()));
+		hevcPackets.push_back(packet.data);
+	}
+	struct Case {
+		VideoCodec codec;
+		const CodecConfig &config;
+		const std::vector<std::vector<uint8_t>> &packets;
+		const std::vector<uint32_t> &numbers;
+		// An SEI message of user data.
+		std::vector<uint8_t> sei;
+	};
+	for (const Case &each :
+	     {Case{VideoCodec::H264, *h264.codecConfig(), h264Packets, h264Numbers, {0, 0, 0, 1, 6, 5, 1, 0xAA, 0x80}},
+	      Case{VideoCodec::Hevc, hevc.config, hevcPackets, hevcNumbers, {0, 0, 0, 1, 0x4E, 1, 5, 1, 0xAA, 0x80}}}) {
+		CAPTURE(each.codec == VideoCodec::Hevc);
+		REQUIRE(each.packets.size() >= 3);
+		SourceBuffer buffer = makeBuffer();
+		buffer.setCodecConfig(each.codec, each.config);
+		std::vector<Expected> shown;
+		std::vector<Nanoseconds> without;
+		int64_t pts = 0;
+		const auto push = [&](std::span<const uint8_t> data) {
+			EncodedPacket packet;
+			packet.data = data;
+			packet.pts = pts;
+			packet.dts = pts;
+			packet.time = 1s + kFrameInterval * pts;
+			packet.keyframe = pts == 0;
+			buffer.push(packet);
+			++pts;
+			return packet.time;
+		};
+		for (size_t i = 0; i < each.packets.size(); ++i) {
+			shown.push_back({push(each.packets[i]), each.numbers[i]});
+			if (i == 0) {
+				without.push_back(push({}));
+				without.push_back(push(each.config));
+			}
+		}
+		without.push_back(push(each.sei));
+
+		FFmpegDecoder decoder;
+		DecodePlanner planner(decoder);
+		const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+		REQUIRE(clip.gops().size() == 1);
+		planner.load(clip);
+		checkEveryWay(planner, decoder, shown);
+		for (const Nanoseconds time : without) {
+			CHECK(planner.frameAt(time).status == DecodeStatus::InvalidData);
+		}
+		// One pass gave all there is, with each packet sent once.
+		CHECK(planner.work().packetsSent == static_cast<uint64_t>(pts));
+		CHECK(planner.work().framesReceived == shown.size());
+	}
 }
 
 TEST_CASE("the FFmpeg decoder hands out each frame once and takes it back", "[decode]")
@@ -876,6 +954,128 @@ TEST_CASE("a damaged configuration fails the frames that need it, not the decode
 	pushRecorded(intact, hevc, 1s, 0, false, expected);
 	planner.load(intact.clip(Nanoseconds::min(), Nanoseconds::max()));
 	checkFrame(planner, decoder, expected.back());
+}
+
+TEST_CASE("the FFmpeg decoder still refuses H.264 packets with a damaged slice or new parameter sets", "[decode]")
+{
+	const H264Picture run = flatH264Picture(20, 12);
+	// One thread, so that each call answers for the packet just sent.
+	FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = 1});
+	DecodedFrame frame;
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	REQUIRE(decoder.send(run.keyframe, 0, 0) == DecodeStatus::Ok);
+	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+	decoder.release(frame);
+
+	const uint8_t damaged[] = {0, 0, 0, 1, 0x65, 0xFF};
+	CHECK(decoder.send(damaged, 1, 1) == DecodeStatus::InvalidData);
+	// Left out in silence, new parameter sets would have the slices after them decoded
+	// with the old ones.
+	CHECK(decoder.send(flatH264Picture(22, 12).config, 2, 2) == DecodeStatus::InvalidData);
+	CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
+}
+
+namespace {
+
+struct ShownPicture {
+	uint32_t width = 0;
+	uint32_t height = 0;
+	bool fullRange = false;
+	ColorMatrix matrix = ColorMatrix::Unspecified;
+	std::vector<uint8_t> luma;
+
+	bool operator==(const ShownPicture &) const = default;
+};
+
+// The pictures of the packets, on a decoder opened with config that starts again before
+// the packet at resetBefore, if there is one. A packet it refuses gives none.
+std::vector<ShownPicture> picturesOf(VideoCodec codec, std::span<const uint8_t> config,
+				     const std::vector<std::vector<uint8_t>> &packets, size_t resetBefore)
+{
+	FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = 1});
+	REQUIRE(decoder.open(codec, config) == DecodeStatus::Ok);
+	std::vector<ShownPicture> shown;
+	for (size_t i = 0; i < packets.size(); ++i) {
+		if (i == resetBefore) {
+			REQUIRE(decoder.flush() == DecodeStatus::Ok);
+			decoder.reset();
+		}
+		const auto pts = static_cast<int64_t>(i);
+		if (decoder.send(packets[i], pts, pts) != DecodeStatus::Ok) {
+			continue;
+		}
+		DecodedFrame frame;
+		while (decoder.receive(frame) == DecodeStatus::Ok) {
+			const std::optional<Picture> picture = decoder.picture(frame);
+			REQUIRE(picture);
+			ShownPicture &each = shown.emplace_back(
+				ShownPicture{picture->width, picture->height, picture->fullRange, picture->matrix, {}});
+			for (uint32_t row = 0; row < picture->height; ++row) {
+				const uint8_t *line = picture->planes[0] + size_t{row} * picture->strides[0];
+				each.luma.insert(each.luma.end(), line, line + picture->width);
+			}
+			decoder.release(frame);
+		}
+	}
+	return shown;
+}
+
+} // namespace
+
+TEST_CASE("the FFmpeg decoder takes the configuration's parameter sets back after the stream replaced them", "[decode]")
+{
+	// Two runs of each codec whose parameter sets have the same numbers: H.264 pictures
+	// of two sizes, and HEVC ones of two ranges and matrices.
+	struct Run {
+		std::vector<uint8_t> sets;
+		std::vector<uint8_t> slices;
+	};
+	const auto h264Run = [](uint32_t mbWidth) {
+		H264Picture picture = flatH264Picture(mbWidth, 12);
+		return Run{std::move(picture.config), std::move(picture.keyframe)};
+	};
+	const auto hevcRun = [](const std::string &path) {
+		const RecordedRun run = loadRecordedRun(path);
+		return Run{run.config, tapeloop::test::withoutParameterSets(run.packets.at(0).data, VideoCodec::Hevc)};
+	};
+	const auto join = [](std::vector<uint8_t> sets, const std::vector<uint8_t> &slices) {
+		sets.insert(sets.end(), slices.begin(), slices.end());
+		return sets;
+	};
+	const VideoCodec codec = GENERATE(VideoCodec::H264, VideoCodec::Hevc);
+	const bool replacedAlone = GENERATE(false, true);
+	const bool backAlone = GENERATE(false, true);
+	const bool reset = GENERATE(false, true);
+	const bool hevc = codec == VideoCodec::Hevc;
+	CAPTURE(hevc, replacedAlone, backAlone, reset);
+	const Run own = hevc ? hevcRun(kHevcPattern) : h264Run(20);
+	const Run other = hevc ? hevcRun(kHevcFullRange601) : h264Run(22);
+
+	std::vector<std::vector<uint8_t>> packets{join(own.sets, own.slices)};
+	const auto push = [&](const Run &run, bool alone) {
+		if (alone) {
+			packets.push_back(run.sets);
+			packets.push_back(run.slices);
+		} else {
+			packets.push_back(join(run.sets, run.slices));
+		}
+	};
+	push(other, replacedAlone);
+	const size_t back = packets.size();
+	push(own, backAlone);
+	const size_t resetBefore = reset ? back : packets.size();
+
+	// Without a configuration nothing is left out of the packets.
+	const std::vector<ShownPicture> given = picturesOf(codec, {}, packets, resetBefore);
+	REQUIRE(given.size() == 3);
+	REQUIRE_FALSE((given[1] == given[0]));
+	REQUIRE((given[2] == given[0]));
+	const std::vector<ShownPicture> shown = picturesOf(codec, own.sets, packets, resetBefore);
+	REQUIRE(shown.size() == given.size());
+	for (size_t i = 0; i < shown.size(); ++i) {
+		CAPTURE(i, shown[i].width, shown[i].fullRange);
+		CHECK((shown[i] == given[i]));
+	}
 }
 
 namespace {

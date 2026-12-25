@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/Playhead.hpp"
+
 #include <obs.h>
 #include <util/config-file.h>
 
@@ -41,8 +43,8 @@ inline constexpr size_t kHotkeyActions = 16;
 // Tapeloop's hotkeys, registered as the frontend's own, so that OBS's settings list them
 // and write their bindings into the profile. Every press, and the release of a scrub,
 // goes to the handler on a later pass of the UI thread, never while libobs is calling the
-// hotkey, in the order they came, unless the hotkeys are gone by then. Created and
-// destroyed on the UI thread.
+// hotkey, in the order they came, unless the hotkeys are gone by then. A scrub key's
+// press goes only with room for its release. Created and destroyed on the UI thread.
 class ReplayHotkeys {
 public:
 	using Handler = std::function<void(HotkeyAction action, bool pressed)>;
@@ -63,9 +65,13 @@ public:
 	static const char *textKey(HotkeyAction action) noexcept;
 
 private:
+	struct Task;
 	struct Binding {
 		ReplayHotkeys *owner = nullptr;
 		HotkeyAction action = HotkeyAction::CaptureReplay;
+		// The release of a scrub key, made with its press so that the release is never
+		// lost for want of memory. Only handle() touches it, under libobs's hotkey lock.
+		std::unique_ptr<Task> release;
 	};
 
 	static void handle(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed) noexcept;
@@ -73,7 +79,7 @@ private:
 	static void run(void *param) noexcept;
 
 	Handler handler_;
-	std::array<Binding, kHotkeyActions> bindings_{};
+	std::array<Binding, kHotkeyActions> bindings_;
 	std::array<obs_hotkey_id, kHotkeyActions> ids_{};
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
@@ -82,8 +88,14 @@ private:
 // on air through the sequence. The controls of the player act while a source is on air,
 // and off air on the replay cued. Newer and older move the replay that goes on air next
 // through every replay that is not damaged, newest first, and the cue with it, as does a
-// capture. None of them does anything while the sequence is closed. UI thread.
+// capture. The scrub keys hold a scrub as runScrub() does. None of them does anything
+// while the sequence is closed. UI thread.
 void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, SequencePlayer &sequence);
+
+// A press holds a scrub one way for the holder, on the player the controls act on, and
+// its release lets go of that hold only: the scrub goes on while another input holds it,
+// as the Playhead's holdScrub() says. Nothing while the sequence is closed. UI thread.
+void runScrub(ScrubHolder holder, ScrubDirection direction, bool pressed, SequencePlayer &sequence) noexcept;
 
 // The player the controls act on: the one on air, or the one holding the cued replay.
 // Null when there is neither.
