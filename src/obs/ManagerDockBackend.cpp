@@ -162,6 +162,13 @@ void ManagerDockBackend::setSettings(const BufferSettings &settings)
 	}
 }
 
+DecodedCacheBounds ManagerDockBackend::decodedCacheBounds() const
+{
+	const ReplayPlayer *player = sequence_ ? sequence_->player() : nullptr;
+	return player ? player->cacheBounds()
+		      : tapeloop::decodedCacheBounds(FrameMemory::System, {0, manager_.physicalMemory()});
+}
+
 std::unique_ptr<ui::PictureSurface> ManagerDockBackend::pictureSurface()
 {
 	if (!sequence_ || !sequence_->source()) {

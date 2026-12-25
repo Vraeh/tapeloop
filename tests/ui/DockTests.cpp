@@ -36,6 +36,7 @@
 #include <QTemporaryDir>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <initializer_list>
@@ -229,7 +230,8 @@ TEST_CASE("the advanced settings choose the replay encoder and whether other car
 	CHECK(nextFocus(encoder) == "otherAdapters");
 	CHECK(nextFocus(otherAdapters) == "forceH264");
 	CHECK(nextFocus(forceH264) == "bufferMemory");
-	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "airSettings");
+	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "decodedCache");
+	CHECK(nextFocus(child<QSpinBox>(dock, "decodedCache")) == "airSettings");
 	CHECK(nextFocus(child<QPushButton>(dock, "airSettings")) == "startStop");
 }
 
@@ -377,6 +379,104 @@ TEST_CASE("a memory for buffers set on a computer with more memory shows as it i
 	dock.refresh();
 	CHECK(memory->maximum() == 16384);
 	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("the advanced settings set the memory for decoded frames within what the computer allows")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->parentWidget() == child<QWidget>(dock, "advancedSettings"));
+	CHECK(cache->isVisible());
+	CHECK(cache->minimum() == 128);
+	CHECK(cache->maximum() == 2048);
+	CHECK(cache->value() == 512);
+	CHECK(cache->text() == "512 MiB");
+	// A screen reader names the control by its label.
+	const auto labels = dock.findChildren<QLabel *>();
+	CHECK(std::any_of(labels.begin(), labels.end(), [&](const QLabel *label) {
+		return label->buddy() == cache && label->text() == localeText()("Dock.DecodedCache");
+	}));
+
+	cache->stepUp();
+	CHECK(backend.current.decodedCacheMiB == 640);
+	cache->setValue(128);
+	cache->stepDown();
+	CHECK(backend.current.decodedCacheMiB == 128);
+	cache->setValue(1500);
+	CHECK(backend.current.decodedCacheMiB == 1500);
+
+	// The settings of another scene collection.
+	backend.current.decodedCacheMiB = 768;
+	dock.refresh();
+	CHECK(cache->value() == 768);
+}
+
+TEST_CASE("a memory for decoded frames set on a larger computer shows what this one uses and is kept")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	backend.current.decodedCacheMiB = 4096;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.refresh();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->value() == 2048);
+	// The computer allows less once its graphics card cannot be used.
+	backend.cacheBounds.mostMiB = 1024;
+	dock.refresh();
+	CHECK(cache->value() == 1024);
+	CHECK(backend.current.decodedCacheMiB == 4096);
+	CHECK(backend.settingsChanges == 0);
+	cache->setValue(896);
+	CHECK(backend.current.decodedCacheMiB == 896);
+	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("a wheel or a refresh leaves the memory for decoded frames alone while it should")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.activateWindow();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	const auto turnWheel = [&] {
+		const QPointF at(cache->rect().center());
+		QWheelEvent wheel(at, cache->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+				  Qt::NoScrollPhase, false);
+		QApplication::sendEvent(cache, &wheel);
+		QApplication::processEvents();
+	};
+	CHECK((cache->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
+	child<QSpinBox>(dock, "length")->setFocus();
+	QApplication::processEvents();
+	turnWheel();
+	CHECK_FALSE(cache->hasFocus());
+	CHECK(backend.current.decodedCacheMiB == 512);
+
+	cache->setFocus();
+	QApplication::processEvents();
+	REQUIRE(cache->hasFocus());
+	turnWheel();
+	CHECK(backend.current.decodedCacheMiB == 640);
+
+	// The dock refreshes every second, also while a value is being typed.
+	cache->selectAll();
+	for (const char digit : {'1', '0', '2', '4'}) {
+		QKeyEvent key(QEvent::KeyPress, Qt::Key_0 + (digit - '0'), Qt::NoModifier, QString(QChar(digit)));
+		QApplication::sendEvent(cache, &key);
+		dock.refresh();
+	}
+	CHECK(backend.current.decodedCacheMiB == 640);
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(cache, &enter);
+	CHECK(backend.current.decodedCacheMiB == 1024);
 }
 
 TEST_CASE("the encoder list holds still while it is open")
@@ -1455,7 +1555,7 @@ TEST_CASE("every control of the dock can be reached with the keyboard")
 		CAPTURE(widget->objectName().toStdString());
 		CHECK((widget->focusPolicy() & Qt::TabFocus) != 0);
 	}
-	CHECK(controls == 25);
+	CHECK(controls == 26);
 }
 
 TEST_CASE("every string the dock asks for is in the locale file")
@@ -1856,6 +1956,7 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 	child<QCheckBox>(dock, "advanced")->setChecked(true);
 	CHECK(writesOnce([&] { child<QComboBox>(dock, "replayEncoder")->setCurrentIndex(1); }));
 	CHECK(writesOnce([&] { child<QCheckBox>(dock, "otherAdapters")->setChecked(false); }));
+	CHECK(writesOnce([&] { child<QSpinBox>(dock, "decodedCache")->setValue(1024); }));
 	CHECK(writesOnce([&] {
 		table->setCurrentCell(0, 0);
 		child<QPushButton>(dock, "sourceSettings")->click();

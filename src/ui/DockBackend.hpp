@@ -146,6 +146,8 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// The sizes the memory for decoded frames may be set to on this computer.
+	virtual DecodedCacheBounds decodedCacheBounds() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;

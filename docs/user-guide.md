@@ -282,7 +282,7 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows four more settings:
+"Advanced settings" shows five more settings:
 
 | Setting | What it does |
 |---|---|
@@ -290,6 +290,7 @@ replays are listed when the buffers next start.
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory all buffers may hold together. Automatic is a quarter of the computer's memory. |
+| Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has none or does not decode the replays, and never above 4096 MiB. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The

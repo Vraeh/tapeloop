@@ -1321,6 +1321,12 @@ TEST_CASE_METHOD(ObsFixture, "the size set for the decoded cache reaches the cli
 		return waitFor([&] { return player.cacheBytes() == mib * kMiB; }, 10s);
 	};
 
+	// The dock offers the sizes of the player's machine, or of this one without a player.
+	CHECK(backend.decodedCacheBounds().leastMiB == 128);
+	CHECK(backend.decodedCacheBounds().mostMiB == 2048);
+	CHECK(tapeloop::obs::ManagerDockBackend(manager).decodedCacheBounds().mostMiB ==
+	      tapeloop::decodedCacheBounds(tapeloop::FrameMemory::System, {0, manager.physicalMemory()}).mostMiB);
+
 	sequence->cueCurrent();
 	REQUIRE(sequence->cuedReplay() == first.id());
 	CHECK(takes(512));
