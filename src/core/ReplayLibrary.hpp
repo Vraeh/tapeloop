@@ -143,9 +143,20 @@ public:
 	// The names compared while looking tags up, so that a test can bound what a lookup
 	// costs without timing it. Only the test project builds it.
 	size_t tagComparisons() const noexcept { return tagComparisons_; }
+	// The same for the ids and manifests compared, by every library so far.
+	static size_t keyComparisons() noexcept;
 #endif
 
 private:
+	// Ordered rather than hashed: whoever fills the recording folder picks the ids and the
+	// paths, and could pick them to share a hash.
+	struct KeyLess {
+		bool operator()(const ReplayId &a, const ReplayId &b) const noexcept;
+		bool operator()(const std::filesystem::path &a, const std::filesystem::path &b) const noexcept;
+	};
+	// How many replays have each key: two may share one, and it stays until both are gone.
+	template<typename Key> using KeyCounts = std::map<Key, size_t, KeyLess>;
+
 	uint64_t add(Replay replay);
 	// Where name is, or would go, in names ordered ignoring ASCII case.
 	size_t indexIgnoringCase(const std::vector<std::string> &names, std::string_view name) const noexcept;
@@ -163,6 +174,10 @@ private:
 #endif
 
 	std::map<uint64_t, Replay> replays_;
+	// What addFound looks a replay up by, kept in step with replays_: the ids of those not
+	// damaged, and the manifests of all, empty for one that is not stored.
+	KeyCounts<ReplayId> uuids_;
+	KeyCounts<std::filesystem::path> manifests_;
 	std::vector<std::string> tags_;
 	// The names of tags_ ordered ignoring ASCII case, to find a name's spelling.
 	std::vector<std::string> tagIndex_;
