@@ -139,6 +139,7 @@
       "targets": [
         "source-buffer-fuzz",
         "playhead-fuzz",
+        "audio-timeline-fuzz",
         "decode-planner-fuzz",
         "replay-player-fuzz",
         "replay-format-fuzz",
