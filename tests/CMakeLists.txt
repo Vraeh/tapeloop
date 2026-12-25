@@ -41,7 +41,8 @@ add_subdirectory(../src/core core)
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_LOOKUPS)
 # Counts what a parameter set lookup compares, for a test that must fail rather than hang
 # when a lookup reads the whole configuration again, and the names compared to group
-# replays by broadcast, for a test that bounds them.
+# replays by broadcast and the tags, ids and manifests the library compares, for tests that
+# bound them.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_COMPARISONS)
 # The tests follow the writes and flushes of the core's files and the flushes of its
 # directories, and make a file system call fail or race it as file systems and other
@@ -71,6 +72,7 @@ target_sources(
     core/FileIoTests.cpp
     core/GopReaderTests.cpp
     core/GopTests.cpp
+    core/HeldFiles.hpp
     core/LeaseHolder.hpp
     core/MediaTimeTests.cpp
     core/MomentCutterTests.cpp

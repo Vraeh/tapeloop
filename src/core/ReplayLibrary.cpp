@@ -10,8 +10,52 @@
 #include <ranges>
 #include <utility>
 
+#ifdef TAPELOOP_COUNT_COMPARISONS
+#include <atomic>
+#endif
+
 namespace tapeloop {
 namespace {
+
+#ifdef TAPELOOP_COUNT_COMPARISONS
+std::atomic<size_t> &keyComparisonCount() noexcept
+{
+	static std::atomic<size_t> count{0};
+	return count;
+}
+
+void countKeyComparison() noexcept
+{
+	keyComparisonCount().fetch_add(1, std::memory_order_relaxed);
+}
+#else
+void countKeyComparison() noexcept {}
+#endif
+
+// Adds to counts the keys counted in added, which is of no use afterwards. Takes over the
+// entries of new keys, so it allocates nothing.
+template<typename Counts> void addCounts(Counts &counts, Counts &added) noexcept
+{
+	counts.merge(added);
+	for (const auto &[key, count] : added) {
+		counts.find(key)->second += count;
+	}
+}
+
+template<typename Counts> void dropCount(Counts &counts, const typename Counts::key_type &key) noexcept
+{
+	const auto at = counts.find(key);
+	if (--at->second == 0) {
+		counts.erase(at);
+	}
+}
+
+// Whether one found intact with its id is a replay the library has already. Not for a
+// damaged one: found intact, it can be played, so it is listed.
+bool knownById(const Replay &replay) noexcept
+{
+	return replay.state != ReplayState::Damaged;
+}
 
 // Inserts value into a sorted vector unless it is there. Returns whether it was added.
 bool insertSorted(std::vector<std::string> &values, std::string_view value)
@@ -176,12 +220,7 @@ uint64_t ReplayLibrary::addFound(const FoundReplay &found)
 
 uint64_t ReplayLibrary::addFound(const FoundReplay &found, LeftOutTags &leftOut)
 {
-	const bool known = std::ranges::any_of(replays_, [&](const auto &entry) {
-		const Replay &replay = entry.second;
-		return found.intact ? replay.uuid == found.id && replay.state != ReplayState::Damaged
-				    : replay.manifest == found.manifest;
-	});
-	if (known) {
+	if (found.intact ? uuids_.contains(found.id) : manifests_.contains(found.manifest)) {
 		return 0;
 	}
 	Replay replay;
@@ -255,6 +294,9 @@ bool ReplayLibrary::stored(uint64_t id, std::filesystem::path manifest, ReplayIn
 		return false;
 	}
 	Replay &replay = found->second;
+	// Whatever can throw comes before the replay and the index change.
+	KeyCounts<std::filesystem::path> counted;
+	counted.emplace(manifest, 1);
 	const std::shared_ptr<const ReplayFiles::Files> files = replay.files ? replay.files->get() : nullptr;
 	std::shared_ptr<const ReplayIndex> shared;
 	if (files) {
@@ -267,6 +309,8 @@ bool ReplayLibrary::stored(uint64_t id, std::filesystem::path manifest, ReplayIn
 			replay.files->set(manifest, shared);
 		}
 	}
+	dropCount(manifests_, replay.manifest);
+	addCounts(manifests_, counted);
 	replay.index = std::move(shared);
 	replay.manifest = std::move(manifest);
 	replay.state = ReplayState::Stored;
@@ -286,9 +330,15 @@ bool ReplayLibrary::notSaved(uint64_t id, std::string error)
 
 bool ReplayLibrary::remove(uint64_t id)
 {
-	if (replays_.erase(id) == 0) {
+	const auto found = replays_.find(id);
+	if (found == replays_.end()) {
 		return false;
 	}
+	if (knownById(found->second)) {
+		dropCount(uuids_, found->second.uuid);
+	}
+	dropCount(manifests_, found->second.manifest);
+	replays_.erase(found);
 	if (picked_ == id) {
 		picked_ = 0;
 	}
@@ -298,6 +348,8 @@ bool ReplayLibrary::remove(uint64_t id)
 void ReplayLibrary::clear()
 {
 	replays_.clear();
+	uuids_.clear();
+	manifests_.clear();
 	picked_ = 0;
 }
 
@@ -467,11 +519,39 @@ bool ReplayLibrary::pick(uint64_t id)
 	return true;
 }
 
+#ifdef TAPELOOP_COUNT_COMPARISONS
+size_t ReplayLibrary::keyComparisons() noexcept
+{
+	return keyComparisonCount().load(std::memory_order_relaxed);
+}
+#endif
+
+bool ReplayLibrary::KeyLess::operator()(const ReplayId &a, const ReplayId &b) const noexcept
+{
+	countKeyComparison();
+	return a < b;
+}
+
+bool ReplayLibrary::KeyLess::operator()(const std::filesystem::path &a, const std::filesystem::path &b) const noexcept
+{
+	countKeyComparison();
+	return a < b;
+}
+
 uint64_t ReplayLibrary::add(Replay replay)
 {
 	const uint64_t id = nextId_;
 	replay.id = id;
+	// Whatever can throw comes before the index changes.
+	KeyCounts<ReplayId> uuid;
+	if (knownById(replay)) {
+		uuid.emplace(replay.uuid, 1);
+	}
+	KeyCounts<std::filesystem::path> manifest;
+	manifest.emplace(replay.manifest, 1);
 	replays_.emplace(id, std::move(replay));
+	addCounts(uuids_, uuid);
+	addCounts(manifests_, manifest);
 	++nextId_;
 	return id;
 }

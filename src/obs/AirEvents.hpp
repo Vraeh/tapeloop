@@ -28,7 +28,7 @@ enum class AirEvent {
 void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager);
 
 // Loads the settings of the scene collection into the manager, and into the sequence the
-// way a replay goes on air and the dock's list.
+// memory for decoded frames, the way a replay goes on air and the dock's list.
 void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager);
 
 // What the bridge does every second, on the UI thread.

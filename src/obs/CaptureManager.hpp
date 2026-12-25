@@ -199,6 +199,8 @@ public:
 	// far more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
+	// Reads the library's replays for whoever plays them.
+	ReplayStore &store() noexcept { return store_; }
 	// The memory every buffer may hold together, from the settings and the computer's
 	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;

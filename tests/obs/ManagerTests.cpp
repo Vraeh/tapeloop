@@ -246,7 +246,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air goes back to live when the buffers
 	BufferSettings settings = selecting(uuid);
 	settings.startWithOutputs = false;
 	manager.setSettings(settings);
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	REQUIRE(sequence->player());
 	host.onStop = [&] {
 		tapeloop::obs::handleAirEvent(tapeloop::obs::AirEvent::BuffersStopped, *sequence, manager);
@@ -979,7 +979,7 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing writes the replays before it stops the
 	});
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	id = manager.captureReplay();
 	REQUIRE(id != 0);
 	closing = &manager;
@@ -2931,6 +2931,20 @@ TEST_CASE("the advanced switch is saved with the settings", "[obs][manager]")
 	// Settings saved before it hide the advanced settings, as the switch did.
 	obs_data_erase(data, "show_advanced");
 	CHECK_FALSE(readSettingsData(data).showAdvanced);
+}
+
+TEST_CASE("the size of the decoded cache is saved with the settings", "[obs][manager]")
+{
+	BufferSettings settings;
+	settings.decodedCacheMiB = 1536;
+	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
+	CHECK(obs_data_get_int(data, "decoded_cache_mib") == 1536);
+	CHECK(readSettingsData(data).decodedCacheMiB == 1536);
+	obs_data_set_int(data, "decoded_cache_mib", 64);
+	CHECK(tapeloop::loadSettings(readSettingsData(data))->decodedCacheMiB == 128);
+	// Settings saved before it keep the size every player had.
+	obs_data_erase(data, "decoded_cache_mib");
+	CHECK(tapeloop::loadSettings(readSettingsData(data))->decodedCacheMiB == 512);
 }
 
 TEST_CASE("the mini player settings are saved with the settings", "[obs][manager]")

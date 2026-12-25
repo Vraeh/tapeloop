@@ -100,6 +100,9 @@ endif()
 add_subdirectory(../../src/core core)
 add_subdirectory(../../src/obs obs)
 add_subdirectory(../../src/decode decode)
+# The tests hold a file being read or written, as a slow disk does, through hooks that the
+# plugin is built without.
+target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 # The frontend bridge is built only with the plugin, so clang-tidy reads it from this
 # compile database. The libobs of BuildLibobs.cmake comes with obs-frontend-api.
@@ -123,6 +126,7 @@ target_sources(
   PRIVATE
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
+    ../core/HeldFiles.hpp
     BufferOutput.cpp
     BufferOutput.hpp
     CaptureTests.cpp

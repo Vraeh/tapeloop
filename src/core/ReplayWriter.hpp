@@ -64,8 +64,9 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
-	// Why the folder that the capture made its own in could not be opened to flush it, so
-	// that they may not outlive a power loss. Empty when nothing was left unflushed.
+	// Set when this capture made new folders and the existing folder that holds them
+	// refused to be flushed, so they may not survive a power loss: why it refused. Empty
+	// otherwise.
 	std::string warning;
 };
 
@@ -233,6 +234,9 @@ struct SegmentFile {
 // case sensitive, names that differ only in case are still looked up apart, so the
 // lookups can be more than the files that exist.
 std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index);
+
+// Whether every file that holds GOPs of the replay is there.
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index);
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
 // The segment files scans have looked up so far, so that a test can bound what a scan
