@@ -33,9 +33,9 @@ Tapeloop/
 - A manifest is named `YYYY-MM-DD HH-MM-SS.tplp` from the local time of the capture.
   When that name is taken, ` (2)`, ` (3)` and so on are added, up to 1000 tries.
 - A segment is named `<source key>-<sequence>.tpls`. The source key is the OBS UUID of
-  the source. The sequence counts from 1 for each source, passing over numbers already
-  taken in the folder, so one can be missing between two segments, and is written with
-  at least six digits.
+  the source. The sequence starts at 1 for each source, goes up with each new segment
+  and is written with at least six digits. A number whose file name is taken is passed
+  over and gaps are not filled, so the numbers need not be consecutive.
 - Exports go to `Export`. A self-contained replay takes the name of the manifest it
   came from as it is, with ` (2)` and so on when the name is taken.
 - Every name Tapeloop makes up is made safe for Windows, macOS and Linux before it is

@@ -71,7 +71,8 @@ can still change from one version to the next.
 
 - Replays have no audio: not in the player, on air or in the exported MP4 files. The
   program audio goes on as it was. The sound of an intro or outro video, or of a
-  stinger, is added to it, but this has not been tried yet.
+  stinger not set to "Monitor Only (mute output)", is added to it, but this has not been
+  tried yet.
 - There are no overlays on replays.
 - There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Going on air, coming off air and skipping to the next source have no button in the

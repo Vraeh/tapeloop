@@ -152,7 +152,8 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
 goes on air from where the player stands, playing forward at the speed it has, even
-when the player was paused or in reverse.
+when the player was paused or in reverse. With the player on the last frame, as after
+playing to the end, it starts from the first frame.
 
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
@@ -174,12 +175,14 @@ not played yet.
 
 The order and the Shown boxes are saved with the scene collection. The list starts in
 order of source name, without regard to case for the letters A to Z (accented letters
-sort after Z), with every source shown. Once you have changed the order or a Shown box,
-a source added to the collection goes to the end of the list, shown.
+sort after Z), with every source shown. Until you change the order or a Shown box,
+putting a replay on air moves the sources it plays above those no replay has played yet.
+Once you have changed either, a source added to the collection goes to the end of the
+list, shown.
 
-The place of a source you delete from the collection is not saved. After OBS restarts, a
-replay that still holds that source plays it after the ones in the list, even if its
-Shown box was off.
+The place of a source you delete from the collection is not saved. After OBS restarts or
+the scene collection changes, a replay that still holds that source plays it after the
+ones in the list, even if its Shown box was off.
 
 ## Hotkeys
 
