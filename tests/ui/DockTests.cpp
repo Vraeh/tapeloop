@@ -637,6 +637,28 @@ TEST_CASE("the note of a source is read without a mouse")
 	dock.refresh();
 	CHECK(line->isVisible());
 	CHECK(line->text() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	const std::pair<SourceState, const char *> notStarted[] = {
+		{SourceState::WaitingForVideoMemory, "Dock.Status.WaitingForVideoMemory.Tooltip"},
+		{SourceState::NoVideoMemory, "Dock.Status.NoVideoMemory.Tooltip"},
+		{SourceState::TooLarge, "Dock.Status.TooLarge.Tooltip"},
+	};
+	for (const auto &[state, reason] : notStarted) {
+		CAPTURE(reason);
+		backend.shown[2].state = state;
+		dock.refresh();
+		CHECK(described(2, 2) == localeText()(reason));
+		CHECK(line->isVisible());
+		CHECK(line->text() == localeText()(reason));
+	}
+	backend.shown[2].state = SourceState::Running;
+	backend.shown[2].budgetLimited = false;
+	backend.shown[2].lowVideoMemory = true;
+	dock.refresh();
+	CHECK(described(2, 2) == localeText()("Dock.Status.LowVideoMemory.Tooltip"));
+	CHECK(line->text() == localeText()("Dock.Status.LowVideoMemory.Tooltip"));
+	backend.shown[2].lowVideoMemory = false;
+	backend.shown[2].budgetLimited = true;
+	dock.refresh();
 	std::swap(backend.shown[0], backend.shown[2]);
 	dock.refresh();
 	CHECK(table->currentRow() == 0);
@@ -1236,6 +1258,33 @@ TEST_CASE("a source whose HEVC encoder failed says it goes on in H.264")
 	CHECK(child<QTableWidget>(dock, "sources")->item(0, 2)->toolTip().isEmpty());
 }
 
+TEST_CASE("a source on its way to H.264 is not said to need a start")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].hevcFailed = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString fallback = localeText()("Dock.Status.HevcFallback.Tooltip");
+	const std::pair<SourceState, const char *> notes[] = {
+		{SourceState::Waiting, "Dock.Status.Waiting.Tooltip"},
+		{SourceState::WaitingForVideoMemory, "Dock.Status.WaitingForVideoMemory.Tooltip"},
+		{SourceState::NoVideoMemory, "Dock.Status.NoVideoMemory.Tooltip"},
+		{SourceState::TooLarge, "Dock.Status.TooLarge.Tooltip"},
+	};
+	for (const auto &[state, note] : notes) {
+		CAPTURE(note);
+		backend.shown[0].state = state;
+		dock.refresh();
+		CHECK(status->toolTip() == localeText()(note) + "\n\n" + fallback);
+	}
+
+	backend.shown[0].state = SourceState::Stopped;
+	dock.refresh();
+	CHECK(status->toolTip() == localeText()("Dock.Status.HevcFailed.Tooltip"));
+}
+
 TEST_CASE("the activation checkbox follows the settings")
 {
 	FakeBackend backend;
@@ -1268,6 +1317,123 @@ TEST_CASE("a source waiting for a picture says so with an icon and a tooltip")
 	dock.refresh();
 	CHECK(table->item(0, 2)->icon().isNull());
 	CHECK(table->item(0, 2)->toolTip().isEmpty());
+}
+
+TEST_CASE("a source short of video memory says whether it is tried again or what to do")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.isRunning = true;
+	backend.shown[0].state = SourceState::Waiting;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const auto turnsTo = [&](SourceState state) {
+		backend.shown[0].state = state;
+		dock.refresh();
+	};
+
+	turnsTo(SourceState::WaitingForVideoMemory);
+	CHECK(status->text() == "Waiting for video memory");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == localeText()("Dock.Status.WaitingForVideoMemory.Tooltip"));
+	CHECK(status->toolTip().contains("tries again on its own"));
+
+	turnsTo(SourceState::NoVideoMemory);
+	CHECK(status->text() == "Not enough video memory");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == localeText()("Dock.Status.NoVideoMemory.Tooltip"));
+	CHECK(status->toolTip().contains("no longer tries on its own"));
+	CHECK(status->toolTip().endsWith("untick this source and tick it again."));
+
+	turnsTo(SourceState::Running);
+	CHECK(status->text() == "0.0 s, 0.0 MB");
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+
+	turnsTo(SourceState::NoVideoMemory);
+	backend.current.sources["uuid-camera-1"].selected = false;
+	dock.refresh();
+	CHECK(status->text().isEmpty());
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+}
+
+TEST_CASE("a source too large to capture says so")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::TooLarge;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	CHECK(status->text() == "Too large to capture");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip().contains("over 8192 pixels on a side"));
+	CHECK(status->toolTip().contains("open its Properties for a moment while it is smaller"));
+
+	backend.shown[0].state = SourceState::Running;
+	dock.refresh();
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+}
+
+TEST_CASE("what keeps a buffer from starting is not put down to activation")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].activationLeftOut = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString activation = localeText()("Dock.Status.NotActivated.Tooltip");
+	for (const SourceState state :
+	     {SourceState::WaitingForVideoMemory, SourceState::NoVideoMemory, SourceState::TooLarge}) {
+		backend.shown[0].state = state;
+		dock.refresh();
+		CHECK_FALSE(status->toolTip().isEmpty());
+		CHECK_FALSE(status->toolTip().contains(activation));
+	}
+	backend.shown[0].state = SourceState::Running;
+	dock.refresh();
+	CHECK(status->toolTip() == activation);
+}
+
+TEST_CASE("a source running on little video memory says so beside its other notes")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::Running;
+	backend.shown[0].lowVideoMemory = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString low = localeText()("Dock.Status.LowVideoMemory.Tooltip");
+	CHECK(low.contains("OBS may stutter: it is not the optimal path"));
+	CHECK(status->text() == "0.0 s, 0.0 MB");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == low);
+
+	backend.shown[0].encoderPath = tapeloop::EncoderPath::Software;
+	backend.shown[0].budgetLimited = true;
+	backend.shown[0].hevcFailed = true;
+	dock.refresh();
+	CHECK(status->toolTip() == localeText()("Dock.Status.Software.Tooltip") + "\n\n" +
+					   localeText()("Dock.Status.BudgetLimited.Tooltip") + "\n\n" +
+					   localeText()("Dock.Status.HevcFallback.Tooltip") + "\n\n" + low);
+	backend.shown[0].hevcFailed = false;
+
+	// A capture that fails keeps what it was short of, which no longer matters.
+	backend.shown[0].state = SourceState::Failed;
+	dock.refresh();
+	CHECK(status->text() == "Encoder failed");
+	CHECK(status->toolTip().isEmpty());
+
+	backend.shown[0].state = SourceState::Running;
+	backend.shown[0].lowVideoMemory = false;
+	dock.refresh();
+	CHECK(status->toolTip().contains("x264"));
+	CHECK_FALSE(status->toolTip().contains(low));
 }
 
 TEST_CASE("the dock picks up sources that come and go")
@@ -1794,6 +1960,12 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	std::set<std::string> missing;
 	TapeloopDock dock(backend, tapeloop::test::recordingLocaleText(missing));
 	dock.show();
+	backend.shown[0].lowVideoMemory = true;
+	for (const SourceState state :
+	     {SourceState::WaitingForVideoMemory, SourceState::NoVideoMemory, SourceState::TooLarge}) {
+		backend.shown[2].state = state;
+		dock.refresh();
+	}
 	auto *table = child<QTableWidget>(dock, "sources");
 	table->setCurrentCell(0, 0);
 	child<QPushButton>(dock, "sourceSettings")->click();

@@ -38,19 +38,27 @@ bool addVideoInput(void *param, obs_source_t *source) noexcept
 	return true;
 }
 
-ui::SourceState stateOf(CaptureState state)
+ui::SourceState stateOf(const SourceStatus &status)
 {
-	switch (state) {
-	case CaptureState::Running:
+	const CaptureState state = status.stats.state;
+	if (state == CaptureState::Running) {
 		return ui::SourceState::Running;
-	case CaptureState::Failed:
+	}
+	if (state == CaptureState::Failed) {
 		return ui::SourceState::Failed;
-	case CaptureState::Waiting:
-		return ui::SourceState::Waiting;
-	case CaptureState::Stopped:
+	}
+	switch (status.viewTrouble) {
+	case ViewTrouble::WaitingForMemory:
+		return ui::SourceState::WaitingForVideoMemory;
+	case ViewTrouble::WaitingForUser:
+		return ui::SourceState::NoVideoMemory;
+	case ViewTrouble::TooLarge:
+		return ui::SourceState::TooLarge;
+	case ViewTrouble::None:
+	case ViewTrouble::LowMemory:
 		break;
 	}
-	return ui::SourceState::Stopped;
+	return state == CaptureState::Waiting ? ui::SourceState::Waiting : ui::SourceState::Stopped;
 }
 
 } // namespace
@@ -62,7 +70,7 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 	for (ui::DockSource &source : sources) {
 		const SourceStatus status = manager_.status(source.uuid);
 		source.selected = status.selected;
-		source.state = stateOf(status.stats.state);
+		source.state = stateOf(status);
 		source.buffered = status.stats.bufferedDuration;
 		source.bytes = status.stats.buffer.bytes;
 		source.activationLeftOut = status.activationLeftOut;
@@ -72,6 +80,7 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 		source.choiceSkipped = status.stats.choiceSkipped;
 		source.hevcFailed = status.hevcFailed;
 		source.budgetLimited = status.budgetLimited;
+		source.lowVideoMemory = status.viewTrouble == ViewTrouble::LowMemory;
 	}
 	std::sort(sources.begin(), sources.end(), [](const ui::DockSource &a, const ui::DockSource &b) {
 		return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
