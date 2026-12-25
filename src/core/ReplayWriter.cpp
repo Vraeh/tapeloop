@@ -7,12 +7,17 @@
 #include "core/ReplayNames.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <system_error>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace tapeloop {
 namespace {
@@ -109,19 +114,29 @@ std::optional<ReplayIndex> decodeManifestBytes(const ManifestBytes &bytes)
 	return decodeManifest(bytes.head, bytes.index, bytes.footer, bytes.size);
 }
 
+#ifdef TAPELOOP_COUNT_LOOKUPS
+std::atomic<size_t> &lookupCount() noexcept
+{
+	static std::atomic<size_t> count{0};
+	return count;
+}
+
+void countLookup() noexcept
+{
+	lookupCount().fetch_add(1, std::memory_order_relaxed);
+}
+#else
+void countLookup() noexcept {}
+#endif
+
 bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index)
 {
-	for (const StoredSource &source : index.sources) {
-		std::optional<uint32_t> checked;
-		for (const StoredGop &gop : source.gops) {
-			if (gop.segment == checked) {
-				continue;
-			}
-			checked = gop.segment;
-			std::error_code error;
-			if (!std::filesystem::is_regular_file(segmentPath(manifest, source, gop.segment), error)) {
-				return false;
-			}
+	for (const SegmentFile &file : segmentFilesOf(index)) {
+		countLookup();
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(segmentPath(manifest, index.sources[file.source], file.segment),
+						      error)) {
+			return false;
 		}
 	}
 	return true;
@@ -262,7 +277,7 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 	written.index = indexOf(capture);
 	appended_ = 0;
 	try {
-		prepareFolder();
+		written.warning = prepareFolder();
 		size_t stored = 0;
 		for (const CaptureSource &source : capture.sources) {
 			if (!source.clip.empty()) {
@@ -294,22 +309,50 @@ void ReplayWriter::writeTags(const std::filesystem::path &manifest, std::span<co
 		throw std::invalid_argument("not an intact replay manifest: " + utf8FromPath(manifest));
 	}
 	const TagWrite next = nextTagWrite(bytes.head);
-	file.writeAt(next.offset, encodeTagSlot(tags, next.generation));
+	const std::vector<uint8_t> slot = encodeTagSlot(tags, next.generation);
+	file.writeAt(next.offset, slot);
 	file.flush();
+	if (next.then) {
+		// The older slot is on the disk before the newer one is overwritten, so that a cut
+		// between the writes leaves the newer slot's tags. The other order, or no flush on
+		// a disk that reorders writes, could leave the older slot's instead, from before
+		// the last edit.
+		file.writeAt(*next.then, slot);
+		file.flush();
+	}
 }
 
-void ReplayWriter::prepareFolder()
+std::string ReplayWriter::prepareFolder()
 {
 	const std::filesystem::path data = folder_ / pathFromUtf8(kDataFolder);
 	if (std::filesystem::is_directory(data)) {
-		return;
+		return {};
 	}
-	const bool newFolder = !std::filesystem::exists(folder_);
+	// Each directory made is a new entry of its parent, up to the first one that existed:
+	// the recording folder itself when the base folder is new.
+	std::vector<std::filesystem::path> made;
+	for (std::filesystem::path level = data; level.has_relative_path() && !std::filesystem::exists(level);
+	     level = level.parent_path()) {
+		made.push_back(level);
+	}
 	std::filesystem::create_directories(data);
-	if (newFolder) {
-		syncDirectory(folder_.parent_path());
+	std::string warning;
+	for (const std::filesystem::path &level : made) {
+		const std::filesystem::path parent = level.parent_path();
+		try {
+			syncDirectory(parent.empty() ? std::filesystem::path(".") : parent);
+		} catch (const std::system_error &error) {
+			// The folder that existed is the user's, who may let Tapeloop write into it but
+			// not read it, and then it cannot be opened to flush it.
+			const bool refused = error.code() == std::errc::permission_denied ||
+					     error.code() == std::errc::operation_not_permitted;
+			if (&level != &made.back() || !refused) {
+				throw;
+			}
+			warning = error.what();
+		}
 	}
-	syncDirectory(folder_);
+	return warning;
 }
 
 ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
@@ -318,11 +361,15 @@ ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
 	if (found != sources_.end()) {
 		return found->second;
 	}
-	// Segments of this source already in the folder are left as they are.
+	// Segments of this source already in the folder are left as they are. Numbers from the
+	// upper half are not counted: a writer gets there only after billions of segments or
+	// past a planted name, and counting them could leave no number free before kOwnFile.
+	// openSegment passes over the names they take.
 	SourceState state;
 	std::vector<std::string> errors;
 	for (const std::filesystem::path &path : listDirectory(folder_ / pathFromUtf8(kDataFolder), errors)) {
-		if (const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key)) {
+		const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key);
+		if (sequence && *sequence < kOwnFile / 2) {
 			state.nextSequence = std::max(state.nextSequence, *sequence + 1);
 		}
 	}
@@ -404,10 +451,26 @@ void ReplayWriter::writeBatch(SourceState &state)
 ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const CaptureSource &source)
 {
 	Segment segment;
-	segment.sequence = state.nextSequence++;
-	const std::filesystem::path path =
-		folder_ / pathFromUtf8(kDataFolder) / pathFromUtf8(segmentFileName(source.key, segment.sequence));
-	segment.file = File(path, File::Mode::CreateNew);
+	// A name can be taken without being counted: since the folder was listed, with a number
+	// from the upper half, or in another letter case where the file system ignores it, as
+	// NTFS and APFS do by default. It is passed over. Numbers never go back down to a free
+	// one: it can be the name of a segment of this writer, deleted since, that the places of
+	// the GOPs it wrote still refer to.
+	while (!segment.file.isOpen()) {
+		if (state.nextSequence == kOwnFile) {
+			throw std::runtime_error("no free segment number for a source in " + utf8FromPath(folder_));
+		}
+		segment.sequence = state.nextSequence++;
+		const std::filesystem::path path = folder_ / pathFromUtf8(kDataFolder) /
+						   pathFromUtf8(segmentFileName(source.key, segment.sequence));
+		try {
+			segment.file = File(path, File::Mode::CreateNew);
+		} catch (const std::system_error &error) {
+			if (error.code() != std::errc::file_exists) {
+				throw;
+			}
+		}
+	}
 	newSegments_ = true;
 	const std::vector<uint8_t> header = encodeSegmentHeader(
 		{broadcast_, segment.sequence, source.key, shortened(source.name, kMaxSourceNameBytes)});
@@ -454,21 +517,38 @@ std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std
 		const std::string name = safeFileName(stem, kMaxFileNameBytes - suffix.size()) + suffix;
 		const std::filesystem::path manifest = folder_ / pathFromUtf8(name + std::string(kManifestExtension));
 		const std::filesystem::path part = folder_ / pathFromUtf8(name + std::string(kPartExtension));
-		if (std::filesystem::exists(manifest) || std::filesystem::exists(part)) {
+		if (nameTaken(manifest) || nameTaken(part)) {
 			continue;
 		}
+		// Another writer in the folder can take either name right after the check. The
+		// part is created only if its name is still free, and deleted only once this call
+		// has created it. The manifest gets its name from renameIfFree, which replaces
+		// nothing there, except where the file system can neither rename exclusively nor
+		// make hard links: then a file another writer creates between renameIfFree's look
+		// at the name and its rename is replaced.
+		File file;
 		try {
-			File file(part, File::Mode::CreateNew);
+			file = File(part, File::Mode::CreateNew);
+		} catch (const std::system_error &e) {
+			if (e.code() == std::errc::file_exists) {
+				continue;
+			}
+			throw;
+		}
+		try {
 			file.writeAt(0, bytes);
 			file.flush();
 			file.close();
-			renameFile(part, manifest);
+			if (renameIfFree(part, manifest)) {
+				return manifest;
+			}
 		} catch (...) {
 			std::error_code ignored;
 			std::filesystem::remove(part, ignored);
 			throw;
 		}
-		return manifest;
+		std::error_code ignored;
+		std::filesystem::remove(part, ignored);
 	}
 	throw std::runtime_error("no free name for a replay in " + utf8FromPath(folder_));
 }
@@ -533,5 +613,45 @@ std::filesystem::path segmentPath(const std::filesystem::path &manifest, const S
 	}
 	return manifest.parent_path() / pathFromUtf8(kDataFolder) / pathFromUtf8(segmentFileName(source.key, segment));
 }
+
+std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index)
+{
+	// A segment's file name is the safe form of its key, so keys that differ can share it.
+	std::vector<std::pair<std::string, uint32_t>> names;
+	names.reserve(index.sources.size());
+	for (size_t s = 0; s < index.sources.size(); ++s) {
+		names.emplace_back(safeFileName(index.sources[s].key), static_cast<uint32_t>(s));
+	}
+	std::sort(names.begin(), names.end());
+	std::vector<uint32_t> namedBy(names.size());
+	for (size_t i = 0; i < names.size(); ++i) {
+		const bool shared = i > 0 && names[i].first == names[i - 1].first;
+		namedBy[names[i].second] = shared ? namedBy[names[i - 1].second] : names[i].second;
+	}
+
+	std::vector<SegmentFile> files;
+	for (size_t s = 0; s < index.sources.size(); ++s) {
+		std::optional<uint32_t> last;
+		for (const StoredGop &gop : index.sources[s].gops) {
+			if (gop.segment != last) {
+				last = gop.segment;
+				// Every GOP of a self-contained replay is in the one file.
+				files.push_back({gop.segment == kOwnFile ? 0 : namedBy[s], gop.segment});
+			}
+		}
+	}
+	std::sort(files.begin(), files.end(), [](const SegmentFile &a, const SegmentFile &b) {
+		return std::tie(a.source, a.segment) < std::tie(b.source, b.segment);
+	});
+	files.erase(std::unique(files.begin(), files.end()), files.end());
+	return files;
+}
+
+#ifdef TAPELOOP_COUNT_LOOKUPS
+size_t segmentLookups() noexcept
+{
+	return lookupCount().load(std::memory_order_relaxed);
+}
+#endif
 
 } // namespace tapeloop

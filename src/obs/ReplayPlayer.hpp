@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/DecodePlanner.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
@@ -59,12 +60,17 @@ struct PlayerState {
 // Plays one clip at a time. tick() moves the playhead by the elapsed time it is given,
 // the decoder decodes the frame the playhead is on, and render() draws the last frame
 // decoded for the current clip. Decoding runs on a thread of the player's own once
-// start() is called, and never on the thread of tick() and render(), which in OBS is
-// the graphics thread: a frame takes as long to decode as it takes, and the picture on
+// start() is called, and never on the thread of tick() or render(), which in OBS is the
+// graphics thread: a frame takes as long to decode as it takes, and the picture on
 // screen follows when it is ready. Before start() the caller runs decodeNext() itself.
 //
 // Controls and load() may come from any thread and take effect at the next tick, in the
-// order they were given. tick() and render() run on one thread. Once warm, playing,
+// order they were given. Calls to tick() do not overlap, nor do calls to render(), which
+// run inside the graphics context. OBS makes both on its graphics thread, but whatever
+// draws the source on a thread of its own, as a plugin taking a screenshot of it may,
+// calls render() while the source ticks. They share nothing outside the lock: a render()
+// that starts after the tick that takes a clip in draws nothing of the clip before, and
+// one that was drawing then reports no frame drawn in state(). Once warm, playing,
 // stepping and scrubbing allocate nothing on any of these threads, except what the
 // planner needs for a GOP longer than any before it.
 //
@@ -175,6 +181,7 @@ private:
 		PlayDirection direction = PlayDirection::Forward;
 	};
 	struct Shown {
+		uint64_t clip = 0;
 		size_t frame = 0;
 		uint32_t width = 0;
 		uint32_t height = 0;
@@ -201,9 +208,10 @@ private:
 		bool onGpu = false;
 	};
 
-	// The controls of a tick are far fewer than this; one past them is dropped, but for
-	// the release of a scrub hold, as a scrub must not outlast the input that held it. The
-	// room past them fits one release of each hold.
+	// The controls of a tick are far fewer than this. One past them, as when OBS does not
+	// tick for a while, is dropped, and the log says so at most once a minute. The release
+	// of a scrub hold is not, as a scrub must not outlast the input that held it: the room
+	// past them fits one release of each hold.
 	static constexpr size_t kMaxCommands = 64;
 	static constexpr size_t kCommandRoom = kMaxCommands + kScrubHolders * kScrubDirections;
 
@@ -225,12 +233,14 @@ private:
 	DecodePlannerConfig plannerConfig_;
 	GpuPictures *gpu_;
 
-	// Under mutex_: the controls given since the last tick, the clip loaded last, what
-	// the decoding side is asked for, and the state.
+	// Under mutex_: the controls given since the last tick and the pace of the log line
+	// for those dropped, the clip loaded last, what the decoding side is asked for, and
+	// the state.
 	mutable std::mutex mutex_;
 	std::condition_variable wake_;
 	std::array<Command, kCommandRoom> commands_{};
 	size_t commandCount_ = 0;
+	FailurePacer drops_;
 	uint64_t loads_ = 0;
 	bool timesPending_ = false;
 	// How many of the commands came before the load.
@@ -248,7 +258,7 @@ private:
 	// the playhead will have once a tick applies them.
 	Playhead ahead_;
 
-	// The thread of tick() and render() only.
+	// tick() only. The clip goes to render() through state_.
 	Playhead playhead_;
 	std::array<Command, kCommandRoom> applying_{};
 	std::vector<Nanoseconds> loadingTimes_;
@@ -256,7 +266,8 @@ private:
 	size_t frames_ = 0;
 	bool ended_ = false;
 	std::optional<Wanted> posted_;
-	// The frame the renderer or the GpuPictures holds, while it is of the current clip.
+
+	// render() only. The frame the renderer or the GpuPictures holds, and its clip.
 	std::optional<Shown> onScreen_;
 	// The size the GpuPictures was last prepared for, whether it ever refused one, after
 	// which it is not prepared again, and the generation it had at the last render().
