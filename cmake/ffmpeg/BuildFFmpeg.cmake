@@ -10,8 +10,10 @@
 # and nasm of MSYS2 (C:/msys64, or MSYS2_ROOT). nasm is needed everywhere. On Windows,
 # -DVISUAL_STUDIO=<installation>, -DWINDOWS_SDK=<version> and -DVC_TOOLSET=<version>
 # pick the compiler the plugin uses; without them, the newest Visual Studio and its
-# defaults. The version and the options below are the build's identity:
-# cmake/ffmpeg/ffmpeg.cmake keys the install directory on this file's hash.
+# defaults. Elsewhere -DC_COMPILER=<command>, -DCXX_COMPILER=<command> and
+# -DARCHIVER=<path> name the tools; without them, FFmpeg's configure picks its own. The
+# version and the options below are the build's identity: cmake/ffmpeg/ffmpeg.cmake keys
+# the install directory on this file's hash.
 cmake_minimum_required(VERSION 3.28)
 
 set(version 8.1.4)
@@ -62,6 +64,16 @@ if(CMAKE_HOST_WIN32)
 else()
   # -fPIC: the static libraries end up in a shared object.
   list(APPEND options --enable-pthreads --enable-pic)
+  # Quoted for the shell, as a compiler may come with arguments ("ccache gcc").
+  if(C_COMPILER)
+    list(APPEND options "--cc='${C_COMPILER}'")
+  endif()
+  if(CXX_COMPILER)
+    list(APPEND options "--cxx='${CXX_COMPILER}'")
+  endif()
+  if(ARCHIVER)
+    list(APPEND options "--ar='${ARCHIVER}'")
+  endif()
 endif()
 if(CMAKE_HOST_LINUX)
   # The plugin's own hardening (cmake/linux/compilerconfig.cmake). Static libraries are not
