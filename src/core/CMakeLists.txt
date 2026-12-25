@@ -42,6 +42,8 @@ target_sources(
     MediaTime.hpp
     MomentCutter.cpp
     MomentCutter.hpp
+    MutePolicy.cpp
+    MutePolicy.hpp
     ParameterSets.cpp
     ParameterSets.hpp
     Playhead.cpp

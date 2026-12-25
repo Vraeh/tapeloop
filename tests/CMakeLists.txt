@@ -72,6 +72,7 @@ target_sources(
     core/LeaseHolder.hpp
     core/MediaTimeTests.cpp
     core/MomentCutterTests.cpp
+    core/MutePolicyTests.cpp
     core/NalUnitWriter.hpp
     core/ParameterSetsTests.cpp
     core/PlayheadTests.cpp
