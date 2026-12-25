@@ -175,6 +175,18 @@ int openRegularFile(const std::filesystem::path &path, int flags)
 	return fd;
 }
 
+// Ends a rename that was made in the folder. Nothing after it may fail the call: the file
+// has its new name.
+RenameResult endRename(const std::filesystem::path &folder) noexcept
+{
+	try {
+		syncDirectory(folder);
+	} catch (...) {
+		return RenameResult::NotDurable;
+	}
+	return RenameResult::Durable;
+}
+
 #endif
 
 } // namespace
@@ -389,21 +401,22 @@ void File::close() noexcept
 
 void syncDirectory(const std::filesystem::path &) {}
 
-void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
 {
 	if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 		throwLastError("cannot rename", &from);
 	}
+	return RenameResult::Durable;
 }
 
-bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
 {
 	if (!failedByHook("exclusive rename", to) && MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
-		return true;
+		return RenameResult::Durable;
 	}
 	const DWORD code = GetLastError();
 	if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 	throw std::system_error(static_cast<int>(code), std::system_category(), describe("cannot rename", from));
 }
@@ -512,6 +525,9 @@ void File::close() noexcept
 
 void syncDirectory(const std::filesystem::path &directory)
 {
+	if (failedByHook("directory flush", directory)) {
+		throwErrno("cannot flush the directory", &directory);
+	}
 	const int fd = openFile(directory, O_RDONLY | O_DIRECTORY);
 	if (fd < 0) {
 		throwErrno("cannot open the directory", &directory);
@@ -534,54 +550,52 @@ void syncDirectory(const std::filesystem::path &directory)
 	}
 }
 
-void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
 {
 	// Made before the rename, so that running out of memory never fails one that was made.
 	const std::filesystem::path folder = to.parent_path();
 	if (::rename(from.c_str(), to.c_str()) != 0) {
 		throwErrno("cannot rename", &from);
 	}
-	syncDirectory(folder);
+	return endRename(folder);
 }
 
 // Each way below claims the name, finds it taken, or fails otherwise, and then the next
 // way decides. File systems that lack a way refuse it with different errors (ENOSYS,
 // EINVAL, EPERM on FAT, EOPNOTSUPP, or whatever a FUSE daemon returns), so any error but
 // EEXIST goes on, down to the plain rename at the end, whose error is the one reported.
-bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
 {
 	// As in renameFile.
 	const std::filesystem::path folder = to.parent_path();
 #if defined(__linux__)
 	if (!failedByHook("exclusive rename", to) &&
 	    ::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
-		syncDirectory(folder);
-		return true;
+		return endRename(folder);
 	}
 	if (errno == EEXIST) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 #endif
 	// A hard link cannot land on a name that is taken, so it claims the name; the old one
-	// goes after.
+	// goes after. One that stays is a second name for a file that has the new one, and no
+	// reason to fail: both callers use temporary names, which a scan deletes.
 	if (!failedByHook("link", to) && ::link(from.c_str(), to.c_str()) == 0) {
-		if (::unlink(from.c_str()) != 0) {
-			throwErrno("cannot remove", &from);
+		if (!failedByHook("unlink", from)) {
+			::unlink(from.c_str());
 		}
-		syncDirectory(folder);
-		return true;
+		return endRename(folder);
 	}
 	if (errno == EEXIST) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 	// Without either, all that is left is to look at the name itself, a link there taking
 	// it, and rename after. Whatever another writer puts at the name between the look and
 	// the rename is replaced: nothing on such a file system closes that gap.
 	if (nameTaken(to)) {
-		return false;
+		return RenameResult::NameTaken;
 	}
-	renameFile(from, to);
-	return true;
+	return renameFile(from, to);
 }
 
 bool lowerThreadIoPriority() noexcept

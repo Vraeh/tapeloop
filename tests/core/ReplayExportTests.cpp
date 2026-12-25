@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -204,6 +205,15 @@ int failOnceCreated(std::string_view call, const fs::path &)
 	}
 	return 0;
 }
+
+#ifndef _WIN32
+
+int failDirectoryFlush(std::string_view call, const fs::path &)
+{
+	return call == "directory flush" ? EIO : 0;
+}
+
+#endif
 
 ExportResult exportOnce(ReplayExporter &exporter, ExportRequest request)
 {
@@ -677,6 +687,27 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	CHECK(namesIn(dir.path() / "Export").empty());
 	exporter.stop();
 }
+
+#ifndef _WIN32
+
+TEST_CASE("an export whose folder cannot be flushed once it has its name is done")
+{
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	const tapeloop::test::ClaimHookScope hook(failDirectoryFlush);
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		CAPTURE(static_cast<int>(format));
+		const ExportResult result = exportOnce(exporter, requestFor(written, format));
+		CHECK(result.error.empty());
+		REQUIRE(result.files.size() == 1);
+		CHECK(fs::exists(result.files.front()));
+	}
+	CHECK(namesIn(tapeloop::exportFolderOf(written.manifest)).size() == 2);
+}
+
+#endif
 
 TEST_CASE("an export that runs out of memory is reported and leaves no file")
 {

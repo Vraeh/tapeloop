@@ -204,6 +204,10 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
+- `[tapeloop] Replay %llu could be lost if the power goes out soon: its folder could not
+  be flushed to the disk`, right after the line above, on macOS and Linux only: the
+  replay is saved and plays as any other, but the file system did not confirm that its
+  name in the folder is on the disk. Some network and FUSE mounts may never do so.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:

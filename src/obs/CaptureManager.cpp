@@ -627,6 +627,11 @@ void CaptureManager::takeStoreResults()
 			     static_cast<unsigned long long>(id), utf8FromPath(result.written->manifest).c_str(),
 			     static_cast<unsigned long long>(result.written->bytesAppended),
 			     result.written->gopsAppended, result.written->gopsShared);
+			if (!result.written->durable) {
+				blog(LOG_WARNING,
+				     "[tapeloop] Replay %llu could be lost if the power goes out soon: its folder could not be flushed to the disk",
+				     static_cast<unsigned long long>(id));
+			}
 			// Tags given while it was being written were not in the capture.
 			const bool tagged = !library_.tagsOf(id).empty();
 			library_.stored(id, result.written->manifest, std::move(result.written->index));

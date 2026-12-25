@@ -138,14 +138,15 @@ std::vector<size_t> gopFrames(const StoredSource &source)
 
 // Gives the written file the name it was written for, or the next free one if something
 // took that name meanwhile, and returns the name. A file that took it is replaced only
-// where renameIfFree cannot rename exclusively.
+// where renameIfFree cannot rename exclusively. A name that is not durable is no failure:
+// the file is there, and losing it to a power cut loses a copy that can be made again.
 std::filesystem::path publish(const std::filesystem::path &partPath, const std::filesystem::path &target,
 			      const std::string &stem, const std::string &extension,
 			      const std::vector<std::filesystem::path> &taken)
 {
 	std::filesystem::path path = target;
 	for (int tries = 0; tries < kMaxNameTries; ++tries) {
-		if (renameIfFree(partPath, path)) {
+		if (renameIfFree(partPath, path) != RenameResult::NameTaken) {
 			return path;
 		}
 		path = freeExportPath(target.parent_path(), stem, extension, taken);

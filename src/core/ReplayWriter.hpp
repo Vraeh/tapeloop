@@ -64,6 +64,9 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
+	// False when the folder could not be flushed once the manifest had its name: the
+	// replay is there, like any other, but losing power soon after can still lose it.
+	bool durable = true;
 };
 
 // Where the files of a replay are, for one played while they are being written: set once
@@ -109,7 +112,7 @@ public:
 	// tags that do not fit, both before anything is written. Throws std::system_error,
 	// std::length_error or std::runtime_error when it cannot be written; the later
 	// captures of its sources then write their GOPs again, into new segments. Either way
-	// the replay is not saved.
+	// the replay is not saved; once its manifest has its name, nothing throws.
 	WrittenReplay write(const ReplayCapture &capture);
 
 	// Writes the tags into the manifest's older tag slot and, when the newer one holds the
@@ -162,7 +165,8 @@ private:
 	void retire(SourceState &state);
 	void flushSegments();
 	void forgetGopsBefore(Nanoseconds time);
-	std::filesystem::path publishManifest(const std::string &stem, std::span<const uint8_t> bytes);
+	// Fills in the manifest's path and whether its name is durable.
+	void publishManifest(const std::string &stem, std::span<const uint8_t> bytes, WrittenReplay &written);
 
 	ReplayWriterConfig config_;
 	std::filesystem::path folder_;

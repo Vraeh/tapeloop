@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -30,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 using tapeloop::CaptureSource;
@@ -68,12 +70,15 @@ namespace {
 
 // What the file hook does. It stands for another writer in the folder, which links the
 // name raced to nothing right before this writer creates it (atCreate) or publishes to it,
-// once. Exclusive renames and links fail with the errors set, 0 letting them run.
+// once. Exclusive renames, links and removing the old name of a linked file fail with the
+// errors set, 0 letting them run, and so does flushing the directory unflushed.
 struct HookPlan {
 	fs::path raced{};
 	bool atCreate = false;
 	int renameError = 0;
 	int linkError = 0;
+	int unlinkError = 0;
+	fs::path unflushed{};
 };
 
 HookPlan plan;
@@ -87,6 +92,12 @@ int planHook(std::string_view call, const fs::path &path) noexcept
 	}
 	if (call == "exclusive rename") {
 		return plan.renameError;
+	}
+	if (call == "unlink") {
+		return plan.unlinkError;
+	}
+	if (call == "directory flush") {
+		return path == plan.unflushed ? EIO : 0;
 	}
 	return call == "link" ? plan.linkError : 0;
 }
@@ -448,6 +459,91 @@ TEST_CASE("a replay is published where the file system can neither rename exclus
 	CHECK(fs::is_symlink(dir.path() / "same (2).tplp"));
 	CHECK_FALSE(fs::exists(dir.path() / "same (2).tplp.part"));
 }
+#endif
+
+#ifndef _WIN32
+
+TEST_CASE("a replay whose folder cannot be flushed once it has its name is written, not durable")
+{
+	// Published by an exclusive rename, a link, and a plain rename.
+	for (const auto &[renameError, linkError] :
+	     std::initializer_list<std::pair<int, int>>{{0, 0}, {EINVAL, 0}, {EINVAL, EPERM}}) {
+		CAPTURE(renameError, linkError);
+		TempDirectory base;
+		const fs::path folder = base.path() / "Liga";
+		const Gops gops = makeGops(4);
+		ReplayWriter writer;
+		CHECK(writer.write(captureOf(folder, {sourceOf("a", slice(gops, 0, 2))}, "first")).durable);
+
+		plan = HookPlan{.renameError = renameError, .linkError = linkError, .unflushed = folder};
+		std::optional<WrittenReplay> second;
+		{
+			const ClaimHookScope hook(planHook);
+			CHECK_NOTHROW(second = writer.write(captureOf(folder, {sourceOf("a", gops)}, "second")));
+		}
+		REQUIRE(second);
+		CHECK_FALSE(second->durable);
+		CHECK(second->manifest == folder / "second.tplp");
+		CHECK_FALSE(fs::exists(folder / "second.tplp.part"));
+
+		const tapeloop::ReplayScan scan = tapeloop::scanReplays(base.path());
+		CHECK(scan.errors.empty());
+		REQUIRE(scan.replays.size() == 2);
+		CHECK(scan.replays[1].manifest == second->manifest);
+		CHECK(scan.replays[1].intact);
+		CHECK(scan.replays[1].id == second->index.id);
+
+		// Its GOPs were on the disk before its manifest, so the next capture shares them.
+		const WrittenReplay third = writer.write(captureOf(folder, {sourceOf("a", gops)}, "third"));
+		CHECK(third.durable);
+		CHECK(third.gopsShared == 4);
+		requireReadsBack(third.manifest, third.index.sources[0], gops);
+	}
+}
+
+TEST_CASE("a replay published with a link is written when its temporary name stays")
+{
+	TempDirectory base;
+	const fs::path folder = base.path() / "Liga";
+	plan = HookPlan{.renameError = EINVAL, .unlinkError = EACCES};
+	std::optional<WrittenReplay> written;
+	{
+		const ClaimHookScope hook(planHook);
+		CHECK_NOTHROW(written = ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(2))}, "goal")));
+	}
+	REQUIRE(written);
+	CHECK(written->durable);
+	CHECK(written->manifest == folder / "goal.tplp");
+
+	const tapeloop::ReplayScan scan = tapeloop::scanReplays(base.path());
+	CHECK(scan.removed == std::vector<fs::path>{folder / "goal.tplp.part"});
+	REQUIRE(scan.replays.size() == 1);
+	CHECK(scan.replays[0].manifest == written->manifest);
+	CHECK(scan.replays[0].intact);
+}
+
+TEST_CASE("a capture whose new segments' folder cannot be flushed fails before it has a manifest")
+{
+	TempDirectory base;
+	const fs::path folder = base.path() / "Liga";
+	const Gops gops = makeGops(2);
+	ReplayWriter writer;
+	writer.write(captureOf(folder, {sourceOf("a", gops)}, "first"));
+
+	plan = HookPlan{.unflushed = folder / "data"};
+	{
+		const ClaimHookScope hook(planHook);
+		CHECK_THROWS_AS(writer.write(captureOf(folder, {sourceOf("b", gops)}, "second")), std::system_error);
+	}
+	CHECK_FALSE(fs::exists(folder / "second.tplp"));
+	CHECK_FALSE(fs::exists(folder / "second.tplp.part"));
+	CHECK(tapeloop::scanReplays(base.path()).replays.size() == 1);
+
+	const WrittenReplay again = writer.write(captureOf(folder, {sourceOf("b", gops)}, "second"));
+	CHECK(again.durable);
+	CHECK(again.gopsAppended == 2);
+}
+
 #endif
 
 TEST_CASE("a writer appends only to segments it created")

@@ -287,7 +287,7 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 		}
 		flushSegments();
 		written.bytesAppended = appended_;
-		written.manifest = publishManifest(capture.stem, encodeManifest(written.index, capture.tags));
+		publishManifest(capture.stem, encodeManifest(written.index, capture.tags), written);
 	} catch (...) {
 		// What is on disk of these sources may be half written or not durable: later
 		// captures start over in new segments.
@@ -507,12 +507,12 @@ void ReplayWriter::forgetGopsBefore(Nanoseconds time)
 	}
 }
 
-std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std::span<const uint8_t> bytes)
+void ReplayWriter::publishManifest(const std::string &stem, std::span<const uint8_t> bytes, WrittenReplay &written)
 {
 	for (int number = 1; number <= kMaxNameTries; ++number) {
 		const std::string suffix = number > 1 ? " (" + std::to_string(number) + ")" : std::string();
 		const std::string name = safeFileName(stem, kMaxFileNameBytes - suffix.size()) + suffix;
-		const std::filesystem::path manifest = folder_ / pathFromUtf8(name + std::string(kManifestExtension));
+		std::filesystem::path manifest = folder_ / pathFromUtf8(name + std::string(kManifestExtension));
 		const std::filesystem::path part = folder_ / pathFromUtf8(name + std::string(kPartExtension));
 		if (nameTaken(manifest) || nameTaken(part)) {
 			continue;
@@ -536,8 +536,13 @@ std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std
 			file.writeAt(0, bytes);
 			file.flush();
 			file.close();
-			if (renameIfFree(part, manifest)) {
-				return manifest;
+			const RenameResult renamed = renameIfFree(part, manifest);
+			if (renamed != RenameResult::NameTaken) {
+				// Moved, since a copy could run out of memory and fail a replay that is
+				// published.
+				written.manifest = std::move(manifest);
+				written.durable = renamed == RenameResult::Durable;
+				return;
 			}
 		} catch (...) {
 			std::error_code ignored;

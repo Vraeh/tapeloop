@@ -76,14 +76,26 @@ void setFileHook(FileHook hook) noexcept;
 // its renames are written through and its file creation is durable with the file.
 void syncDirectory(const std::filesystem::path &directory);
 
-// Renames from to to, replacing to if it exists, and returns once the rename is durable.
-void renameFile(const std::filesystem::path &from, const std::filesystem::path &to);
+// What became of a rename that did not fail.
+enum class RenameResult {
+	// Something has the new name already, so nothing was renamed.
+	NameTaken,
+	Durable,
+	// The file has its new name, but its directory could not be flushed, so losing power
+	// can still undo the rename. Never on Windows.
+	NotDurable,
+};
 
-// Renames from to to unless anything has the name to, a link to nothing included, and
-// returns whether it did once the rename is durable. On a file system that can neither
-// rename exclusively nor make hard links, it looks at to first and renames after, and
-// whatever another writer puts at to in between is replaced.
-bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to);
+// Renames from to to, replacing to if it exists. Throws only when the file does not have
+// its new name.
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to);
+
+// Renames from to to unless anything has the name to, a link to nothing included. Throws
+// only when the file does not have its new name. On a file system that can neither rename
+// exclusively nor make hard links, it looks at to first and renames after, and whatever
+// another writer puts at to in between is replaced. On one that makes hard links but
+// cannot rename exclusively, the old name stays when it cannot be removed.
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to);
 
 // Whether anything has the name path, a link counting whatever it leads to, or the name
 // cannot be checked. Never follows a link, so a loop is taken like any other.
@@ -97,10 +109,11 @@ bool lowerThreadIoPriority() noexcept;
 #ifdef TAPELOOP_FILE_HOOK
 // Test builds only. Called right before a file is created by CreateNew ("create"),
 // renamed without replacing ("exclusive rename") or hard linked ("link"), with the path
-// the call makes. It can put something at that path first, as another writer would, and
-// makes the call fail by returning an error code (errno, or a Windows error code)
-// instead of 0. Exclusive renames are tried on Linux and Windows, links on Linux and
-// macOS.
+// the call makes, before the old name of a linked file is removed ("unlink"), and before
+// a directory is flushed ("directory flush"). It can put something at that path first, as
+// another writer would, and makes the call fail by returning an error code (errno, or a
+// Windows error code) instead of 0. Exclusive renames are tried on Linux and Windows, the
+// other calls but "create" on Linux and macOS.
 using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
 void setClaimHook(ClaimHook hook) noexcept;
 #endif
