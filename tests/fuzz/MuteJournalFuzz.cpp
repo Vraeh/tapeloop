@@ -147,6 +147,7 @@ public:
 			event();
 		}
 		listening_ = false;
+		racing_ = false;
 		restore();
 		// A save after the replay takes the last of the mutes out of the file.
 		save();
@@ -162,6 +163,7 @@ public:
 		}
 		if (!checking_) {
 			lastRead_ = {uuid, state && state->muted};
+			changeMeanwhile();
 		}
 		return state;
 	}
@@ -170,6 +172,7 @@ public:
 	{
 		require(!calls_.empty() && !uuid.empty());
 		Source *source = find(uuid);
+		// What it was just found to be, although it can have changed since.
 		require(source && source->there && lastRead_.uuid == uuid && lastRead_.muted != muted);
 		if (muted) {
 			const Meeting *met = metUnmuted(uuid);
@@ -200,7 +203,7 @@ private:
 			return;
 		}
 		--events_;
-		switch (input_.byte() % 16) {
+		switch (input_.byte() % 17) {
 		case 1:
 			walk(true);
 			break;
@@ -258,10 +261,13 @@ private:
 			}
 			break;
 		case 14:
-			mute_->changedOutside("a source of nobody's");
+			mute_->changedOutside("a source of nobody's", input_.flag());
 			break;
 		case 15:
 			listening_ = !listening_;
+			break;
+		case 16:
+			racing_ = !racing_;
 			break;
 		default:
 			break;
@@ -371,6 +377,30 @@ private:
 		notices_.push_back({source.facts.uuid, muted});
 	}
 
+	// What the user does on another thread while Tapeloop or OBS is at work.
+	void changeMeanwhile()
+	{
+		if (!racing_) {
+			return;
+		}
+		const uint8_t change = input_.byte();
+		Source *source = (change & 1) != 0 ? pick() : nullptr;
+		if (!source) {
+			return;
+		}
+		changeByUser(*source, (change & 2) != 0);
+		// The policy can have looked at it before or after, to judge its copies.
+		if (!calls_.empty() && source->everHeld != Answer::No) {
+			for (const std::string &uuid : calls_.back().judged) {
+				Source *copy = find(uuid);
+				if (copy && copy->facts.isPrivate &&
+				    (copy->held == Answer::Yes || copy->theirs == Answer::Yes)) {
+					copy->held = copy->everHeld = copy->theirs = Answer::Maybe;
+				}
+			}
+		}
+	}
+
 	bool untold(const Source &source) const
 	{
 		return std::any_of(notices_.begin(), notices_.end(),
@@ -384,10 +414,37 @@ private:
 			const Notice notice = notices_.front();
 			notices_.pop_front();
 			if (Source *source = find(notice.uuid)) {
-				source->held = Answer::No;
-				source->theirs = Answer::Yes;
+				hear(*source, notice.muted);
 			}
-			mute_->changedOutside(notice.uuid);
+			mute_->changedOutside(notice.uuid, notice.muted);
+		}
+	}
+
+	void hear(Source &source, bool muted)
+	{
+		// The user unmuted it, and it is muted: Tapeloop came later, or the user again,
+		// whose notice comes next.
+		const bool overwritten = !muted && (!source.there || source.facts.muted);
+		// One already given back is only held again if another notice had taken it.
+		Answer canBeHeld = source.held;
+		if (airing_ && source.held != Answer::Yes) {
+			canBeHeld = std::max(source.held, std::min(source.everHeld, source.theirs));
+		}
+		if (!overwritten || canBeHeld == Answer::No) {
+			source.held = Answer::No;
+			source.theirs = Answer::Yes;
+		} else if (!source.facts.muted) {
+			// It went as the user left it, which only shows when it comes back.
+			source.held = Answer::Maybe;
+			source.theirs = Answer::Yes;
+		} else if (canBeHeld == Answer::Yes) {
+			source.held = Answer::Yes;
+			source.theirs = Answer::No;
+		} else {
+			source.held = source.theirs = Answer::Maybe;
+		}
+		if (muted && source.facts.muted) {
+			source.origin = {.airing = 0, .uuid = source.facts.uuid};
 		}
 	}
 
@@ -608,8 +665,11 @@ private:
 				saved_.sources.push_back(source);
 			}
 		}
+		// OBS has written the sources, and asks for the journal later.
+		changeMeanwhile();
 		saved_.journal = journalNow();
 		require(decodeMuteJournal(saved_.journal) == saved_.journal);
+		changeMeanwhile();
 		mute_->saved();
 		mutesInFile_ = !saved_.journal.empty();
 	}
@@ -768,6 +828,8 @@ private:
 	bool mutesInFile_ = false;
 	// Whether something acts on the signals of the policy's own mutes.
 	bool listening_ = false;
+	// Whether the user changes mutes while the policy or a save is at work.
+	bool racing_ = false;
 	// The journal is asked for by a check, which is no moment for anything to happen.
 	bool checking_ = false;
 };

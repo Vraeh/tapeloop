@@ -116,7 +116,12 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 // thread that makes the other calls.
 //
 // Whoever uses it listens to the mute of every source in the walks it passes, not only of
-// those it is asked to mute: a copy found muted can be held too.
+// those it is asked to mute: a copy found muted can be held too. It tells every change that
+// it did not make itself with changedOutside(), in the order they came and leaving none
+// out. The ones still to be told go before each call to start(), walkAgain() and restore(),
+// and before OBS starts to save, but not between that and saved(): OBS writes the sources
+// before it asks for the journal, and a source handed back in between would be muted in the
+// file with nothing there to say who did it.
 class ProgramMute {
 public:
 	explicit ProgramMute(ProgramSources &sources) noexcept : sources_(sources) {}
@@ -134,9 +139,9 @@ public:
 	// gives back the copies of what the airing had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
 	// Someone else set the mute of a source, to whatever value: it is theirs until the
-	// airing ends and the program is given back. A change that a mute set here has
-	// overwritten since must not be told, or that mute would stay.
-	void changedOutside(const std::string &uuid);
+	// airing ends and the program is given back. The exception is a source they unmuted that
+	// is muted now by a mute set here, which came later and has to be given back.
+	void changedOutside(const std::string &uuid, bool muted);
 	// Ends the airing. The walk is of the program as it is now, for the copies that no walk
 	// has met, and empty when there is no program to walk. Every way off air calls it, so it
 	// can come more than once. True while the collection's file has mutes of Tapeloop's in
@@ -168,6 +173,7 @@ private:
 	void mute(std::span<const WalkedSource> walk);
 	void adoptCopies(std::span<const WalkedSource> alreadyMuted);
 	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
+	void handToUser(const std::string &uuid);
 	void giveBack();
 
 	ProgramSources &sources_;

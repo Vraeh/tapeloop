@@ -125,7 +125,7 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 		}
 		if (held_.contains(source.uuid) != state->muted) {
 			// Held and heard, or muted since the walk: someone else did it.
-			changedOutside(source.uuid);
+			handToUser(source.uuid);
 		} else if (!state->muted) {
 			hold(source.uuid, state->name, source.isPrivate);
 			sources_.setMuted(source.uuid, true);
@@ -176,10 +176,27 @@ void ProgramMute::hold(const std::string &uuid, const std::string &name, bool is
 	held_.insert(uuid);
 }
 
-void ProgramMute::changedOutside(const std::string &uuid)
+void ProgramMute::handToUser(const std::string &uuid)
 {
 	users_.insert(uuid);
 	held_.erase(uuid);
+}
+
+void ProgramMute::changedOutside(const std::string &uuid, bool muted)
+{
+	if (!muted && muted_.contains(uuid) && (airing_ || held_.contains(uuid))) {
+		const std::optional<SourceState> state = sources_.state(uuid);
+		if (!state || state->muted) {
+			// The mute set here overwrote theirs. An earlier notice, of a mute that this
+			// one undid, can have handed the source over. One that is gone would come back
+			// as it went, and that is looked at then.
+			held_.insert(users_.extract(uuid));
+			if (held_.contains(uuid)) {
+				return;
+			}
+		}
+	}
+	handToUser(uuid);
 }
 
 bool ProgramMute::restore(std::span<const WalkedSource> walk)
