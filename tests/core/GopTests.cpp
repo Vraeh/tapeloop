@@ -9,18 +9,33 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <optional>
 #include <vector>
 
 using tapeloop::CodecConfig;
 using tapeloop::EncodedPacket;
+using tapeloop::GopBuffers;
 using tapeloop::GopBuilder;
 using tapeloop::Nanoseconds;
 using tapeloop::VideoCodec;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::SyntheticEncoder;
+
+namespace {
+
+// A GOP of `count` packets, all with the same data.
+void appendGop(GopBuilder &builder, const std::vector<uint8_t> &data, int count, Nanoseconds frameDuration)
+{
+	for (int i = 0; i < count; ++i) {
+		builder.append({data, i, i, i * frameDuration, i == 0});
+	}
+}
+
+} // namespace
 
 TEST_CASE("GopBuilder copies packets into one block")
 {
@@ -190,6 +205,86 @@ TEST_CASE("GopBuilder does not allocate per packet in steady state")
 		}
 		CHECK(allocations.count() == 0);
 	}
+}
+
+TEST_CASE("GopBuilder keeps its buffers until a GOP needs far less than they hold")
+{
+	const Nanoseconds frameDuration{16'666'667};
+	const std::vector<uint8_t> data(1'000'000);
+	GopBuilder builder(frameDuration);
+	CHECK_FALSE(builder.takeExcess().has_value());
+
+	// GOPs of 20 to 40 MB, as from an encoder whose GOPs vary, keep the buffers.
+	for (const int count : {40, 20, 40, 20}) {
+		CAPTURE(count);
+		appendGop(builder, data, count, frameDuration);
+		builder.seal();
+		CHECK_FALSE(builder.takeExcess().has_value());
+	}
+
+	appendGop(builder, data, 2, frameDuration);
+	builder.seal();
+	const std::optional<GopBuffers> excess = builder.takeExcess();
+	REQUIRE(excess.has_value());
+	CHECK(excess->bytes.capacity() >= 40'000'000);
+	CHECK(builder.empty());
+
+	// What the builder starts again with is small enough to stay whatever comes.
+	appendGop(builder, data, 2, frameDuration);
+	CHECK(builder.byteSize() == 2'000'000);
+	builder.seal();
+	appendGop(builder, data, 1, frameDuration);
+	builder.seal();
+	CHECK_FALSE(builder.takeExcess().has_value());
+}
+
+TEST_CASE("GopBuilder keeps buffers of a usual size however small a GOP is")
+{
+	// As scene cuts make them: a GOP of 12 MB, then one of 100 kB.
+	const Nanoseconds frameDuration{16'666'667};
+	GopBuilder builder(frameDuration);
+	appendGop(builder, std::vector<uint8_t>(1'000'000), 12, frameDuration);
+	builder.seal();
+	appendGop(builder, std::vector<uint8_t>(100'000), 1, frameDuration);
+	builder.seal();
+	CHECK_FALSE(builder.takeExcess().has_value());
+}
+
+TEST_CASE("GopBuilder gives its buffers back with the GOP it drops")
+{
+	SyntheticEncoder encoder({});
+	GopBuilder builder(encoder.frameDuration());
+	builder.setCodecConfig(VideoCodec::Hevc, nullptr);
+	for (int i = 0; i < 30; ++i) {
+		builder.append(encoder.next());
+	}
+
+	const GopBuffers dropped = builder.release();
+	CHECK(dropped.bytes.size() == 4096 + 29 * 1024);
+	CHECK(dropped.packets.size() == 30);
+	CHECK(builder.empty());
+	CHECK(builder.byteSize() == 0);
+
+	builder.append(encoder.next());
+	const auto next = builder.seal();
+	CHECK(next->packets().size() == 1);
+	CHECK(next->codec() == VideoCodec::Hevc);
+	CHECK(tapeloop::test::hasExpectedBytes(*next));
+}
+
+TEST_CASE("GopBuilder caps what it reserves for the next GOP")
+{
+	const Nanoseconds frameDuration{16'666'667};
+	const std::vector<uint8_t> data(1'000'000);
+	GopBuilder builder(frameDuration);
+	appendGop(builder, data, 40, frameDuration);
+	builder.seal();
+	builder.release();
+
+	appendGop(builder, data, 1, frameDuration);
+	const size_t reserved = builder.release().bytes.capacity();
+	CHECK(reserved >= 1'000'000);
+	CHECK(reserved < 20'000'000);
 }
 
 TEST_CASE("GopBuilder loses nothing when sealing fails")

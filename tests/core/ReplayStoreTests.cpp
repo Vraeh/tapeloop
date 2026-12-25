@@ -332,6 +332,20 @@ TEST_CASE("a capture waiting to be written counts for what its buffer no longer 
 	{
 		counted = gops.back()->byteSize();
 	}
+	SECTION("with the GOP being built dropped by its buffer")
+	{
+		tapeloop::EncodedPacket late = encoder.next();
+		REQUIRE_FALSE(late.keyframe);
+		late.time += tapeloop::kMaxOpenGop;
+		buffer.push(late);
+		REQUIRE(buffer.stats().droppedOpenGops == 1);
+		counted = gops.back()->byteSize();
+	}
+	SECTION("with its buffer emptied by age")
+	{
+		buffer.expire(clip.out() + config.window + 1s);
+		REQUIRE(buffer.stats().gopCount == 0);
+	}
 	SECTION("with its buffer cleared")
 	{
 		buffer.clear();

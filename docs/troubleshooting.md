@@ -231,6 +231,14 @@ Other reasons a buffer does not start:
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
 - `[tapeloop] A captured source changed size, restarting its capture` is
   informational.
+- `[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source
+  can be kept until one arrives`: a replay can only start at a keyframe, and the encoder
+  stopped making them. What it sent since its last keyframe is lost, and so is what it
+  sends before the next. The line is said once and not again while this lasts, and at most
+  once a minute when keyframes come and stop again. Once the length of the buffer has
+  passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
+  do not go up again, or the line comes back, pick another encoder, then stop and start the
+  buffers, and send the log.
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
