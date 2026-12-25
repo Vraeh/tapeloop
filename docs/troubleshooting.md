@@ -81,7 +81,9 @@ Dock texts:
   room." The dock itself gives the remedy. The tooltip "This buffer holds less than
   its length: the buffers together need more memory than they may use, which the
   advanced settings set. The seconds it shows are the ones it holds." marks the
-  buffers that hold less.
+  buffers that hold less. Both end with "The current replay takes part of the memory
+  for buffers." while a replay is cued or on air: its part comes back when it no longer
+  is.
 
 ## Buffers and encoders
 

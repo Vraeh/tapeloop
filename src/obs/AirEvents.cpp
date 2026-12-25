@@ -74,6 +74,14 @@ void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureMan
 	sequence.setEntries(manager.settings().sequence);
 }
 
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager)
+{
+	manager.poll();
+	// What the poll changed may change the current replay.
+	sequence.cueCurrent();
+	manager.setPlaybackBytes(sequence.playbackBytes());
+}
+
 void exitInOrder(const std::function<void()> &letGoOfAir, const std::function<void()> &endManager)
 {
 	try {

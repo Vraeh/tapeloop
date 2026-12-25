@@ -146,6 +146,8 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// Whether the current replay leaves the buffers less than the memory set for them.
+	virtual bool replayTakesMemory() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;

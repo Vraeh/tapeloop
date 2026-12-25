@@ -917,6 +917,9 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		if (sources[i].selected && sources[i].state == SourceState::Running && sources[i].budgetLimited) {
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
 				text_("Dock.Status.BudgetLimited.Tooltip");
+			if (backend_.replayTakesMemory()) {
+				note += QStringLiteral(" ") + text_("Dock.ReplayTakesMemory");
+			}
 		}
 		if (sources[i].selected && sources[i].hevcFailed) {
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
@@ -1105,9 +1108,13 @@ void TapeloopDock::updateMemory(int64_t settingMiB)
 	const uint64_t budget = backend_.memoryBudget();
 	memoryShort_->setVisible(needed > budget);
 	if (needed > budget) {
-		memoryShort_->setText(text_("Dock.MemoryShort")
-					      .arg(QString::number((needed + (uint64_t{1} << 20) - 1) >> 20))
-					      .arg(QString::number(budget >> 20)));
+		QString text = text_("Dock.MemoryShort")
+				       .arg(QString::number((needed + (uint64_t{1} << 20) - 1) >> 20))
+				       .arg(QString::number(budget >> 20));
+		if (backend_.replayTakesMemory()) {
+			text += QStringLiteral(" ") + text_("Dock.ReplayTakesMemory");
+		}
+		memoryShort_->setText(text);
 	}
 }
 
