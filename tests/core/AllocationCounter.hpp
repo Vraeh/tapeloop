@@ -7,16 +7,24 @@
 
 namespace tapeloop::test {
 
-// Clang's thread sanitizer runtime defines the global operator new itself, so the
-// test binary cannot replace it there and the hooks below do nothing.
 #if defined(__SANITIZE_THREAD__)
-#define TAPELOOP_TEST_ALLOCATION_HOOKS 0
+#define TAPELOOP_TEST_THREAD_SANITIZER 1
 #elif defined(__has_feature)
 #if __has_feature(thread_sanitizer)
+#define TAPELOOP_TEST_THREAD_SANITIZER 1
+#endif
+#endif
+#ifndef TAPELOOP_TEST_THREAD_SANITIZER
+#define TAPELOOP_TEST_THREAD_SANITIZER 0
+#endif
+
+inline constexpr bool kThreadSanitizer = TAPELOOP_TEST_THREAD_SANITIZER == 1;
+
+// Clang's thread sanitizer runtime defines the global operator new itself, so the
+// test binary cannot replace it there and the hooks below do nothing.
+#if TAPELOOP_TEST_THREAD_SANITIZER
 #define TAPELOOP_TEST_ALLOCATION_HOOKS 0
-#endif
-#endif
-#ifndef TAPELOOP_TEST_ALLOCATION_HOOKS
+#else
 #define TAPELOOP_TEST_ALLOCATION_HOOKS 1
 #endif
 

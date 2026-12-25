@@ -9,6 +9,7 @@
 #include "ui/TapeloopDock.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
@@ -26,6 +27,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFocusEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QListWidget>
 #include <QMimeData>
@@ -35,6 +37,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <chrono>
@@ -42,6 +45,7 @@
 #include <initializer_list>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -93,6 +97,56 @@ AirSettingsDialog *airDialog(const QWidget &dock)
 {
 	return static_cast<AirSettingsDialog *>(dock.findChild<QDialog *>("airSettingsDialog"));
 }
+
+// Throws from the calls a test says fail.
+class FailingBackend : public FakeBackend {
+public:
+	bool sourcesFail = false;
+	bool settingsFail = false;
+	bool encodersFail = false;
+	bool replaysFail = false;
+	bool runningFails = false;
+	bool logFails = false;
+
+	std::vector<DockSource> sources() const override
+	{
+		failIf(sourcesFail);
+		return FakeBackend::sources();
+	}
+	BufferSettings settings() const override
+	{
+		failIf(settingsFail);
+		return FakeBackend::settings();
+	}
+	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override
+	{
+		failIf(encodersFail);
+		return FakeBackend::encoderChoices();
+	}
+	std::vector<tapeloop::ui::DockReplay> replays(const std::string &tag = {}) const override
+	{
+		failIf(replaysFail);
+		return FakeBackend::replays(tag);
+	}
+	bool running() const override
+	{
+		failIf(runningFails);
+		return FakeBackend::running();
+	}
+	void log(const std::string &message) override
+	{
+		FakeBackend::log(message);
+		failIf(logFails);
+	}
+
+private:
+	static void failIf(bool fails)
+	{
+		if (fails) {
+			throw std::runtime_error("out of order");
+		}
+	}
+};
 
 template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 {
@@ -270,6 +324,17 @@ TEST_CASE("the advanced settings set the memory the buffers may use")
 	CHECK(short_->isVisible());
 	CHECK(short_->text() == localeText()("Dock.MemoryShort").arg(5121).arg(4096));
 	backend.needed = uint64_t{4} << 30;
+	dock.refresh();
+	CHECK_FALSE(short_->isVisible());
+	// A replay cued leaves the buffers less than the memory set, and the text says why.
+	backend.budget = (uint64_t{4} << 30) - (uint64_t{64} << 20);
+	backend.replayTakes = true;
+	dock.refresh();
+	CHECK(short_->isVisible());
+	CHECK(short_->text() ==
+	      localeText()("Dock.MemoryShort").arg(4096).arg(4032) + " " + localeText()("Dock.ReplayTakesMemory"));
+	backend.budget = uint64_t{4} << 30;
+	backend.replayTakes = false;
 	dock.refresh();
 	CHECK_FALSE(short_->isVisible());
 
@@ -491,6 +556,11 @@ TEST_CASE("a source on an encoder path that is not the optimal one says so")
 	backend.shown[2].budgetLimited = true;
 	dock.refresh();
 	CHECK(table->item(2, 2)->toolTip() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	backend.replayTakes = true;
+	dock.refresh();
+	CHECK(table->item(2, 2)->toolTip() ==
+	      localeText()("Dock.Status.BudgetLimited.Tooltip") + " " + localeText()("Dock.ReplayTakesMemory"));
+	backend.replayTakes = false;
 	backend.shown[2].budgetLimited = false;
 
 	// A choice that could not start, whatever path the encoder after it takes.
@@ -1528,6 +1598,101 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	CHECK(tapeloop::test::localeStrings().contains("Dock.Title"));
 }
 
+TEST_CASE("a part of the dock that fails leaves the others following the backend")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	REQUIRE(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Start"));
+
+	SECTION("the encoders")
+	{
+		backend.encodersFail = true;
+	}
+	SECTION("the settings")
+	{
+		backend.settingsFail = true;
+	}
+	SECTION("the sources")
+	{
+		backend.sourcesFail = true;
+	}
+
+	backend.isRunning = true;
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.captureReplay();
+	tapeloop::ui::DockExport failed;
+	failed.state = tapeloop::ui::DockExport::State::Failed;
+	backend.exportList = {failed};
+	dock.refresh();
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
+	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
+	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(backend.logged.size() == 1);
+}
+
+TEST_CASE("the start and stop button failing leaves the rest of the dock working")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.runningFails = true;
+	TapeloopDock dock(backend, localeText());
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.current.length = 120s;
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
+	CHECK(child<QTableWidget>(dock, "sources")->rowCount() == 3);
+	CHECK(child<QSpinBox>(dock, "length")->value() == 120);
+}
+
+TEST_CASE("the dock logs a part that fails once until it works again")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	CHECK(backend.logged.empty());
+
+	backend.encodersFail = true;
+	dock.refresh();
+	dock.refresh();
+	REQUIRE(backend.logged.size() == 1);
+	CHECK(backend.logged[0] == "The dock could not update the list of encoders: out of order");
+
+	// Another part has a line of its own.
+	backend.replaysFail = true;
+	dock.refresh();
+	dock.refresh();
+	REQUIRE(backend.logged.size() == 2);
+	CHECK(backend.logged[1] == "The dock could not update the replays: out of order");
+
+	backend.encodersFail = false;
+	dock.refresh();
+	CHECK(backend.logged.size() == 2);
+	backend.encodersFail = true;
+	dock.refresh();
+	dock.refresh();
+	CHECK(backend.logged.size() == 3);
+}
+
+TEST_CASE("a log that fails does not stop the dock")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.logFails = true;
+	backend.sourcesFail = true;
+	TapeloopDock dock(backend, localeText());
+	backend.isRunning = true;
+	backend.captureReplay();
+	dock.refresh();
+	CHECK_FALSE(backend.logged.empty());
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
+}
+
 TEST_CASE("refreshing the dock changes nothing")
 {
 	FakeBackend backend;
@@ -2048,6 +2213,16 @@ TEST_CASE("the dock says why a replay did not go on air")
 	dock.refresh();
 	CHECK(status->text() == localeText()("Dock.Air.Damaged"));
 
+	backend.refusal = AirRefusal::CannotPlay;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
+
 	backend.refusal = AirRefusal::None;
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
@@ -2113,6 +2288,20 @@ void loadPlayer(FakeBackend &backend)
 bool isHold(PlayerControl control)
 {
 	return control == PlayerControl::ScrubBackward || control == PlayerControl::ScrubForward;
+}
+
+// Has the dock's running timers end at once: the one that reads the backend, or the one
+// waiting for the player's window to stop moving.
+void runTimer(TapeloopDock &dock, bool singleShot = false)
+{
+	for (QTimer *timer : dock.findChildren<QTimer *>(Qt::FindDirectChildrenOnly)) {
+		if (timer->isActive() && timer->isSingleShot() == singleShot) {
+			const int interval = timer->interval();
+			timer->setInterval(0);
+			QApplication::processEvents();
+			timer->setInterval(interval);
+		}
+	}
 }
 
 void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key)
@@ -2361,18 +2550,34 @@ TEST_CASE("the mini player's window takes the place each scene collection keeps"
 
 	// Another collection's settings put the window where that collection kept it.
 	backend.current.playerGeometry = first;
+	++backend.collections;
 	dock.refresh();
+	window = dock.playerWindow();
+	REQUIRE(window);
 	CHECK(window->size() == firstSize);
 	CHECK(backend.current.playerGeometry == first);
 
-	// Closed before the dock has seen the next collection, the window does not write the
-	// place it had over the one that collection kept.
+	// Closed while the next collection loads, or before the dock has seen it, the window
+	// does not write the place it had over the one that collection kept.
+	const bool loaded = GENERATE(false, true);
+	CAPTURE(loaded);
 	backend.current.playerGeometry = second;
+	if (loaded) {
+		++backend.collections;
+	}
 	CHECK(window->close());
 	CHECK(backend.current.playerGeometry == second);
+	if (!loaded) {
+		++backend.collections;
+	}
+	dock.refresh();
+	window = dock.playerWindow();
+	REQUIRE(window);
+	CHECK(window->isVisible());
 	CHECK(window->size() == secondSize);
+	CHECK(window->close());
 
-	// A collection that shows something else does not open the window the user closed.
+	// Settings that show something else do not open the window the user closed.
 	backend.current.playerShows = PlayerShows::Picture;
 	dock.refresh();
 	CHECK_FALSE(window->isVisible());
@@ -2405,6 +2610,194 @@ TEST_CASE("the mini player's window opens with the main window while the dock is
 	dock.refresh();
 	CHECK_FALSE(window->isVisible());
 	CHECK_FALSE(child<QWidget>(dock, "playerSlot")->findChild<QSlider *>("position"));
+}
+
+TEST_CASE("a scene collection opens the mini player's window while the dock is closed")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	BufferSettings inDock;
+	BufferSettings inWindow;
+	inWindow.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	const auto open = [&](const BufferSettings &settings) {
+		backend.current = settings;
+		++backend.collections;
+		runTimer(dock);
+	};
+	const auto windowOpen = [&] {
+		return dock.playerWindow() && dock.playerWindow()->isVisible();
+	};
+
+	SECTION("from a collection with the player in the dock")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->findChild<QSlider *>("position"));
+	}
+	SECTION("again after one with the player in the dock")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK(windowOpen());
+	}
+	SECTION("closed by the user, only with the next collection, even with the same settings")
+	{
+		// OBS opens the first collection before its main window shows.
+		backend.current = inWindow;
+		++backend.collections;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(backend.current);
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+	}
+	SECTION("with the dock open too")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		dock.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK(windowOpen());
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+		CHECK(child<QWidget>(dock, "playerSlot")->findChild<QSlider *>("position"));
+		dock.hide();
+	}
+	SECTION("without taking the keyboard, unlike the button")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		open(inWindow);
+		REQUIRE(windowOpen());
+		// The offscreen platform activates it all the same.
+		CHECK(dock.playerWindow()->testAttribute(Qt::WA_ShowWithoutActivating));
+		mainWindow.activateWindow();
+		QApplication::processEvents();
+		REQUIRE_FALSE(dock.playerWindow()->isActiveWindow());
+		child<QPushButton>(dock, "showPlayer")->click();
+		QApplication::processEvents();
+		CHECK(dock.playerWindow()->isActiveWindow());
+	}
+	SECTION("while OBS is in the tray, once its main window is back")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		const QPointer<QWidget> last = dock.playerWindow();
+		mainWindow.hide();
+		open(inWindow);
+		REQUIRE(last);
+		CHECK(windowOpen());
+
+		// Closed, there is nothing to read the settings for until then.
+		CHECK(last->close());
+		const int reads = backend.settingsReads;
+		runTimer(dock);
+		CHECK(backend.settingsReads == reads);
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK(windowOpen());
+		CHECK_FALSE(last);
+
+		mainWindow.hide();
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+	}
+	SECTION("not before the main window shows")
+	{
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK(windowOpen());
+	}
+	SECTION("not once the main window is gone")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		mainWindow.hide();
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+	}
+	CHECK_FALSE(dock.isVisible());
+}
+
+TEST_CASE("the place of the mini player's window stays in its own scene collection")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	mainWindow.show();
+	QApplication::processEvents();
+	REQUIRE(dock.playerWindow());
+	const QSize usual = dock.playerWindow()->size();
+	const QSize moved(usual.width() + 120, usual.height() + 90);
+
+	// Moved, and another collection opens before the place is kept. That one never kept
+	// a place either, so the settings do not tell the two apart.
+	dock.playerWindow()->resize(moved);
+	++backend.collections;
+	SECTION("the move ends before the dock sees the collection")
+	{
+		runTimer(dock, true);
+		CHECK(backend.settingsChanges == 0);
+	}
+	SECTION("the user closes the window before the dock sees the collection")
+	{
+		CHECK(dock.playerWindow()->close());
+		CHECK(backend.settingsChanges == 0);
+	}
+	SECTION("the dock sees the collection first") {}
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->isVisible());
+	CHECK(dock.playerWindow()->size() == usual);
+	CHECK(dock.playerWindow()->close());
+	CHECK(backend.current.playerGeometry != "");
+
+	// The first collection comes back with a place of its own, and keeps it.
+	QWidget elsewhere;
+	elsewhere.resize(moved);
+	const std::string kept = elsewhere.saveGeometry().toBase64().toStdString();
+	backend.current.playerGeometry = kept;
+	++backend.collections;
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->isVisible());
+	CHECK(dock.playerWindow()->size() == moved);
+	CHECK(backend.current.playerGeometry == kept);
 }
 
 TEST_CASE("every control of the mini player can be reached with the keyboard in order")

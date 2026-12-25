@@ -813,7 +813,16 @@ uint64_t CaptureManager::memoryNeeded() const
 
 uint64_t CaptureManager::memoryBudget() const
 {
-	return bufferBudget(settings_.bufferMemoryMiB, physicalMemory_);
+	return budgetBesidePlayback(bufferBudget(settings_.bufferMemoryMiB, physicalMemory_), playbackBytes_);
+}
+
+void CaptureManager::setPlaybackBytes(uint64_t bytes)
+{
+	if (bytes == playbackBytes_) {
+		return;
+	}
+	playbackBytes_ = bytes;
+	applyBudget();
 }
 
 CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entry &entry, bool keepBuffer, bool quiet,
