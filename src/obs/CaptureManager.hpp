@@ -5,6 +5,7 @@
 
 #include "core/BufferLifecycle.hpp"
 #include "core/BufferSettings.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
@@ -211,6 +212,8 @@ private:
 		Activation activation;
 		bool activationLeftOut = false;
 		bool budgetLimited = false;
+		// Of the GOPs the buffer dropped for want of a keyframe.
+		CountedFailurePacer missingKeyframes;
 	};
 
 	// What a start found out about the source.
@@ -237,6 +240,8 @@ private:
 	void releaseAll();
 	void followOutputs();
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
+	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
+					 Nanoseconds now);
 	void nameBroadcast();
 	// The folder of the broadcast named when the buffers started, once OBS has a
 	// recording folder.

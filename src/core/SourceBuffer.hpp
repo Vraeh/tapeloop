@@ -84,8 +84,8 @@ public:
 	// keyframe again.
 	void clear();
 	// Lets go of what ends before the window back from now, for a buffer that gets no
-	// packets: eviction runs only at keyframes, and a capture can take none of it. When
-	// that is everything, the next packet kept is a keyframe.
+	// keyframes: eviction runs only at them, and a capture can take none of it. When that
+	// is everything, the next packet kept is a keyframe.
 	void expire(Nanoseconds now);
 
 	// Replaces the configured byte budget; eviction applies it at the next keyframe.

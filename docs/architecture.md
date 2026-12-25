@@ -167,7 +167,8 @@ configuration. The SourceBuffer keeps a ring of them, bounded by a time window a
 byte limit, and evicts at keyframes; the newest GOP stays even when it alone is over
 the limit. The GOP being built does not count towards the limit: one that passes 20
 seconds is dropped, and the buffer waits for the next keyframe. While its capture is not
-running, the UI thread's poll evicts by age instead, down to an empty buffer. In steady
+running, or once all it holds is older than the window because its encoder sends no
+keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. In steady
 state, adding a packet to the builder allocates nothing; each finished GOP is copied into
 a new Gop of exactly its size.
 
