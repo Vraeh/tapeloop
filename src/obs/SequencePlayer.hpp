@@ -16,6 +16,7 @@
 #include <obs.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -43,7 +44,7 @@ class SequencePlayer : private AirListener {
 public:
 	// Plays the library's replays, and the library outlives it. Creates the replay source;
 	// source() is null when that fails, and nothing plays.
-	explicit SequencePlayer(const ReplayLibrary &library);
+	explicit SequencePlayer(const ReplayLibrary &library, std::chrono::milliseconds outroWait = kOutroWait);
 	~SequencePlayer() override;
 
 	SequencePlayer(const SequencePlayer &) = delete;
@@ -126,6 +127,7 @@ private:
 	// change sources.
 	void keepRate() noexcept;
 	void onEnded(uint64_t clip);
+	void outroShown() override;
 	void partEnded() override;
 	void wentOffAir() override;
 	static void handleTick(void *data, float seconds) noexcept;

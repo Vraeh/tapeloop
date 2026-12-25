@@ -115,6 +115,12 @@ bool AsyncMedia::carryOut(Order order)
 	return true;
 }
 
+void AsyncMedia::refuse()
+{
+	const std::lock_guard lock(mutex_);
+	refusing_ = true;
+}
+
 int AsyncMedia::starts() const
 {
 	const std::lock_guard lock(mutex_);
@@ -177,6 +183,12 @@ void AsyncMedia::stop()
 
 void AsyncMedia::start()
 {
+	{
+		const std::lock_guard lock(mutex_);
+		if (refusing_) {
+			return;
+		}
+	}
 	obs_source_output_video(source_, nullptr);
 	{
 		const std::lock_guard lock(mutex_);

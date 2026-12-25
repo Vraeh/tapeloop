@@ -88,7 +88,10 @@ on it:
   removed sources, collects the store's results and lets the library forget what the
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
   its end and hands that to the UI thread. The AirComposition's, while it is on the
-  channel, hands what its signals noted and the deadline of a part to the UI thread.
+  channel, hands what its signals noted, the deadline of a part and the first frame of
+  a video outro to the UI thread;
+- the AirComposition's render callback, which draws a video outro off air while the cut
+  to it waits, so that the cut never shows the last picture of the play before.
 
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
@@ -271,12 +274,13 @@ forward at the speed it has. With nothing on air, the current replay is cued: th
 replay source holds its first clip paused on its first frame, for the dock's player and
 the controls, and nothing goes on the channel.
 
-AirComposition puts the parts on the channel. The first part enters through the
-"Going on air" transition when nothing was on air, each later part cuts from the one
-before, and the way back to live goes through the "Back to live" transition. The
-transitions are private copies of the ones the user picked, made ahead of their first
-use. The intro and outro are private media or image sources. If another source takes
-the channel, the composition leaves it and goes off air.
+AirComposition puts the parts on the channel. The first part enters through the "Going
+on air" transition when nothing was on air, each later part cuts from the one before,
+and the way back to live goes through the "Back to live" transition. The cut to a video
+outro waits until it has its first frame, for a second at most, and the replay stays on
+air until then. The transitions are private copies of the ones the user picked, made
+ahead of their first use. The intro and outro are private media or image sources. If
+another source takes the channel, the composition leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 

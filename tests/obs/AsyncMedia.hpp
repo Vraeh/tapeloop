@@ -42,6 +42,8 @@ public:
 	bool give(uint32_t color);
 	// Ends the play. False when it is not playing.
 	bool finish();
+	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
+	void refuse();
 
 	int starts() const;
 	int stops() const;
@@ -72,6 +74,7 @@ private:
 	std::condition_variable changed_;
 	std::optional<Order> order_;
 	bool playing_ = false;
+	bool refusing_ = false;
 	bool closing_ = false;
 	int starts_ = 0;
 	int stops_ = 0;

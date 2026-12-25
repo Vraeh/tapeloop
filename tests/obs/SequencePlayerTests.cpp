@@ -27,6 +27,7 @@
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.h>
 #include <obs.hpp>
 
@@ -73,8 +74,10 @@ using tapeloop::obs::CaptureManager;
 using tapeloop::obs::exitInOrder;
 using tapeloop::obs::handleAirEvent;
 using tapeloop::obs::kAirChannel;
+using tapeloop::obs::kOutroWait;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::registerReplaySource;
+using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::obs::TransitionCatalog;
 using tapeloop::obs::TransitionTemplate;
@@ -143,6 +146,43 @@ public:
 
 private:
 	std::atomic<int64_t> &newest_;
+	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
+};
+
+// Decodes as a FakeDecoder does, into pictures that are white all over.
+class WhiteDecoder final : public PictureDecoder {
+public:
+	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
+	{
+		return decoder_.open(codec, config);
+	}
+
+	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
+	{
+		return decoder_.send(data, pts, dts);
+	}
+
+	DecodeStatus receive(DecodedFrame &frame) noexcept override { return decoder_.receive(frame); }
+	DecodeStatus flush() noexcept override { return decoder_.flush(); }
+	void reset() noexcept override { decoder_.reset(); }
+	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
+	void close() noexcept override { decoder_.close(); }
+
+	std::optional<Picture> picture(const DecodedFrame &) const noexcept override
+	{
+		static constexpr uint32_t kWidth = 64;
+		static constexpr uint32_t kHeight = 36;
+		static const std::vector<uint8_t> luma(size_t{kWidth} * kHeight, 235);
+		static const std::vector<uint8_t> chroma(size_t{kWidth} * kHeight / 4, 128);
+		Picture picture;
+		picture.width = kWidth;
+		picture.height = kHeight;
+		picture.planes = {luma.data(), chroma.data(), chroma.data()};
+		picture.strides = {kWidth, kWidth / 2, kWidth / 2};
+		return picture;
+	}
+
+private:
 	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
 };
 
@@ -288,6 +328,143 @@ private:
 	std::function<bool()> condition_;
 	bool holding_ = false;
 	bool released_ = false;
+};
+
+// What a pass drew, by the color of the program near its top left corner, and the colors
+// for the frames of an outro.
+constexpr const char *kNothing = "nothing";
+constexpr const char *kReplay = "the replay";
+constexpr const char *kFirstFrame = "the outro's first frame";
+constexpr const char *kLastFrame = "the outro's last frame";
+constexpr uint32_t kFirstColor = 0xff0000ff;
+constexpr uint32_t kLastColor = 0xffff0000;
+
+const char *nameOf(bool red, bool green, bool blue)
+{
+	if (red && green && blue) {
+		return kReplay;
+	}
+	if (green) {
+		return "something else";
+	}
+	return red ? kFirstFrame : blue ? kLastFrame : kNothing;
+}
+
+// Runs libobs one pass at a time, and reads what each one drew on the program, once. Between
+// two of them the graphics thread waits past the render. Made after the sequence, whose tick
+// comes before the wait inside a pass.
+class Passes {
+public:
+	Passes()
+	{
+		obs_add_main_rendered_callback(rendered, this);
+		obs_add_tick_callback(ticked, this);
+		waitAt(Point::Tick);
+		toRendered();
+	}
+
+	~Passes()
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			open_ = true;
+		}
+		changed_.notify_all();
+		obs_remove_tick_callback(ticked, this);
+		obs_remove_main_rendered_callback(rendered, this);
+		// A wait still queued has run after this.
+		waitForPasses(0);
+		obs_enter_graphics();
+		gs_stagesurface_destroy(stage_);
+		obs_leave_graphics();
+	}
+
+	Passes(const Passes &) = delete;
+	Passes &operator=(const Passes &) = delete;
+	Passes(Passes &&) = delete;
+	Passes &operator=(Passes &&) = delete;
+
+	// Runs a pass and returns what it drew. What is given runs inside it, past the
+	// sequence's tick and ahead of the sources'.
+	std::string next(const std::function<void()> &inside)
+	{
+		release();
+		waitAt(Point::Tick);
+		inside();
+		toRendered();
+		const std::lock_guard lock(mutex_);
+		return drawn_;
+	}
+
+private:
+	enum class Point { None, Tick, Rendered };
+
+	void toRendered()
+	{
+		obs_queue_task(OBS_TASK_GRAPHICS, passed, this, false);
+		release();
+		waitAt(Point::Rendered);
+	}
+
+	void release()
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			at_ = Point::None;
+		}
+		changed_.notify_all();
+	}
+
+	void waitAt(Point point)
+	{
+		std::unique_lock lock(mutex_);
+		REQUIRE(changed_.wait_for(lock, 10s, [&] { return at_ == point; }));
+	}
+
+	void stopAt(Point point)
+	{
+		std::unique_lock lock(mutex_);
+		if (open_) {
+			return;
+		}
+		at_ = point;
+		changed_.notify_all();
+		changed_.wait(lock, [this] { return open_ || at_ == Point::None; });
+	}
+
+	static void ticked(void *param, float) noexcept { static_cast<Passes *>(param)->stopAt(Point::Tick); }
+	static void passed(void *param) noexcept { static_cast<Passes *>(param)->stopAt(Point::Rendered); }
+
+	static void rendered(void *param) noexcept
+	{
+		auto &self = *static_cast<Passes *>(param);
+		gs_texture_t *program = obs_get_main_texture();
+		const gs_color_format format = gs_texture_get_color_format(program);
+		if (!self.stage_) {
+			self.stage_ = gs_stagesurface_create(gs_texture_get_width(program),
+							     gs_texture_get_height(program), format);
+		}
+		gs_stage_texture(self.stage_, program);
+		uint8_t *data = nullptr;
+		uint32_t stride = 0;
+		const char *drawn = "unread";
+		if (gs_stagesurface_map(self.stage_, &data, &stride)) {
+			const uint8_t *pixel = data + size_t{8} * stride + size_t{8} * 4;
+			const bool redFirst = format == GS_RGBA;
+			drawn = nameOf(pixel[redFirst ? 0 : 2] > 128, pixel[1] > 128, pixel[redFirst ? 2 : 0] > 128);
+			gs_stagesurface_unmap(self.stage_);
+		}
+		const std::lock_guard lock(self.mutex_);
+		self.drawn_ = drawn;
+	}
+
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	Point at_ = Point::None;
+	bool open_ = false;
+	const char *drawn_ = "unread";
+	// The graphics thread's, until no pass can reach it.
+	gs_stagesurf_t *stage_ = nullptr;
 };
 
 // The source on air once the player has its clip and plays it.
@@ -621,10 +798,10 @@ bool holdsFor(std::chrono::milliseconds time, const std::function<bool()> &condi
 // A sequence and a replay long enough to stay on air, for a test to set up as it needs. The
 // replay cuts on air and off unless the test registers the fade first.
 struct AirSetup {
-	AirSetup()
+	explicit AirSetup(ReplayPlayer::DecoderFactory decoders = {}, std::chrono::milliseconds outroWait = kOutroWait)
 	{
-		registerReplaySource({});
-		sequence.emplace(library);
+		registerReplaySource(std::move(decoders));
+		sequence.emplace(library, outroWait);
 		REQUIRE(sequence->player());
 	}
 
@@ -2651,6 +2828,7 @@ TEST_CASE_METHOD(ObsFixture, "a first part leaves a source that took the channel
 	// Put on air checks the channel and reads the replay before its first part, a gap the
 	// sequence offers no way into, so the composition is driven on its own here.
 	struct Listener final : AirListener {
+		void outroShown() override {}
 		void partEnded() override {}
 		void wentOffAir() override { ++off; }
 		int off = 0;
@@ -3051,6 +3229,465 @@ TEST_CASE_METHOD(ObsFixture, "a program gone black during an intro or an outro e
 	CHECK(setup.phase() == AirPhase::Intro);
 	CHECK(setup.sequence->air().onAir());
 	CHECK_FALSE(channelName().empty());
+}
+
+// A replay all white with a video outro, whose frames the test gives. The replay waits for the
+// first of them longer than any test takes, unless told otherwise.
+struct VideoOutroSetup : AirSetup {
+	explicit VideoOutroSetup(std::chrono::milliseconds outroWait = 60s, std::chrono::milliseconds back = 50ms)
+		: AirSetup([](bool) { return std::make_unique<WhiteDecoder>(); }, outroWait)
+	{
+		AirSettings air;
+		air.into.duration = 50ms;
+		air.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
+		air.back.duration = back;
+		sequence->setAir(air);
+		source = obs_source_get_ref(sequence->air().partSource(AirPhase::Outro));
+		REQUIRE(source);
+	}
+
+	AsyncMedia &outro() const { return AsyncMedia::of(source); }
+	bool pending() const { return sequence->air().outroPending(); }
+	PlayerState player() const { return sequence->player()->state(); }
+
+	// Takes the replay off air, up to where the outro started and has no frame.
+	void awaitOutro()
+	{
+		putOnAir();
+		CHECK(playing(*sequence) == "a");
+		sequence->takeOffAir();
+		REQUIRE(runUntil([&] { return outro().starts() == 1; }));
+		checkAwaiting();
+	}
+
+	void checkAwaiting() const
+	{
+		CHECK(phase() == AirPhase::Outro);
+		CHECK(pending());
+		CHECK(sequence->air().shown() == AirPhase::Source);
+		CHECK(shownName() == "Tapeloop replay");
+	}
+
+	// Nothing keeps it showing, and it was stopped the times given.
+	void checkLetGo(int stops) const
+	{
+		CHECK_FALSE(pending());
+		CHECK_FALSE(obs_source_showing(source));
+		CHECK_FALSE(obs_source_active(source));
+		REQUIRE(waitFor([&] { return outro().stops() >= stops; }, 10s));
+		waitForPasses(2);
+		CHECK(outro().stops() == stops);
+		CHECK_FALSE(outro().playing());
+	}
+
+	OBSSourceAutoRelease source;
+};
+
+TEST_CASE_METHOD(AsyncMediaFixture, "every pass from a replay to its video outro draws one or the other",
+		 "[obs][sequence][air]")
+{
+	if (GENERATE(true, false)) {
+		registerFade();
+	}
+	// Where the UI thread gets its turn, inside each pass or between them, and when the outro's
+	// first frame comes: ahead of the tick that looks for it, or after it.
+	const bool uiInside = GENERATE(true, false);
+	const bool frameInside = GENERATE(true, false);
+	CAPTURE(uiInside, frameInside);
+	VideoOutroSetup setup;
+	const Captured captured(setup.library, {"a"}, 2);
+	AsyncMedia &outro = setup.outro();
+	Passes passes;
+	const auto pass = [&](const std::function<void()> &inside = {}) {
+		std::string drawn = passes.next([&] {
+			if (inside) {
+				inside();
+			}
+			if (uiInside) {
+				UiTasks::run();
+			}
+		});
+		if (!uiInside) {
+			UiTasks::run();
+		}
+		return drawn;
+	};
+
+	for (int replay = 1; replay <= 2; ++replay) {
+		CAPTURE(replay);
+		REQUIRE(setup.sequence->putOnAir(captured.id()));
+		std::string drawn;
+		for (int i = 0; i < 300 && setup.phase() == AirPhase::Source; ++i) {
+			drawn = pass();
+		}
+		REQUIRE(setup.phase() == AirPhase::Outro);
+		REQUIRE(drawn == kReplay);
+
+		for (int i = 0; i < 3; ++i) {
+			CHECK(pass() == kReplay);
+		}
+		CHECK(outro.starts() == replay);
+		CHECK(setup.player().loaded);
+
+		// One frame only, for longer than a pass, as a video slower than OBS has.
+		const auto give = [&] {
+			REQUIRE(outro.give(kFirstColor));
+		};
+		std::vector<std::string> cut;
+		if (!frameInside) {
+			give();
+			cut.push_back(pass());
+		} else {
+			cut.push_back(pass(give));
+		}
+		for (int i = 0; i < 6; ++i) {
+			cut.push_back(pass());
+		}
+		CAPTURE(cut);
+		const auto first = std::find(cut.begin(), cut.end(), kFirstFrame);
+		CHECK(first != cut.end());
+		CHECK(std::all_of(cut.begin(), first, [](const std::string &name) { return name == kReplay; }));
+		CHECK(std::all_of(first, cut.end(), [](const std::string &name) { return name == kFirstFrame; }));
+		CHECK(outro.starts() == replay);
+		CHECK_FALSE(setup.player().loaded);
+
+		// As late after the first one as it was given.
+		REQUIRE(outro.give(kLastColor));
+		drawn = kFirstFrame;
+		for (int i = 0; i < 300 && drawn == kFirstFrame; ++i) {
+			drawn = pass();
+		}
+		CHECK(drawn == kLastFrame);
+		REQUIRE(outro.finish());
+		CHECK(outro.stops() == replay - 1);
+		for (int i = 0; i < 300 && setup.sequence->air().onAir(); ++i) {
+			pass();
+		}
+		REQUIRE_FALSE(setup.sequence->air().onAir());
+		CHECK(setup.phase() == AirPhase::Live);
+		pass();
+		CHECK(pass() == kNothing);
+		CHECK(outro.stops() == replay);
+		CHECK_FALSE(obs_source_showing(setup.source));
+	}
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a replay taken off air plays on until its outro has a frame",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup;
+	setup.awaitOutro();
+	ReplayPlayer &player = *setup.sequence->player();
+	const uint64_t clip = setup.player().clip;
+	SECTION("left alone")
+	{
+		const size_t frame = setup.player().frame;
+		CHECK(playerUntil(*setup.sequence, [&](const PlayerState &state) { return state.frame > frame + 2; }));
+		CHECK(setup.player().playing);
+	}
+	SECTION("moved about by its controls")
+	{
+		player.reverse();
+		player.step(-1);
+		player.seekFromStart(200ms);
+		CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.playing; }));
+	}
+	SECTION("played to the end of its clip")
+	{
+		player.seek(setup.player().end - 100ms);
+		player.play();
+		CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return state.ended; }));
+	}
+	CHECK(holdsFor(200ms, [&] { return setup.pending() && setup.phase() == AirPhase::Outro; }));
+	setup.checkAwaiting();
+	CHECK(setup.player().loaded);
+	CHECK(setup.player().clip == clip);
+	// Its list, on the other hand, changes nothing any more.
+	setup.sequence->setEntries({{"a", false}});
+	setup.checkAwaiting();
+
+	REQUIRE(setup.outro().give(kFirstColor));
+	REQUIRE(runUntil([&] { return !setup.pending(); }));
+	CHECK(setup.phase() == AirPhase::Outro);
+	CHECK(setup.sequence->air().shown() == AirPhase::Outro);
+	CHECK(shownName() == "Tapeloop outro");
+	CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.loaded; }));
+	REQUIRE(setup.outro().finish());
+	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	CHECK(setup.outro().starts() == 1);
+	setup.checkLetGo(1);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a replay cut short as it waits for its outro goes back without it",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup(60s, 20000ms);
+	setup.awaitOutro();
+	SECTION("by a skip")
+	{
+		setup.sequence->skip();
+	}
+	SECTION("by taking it off air again")
+	{
+		setup.sequence->takeOffAir();
+	}
+	SECTION("by either, with the cut on its way to the UI thread")
+	{
+		const bool skip = GENERATE(false, true);
+		REQUIRE(setup.outro().give(kFirstColor));
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+		if (skip) {
+			setup.sequence->skip();
+		} else {
+			setup.sequence->takeOffAir();
+		}
+	}
+	SECTION("by an outro that ends with nothing to show")
+	{
+		REQUIRE(setup.outro().finish());
+		REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Outro; }));
+	}
+	CHECK(setup.phase() == AirPhase::Live);
+	REQUIRE(setup.leaving());
+	const OBSSourceAutoRelease out = obs_get_output_source(kAirChannel);
+	const auto fromReplay = [&] {
+		const OBSSourceAutoRelease from = obs_transition_get_source(out, OBS_TRANSITION_SOURCE_A);
+		return from && from == setup.sequence->source();
+	};
+	CHECK(fromReplay());
+	setup.checkLetGo(1);
+	CHECK(holdsFor(200ms, [&] { return setup.leaving() && fromReplay(); }));
+	CHECK(setup.player().loaded);
+
+	// It is as good as new for the next one.
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	REQUIRE(runUntil([&] { return setup.outro().starts() == 2; }));
+	setup.checkAwaiting();
+	REQUIRE(setup.outro().give(kFirstColor));
+	CHECK(runUntil([&] { return shownName() == "Tapeloop outro"; }));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a replay that waits for its outro leaves the channel to a source that takes it",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup;
+	setup.awaitOutro();
+	const uint64_t onAir = setup.player().clip;
+	if (GENERATE(false, true)) {
+		// The cut comes to the UI thread before the word that the channel is lost.
+		REQUIRE(setup.outro().give(kFirstColor));
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+	}
+	const OBSSourceAutoRelease other =
+		obs_source_create_private(tapeloop::test::kTestPatternId, "Another plugin", nullptr);
+	REQUIRE(other);
+	obs_set_output_source(kAirChannel, other);
+
+	REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Live; }));
+	CHECK_FALSE(setup.sequence->air().onAir());
+	CHECK(channelName() == "Another plugin");
+	CHECK(cuedOn(*setup.sequence, setup.captured.id(), "a", onAir));
+	setup.checkLetGo(1);
+	CHECK(channelName() == "Another plugin");
+	obs_set_output_source(kAirChannel, nullptr);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a replay that waits for its outro goes off air at once when it has to",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup;
+	setup.awaitOutro();
+	if (GENERATE(false, true)) {
+		REQUIRE(setup.outro().give(kFirstColor));
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+	}
+	SECTION("as the program goes black")
+	{
+		setup.sequence->programWentBlack();
+		CHECK(setup.phase() == AirPhase::Live);
+		setup.checkLetGo(1);
+		CHECK(cuedOn(*setup.sequence, setup.captured.id(), "a"));
+	}
+	SECTION("as the scene collection closes")
+	{
+		setup.sequence->close();
+		CHECK(setup.phase() == AirPhase::Live);
+		setup.checkLetGo(1);
+		CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.loaded; }));
+	}
+	SECTION("as OBS shuts down")
+	{
+		setup.sequence->destroyAir();
+		CHECK(setup.sequence->air().partSource(AirPhase::Outro) == nullptr);
+		setup.checkLetGo(1);
+	}
+	CHECK(channelName().empty());
+	UiTasks::run();
+	CHECK(channelName().empty());
+	CHECK_FALSE(setup.sequence->air().onAir());
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all the same after a second",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup(kOutroWait);
+	SECTION("having started") {}
+	SECTION("never having started")
+	{
+		setup.outro().refuse();
+	}
+	setup.putOnAir();
+	CHECK(playing(*setup.sequence) == "a");
+	const auto start = std::chrono::steady_clock::now();
+	const auto sinceStart = [&] {
+		return std::chrono::steady_clock::now() - start;
+	};
+	setup.sequence->takeOffAir();
+	setup.checkAwaiting();
+	REQUIRE(runUntil([&] { return !setup.pending(); }));
+	CHECK(sinceStart() >= 990ms);
+	CHECK(setup.phase() == AirPhase::Outro);
+	CHECK(shownName() == "Tapeloop outro");
+	CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.loaded; }));
+
+	// From there on as any video that shows nothing, for five seconds in all.
+	REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Outro; }));
+	CHECK(sinceStart() >= 4900ms);
+	CHECK(sinceStart() < 5900ms);
+	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	setup.checkLetGo(1);
+}
+
+// The composition on its own, as the sequence shows an outro with no replay before it only
+// when none of the replay's sources can play.
+struct CompositionSetup {
+	struct Listener final : AirListener {
+		void outroShown() override { ++outros; }
+		void partEnded() override {}
+		void wentOffAir() override {}
+		int outros = 0;
+	};
+
+	CompositionSetup()
+	{
+		registerFade();
+		REQUIRE(replay);
+		air.emplace(replay, listener, 60s);
+		AirSettings settings;
+		settings.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 20000ms};
+		settings.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
+		settings.back.duration = 20000ms;
+		air->setSettings(settings);
+		source = obs_source_get_ref(air->partSource(AirPhase::Outro));
+		REQUIRE(source);
+	}
+
+	~CompositionSetup()
+	{
+		air.reset();
+		source = nullptr;
+		obs_wait_for_destroy_queue();
+	}
+
+	CompositionSetup(const CompositionSetup &) = delete;
+	CompositionSetup &operator=(const CompositionSetup &) = delete;
+	CompositionSetup(CompositionSetup &&) = delete;
+	CompositionSetup &operator=(CompositionSetup &&) = delete;
+
+	AsyncMedia &outro() const { return AsyncMedia::of(source); }
+
+	const UiTasks ui;
+	const TempDirectory folder;
+	const OBSSourceAutoRelease replay =
+		obs_source_create_private(tapeloop::test::kTestPatternId, "A replay", nullptr);
+	Listener listener;
+	std::optional<AirComposition> air;
+	OBSSourceAutoRelease source;
+};
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is made not to play until it is shown", "[obs][sequence][air]")
+{
+	const CompositionSetup setup;
+	waitForPasses(2);
+	CHECK(setup.outro().starts() == 0);
+
+	// Going on air by itself starts nothing over.
+	const OBSDataAutoRelease settings = obs_source_get_settings(setup.source);
+	const auto says = [&](const char *name, bool value) {
+		return obs_data_has_user_value(settings, name) && obs_data_get_bool(settings, name) == value;
+	};
+	CHECK(says("restart_on_activate", false));
+	CHECK(says("is_local_file", true));
+	CHECK(says("looping", false));
+	CHECK(says("clear_on_media_end", false));
+	CHECK(says("close_when_inactive", false));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with nothing to wait behind goes on air at once and starts once",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	air.prepare();
+	SECTION("with nothing on air") {}
+	SECTION("during a way back")
+	{
+		air.show(AirPhase::Source);
+		REQUIRE(air.leave());
+	}
+	air.show(AirPhase::Outro);
+	CHECK_FALSE(air.outroPending());
+	CHECK(channelName() == "Tapeloop in");
+	CHECK(shownName() == "Tapeloop outro");
+	REQUIRE(waitFor([&] { return setup.outro().starts() >= 1; }, 10s));
+	waitForPasses(2);
+	CHECK(setup.outro().starts() == 1);
+	CHECK(setup.outro().playing());
+	CHECK(setup.listener.outros == 0);
+
+	// Its last frame stays through its own way back, in which it can start over.
+	REQUIRE(air.leave());
+	waitForPasses(2);
+	CHECK(setup.outro().stops() == 0);
+	air.show(AirPhase::Outro);
+	REQUIRE(waitFor([&] { return setup.outro().starts() >= 2; }, 10s));
+
+	// Another replay takes its place there.
+	REQUIRE(air.leave());
+	air.show(AirPhase::Source);
+	REQUIRE(waitFor([&] { return setup.outro().stops() >= 1; }, 10s));
+	waitForPasses(2);
+	CHECK(setup.outro().starts() == 2);
+	CHECK(setup.outro().stops() == 1);
+	CHECK_FALSE(obs_source_showing(setup.source));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "an intro stays on air until the video outro after it has a frame",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	air.prepare();
+	air.show(AirPhase::Intro);
+	air.show(AirPhase::Outro);
+	// Asked for again, it waits all the same.
+	air.show(AirPhase::Outro);
+	CHECK(air.outroPending());
+	CHECK(air.shown() == AirPhase::Intro);
+	REQUIRE(runUntil([&] { return setup.outro().starts() >= 1; }));
+	CHECK(shownName() == "Tapeloop intro");
+	REQUIRE(setup.outro().give(kFirstColor));
+	REQUIRE(runUntil([&] { return !air.outroPending(); }));
+	CHECK(air.shown() == AirPhase::Outro);
+	CHECK(shownName() == "Tapeloop outro");
+	CHECK(setup.listener.outros == 1);
+	CHECK(setup.outro().starts() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a transition to another scene leaves a replay on air", "[obs][sequence][air]")

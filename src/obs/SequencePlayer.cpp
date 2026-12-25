@@ -72,10 +72,10 @@ size_t framesOf(const StoredSource &source)
 
 } // namespace
 
-SequencePlayer::SequencePlayer(const ReplayLibrary &library)
+SequencePlayer::SequencePlayer(const ReplayLibrary &library, std::chrono::milliseconds outroWait)
 	: library_(library),
 	  source_(createReplaySource("Tapeloop replay")),
-	  air_(source_, *this)
+	  air_(source_, *this, outroWait)
 {
 	if (source_) {
 		player_ = replayPlayer(source_);
@@ -306,7 +306,8 @@ void SequencePlayer::follow()
 		}
 		carriedClip_ = 0;
 		carriedSource_.clear();
-		if (player_) {
+		// The replay stays on air until an outro held back is ready.
+		if (player_ && !air_.outroPending()) {
 			player_->load(nullptr);
 		}
 	}
@@ -463,6 +464,13 @@ void SequencePlayer::onEnded(uint64_t clip)
 	keepRate();
 	state_.ended(token_);
 	follow();
+}
+
+void SequencePlayer::outroShown()
+{
+	if (player_) {
+		player_->load(nullptr);
+	}
 }
 
 void SequencePlayer::partEnded()
