@@ -542,14 +542,14 @@ TEST_CASE("ReplayLibrary takes no more room for a tag the file already holds")
 	for (const std::string &name : numbered("t", 2000)) {
 		REQUIRE(library.createTag(name));
 	}
-	// Ten of the 15 tags of this size a file has room for.
+	// As many tags of this size as a file has room for.
 	std::vector<std::string> tags;
-	for (char32_t code = 0x1F600; code < 0x1F60A; ++code) {
+	for (char32_t code = 0x1F600; code < 0x1F60F; ++code) {
 		tags.push_back(repeated(utf8(code), 64));
 	}
 	const uint64_t id = library.addFound(foundAt(10, tags));
 	REQUIRE(library.find(id)->fileOnlyTags == tags);
-	for (const std::string &name : numbered("t", 10)) {
+	for (const std::string &name : numbered("t", 15)) {
 		REQUIRE(library.deleteTag(name));
 	}
 	for (const std::string &tag : tags) {
