@@ -25,7 +25,7 @@ jobs:
             runner: macos-15
             binary: build_tests/macos-bench/tapeloop-aac-bench
     env:
-      # The dev commit merged here last: the same FFmpeg version, without AAC.
+      # A dev commit with the FFmpeg version of this branch, without AAC.
       BASE: 3ebe7bf8137fdeca731a7b70cdaf530463a5e313
     # Whatever builds FFmpeg runs in the runner's default shell: on Windows bash is Git's,
     # whose environment would reach the MSYS2 shell of FFmpeg's build.
