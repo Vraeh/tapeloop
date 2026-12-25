@@ -197,16 +197,6 @@ void ReplayPlayer::seekFromStart(Nanoseconds offset) noexcept
 	command(Control::SeekFromStart, offset.count());
 }
 
-void ReplayPlayer::beginScrub(ScrubDirection direction) noexcept
-{
-	command(Control::BeginScrub, direction == ScrubDirection::Forward ? 1 : -1);
-}
-
-void ReplayPlayer::endScrub() noexcept
-{
-	command(Control::EndScrub, 0);
-}
-
 void ReplayPlayer::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
 	command(Control::HoldScrub, scrubHoldValue(holder, direction));
@@ -269,12 +259,6 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 		break;
 	case Control::SeekFromStart:
 		playhead.seek(saturatingAdd(playhead.firstTime(), Nanoseconds{command.value}));
-		break;
-	case Control::BeginScrub:
-		playhead.beginScrub(command.value > 0 ? ScrubDirection::Forward : ScrubDirection::Backward);
-		break;
-	case Control::EndScrub:
-		playhead.endScrub();
 		break;
 	case Control::HoldScrub:
 		playhead.holdScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));

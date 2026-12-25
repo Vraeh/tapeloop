@@ -76,16 +76,14 @@ public:
 	void seek(Nanoseconds time) noexcept;
 
 	// While scrubbing the position follows the scrub curve instead of the rate. Play
-	// state and rate are left alone, so endScrub() resumes exactly what was going on.
-	// Beginning again, in either direction, restarts the curve. Both forget the holds.
-	void beginScrub(ScrubDirection direction) noexcept;
-	void endScrub() noexcept;
-	// A scrub held by several inputs at once runs while any of them holds it, the way the
-	// latest one still held goes. A hold begins the scrub again its way. Letting go of
-	// the latest goes on the way of the one held before it, restarting the curve if that
-	// way is the other, and letting go of the last ends the scrub. Letting go of a hold
-	// that is not there does nothing, so an input never ends a scrub it did not begin.
-	// A holder or direction outside its enum holds nothing. load() forgets every hold.
+	// state and rate are left alone, so the end of a scrub resumes exactly what was going
+	// on. A scrub held by several inputs at once runs while any of them holds it, the way
+	// the latest one still held goes. A hold begins the scrub again its way, restarting
+	// the curve. Letting go of the latest goes on the way of the one held before it,
+	// restarting the curve if that way is the other, and letting go of the last ends the
+	// scrub. Letting go of a hold that is not there does nothing, so an input never ends
+	// a scrub it did not begin. A holder or direction outside its enum holds nothing.
+	// load() forgets every hold.
 	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 	void releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 

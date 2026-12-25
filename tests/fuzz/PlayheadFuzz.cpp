@@ -220,7 +220,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	std::vector<std::pair<ScrubHolder, bool>> holds;
 	while (!input.empty()) {
 		const State before(playhead);
-		const unsigned op = input.byte() % 14U;
+		const unsigned op = input.byte() % 12U;
 		switch (op) {
 		case 0: {
 			frames = readFrames(input);
@@ -295,16 +295,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			require(playhead.playing() == before.playing);
 			break;
 		}
-		case 10: {
-			const bool forward = input.flag();
-			playhead.beginScrub(forward ? ScrubDirection::Forward : ScrubDirection::Backward);
-			holds.clear();
-			require(playhead.scrubbing() && playhead.playing() == before.playing);
-			require(playhead.effectiveRate() == (forward ? limits.scrubStartRate : -limits.scrubStartRate));
-			break;
-		}
-		case 12:
-		case 13: {
+		case 10:
+		default: {
 			// Two bits, so that a holder outside the enum comes too.
 			const std::pair hold{static_cast<ScrubHolder>(input.byte() % 4U), input.flag()};
 			const ScrubDirection direction = hold.second ? ScrubDirection::Forward
@@ -312,7 +304,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			const int32_t startRate = hold.second ? limits.scrubStartRate : -limits.scrubStartRate;
 			const int32_t rateBefore = playhead.effectiveRate();
 			if (static_cast<size_t>(hold.first) >= tapeloop::kScrubHolders) {
-				if (op == 12) {
+				if (op == 10) {
 					playhead.holdScrub(hold.first, direction);
 				} else {
 					playhead.releaseScrub(hold.first, direction);
@@ -326,7 +318,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			if (held != holds.end()) {
 				holds.erase(held);
 			}
-			if (op == 12) {
+			if (op == 10) {
 				playhead.holdScrub(hold.first, direction);
 				holds.push_back(hold);
 				require(playhead.effectiveRate() == startRate);
@@ -346,15 +338,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			require(playhead.playing() == before.playing);
 			break;
 		}
-		default:
-			playhead.endScrub();
-			holds.clear();
-			require(!playhead.scrubbing() && playhead.playing() == before.playing);
-			break;
 		}
-		// A scrub runs while anything holds it, the way of the latest hold.
+		// A scrub runs only while something holds it, the way of the latest hold.
+		require(playhead.scrubbing() == !holds.empty());
 		if (!holds.empty()) {
-			require(playhead.scrubbing());
 			require((playhead.effectiveRate() > 0) == holds.back().second);
 		}
 		checkAlways(playhead, frames, limits);

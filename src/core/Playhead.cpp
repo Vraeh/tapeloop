@@ -129,18 +129,6 @@ void Playhead::seek(Nanoseconds time) noexcept
 	}
 }
 
-void Playhead::beginScrub(ScrubDirection direction) noexcept
-{
-	holdCount_ = 0;
-	startScrub(direction);
-}
-
-void Playhead::endScrub() noexcept
-{
-	holdCount_ = 0;
-	scrubbing_ = false;
-}
-
 void Playhead::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
 	if (static_cast<size_t>(holder) >= kScrubHolders || static_cast<size_t>(direction) >= kScrubDirections) {
@@ -167,12 +155,10 @@ void Playhead::releaseScrub(ScrubHolder holder, ScrubDirection direction) noexce
 	if (held == end) {
 		return;
 	}
-	const bool latest = std::next(held) == end;
 	std::rotate(held, std::next(held), end);
 	--holdCount_;
-	if (!latest) {
-		return;
-	}
+	// The scrub goes the way of the latest hold, so letting go of an older one changes
+	// nothing.
 	if (holdCount_ == 0) {
 		scrubbing_ = false;
 	} else if (holds_[holdCount_ - 1].direction != scrubDirection_) {

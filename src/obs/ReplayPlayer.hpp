@@ -129,11 +129,8 @@ public:
 	// Measured from the first frame of the clip the seek applies to, so that one given
 	// right after load() lands in the new clip, which state() reports only after a tick.
 	void seekFromStart(Nanoseconds offset) noexcept;
-	// As the Playhead's: a scrub nothing holds, and the holds of the inputs that can
-	// scrub at the same time. The release of a hold is never dropped, however many
-	// controls came before it.
-	void beginScrub(ScrubDirection direction) noexcept;
-	void endScrub() noexcept;
+	// As the Playhead's. The release of a hold is never dropped, however many controls
+	// came before it.
 	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 	void releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 
@@ -163,8 +160,6 @@ private:
 		Step,
 		Seek,
 		SeekFromStart,
-		BeginScrub,
-		EndScrub,
 		HoldScrub,
 		ReleaseScrub
 	};

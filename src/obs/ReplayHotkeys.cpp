@@ -273,7 +273,8 @@ void runScrub(ScrubHolder holder, ScrubDirection direction, bool pressed, Sequen
 			player->holdScrub(holder, direction);
 		}
 	} else if (ReplayPlayer *player = sequence.player()) {
-		// Whatever the controls act on now, the hold is let go of where it was taken.
+		// Not controlledPlayer(): on the way back off air the controls act on nothing, but
+		// the sequence's one player keeps its clip, and the hold on it, until that ends.
 		player->releaseScrub(holder, direction);
 	}
 }

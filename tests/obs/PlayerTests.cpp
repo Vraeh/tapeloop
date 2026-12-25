@@ -567,7 +567,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		player.seek(expected[starts[1] + 2].time);
 		player.play();
 		PlayerState state = checkTick(screen, player, expected);
-		player.beginScrub(ScrubDirection::Backward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 		size_t previous = state.frame;
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
@@ -577,7 +577,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame < starts[1]);
 
-		player.beginScrub(ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
 			CHECK(state.frame >= previous);
@@ -585,7 +585,8 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame > starts[1]);
 
-		player.endScrub();
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		state = checkTick(screen, player, expected);
 		CHECK_FALSE(state.scrubbing);
 		CHECK(state.playing);
@@ -967,10 +968,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	CHECK(state.frame == 0);
 	CHECK_FALSE(state.playing);
 	CHECK_FALSE(state.ended);
-	player.beginScrub(ScrubDirection::Forward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(0ns);
 	player.tick(kLong);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(kTick);
 	state = player.state();
 	CHECK(state.frame == state.frames - 1);
@@ -979,10 +980,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	// Scrubbing while it plays and letting go plays on to the end.
 	player.setRate(1000);
 	player.play();
-	player.beginScrub(ScrubDirection::Backward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	player.tick(kTick);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	CHECK_FALSE(player.state().ended);
 	player.tick(kLong);
@@ -1139,11 +1140,12 @@ TEST_CASE_METHOD(ObsFixture, "steady replay playback allocates nothing per frame
 			player.play();
 			run(static_cast<int>(expected.size()));
 			player.seek(expected[starts[2]].time);
-			player.beginScrub(ScrubDirection::Backward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 			run(60);
-			player.beginScrub(ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			run(60);
-			player.endScrub();
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			player.pause();
 			for (int step = 0; step < 10; ++step) {
 				player.step(step % 2 == 0 ? -3 : 1);
