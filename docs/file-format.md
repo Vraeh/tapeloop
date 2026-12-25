@@ -42,8 +42,12 @@ Tapeloop/
   does a leading dot; trailing spaces and dots are dropped; and the name is cut to 120
   bytes at a character boundary before the extension is added (for a segment, the key
   part, with the sequence and extension after it; for an MP4 export, before ` (2)`
-  and so on). A segment's path is built from the safe form of the key, so a key
-  cannot name a file outside `data`.
+  and so on). A name this leaves empty becomes `_`, and a Windows device name gets a
+  `_` in front, which counts towards the limit: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`,
+  `CONOUT$`, and `COM` or `LPT` followed by one digit or a superscript one, two or
+  three, in any case and also with an extension, as in `nul.txt` or `NUL .txt`. A
+  segment's path is built from the safe form of the key, so a key cannot name a file
+  outside `data`.
 
 ### Temporary names and the scan
 
