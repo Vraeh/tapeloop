@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodeFallback.hpp"
 #include "core/FailurePacer.hpp"
 #include "decode/Picture.hpp"
 #include "obs/GpuPictures.hpp"
@@ -11,7 +12,6 @@
 #include <obs.h>
 
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -26,13 +26,13 @@ namespace tapeloop::obs {
 // devices on the same adapter (renderAdapterLuid).
 //
 // publish() runs on the decoder's thread. The constructor, the destructor, prepare(),
-// latch(), draw() and generation() run inside the graphics context, on whichever thread
-// entered it: OBS's graphics thread, or a thread another plugin draws the source on. The
-// context lets in one thread at a time, so these calls never overlap. After a device
-// loss OBS makes the textures again with new handles, which publish() then opens; what
-// they held is gone, and the generation says so. A call on a shared texture or its keyed
-// mutex that fails is said in the log, at most once a minute for each kind of call, since
-// it can fail on every frame.
+// refusal(), latch(), draw() and generation() run inside the graphics context, on
+// whichever thread entered it: OBS's graphics thread, or a thread another plugin draws
+// the source on. The context lets in one thread at a time, so these calls never overlap.
+// After a device loss OBS makes the textures again with new handles, which publish()
+// then opens; what they held is gone, and the generation says so. A call on a shared
+// texture or its keyed mutex that fails is said in the log, at most once a minute for
+// each kind of call, since it can fail on every frame.
 class SharedPictures final : public GpuPictures {
 public:
 	SharedPictures() noexcept;
@@ -55,11 +55,10 @@ public:
 	std::optional<Tag> latch() noexcept override;
 	bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept override;
 	uint64_t generation() const noexcept override;
-	// Whether the last prepare() could not give shared textures, so that pictures have
-	// to be copied through memory: the adapter or renderer has no shared NV12 textures,
-	// said once in the log for all, or making them failed, said when it starts. A
-	// prepare() that succeeds clears it. Read from any thread.
-	bool copiesThroughMemory() const noexcept { return copiesThroughMemory_.load(std::memory_order_relaxed); }
+	// Known before the first prepare() where there are no shared NV12 textures, as with
+	// OBS on OpenGL. The log says that once for all, and each time making them starts to
+	// fail.
+	DecodeFallback refusal() const noexcept override { return refusal_; }
 
 private:
 	struct Opened;
@@ -91,7 +90,9 @@ private:
 
 	// Decoder thread only: the textures as its device opened them.
 	std::unique_ptr<Opened> opened_;
-	std::atomic<bool> copiesThroughMemory_{false};
+
+	// Only touched inside the graphics context.
+	DecodeFallback refusal_ = DecodeFallback::None;
 };
 
 } // namespace tapeloop::obs

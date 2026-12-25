@@ -70,9 +70,10 @@ private:
 		Memory,
 		Encoders,
 		Replays,
-		Exports
+		Exports,
+		DecodeNote
 	};
-	static constexpr size_t kPartCount = 10;
+	static constexpr size_t kPartCount = 11;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -85,6 +86,7 @@ private:
 	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
+	void updateDecodeNote();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
@@ -146,6 +148,8 @@ private:
 	QPushButton *exportReplay_;
 	QPushButton *showPlayer_;
 	QWidget *playerSlot_;
+	QWidget *decodeNote_;
+	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QWidget *mainWindow_;

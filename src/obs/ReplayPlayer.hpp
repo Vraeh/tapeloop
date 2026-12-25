@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodeFallback.hpp"
 #include "core/DecodePlanner.hpp"
 #include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
@@ -50,6 +51,9 @@ struct PlayerState {
 	// The size of the picture last drawn.
 	uint32_t width = 0;
 	uint32_t height = 0;
+	// Why the picture last drawn was decoded in memory. A load does not clear it, so it
+	// changes only once a picture comes another way.
+	DecodeFallback fallback = DecodeFallback::None;
 	// The number load() gave the clip the playhead holds, zero before the first.
 	uint64_t clip = 0;
 	// The clip played forward to its last frame and stopped there, and nothing moved it
@@ -104,7 +108,7 @@ public:
 	// or an exception, leaves the clip without pictures, and the next load() tries again.
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 
-	// The GpuPictures, if any, outlives the player.
+	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
 	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr);
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
@@ -208,6 +212,7 @@ private:
 		uint32_t width = 0;
 		uint32_t height = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 	// What the decoding side takes in one go. republish asks for the frame on screen
 	// again, and inMemory for pictures in memory from now on.
@@ -229,6 +234,7 @@ private:
 		uint64_t clip = 0;
 		size_t frame = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 
 	// The controls of a tick are far fewer than this. One past them, as when OBS does not
@@ -256,6 +262,8 @@ private:
 	DecoderFactory decoders_;
 	PlayerMemory memory_;
 	GpuPictures *gpu_;
+	// Why the GpuPictures takes no picture at all, if it said so as the player was made.
+	const DecodeFallback neverOnGpu_;
 
 	// Under mutex_: the controls given since the last tick and the pace of the log line
 	// for those dropped, the clip loaded last, what the decoding side is asked for, and
@@ -309,6 +317,7 @@ private:
 	std::shared_ptr<GopSource> gops_;
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
+	bool saidNotOnGpu_ = false;
 	std::unique_ptr<DecodePlanner> planner_;
 	// Read from any thread.
 	std::atomic<size_t> cacheBytes_{0};

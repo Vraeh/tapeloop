@@ -2413,11 +2413,13 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	tapeloop::ui::DockExport failed;
 	failed.state = tapeloop::ui::DockExport::State::Failed;
 	backend.exportList = {failed};
+	backend.playerState.fallback = tapeloop::DecodeFallback::TexturesFailed;
 	dock.refresh();
 	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
 	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
 	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(child<QLabel>(dock, "decodeNoteText")->text() == localeText()("Dock.Player.Fallback.TexturesFailed"));
 	CHECK(backend.logged.size() == 1);
 }
 
@@ -3035,6 +3037,46 @@ TEST_CASE("the dock says why a replay did not go on air")
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says why replays are decoded on the CPU")
+{
+	using tapeloop::DecodeFallback;
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *note = child<QWidget>(dock, "decodeNote");
+	auto *text = child<QLabel>(dock, "decodeNoteText");
+	const auto *icon = child<QLabel>(dock, "decodeNoteIcon");
+	CHECK_FALSE(note->isVisible());
+
+	const std::pair<DecodeFallback, const char *> reasons[] = {
+		{DecodeFallback::NoSharedTextures, "cannot share their pictures"},
+		{DecodeFallback::TexturesFailed, "could not be made"},
+		{DecodeFallback::NotDecodedOnGpu, "the graphics card did not decode it"},
+	};
+	// With no replay loaded too, so that it does not come and go between replays.
+	for (const bool loaded : {true, false}) {
+		backend.playerState.loaded = loaded;
+		for (const auto &[reason, words] : reasons) {
+			CAPTURE(words);
+			backend.playerState.fallback = reason;
+			dock.refresh();
+			CHECK(note->isVisible());
+			CHECK(icon->isVisible());
+			CHECK_FALSE(icon->pixmap().isNull());
+			CHECK(text->text().contains(words));
+			CHECK(text->text().contains("Replays work"));
+			CHECK(text->text().contains("not the optimal path"));
+			CHECK_FALSE(text->text().contains("NV12"));
+		}
+	}
+
+	backend.playerState.fallback = DecodeFallback::None;
+	dock.refresh();
+	CHECK_FALSE(note->isVisible());
+	CHECK(text->text().isEmpty());
 }
 
 TEST_CASE("the dock says which intro or outro replays go on air without")

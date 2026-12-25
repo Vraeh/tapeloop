@@ -331,15 +331,46 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 
 ## Playback
 
+Replays decoded on the CPU. When the graphics card could have kept a replay's pictures
+and did not, the dock says why in a note with an information icon. The note stays in the
+dock when the player is in its own window. It ends with "Replays work, but it costs CPU
+time: it is not the optimal path."
+
+- "Replays are decoded on the CPU, because this graphics card or OBS's renderer cannot
+  share their pictures with the decoder. ..." It stays until OBS restarts, and comes back
+  with the same card and renderer. On Windows, OBS has to render with Direct3D 11: look
+  at Renderer in OBS's Settings, Advanced.
+- "Replays are decoded on the CPU, because the textures that would keep their pictures
+  on the graphics card could not be made. ..." It stays until OBS restarts. Restart OBS
+  to try again.
+- "The replay shown last was decoded on the CPU, because the graphics card did not
+  decode it. ..." It goes away once a replay decoded on the graphics card is shown. The
+  card may not decode the codec or the picture size of that source, or it gave no
+  decoder. If it began after the graphics driver was updated or restarted, restart OBS:
+  Tapeloop looks up the graphics card only when OBS starts.
+
+In the log:
+
 - `[tapeloop] A replay player cannot show pictures decoded on the GPU, so it decodes
   them in memory from now on. Replays work, but this costs CPU time: it is not the
   optimal path`. From then on replays decode on the CPU, in the player and on
-  air, until OBS restarts.
+  air, until OBS restarts. The dock shows the note with one of the first two reasons
+  above, and one of the next three lines says more.
 - `[tapeloop] This graphics card or OBS's renderer gives no shared NV12 textures, so
   replay pictures are copied through memory. Replays work, but this costs CPU time
   and memory bandwidth: it is not the optimal path`.
 - `[tapeloop] Shared NV12 textures for replay pictures could not be made, so pictures
   are copied through memory until they can be`.
+- `[tapeloop] Shared textures for replay pictures have only even sizes, not %ux%u, so the
+  pictures are copied through memory`: a replay with an odd width or height, which
+  Tapeloop's own captures never have.
+- `[tapeloop] This graphics card or OBS's renderer cannot share pictures with the
+  decoder, so the CPU decodes replays. Replays work, but this costs CPU time: it is not
+  the optimal path`, once until OBS restarts: the first reason above, known before the
+  graphics card was asked for a picture.
+- `[tapeloop] The graphics card did not decode a replay, so the CPU does. Replays work,
+  but this costs CPU time: it is not the optimal path`, once until OBS restarts: the
+  third reason above.
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
