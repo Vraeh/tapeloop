@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -17,10 +18,8 @@ using tapeloop::fuzz::require;
 
 namespace {
 
-std::vector<uint8_t> filtered(VideoCodec codec, std::span<const uint8_t> config, std::span<const uint8_t> packet)
+std::vector<uint8_t> filtered(tapeloop::KnownParameterSets &known, std::span<const uint8_t> packet)
 {
-	tapeloop::KnownParameterSets known;
-	known.assign(codec, config);
 	// One byte more than the packet, to catch a write past what the filter may use.
 	std::vector<uint8_t> out(packet.size() + 1, 0xEE);
 	const size_t written = known.copyWithout(packet, out);
@@ -28,6 +27,13 @@ std::vector<uint8_t> filtered(VideoCodec codec, std::span<const uint8_t> config,
 	require(out[packet.size()] == 0xEE);
 	out.resize(written);
 	return out;
+}
+
+std::vector<uint8_t> filtered(VideoCodec codec, std::span<const uint8_t> config, std::span<const uint8_t> packet)
+{
+	tapeloop::KnownParameterSets known;
+	known.assign(codec, config);
+	return filtered(known, packet);
 }
 
 // A NAL unit with its start code: the bytes from start to end, the unit itself from
@@ -156,6 +162,26 @@ bool nothingIn(VideoCodec codec, std::span<const uint8_t> config, std::span<cons
 	});
 }
 
+// Whether a decoder may hold another set in place of one of the configuration's after a
+// packet: it has one the configuration lacks before its first slice, or cannot be read.
+bool mayReplaceSets(VideoCodec codec, std::span<const uint8_t> config, std::span<const uint8_t> packet)
+{
+	const std::vector<Unit> known = unitsOf(config);
+	const std::vector<Unit> units = unitsOf(packet);
+	for (const Unit &unit : units) {
+		if (slice(codec, unit.nal)) {
+			return false;
+		}
+		const bool held = std::any_of(known.begin(), known.end(), [&](const Unit &set) {
+			return std::equal(set.nal.begin(), set.nal.end(), unit.nal.begin(), unit.nal.end());
+		});
+		if (parameterSet(codec, unit.nal) && !held) {
+			return true;
+		}
+	}
+	return units.empty();
+}
+
 std::vector<uint8_t> withStartCode(std::span<const uint8_t> nal)
 {
 	std::vector<uint8_t> out{0, 0, 0, 1};
@@ -212,6 +238,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	require(nothing == nothingIn(codec, config, packet));
 	// Leaving out known parameter sets does not change it.
 	require(sets.nothingToDecodeIn(out) == nothing);
+
+	// A keyframe that repeats the configuration, after the packet.
+	std::vector<uint8_t> keyframe(config.begin(), config.end());
+	const uint8_t idr[] = {0, 0, 0, 1, static_cast<uint8_t>(codec == VideoCodec::H264 ? 0x65 : 0x26), 1, 0x88};
+	keyframe.insert(keyframe.end(), std::begin(idr), std::end(idr));
+	require(filtered(sets, packet) == out);
+	require(filtered(sets, keyframe) ==
+		(mayReplaceSets(codec, config, packet) ? keyframe : expected(codec, config, keyframe)));
 
 	checkWholeSets(codec, config);
 	checkWholeSets(codec, packet);
