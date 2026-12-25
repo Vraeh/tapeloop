@@ -35,14 +35,15 @@
 #include <QListWidget>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
-#include <QStyleFactory>
 #include <QStyleOptionComboBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -93,6 +94,18 @@ void addSources(FakeBackend &backend)
 // without blocking in its loop, so the drop goes straight to the table's own handler.
 struct TableDrop : QTableWidget {
 	static constexpr auto handler = &TableDrop::dropEvent;
+};
+
+// The style of the whole application, as OBS sets it, until the end of a test.
+class ApplicationStyle {
+public:
+	explicit ApplicationStyle(const QString &name) { REQUIRE(QApplication::setStyle(name)); }
+	~ApplicationStyle() { QApplication::setStyle(before_); }
+	ApplicationStyle(const ApplicationStyle &) = delete;
+	ApplicationStyle &operator=(const ApplicationStyle &) = delete;
+
+private:
+	const QString before_ = QApplication::style()->name();
 };
 
 // The dialog has no Q_OBJECT, so it is found as a QDialog.
@@ -2014,22 +2027,87 @@ TEST_CASE("a long name of an audio source does not widen the on-air settings dia
 	CHECK(dialog.chosenAudio() == current);
 }
 
+TEST_CASE("the closed list shows that an audio source OBS named is missing")
+{
+	const auto *const styleName = GENERATE("Fusion", "Windows");
+	const std::string name =
+		GENERATE("Audio Output Capture", "Captura de salida de audio", "Application Audio Capture (BETA)");
+	CAPTURE(styleName, name);
+	const ApplicationStyle style(styleName);
+	AirSettingsDialog dialog({}, {}, localeText(), {{"uuid-gone", name}, {{"uuid-gone", name, true}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	dialog.resize(dialog.sizeHint());
+	dialog.show();
+	// Half of a screen 1280 points wide.
+	CHECK(dialog.width() <= 640);
+
+	QStyleOptionComboBox option;
+	option.initFrom(combo);
+	const QRect field =
+		combo->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
+	REQUIRE(combo->currentText().endsWith("(not found)"));
+	CHECK(field.width() > combo->fontMetrics().horizontalAdvance(combo->currentText()));
+}
+
+TEST_CASE("the list of audio sources has the whole current entry as its tooltip")
+{
+	const std::string longest(170, 'W');
+	const std::string markup = "<b>Mic</b>  & Aux";
+	const ReplayAudioSource gone{"uuid-gone", longest};
+	const AirSettingsDialog dialog({}, {}, localeText(),
+				       {gone, {{"uuid-1", markup}, {"uuid-gone", longest, true}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	QTextDocument tip;
+	const auto shown = [&] {
+		REQUIRE(Qt::mightBeRichText(combo->toolTip()));
+		tip.setHtml(combo->toolTip());
+		return tip.toPlainText().remove(QChar(0x200B)).toStdString();
+	};
+	CHECK(shown() == longest + " (not found)");
+	CHECK(combo->accessibleDescription().toStdString() == longest + " (not found)");
+	// Even a name without a space wraps.
+	QLabel label(combo->toolTip());
+	label.setWordWrap(true);
+	CHECK(label.sizeHint().width() < label.fontMetrics().horizontalAdvance(QString::fromStdString(longest)) / 2);
+
+	combo->setCurrentIndex(1);
+	CHECK(shown() == markup);
+	CHECK(combo->accessibleDescription().toStdString() == markup);
+	combo->setCurrentIndex(0);
+	CHECK(shown() == "None");
+
+	const AirSettingsDialog unlisted({}, {}, localeText(), {gone, {}});
+	CHECK(child<QComboBox>(unlisted, "replayAudioSource")->toolTip().isEmpty());
+}
+
 TEST_CASE("the opened list of audio sources is wide enough for their names")
 {
-	// OBS sets this style on every system.
-	QStyle *fusion = QStyleFactory::create("Fusion");
-	REQUIRE(fusion);
-	const std::string name(60, 'x');
-	AirSettingsDialog dialog({}, {}, localeText(), {{}, {{"uuid-1", name}}});
+	// OBS sets Fusion on Linux only. "Windows" does not widen the list by itself, and neither
+	// do the styles Qt has on Windows.
+	const auto *const styleName = GENERATE("Fusion", "Windows");
+	CAPTURE(styleName);
+	const ApplicationStyle style(styleName);
+	const int length = GENERATE(80, 170);
+	const std::string name(static_cast<size_t>(length), 'x');
+	// Enough of them for a scroll bar, with the long one out of view.
+	std::vector<AudioSourceChoice> sources(30, {"uuid-mic", "Mic"});
+	sources.push_back({"uuid-long", name});
+	AirSettingsDialog dialog({}, {}, localeText(), {{}, sources});
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
-	fusion->setParent(&dialog);
-	combo->setStyle(fusion);
 	dialog.resize(dialog.minimumSizeHint());
 	dialog.show();
 	const int needed = combo->fontMetrics().horizontalAdvance(QString::fromStdString(name));
 	REQUIRE(combo->width() < needed);
 	combo->showPopup();
-	CHECK(combo->view()->viewport()->width() > needed);
+	const QRect screen = combo->screen()->geometry();
+	const QRect opened = combo->view()->window()->geometry();
+	CHECK(opened.left() >= screen.left());
+	CHECK(opened.right() <= screen.right());
+	if (needed < screen.width()) {
+		CHECK(combo->view()->viewport()->width() > needed);
+	} else {
+		CHECK(opened.width() == screen.width());
+	}
 	combo->hidePopup();
 }
 
@@ -2048,6 +2126,19 @@ TEST_CASE("the on-air settings dialog cuts an audio source name no user could ty
 	CHECK(dialog.chosenAudio() == gone);
 	combo->setCurrentIndex(1);
 	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", other});
+}
+
+TEST_CASE("the on-air settings dialog does not cut a character of an audio source name in half")
+{
+	const QString ellipsis(QChar(0x2026));
+	// U+1F3A4, a surrogate pair, across the cut and then right before it.
+	const std::string microphone = "\xF0\x9F\x8E\xA4";
+	const std::string split = std::string(169, 'x') + microphone + "yz";
+	const std::string whole = std::string(168, 'x') + microphone + "yz";
+	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {{"uuid-1", split}, {"uuid-2", whole}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	CHECK(combo->itemText(1) == QString(169, 'x') + ellipsis);
+	CHECK(combo->itemText(2) == QString(168, 'x') + QString::fromStdString(microphone) + ellipsis);
 }
 
 TEST_CASE("the on-air settings dialog shows the names of audio sources as they are")
