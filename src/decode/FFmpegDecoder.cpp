@@ -411,7 +411,7 @@ void FFmpegDecoder::reset() noexcept
 	}
 #endif
 	// FFmpeg may hold the parameter sets of the refused pictures in place of those of the
-	// configuration with the same ids, and send() leaves the latter out of the packets.
+	// configuration with the same ids, and the packets of the run need not have the latter.
 	// The context stays when this fails, for its configuration: the next reset tries again.
 	// It does until a frame comes out, since FFmpeg opens H.264 even when it had no memory
 	// left to read the configuration.

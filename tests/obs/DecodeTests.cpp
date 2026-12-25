@@ -807,7 +807,11 @@ TEST_CASE("the FFmpeg decoder plays a run again after refusing a larger picture 
 	FFmpegDecoder decoder;
 	DecodedFrame frame;
 	const H264Picture run = flatH264Picture(120, 68);
-	const std::vector<uint8_t> keyframe = withConfig(run);
+	// Only the configuration has the parameter sets of a run whose keyframes do not repeat
+	// them.
+	const bool repeatsSets = GENERATE(true, false);
+	CAPTURE(repeatsSets);
+	const std::vector<uint8_t> keyframe = repeatsSets ? withConfig(run) : run.keyframe;
 	const auto checkPlays = [&](int64_t pts) {
 		CHECK(decoder.send(keyframe, pts, pts) == DecodeStatus::Ok);
 		REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
