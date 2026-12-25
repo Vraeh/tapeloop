@@ -13,7 +13,10 @@ endif()
 set(CMAKE_FIND_PACKAGE_TARGETS_GLOBAL TRUE)
 
 set(CPACK_PACKAGE_NAME "${CMAKE_PROJECT_NAME}")
-set(CPACK_PACKAGE_VERSION "${CMAKE_PROJECT_VERSION}")
+set(CPACK_PACKAGE_VERSION "${PLUGIN_VERSION}")
+# Debian takes a hyphen as the start of the package revision; a tilde sorts 0.1.0~rc.1
+# before 0.1.0, as SemVer sorts 0.1.0-rc.1.
+string(REPLACE "-" "~" CPACK_DEBIAN_PACKAGE_VERSION "${PLUGIN_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CMAKE_C_LIBRARY_ARCHITECTURE}")
 
 set(CPACK_GENERATOR "DEB")
@@ -27,23 +30,7 @@ endif()
 
 set(CPACK_OUTPUT_FILE_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/release")
 
-set(CPACK_SOURCE_GENERATOR "TXZ")
-set(
-  CPACK_SOURCE_IGNORE_FILES
-  ".*~$"
-  \\.git/
-  \\.github/
-  \\.gitignore
-  \\.ccache/
-  \\.deps/
-  build_.*
-  cmake/\\.CMakeBuildNumber
-  release/
-)
-
 set(CPACK_VERBATIM_VARIABLES YES)
-set(CPACK_SOURCE_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-source")
-set(CPACK_ARCHIVE_THREADS 0)
 
 include(CPack)
 

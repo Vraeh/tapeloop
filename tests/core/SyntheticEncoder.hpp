@@ -6,8 +6,12 @@
 #include "core/Gop.hpp"
 #include "core/MediaTime.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 #include <vector>
 
 namespace tapeloop::test {
@@ -67,12 +71,19 @@ private:
 };
 
 // True when every packet of the GOP holds the bytes SyntheticEncoder wrote for it.
+// Those repeat every 256 offsets, so one period compared block by block covers a packet,
+// which the sanitizer builds do far faster than a loop over every byte.
 inline bool hasExpectedBytes(const Gop &gop)
 {
+	std::array<uint8_t, 256> period{};
 	for (size_t i = 0; i < gop.packets().size(); ++i) {
 		const std::span<const uint8_t> data = gop.packetData(i);
-		for (size_t offset = 0; offset < data.size(); ++offset) {
-			if (data[offset] != SyntheticEncoder::expectedByte(gop.packets()[i].pts, offset)) {
+		for (size_t offset = 0; offset < period.size(); ++offset) {
+			period[offset] = SyntheticEncoder::expectedByte(gop.packets()[i].pts, offset);
+		}
+		for (size_t offset = 0; offset < data.size(); offset += period.size()) {
+			const size_t block = std::min(period.size(), data.size() - offset);
+			if (std::memcmp(data.data() + offset, period.data(), block) != 0) {
 				return false;
 			}
 		}

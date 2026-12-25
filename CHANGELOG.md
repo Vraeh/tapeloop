@@ -20,9 +20,9 @@ can still change from one version to the next.
   own. Each source can have its own length and resolution.
 - Buffers that start and stop with streaming and recording, or by hand with a button or
   a hotkey.
-- A limit on the memory all buffers may hold together, a quarter of the computer's
-  memory by default. When the sources need more, every buffer is shortened by the same
-  share and the dock says so.
+- A limit on the memory that the buffers and the current replay share, a quarter of the
+  computer's memory by default. When the sources need more than the replay leaves them,
+  every buffer is shortened by the same share and the dock says so.
 - An option, off by default, to keep the selected sources active while they are off air,
   for sources that only run while active. Its tooltip lists the sources it leaves out.
 - Automatic choice of the replay encoder: the hardware encoders of the graphics card
@@ -64,6 +64,8 @@ can still change from one version to the next.
 - Export of a whole replay with its tags to a single `.tplp` file. Another computer
   lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
 - Settings saved with the scene collection, and hotkeys with the OBS profile.
+- A `SHA256SUMS` file and build attestations with each release, to check a download, and
+  Tapeloop's license inside the package.
 - A [user guide](docs/user-guide.md), a [troubleshooting page](docs/troubleshooting.md)
   and a description of the [replay file format](docs/file-format.md).
 
