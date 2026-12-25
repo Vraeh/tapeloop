@@ -662,6 +662,34 @@ TEST_CASE_METHOD(ObsFixture, "a damaged saved overlay keeps the defaults of what
 	CHECK(manager.settings().overlays.items.empty());
 }
 
+TEST_CASE_METHOD(ObsFixture, "no more saved overlays are read than loading keeps", "[obs][composition]")
+{
+	const OBSDataAutoRelease data = obs_data_create();
+	const OBSDataAutoRelease overlays = obs_data_create();
+	const OBSDataArrayAutoRelease items = obs_data_array_create();
+	const auto push = [&items](const std::string &name) {
+		const OBSDataAutoRelease entry = obs_data_create();
+		if (!name.empty()) {
+			obs_data_set_string(entry, "name", name.c_str());
+		}
+		obs_data_array_push_back(items, entry);
+	};
+	// Entries that name no source do not count towards the bound.
+	for (size_t i = 0; i < kMaxOverlays; ++i) {
+		push("");
+	}
+	for (size_t i = 0; i < 2 * kMaxOverlays; ++i) {
+		push(std::to_string(i));
+	}
+	obs_data_set_array(overlays, "items", items);
+	obs_data_set_obj(data, "overlays", overlays);
+
+	const std::vector<tapeloop::SavedOverlay> read = tapeloop::obs::readSettingsData(data).overlays.items;
+	REQUIRE(read.size() == kMaxOverlays);
+	CHECK(read.front().name == "0");
+	CHECK(read.back().name == std::to_string(kMaxOverlays - 1));
+}
+
 TEST_CASE_METHOD(ObsFixture, "the replay scene is found again by its name, and kept by name while it is missing",
 		 "[obs][composition]")
 {

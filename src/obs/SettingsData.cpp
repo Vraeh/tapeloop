@@ -171,7 +171,9 @@ SavedOverlays readOverlays(obs_data_t *object)
 		return overlays;
 	}
 	OBSDataArrayAutoRelease items = obs_data_get_array(object, "items");
-	for (size_t i = 0; i < obs_data_array_count(items); ++i) {
+	// loadOverlays keeps the first kMaxOverlays entries that name a source, so a hand-edited
+	// list however long is copied no further than that.
+	for (size_t i = 0; i < obs_data_array_count(items) && overlays.items.size() < kMaxOverlays; ++i) {
 		OBSDataAutoRelease entry = obs_data_array_item(items, i);
 		if (!entry) {
 			continue;
@@ -179,6 +181,9 @@ SavedOverlays readOverlays(obs_data_t *object)
 		SavedOverlay overlay;
 		readText(entry, "uuid", overlay.uuid);
 		readText(entry, "name", overlay.name);
+		if (overlay.uuid.empty() && overlay.name.empty()) {
+			continue;
+		}
 		readFlag(entry, "visible", overlay.visible);
 		readText(entry, "anchor", overlay.anchor);
 		readNumber(entry, "x", overlay.x);
