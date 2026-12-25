@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1597,6 +1598,60 @@ TEST_CASE_METHOD(ObsFixture, "a replay player asked to hold draws the picture on
 		CHECK(shown.number == laterExpected[2].number);
 		CHECK(player.state().drawn == size_t{2});
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player has its first picture ready on the GPU before anything draws it",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	Screen screen;
+	for (const bool refused : {false, true}) {
+		CAPTURE(refused);
+		FakeGpuPictures gpu;
+		gpu.refuse = refused;
+		GpuMeter meter;
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		Screen::decodeAll(player);
+		CHECK(gpu.prepares == 0);
+		player.tick(0ns);
+		CHECK(gpu.prepares == 1);
+		Screen::decodeAll(player);
+		player.tick(0ns);
+		CHECK_FALSE(player.decodeNext());
+		CHECK_FALSE(player.state().drawn);
+
+		const Shown shown = screen.draw(player);
+		CHECK(shown.drawn);
+		CHECK(shown.number == expected[0].number);
+		CHECK(player.state().drawn == size_t{0});
+		CHECK(gpu.prepares == 1);
+	}
+
+	// With room for its pictures, a tick does not wait for whoever is drawing.
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+	REQUIRE(player.load(gopsOf(clip)));
+	showFirst(screen, player, expected, true);
+	std::promise<void> ticked;
+	std::future<void> done = ticked.get_future();
+	obs_enter_graphics();
+	std::thread ticking([&] {
+		for (int i = 0; i < 3; ++i) {
+			player.step(1);
+			player.tick(0ns);
+			Screen::decodeAll(player);
+		}
+		ticked.set_value();
+	});
+	const std::future_status status = done.wait_for(10s);
+	obs_leave_graphics();
+	ticking.join();
+	CHECK(status == std::future_status::ready);
+	CHECK(player.state().frame == 3);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player lets go of a picture held once a clip loads without holding",

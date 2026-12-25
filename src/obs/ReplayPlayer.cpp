@@ -3,6 +3,7 @@
 
 #include "obs/ReplayPlayer.hpp"
 
+#include <obs.h>
 #include <util/base.h>
 
 #include <algorithm>
@@ -328,6 +329,46 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		posted_ = wanted;
 		wake_.notify_one();
 	}
+
+	// Nothing on air draws the replay during its intro, and its first picture must be
+	// ready when that ends, so making room for it is not left to render(). Any other tick
+	// does without the graphics context.
+	if (gpu_) {
+		bool waiting = false;
+		uint32_t width = 0;
+		uint32_t height = 0;
+		{
+			const std::lock_guard lock(picturesMutex_);
+			waiting = std::exchange(gpuSizeWaits_, false);
+			width = gpuWidth_;
+			height = gpuHeight_;
+		}
+		if (waiting) {
+			obs_enter_graphics();
+			prepareGpu(width, height);
+			obs_leave_graphics();
+		}
+	}
+}
+
+void ReplayPlayer::prepareGpu(uint32_t width, uint32_t height) noexcept
+{
+	// A picture of a size the GpuPictures is not prepared for could not be published.
+	// Preparing it changes the generation, which brings that picture back; when it cannot
+	// be prepared, the picture comes back in memory instead.
+	if (!gpuRefused_ && width != 0 && (width != preparedWidth_ || height != preparedHeight_)) {
+		preparedWidth_ = width;
+		preparedHeight_ = height;
+		if (!gpu_->prepare(width, height)) {
+			gpuRefused_ = true;
+			decodeInMemory();
+		}
+	}
+	const uint64_t generation = gpu_->generation();
+	if (generation != gpuGeneration_) {
+		gpuGeneration_ = generation;
+		republish();
+	}
 }
 
 bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept
@@ -342,6 +383,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 			fresh_ = false;
 			took = true;
 		}
+		gpuSizeWaits_ = false;
 		gpuWidth = gpuWidth_;
 		gpuHeight = gpuHeight_;
 	}
@@ -359,22 +401,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 		onScreen_.reset();
 	}
 	if (gpu_) {
-		// A picture of a size the GpuPictures is not prepared for could not be published.
-		// Preparing it changes the generation, which brings that picture back; when it
-		// cannot be prepared, the picture comes back in memory instead.
-		if (!gpuRefused_ && gpuWidth != 0 && (gpuWidth != preparedWidth_ || gpuHeight != preparedHeight_)) {
-			preparedWidth_ = gpuWidth;
-			preparedHeight_ = gpuHeight;
-			if (!gpu_->prepare(gpuWidth, gpuHeight)) {
-				gpuRefused_ = true;
-				decodeInMemory();
-			}
-		}
-		const uint64_t generation = gpu_->generation();
-		if (generation != gpuGeneration_) {
-			gpuGeneration_ = generation;
-			republish();
-		}
+		prepareGpu(gpuWidth, gpuHeight);
 	}
 
 	// Whatever is on screen of a clip before is held until a picture of this one is taken,
@@ -579,6 +606,9 @@ bool ReplayPlayer::handOffGpu(const decode::Picture &picture, const Wanted &want
 	}
 	{
 		const std::lock_guard lock(picturesMutex_);
+		if (picture.width != gpuWidth_ || picture.height != gpuHeight_) {
+			gpuSizeWaits_ = true;
+		}
 		gpuWidth_ = picture.width;
 		gpuHeight_ = picture.height;
 	}
