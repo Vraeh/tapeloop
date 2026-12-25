@@ -25,6 +25,18 @@ struct EncodedPacket {
 	bool keyframe = false;
 };
 
+// The encoders make no B-frames, so a packet is shown as it is decoded. A few frames of
+// delay are let through; more would make the gap, counted in frame lengths, overflow.
+inline constexpr uint64_t kMaxDecodeDelayFrames = 16;
+
+// Whether a packet is shown when it is decoded or at most kMaxDecodeDelayFrames ticks after,
+// for any pts and dts. A buffer keeps no other packet and the reader of replay files takes
+// no other, so what is kept can be read back.
+constexpr bool validPacketTiming(int64_t pts, int64_t dts) noexcept
+{
+	return dts <= pts && static_cast<uint64_t>(pts) - static_cast<uint64_t>(dts) <= kMaxDecodeDelayFrames;
+}
+
 // The codec configuration an encoder reports for one run, as obs_encoder_get_extra_data
 // gives it: the parameter sets a decoder needs before the first keyframe.
 using CodecConfig = std::vector<uint8_t>;

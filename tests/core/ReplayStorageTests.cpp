@@ -7,6 +7,7 @@
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/SourceBuffer.hpp"
 
 #include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <random>
 #include <string>
@@ -34,11 +36,14 @@
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
+using tapeloop::EncodedPacket;
 using tapeloop::GopReader;
+using tapeloop::Nanoseconds;
 using tapeloop::ReplayCapture;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
 using tapeloop::ReplayWriterConfig;
+using tapeloop::SourceBuffer;
 using tapeloop::StoredSource;
 using tapeloop::test::captureOf;
 using tapeloop::test::Gops;
@@ -47,8 +52,11 @@ using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
+
+constexpr size_t kNoLimit = std::numeric_limits<size_t>::max();
 
 // GOPs of thirty frames at 60 fps, from one encoder run.
 Gops encode(size_t count, size_t keyframeSize, size_t frameSize)
@@ -77,6 +85,12 @@ ReplayCapture captureOfSources(const fs::path &folder, const Gops &gops, size_t 
 		captured.push_back(tapeloop::test::sourceOf("source-" + std::to_string(source), gops));
 	}
 	return captureOf(folder, std::move(captured), stem);
+}
+
+Gops heldGops(const SourceBuffer &buffer)
+{
+	const Clip all = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+	return {all.gops().begin(), all.gops().end()};
 }
 
 // Every GOP of the replay reads back whole, with the bytes the encoder gave it.
@@ -256,6 +270,90 @@ TEST_CASE("a manifest cut short anywhere is listed as damaged")
 // capture 20 s later and one of the same window again, and reads GOPs back. Not run by
 // default: it writes about 2.5 GB. Run on the machine to measure with
 // tapeloop-core-tests "[.measure]", with TMPDIR on the disk to measure.
+TEST_CASE("packets a replay on disk could not give back never enter a buffer")
+{
+	// Two GOPs of an encoder that shows each frame twenty ticks after its dts.
+	SyntheticEncoder encoder({.gopLength = 5});
+	SourceBuffer buffer({.window = 1h, .maxBytes = kNoLimit, .frameDuration = encoder.frameDuration()});
+	for (int frame = 0; frame < 10; ++frame) {
+		EncodedPacket packet = encoder.next();
+		packet.pts += 20;
+		buffer.push(packet);
+	}
+	CHECK(buffer.stats().gopCount == 0);
+	CHECK(buffer.stats().droppedBeforeKeyframe == 10);
+
+	// The same delay in the middle of a run ends the run there.
+	for (int frame = 10; frame < 20; ++frame) {
+		EncodedPacket packet = encoder.next();
+		packet.pts += frame == 17 ? 20 : 0;
+		buffer.push(packet);
+	}
+	CHECK(buffer.stats().discontinuities == 1);
+	CHECK(buffer.stats().droppedBeforeKeyframe == 13);
+	const Gops held = heldGops(buffer);
+	REQUIRE(held.size() == 2);
+	CHECK(held.back()->packets().size() == 2);
+
+	TempDirectory dir;
+	const fs::path manifest =
+		ReplayWriter().write(captureOf(dir.path(), {tapeloop::test::sourceOf("a", held)})).manifest;
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	REQUIRE(index);
+	tapeloop::test::requireReadsBack(manifest, index->sources.front(), held);
+}
+
+TEST_CASE("whatever a buffer keeps reads back from disk GOP for GOP")
+{
+	const uint32_t seed = std::random_device{}();
+	CAPTURE(seed);
+	std::mt19937 random(seed);
+	const auto below = [&random](uint32_t limit) {
+		return static_cast<int64_t>(random() % limit);
+	};
+	constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
+	constexpr int64_t kSmallest = std::numeric_limits<int64_t>::min();
+	for (int round = 0; round < 20; ++round) {
+		CAPTURE(round);
+		SyntheticEncoder encoder({.gopLength = 5, .keyframeSize = 300, .frameSize = 70});
+		SourceBuffer buffer({.window = 1h, .maxBytes = kNoLimit, .frameDuration = encoder.frameDuration()});
+		buffer.setCodecConfig(tapeloop::VideoCodec::H264, *tapeloop::test::h264Config());
+		const int64_t origin = below(2) == 0 ? 0 : -100;
+		for (int frame = 0; frame < 300; ++frame) {
+			EncodedPacket packet = encoder.next();
+			packet.dts += origin;
+			packet.pts = packet.dts + below(17);
+			// One packet in twelve comes with a timing of any kind.
+			switch (below(48)) {
+			case 0:
+				packet.pts = packet.dts + 15 + below(5);
+				break;
+			case 1:
+				packet.pts = packet.dts - below(3);
+				break;
+			case 2:
+				packet.pts = below(2) == 0 ? kLargest : kSmallest;
+				break;
+			case 3:
+				packet.pts = static_cast<int64_t>(uint64_t{random()} << 32 | random());
+				break;
+			default:
+				break;
+			}
+			buffer.push(packet);
+		}
+		const Gops held = heldGops(buffer);
+		REQUIRE(held.size() > 10);
+
+		TempDirectory dir;
+		const fs::path manifest =
+			ReplayWriter().write(captureOf(dir.path(), {tapeloop::test::sourceOf("a", held)})).manifest;
+		const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+		REQUIRE(index);
+		tapeloop::test::requireReadsBack(manifest, index->sources.front(), held);
+	}
+}
+
 TEST_CASE("replay storage costs", "[.measure]")
 {
 	// Keyframes of 230 KB and frames of 55 KB, 29 Mbps at 60 fps.

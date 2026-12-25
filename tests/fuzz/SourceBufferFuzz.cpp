@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -61,9 +62,20 @@ struct SyncModel {
 		configs.push_back(codecConfig);
 	}
 
+	// Shown at its dts or up to kMaxDecodeDelayFrames ticks after, written apart from the
+	// buffer's own check.
+	static bool wellTimed(const EncodedPacket &packet)
+	{
+		constexpr auto kDelay = static_cast<int64_t>(tapeloop::kMaxDecodeDelayFrames);
+		const int64_t latest = packet.dts > std::numeric_limits<int64_t>::max() - kDelay
+					       ? std::numeric_limits<int64_t>::max()
+					       : packet.dts + kDelay;
+		return packet.pts >= packet.dts && packet.pts <= latest;
+	}
+
 	bool breaksRun(const EncodedPacket &packet) const
 	{
-		return synced && (packet.time <= lastTime || packet.dts < lastDts);
+		return synced && (!wellTimed(packet) || packet.time <= lastTime || packet.dts < lastDts);
 	}
 
 	// True when the buffer must keep the packet.
@@ -73,7 +85,7 @@ struct SyncModel {
 			++discontinuities;
 			synced = false;
 		}
-		if (!synced && !packet.keyframe) {
+		if (!synced && (!packet.keyframe || !wellTimed(packet))) {
 			++dropped;
 			return false;
 		}
@@ -314,7 +326,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 					time, Nanoseconds{static_cast<int64_t>(input.below(50'000'000))});
 				dts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 1);
 			}
-			const int64_t pts = input.byte() % 16 == 0 ? input.i64() : dts;
+			// Mostly pts at dts, sometimes around either end of what the buffer keeps.
+			const uint8_t offset = input.byte();
+			int64_t pts = dts;
+			if (offset % 16 == 0) {
+				pts = input.i64();
+			} else if (offset % 16 == 2) {
+				pts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 3 + offset / 16);
+			} else if (offset % 16 == 3) {
+				pts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 1 - offset / 16);
+			}
 			const bool keyframe = input.byte() % 8 == 0;
 			const std::span<const uint8_t> payload = input.bytes(input.below(256));
 			const EncodedPacket packet{payload, pts, dts, time, keyframe};

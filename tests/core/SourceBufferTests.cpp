@@ -408,6 +408,81 @@ TEST_CASE("SourceBuffer accepts a repeated dts")
 	CHECK(buffer.clip(1h).frameTimes().size() == 3);
 }
 
+TEST_CASE("SourceBuffer keeps a packet shown up to sixteen ticks after it is decoded")
+{
+	constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
+	constexpr int64_t kSmallest = std::numeric_limits<int64_t>::min();
+	struct Timing {
+		int64_t pts;
+		int64_t dts;
+		bool kept;
+	};
+	const Timing timings[] = {
+		{7, 7, true},
+		{23, 7, true},
+		{24, 7, false},
+		{6, 7, false},
+		{-5, -21, true},
+		{-4, -21, false},
+		{kLargest, kLargest, true},
+		{kLargest, kLargest - 16, true},
+		{kLargest, kLargest - 17, false},
+		{kLargest - 1, kLargest, false},
+		{kSmallest, kSmallest, true},
+		{kSmallest + 16, kSmallest, true},
+		{kSmallest + 17, kSmallest, false},
+		{kLargest, kSmallest, false},
+		{kSmallest, kLargest, false},
+		{0, kSmallest, false},
+	};
+	for (const Timing &timing : timings) {
+		CAPTURE(timing.pts, timing.dts);
+		SourceBuffer buffer(makeConfig(SyntheticEncoder({}), 1h, kUnlimited));
+		buffer.push({{}, timing.pts, timing.dts, 1s, true});
+		CHECK(buffer.stats().gopCount == (timing.kept ? 1 : 0));
+		CHECK(buffer.stats().droppedBeforeKeyframe == (timing.kept ? 0 : 1));
+		CHECK(buffer.stats().discontinuities == 0);
+	}
+}
+
+TEST_CASE("SourceBuffer treats a packet shown long after it is decoded as a discontinuity")
+{
+	SyntheticEncoder encoder({});
+	SourceBuffer buffer(makeConfig(encoder, 1h, kUnlimited));
+	pushFrames(buffer, encoder, 40);
+
+	// The GOP it comes in keeps the frames before it.
+	buffer.push({{}, 60, 40, encoder.timeOf(40), false});
+	SourceBufferStats stats = buffer.stats();
+	CHECK(stats.discontinuities == 1);
+	CHECK(stats.droppedBeforeKeyframe == 1);
+	CHECK(stats.gopCount == 2);
+	CHECK(stats.newestTime == encoder.timeOf(39));
+
+	// A keyframe with the same fault starts nothing, nor do the frames after it.
+	buffer.push({{}, 61, 41, encoder.timeOf(41), true});
+	buffer.push(packetAt(encoder.timeOf(42), 42, false));
+	stats = buffer.stats();
+	CHECK(stats.discontinuities == 1);
+	CHECK(stats.droppedBeforeKeyframe == 3);
+	CHECK(stats.newestTime == encoder.timeOf(39));
+
+	buffer.push(packetAt(encoder.timeOf(43), 43, true));
+	buffer.push(packetAt(encoder.timeOf(44), 44, false));
+	stats = buffer.stats();
+	CHECK(stats.discontinuities == 1);
+	CHECK(stats.gopCount == 3);
+	CHECK(buffer.clip(1h).frameTimes().size() == 42);
+
+	// A keyframe refused in the middle of a run ends the run.
+	buffer.push({{}, 44, 45, encoder.timeOf(45), true});
+	stats = buffer.stats();
+	CHECK(stats.discontinuities == 2);
+	CHECK(stats.droppedBeforeKeyframe == 4);
+	CHECK(stats.gopCount == 3);
+	CHECK(stats.newestTime == encoder.timeOf(44));
+}
+
 TEST_CASE("SourceBuffer stays consistent when an allocation fails while pushing")
 {
 	if (!tapeloop::test::kAllocationFailures) {
