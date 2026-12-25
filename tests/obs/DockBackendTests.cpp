@@ -3,6 +3,7 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
@@ -609,6 +610,16 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	REQUIRE(backend.moveSource(uuidC, uuidA));
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA, uuidB + "-"});
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera", "B camera-"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what the dock logs goes to the log of OBS as it is", "[obs][dock]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	const tapeloop::test::LogCounter said("[tapeloop] %s");
+	// Not taken for a format.
+	ManagerDockBackend(manager).log("The dock could not update the sources: 100%s %n");
+	CHECK(said.lines == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when there is one", "[obs][dock]")
