@@ -52,12 +52,14 @@ if(NOT APPLE)
   foreach(notice IN LISTS ffmpeg_notices)
     target_add_resource(${CMAKE_PROJECT_NAME} "${notice}")
   endforeach()
-  # OBS loads its own FFmpeg into the same process; ours stays inside the plugin. Only
-  # FFmpeg's archives: hiding every archive would also hide the runtimes some
-  # sanitizers link statically.
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "LINKER:--exclude-libs=libavformat.a:libavcodec.a:libavutil.a")
-  endif()
+endif()
+
+# OBS loads its own FFmpeg into the same process; ours stays inside the plugin. So do the
+# libstdc++ templates it instantiates, which hidden visibility leaves exported.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(plugin_exports "${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux/plugin-exports.map")
+  target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "LINKER:--version-script=${plugin_exports}")
+  set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS "${plugin_exports}")
 endif()
 
 # The capture manager lives on the frontend's events and scene collections.
