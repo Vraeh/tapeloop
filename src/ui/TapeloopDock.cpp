@@ -167,18 +167,40 @@ protected:
 	}
 
 	// The note under the list makes room for itself out of the list, which would leave the
-	// row it belongs to out of view. Not during a press, so that a row about to be dragged
-	// stays under the pointer.
+	// row it belongs to out of view. A row that was out of view already is where the user
+	// scrolled away from it, and stays there. Not during a press, so that a row about to be
+	// dragged stays under the pointer.
 	void resizeEvent(QResizeEvent *event) override
 	{
+		const QRect row = visualRect(currentIndex());
+		const bool inView = row.isValid() && row.top() >= 0 && row.bottom() < event->oldSize().height();
 		QTableWidget::resizeEvent(event);
-		if (QGuiApplication::mouseButtons() == Qt::NoButton && currentIndex().isValid()) {
+		if (inView && QGuiApplication::mouseButtons() == Qt::NoButton) {
+			scrollTo(currentIndex());
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *event) override
+	{
+		heightAtPress_ = viewport()->height();
+		QTableWidget::mousePressEvent(event);
+	}
+
+	// Makes up for a resize during the press. The row pressed may have been in view only in
+	// part.
+	void mouseReleaseEvent(QMouseEvent *event) override
+	{
+		QTableWidget::mouseReleaseEvent(event);
+		const QRect row = visualRect(currentIndex());
+		const bool wasInView = row.isValid() && row.bottom() >= 0 && row.top() < heightAtPress_;
+		if (wasInView && viewport()->height() != heightAtPress_) {
 			scrollTo(currentIndex());
 		}
 	}
 
 private:
 	std::function<void(int from, int to)> moved_;
+	int heightAtPress_ = 0;
 };
 
 } // namespace
@@ -609,6 +631,7 @@ void TapeloopDock::refresh()
 			shownNames_ = std::move(names);
 		} else {
 			updateSources(sources);
+			updateSourceNote();
 		}
 
 		const BufferSettings settings = backend_.settings();
@@ -936,7 +959,6 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		// Assistive technology does not get the tooltip of a cell.
 		status->setData(Qt::AccessibleDescriptionRole, note);
 	}
-	updateSourceNote();
 }
 
 void TapeloopDock::updateSourceNote()

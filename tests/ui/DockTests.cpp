@@ -34,6 +34,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QWheelEvent>
 
 #include <chrono>
@@ -73,6 +74,15 @@ void addSources(FakeBackend &backend)
 		{"uuid-camera-2", "Camera 2", false, SourceState::Stopped, 0s, 0},
 		{"uuid-scoreboard", "Scoreboard", false, SourceState::Stopped, 0s, 0},
 	};
+}
+
+void addRunningSources(FakeBackend &backend, int count)
+{
+	for (int i = 0; i < count; ++i) {
+		const std::string name = "Camera " + std::to_string(i);
+		backend.shown.push_back({name, name, false, SourceState::Running, 0s, 0});
+		backend.current.sources[name].selected = true;
+	}
 }
 
 // Qt hands a drop only to the target of a drag it runs itself, which a test cannot start
@@ -550,11 +560,7 @@ TEST_CASE("the note of a source is read without a mouse")
 TEST_CASE("the note of a source leaves its row in view")
 {
 	FakeBackend backend;
-	for (int i = 0; i < 12; ++i) {
-		const std::string name = "Camera " + std::to_string(i);
-		backend.shown.push_back({name, name, false, SourceState::Running, 0s, 0});
-		backend.current.sources[name].selected = true;
-	}
+	addRunningSources(backend, 12);
 	TapeloopDock dock(backend, localeText());
 	dock.resize(380, 1300);
 	dock.show();
@@ -573,6 +579,102 @@ TEST_CASE("the note of a source leaves its row in view")
 	const QRect row = table->visualItemRect(table->item(last, 0));
 	CHECK(row.top() >= 0);
 	CHECK(row.bottom() < table->viewport()->height());
+}
+
+TEST_CASE("the source list stays where the user scrolled it")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const int height = table->viewport()->height();
+
+	SECTION("when its height changes")
+	{
+		table->setCurrentCell(0, 0);
+		table->verticalScrollBar()->setValue(5);
+		dock.resize(380, 1290);
+		QApplication::processEvents();
+		CHECK(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 5);
+		dock.resize(380, 1300);
+		QApplication::processEvents();
+		CHECK(table->verticalScrollBar()->value() == 5);
+	}
+	SECTION("when its height changes during a press")
+	{
+		table->setCurrentCell(0, 0);
+		table->verticalScrollBar()->setValue(5);
+		const QPoint box = table->viewport()->mapTo(&dock, table->visualItemRect(table->item(6, 0)).topLeft() +
+									   QPoint(10, 15));
+		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, box);
+		REQUIRE(table->currentRow() == 0);
+		dock.resize(380, 1290);
+		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, box);
+		CHECK(table->verticalScrollBar()->value() == 5);
+	}
+	SECTION("when the current source goes away")
+	{
+		// The source that takes the place of the one removed has a note.
+		const int last = table->rowAt(height - table->rowHeight(0));
+		REQUIRE(last > 0);
+		backend.shown[static_cast<size_t>(last) + 1].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		table->setCurrentCell(last, 0);
+		REQUIRE(table->verticalScrollBar()->value() == 0);
+		backend.shown.erase(backend.shown.begin() + last);
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(table->currentRow() == -1);
+		CHECK(table->verticalScrollBar()->value() == 0);
+	}
+}
+
+TEST_CASE("a source clicked low in the list stays in view beside its note")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	for (DockSource &source : backend.shown) {
+		source.encoderPath = tapeloop::EncoderPath::Software;
+	}
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	// The last row is cut in half by the end of the list.
+	const int rowHeight = table->rowHeight(0);
+	for (int i = 0; i < 2 * rowHeight && table->viewport()->height() % rowHeight != rowHeight / 2; ++i) {
+		dock.resize(380, dock.height() + 1);
+		QApplication::processEvents();
+	}
+	const int height = table->viewport()->height();
+	REQUIRE(height % rowHeight == rowHeight / 2);
+	const int cut = table->rowAt(height - 1);
+
+	for (const int row : {cut - 1, cut}) {
+		CAPTURE(row);
+		table->setCurrentCell(-1, -1);
+		table->verticalScrollBar()->setValue(0);
+		QApplication::processEvents();
+		REQUIRE(table->viewport()->height() == height);
+		const QRect status = table->visualItemRect(table->item(row, 2));
+		const QPoint at = table->viewport()->mapTo(&dock, status.topLeft() + QPoint(5, 5));
+
+		// It does not move away from the pointer that may be about to drag it.
+		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, at);
+		CHECK(table->currentRow() == row);
+		CHECK(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+
+		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, at);
+		const QRect after = table->visualItemRect(table->item(row, 2));
+		CHECK(after.top() >= 0);
+		CHECK(after.bottom() < table->viewport()->height());
+	}
 }
 
 TEST_CASE("the note of a source never widens the dock")
@@ -1544,16 +1646,25 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 	QWidget mainWindow;
 	TapeloopDock dock(backend, localeText(), &mainWindow);
 	dock.show();
-	const auto named = [](const QWidget *widget) {
-		// Qt's own parts, such as the table's corner button or a spin box's line edit,
-		// have no name or one of Qt's.
-		return !widget->objectName().isEmpty() && !widget->objectName().startsWith("qt_");
+	// Only Qt's own parts, such as the table's corner button, a spin box's line edit or the
+	// list a combo box opens, may go without a name.
+	const auto partOfQt = [](const QWidget *widget) {
+		if (widget->objectName().startsWith("qt_")) {
+			return true;
+		}
+		for (const QWidget *in = widget->parentWidget(); in; in = in->parentWidget()) {
+			if (qobject_cast<const QAbstractItemView *>(in) || qobject_cast<const QAbstractSpinBox *>(in) ||
+			    qobject_cast<const QComboBox *>(in)) {
+				return true;
+			}
+		}
+		return false;
 	};
 	QStringList order;
 	QWidget *widget = child<QTableWidget>(dock, "sources");
 	const QWidget *first = widget;
 	do {
-		if ((widget->focusPolicy() & Qt::TabFocus) != 0 && widget->isVisible() && named(widget)) {
+		if ((widget->focusPolicy() & Qt::TabFocus) != 0 && widget->isVisible() && !partOfQt(widget)) {
 			order.append(widget->objectName());
 		}
 		widget = widget->nextInFocusChain();
@@ -1566,11 +1677,11 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 			  "addTag",         "removeTag",      "exportMp4",    "exportReplay", "showPlayer"});
 
 	for (const QWidget *control : dock.findChildren<QWidget *>()) {
-		if (named(control) &&
+		if (!partOfQt(control) &&
 		    (qobject_cast<const QAbstractButton *>(control) || qobject_cast<const QSpinBox *>(control) ||
 		     qobject_cast<const QComboBox *>(control) || qobject_cast<const QAbstractItemView *>(control) ||
 		     qobject_cast<const QLineEdit *>(control) || qobject_cast<const QSlider *>(control))) {
-			CAPTURE(control->objectName().toStdString());
+			CAPTURE(control->objectName().toStdString(), control->metaObject()->className());
 			CHECK(order.contains(control->objectName()));
 		}
 	}
@@ -2330,6 +2441,26 @@ TEST_CASE("the mini player says what its button does and where it stands without
 	dock.refresh();
 	CHECK(position->accessibleDescription() == "13.0 of 60.0 s");
 	CHECK(playPause->accessibleName() == "Play");
+}
+
+TEST_CASE("the mini player sets a name or a description only when it changes")
+{
+	FakeBackend backend;
+	backend.playerState = {true, false, true, 1000, 12'500ms, 60s};
+	// Every text is a copy of its own, so one set again shows as other data.
+	TapeloopDock dock(backend, [text = localeText()](const char *key) {
+		const QString found = text(key);
+		return QString(found.constData(), found.size());
+	});
+	dock.show();
+	const QString name = child<QPushButton>(dock, "playPause")->accessibleName();
+	const QString description = child<QSlider>(dock, "position")->accessibleDescription();
+	REQUIRE(name == "Pause");
+	REQUIRE_FALSE(description.isEmpty());
+
+	dock.refresh();
+	CHECK(child<QPushButton>(dock, "playPause")->accessibleName().constData() == name.constData());
+	CHECK(child<QSlider>(dock, "position")->accessibleDescription().constData() == description.constData());
 }
 
 TEST_CASE("the mini player's controls are off while it holds no replay")
