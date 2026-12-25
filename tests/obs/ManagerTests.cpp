@@ -1240,7 +1240,7 @@ TEST_CASE_METHOD(ObsFixture, "a source that changes size after its encoder faile
 	manager.manualStop();
 }
 
-TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length", "[obs][manager]")
+TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length", "[obs][manager][view-memory]")
 {
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
@@ -1251,9 +1251,28 @@ TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length",
 	{
 		capture.failEncoding();
 	}
-	SECTION("after its source changed size")
+	SECTION("after its encoder failed and its source changed size")
 	{
+		capture.failEncoding();
 		capture.resize(640, 360);
+	}
+	SECTION("after its encoder failed and its source had no picture")
+	{
+		capture.failEncoding();
+		capture.resize(0, 0);
+		manager.poll();
+		REQUIRE(capture.state() == CaptureState::Waiting);
+		capture.resize(320, 180);
+	}
+	SECTION("after its encoder failed and its view waited for video memory")
+	{
+		capture.failEncoding();
+		capture.growPastTheFloor();
+		capture.computer.room = 0;
+		manager.poll();
+		REQUIRE(capture.viewTrouble() == ViewTrouble::WaitingForMemory);
+		capture.computer.room.reset();
+		capture.computer.now += ViewMemoryGate::kRecheck;
 	}
 	const tapeloop::SourceBufferStats held = manager.buffer(capture.uuid)->stats();
 	manager.poll();
@@ -1267,6 +1286,43 @@ TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length",
 	REQUIRE(manager.manualStop());
 	REQUIRE(manager.manualStart());
 	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a restart on a new size takes the length set since", "[obs][manager][view-memory]")
+{
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	capture.settings.length = 2 * length;
+	manager.setSettings(capture.settings);
+	SECTION("at once")
+	{
+		capture.resize(640, 360);
+	}
+	SECTION("after waiting for video memory")
+	{
+		capture.growPastTheFloor();
+		capture.computer.room = 0;
+		manager.poll();
+		REQUIRE(capture.viewTrouble() == ViewTrouble::WaitingForMemory);
+		capture.computer.room.reset();
+		capture.computer.now += ViewMemoryGate::kRecheck;
+	}
+	SECTION("after an earlier restart kept the old one")
+	{
+		capture.failEncoding();
+		manager.poll();
+		REQUIRE(manager.buffer(capture.uuid)->window() == length);
+		capture.resize(640, 360);
+	}
+	const tapeloop::Nanoseconds newest = manager.buffer(capture.uuid)->stats().newestTime;
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
+	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
+	CHECK(manager.buffer(capture.uuid)->stats().discontinuities == 0);
+	CHECK(manager.buffer(capture.uuid)->stats().oldestTime >= newest);
 	manager.manualStop();
 }
 

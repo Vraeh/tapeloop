@@ -1043,8 +1043,9 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 
 	ViewAttempt attempt;
 	CaptureSettings settings = captureSettings(uuid, candidates);
-	// Another length would take another buffer, so a new one waits for a start that empties it.
-	if (const SourceBuffer *kept = entry.capture.buffer(); kept && keepBuffer) {
+	// Another length would take another buffer. After an encoder failed, what the buffer
+	// holds comes first, and a new length waits for a start that empties it.
+	if (const SourceBuffer *kept = entry.capture.buffer(); kept && keepBuffer && entry.recovery.failed) {
 		settings.bufferLength = kept->window();
 	}
 	settings.admitView = [&](const ViewPlan &plan) {

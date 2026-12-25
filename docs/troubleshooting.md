@@ -154,9 +154,10 @@ Encoder failed:
   the source shows "Encoder failed" meanwhile. There are three tries until the buffers
   stop or the source is unticked, however long the encoder ran in between. A try that
   finds too little video memory, or a source that has become too large, waits as above
-  and is still the same try when it starts. A length set since the buffer started applies
-  when the buffers are next started or the source is unticked and ticked, and a new size
-  of the source when its capture restarts.
+  and is still the same try when it starts. To keep what the buffer holds, these restarts
+  leave its length as it was, even when the source has changed size too. A length set
+  since the buffer started applies when the buffers are next started, when the source is
+  unticked and ticked, or when it changes size while its capture runs.
 - `[tapeloop] '%s' is not restarted again after its encoder failed. To try again, stop
   and start the buffers, or untick and tick the source`: the three tries are used up, or
   the encoder never stopped (see below) and was not one that takes OBS's textures. Both
@@ -244,8 +245,9 @@ Other reasons a buffer does not start:
 - `[tapeloop] Out of memory while starting the capture of '%s'` (error): the
   computer ran out of memory. The code gives no remedy; see "Memory for buffers"
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
-- `[tapeloop] A captured source changed size, restarting its capture` is
-  informational.
+- `[tapeloop] A captured source changed size, restarting its capture` is informational.
+  The buffer keeps what it holds, unless its length was changed since it started: then it
+  starts empty with the new length.
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
