@@ -79,11 +79,11 @@ struct DecodeResult {
 // between them. A frame the decoder never gives is reported as InvalidData, without
 // decoding its GOP again, and so is a frame of a GOP that cannot be read, without reading
 // it again while it is kept. A GOP the decoder refuses something in is tried until two
-// passes in a row fail at the same place, or four in all, then once more each time the
-// playhead comes to that place from before it or to the GOP from another. A GOP is read
-// from its source when a pass over it starts and held until another starts. Once warm,
-// deciding allocates nothing unless a GOP is longer than any kept before. Everything runs
-// on the caller's thread.
+// passes in a row fail at the same place, or four in all. Each time the playhead turns
+// round it is tried again: once if it fails where it last did, and four times at most. A
+// GOP is read from its source when a pass over it starts and held until another starts.
+// Once warm, deciding allocates nothing unless a GOP is longer than any kept before.
+// Everything runs on the caller's thread.
 class DecodePlanner {
 public:
 	explicit DecodePlanner(FrameDecoder &decoder, DecodePlannerConfig config = {});
@@ -135,10 +135,10 @@ private:
 		// left once it was flushed at the end of the GOP.
 		bool complete = false;
 		// Passes over this GOP the decoder refused something in: the latest ones that
-		// failed at the same place, all of them, and that place, the packet after the last
-		// frame the latest brought out. After the first the GOP is no longer decoded
-		// ahead, and after too many not for a frame from that packet on, until the
-		// playhead comes there from before it or from another GOP.
+		// failed at the same place, all since the playhead last turned round, and that
+		// place, the packet after the last frame the latest brought out. After the first
+		// the GOP is no longer decoded ahead, and after too many not for a frame from that
+		// packet on. Turning round leaves at most one of the latest ones.
 		int failures = 0;
 		int failedPasses = 0;
 		size_t failedFrom = 0;
@@ -206,9 +206,11 @@ private:
 	std::vector<std::pair<int64_t, size_t>> packetsByPts_;
 	bool flushed_ = false;
 	bool fresh_ = true;
-	// The GOP and the packet last asked for.
+	// The GOP last asked for.
 	std::optional<size_t> lastGop_;
-	size_t lastPacket_ = 0;
+	// The time last asked for, and which way the playhead last moved to come to one.
+	std::optional<Nanoseconds> lastTime_;
+	PlayDirection heading_ = PlayDirection::Forward;
 };
 
 } // namespace tapeloop

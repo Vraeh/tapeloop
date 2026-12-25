@@ -474,7 +474,7 @@ TEST_CASE("DecodePlanner stops trying a GOP from where its latest passes failed"
 	CHECK(planner.work().packetsSent == sent + 2 + 3);
 }
 
-TEST_CASE("DecodePlanner tries a refused GOP again when the playhead comes to the refusal from before it")
+TEST_CASE("DecodePlanner tries a refused GOP again when it is played from the start")
 {
 	FakeDecoder decoder = makeDecoder();
 	decoder.refused = {20};
@@ -499,6 +499,96 @@ TEST_CASE("DecodePlanner tries a refused GOP again when the playhead comes to th
 	}
 }
 
+TEST_CASE("DecodePlanner shows all of a loop once the decoder takes its packets again")
+{
+	// Frames from `in` to the end of the GOPs, `step` apart, and those of them that are
+	// asked for while the decoder refuses everything.
+	struct Loop {
+		int gops;
+		int64_t in;
+		int64_t step;
+		int64_t firstRefused;
+		int64_t lastRefused;
+	};
+	const Loop loop = GENERATE(Loop{1, 0, 1, 12, 14}, Loop{1, 0, 1, 0, 1}, Loop{1, 3, 4, 3, 7},
+				   Loop{2, 0, 1, 12, 14}, Loop{2, 0, 1, 42, 44}, Loop{2, kGopLength, 1, 42, 44});
+	CAPTURE(loop.gops, loop.in, loop.step, loop.firstRefused);
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder);
+	planner.load(makeClip({{VideoCodec::H264, {1}, loop.gops}}));
+
+	int64_t last = 0;
+	int refusedAsks = 0;
+	int lost = 0;
+	for (int64_t frame = loop.in; frame < loop.gops * kGopLength; frame += loop.step) {
+		decoder.refused.clear();
+		if (frame >= loop.firstRefused && frame <= loop.lastRefused) {
+			for (int64_t packet = 0; packet < loop.gops * kGopLength; ++packet) {
+				decoder.refused.insert(packet);
+			}
+			++refusedAsks;
+		}
+		lost += planner.frameAt(timeOf(frame)).status != DecodeStatus::Ok;
+		last = frame;
+	}
+	// The planner gave up on the GOP, so the frames after those are missing too.
+	REQUIRE(lost > refusedAsks);
+
+	SECTION("played again")
+	{
+		for (int64_t frame = loop.in; frame <= last; frame += loop.step) {
+			CAPTURE(frame);
+			CHECK(shows(planner, decoder, frame));
+		}
+	}
+	SECTION("from a jump back into it")
+	{
+		CHECK(shows(planner, decoder, loop.lastRefused));
+	}
+	SECTION("played back from its end")
+	{
+		for (int64_t frame = last - loop.step; frame >= loop.in; frame -= loop.step) {
+			CAPTURE(frame);
+			CHECK(shows(planner, decoder, frame));
+		}
+	}
+}
+
+TEST_CASE("DecodePlanner tries a refused GOP again at a jump forward in reverse play")
+{
+	FakeDecoder decoder = makeDecoder();
+	decoder.refused = {0};
+	DecodePlanner planner(decoder);
+	planner.load(makeClip({{VideoCodec::H264, {1}, 1}}));
+	for (int64_t frame = kGopLength - 1; frame >= 10; --frame) {
+		CAPTURE(frame);
+		CHECK(planner.frameAt(timeOf(frame)).status != DecodeStatus::Ok);
+	}
+	CHECK(planner.work().packetsSent == 2);
+
+	decoder.refused.clear();
+	CHECK(shows(planner, decoder, 20));
+}
+
+TEST_CASE("DecodePlanner loses one frame to each passing failure, however many loops have one")
+{
+	FakeDecoder decoder = makeDecoder();
+	decoder.frameBytes = 10;
+	DecodePlannerConfig config;
+	config.maxBytes = 100;
+	DecodePlanner planner(decoder, config);
+	planner.load(makeClip({{VideoCodec::H264, {1}, 1}}));
+	for (int64_t loop = 0; loop < 8; ++loop) {
+		CAPTURE(loop);
+		decoder.failOnce = 10 + loop;
+		int lost = 0;
+		for (int64_t frame = 0; frame < kGopLength; ++frame) {
+			lost += planner.frameAt(timeOf(frame)).status != DecodeStatus::Ok;
+		}
+		CHECK(lost == 1);
+	}
+}
+
 TEST_CASE("DecodePlanner tries a GOP that fails somewhere else each time a few times")
 {
 	FakeDecoder decoder = makeDecoder();
@@ -518,8 +608,11 @@ TEST_CASE("DecodePlanner tries a GOP that fails somewhere else each time a few t
 	fail();
 	CHECK(planner.work().packetsSent == 2 * 21 + 2 * 6);
 
-	SECTION("and again from before where it failed")
+	SECTION("and as many times again once the playhead turns round")
 	{
+		REQUIRE(shows(planner, decoder, 4));
+		fail();
+		CHECK(planner.work().packetsSent == 2 * (2 * 21 + 2 * 6));
 		REQUIRE(shows(planner, decoder, 4));
 		CHECK(shows(planner, decoder, 25));
 	}
@@ -536,12 +629,19 @@ TEST_CASE("DecodePlanner tries a GOP whose keyframe the decoder refuses twice")
 	FakeDecoder decoder = makeDecoder();
 	decoder.refused = {0};
 	DecodePlanner planner(decoder);
-	planner.load(makeClip({{VideoCodec::H264, {1}, 1}}));
-	for (int64_t frame = 0; frame < kGopLength; ++frame) {
-		CAPTURE(frame);
-		CHECK(planner.frameAt(timeOf(frame)).status != DecodeStatus::Ok);
+	const Clip clip = makeClip({{VideoCodec::H264, {1}, 1}});
+	for (int load = 0; load < 2; ++load) {
+		CAPTURE(load);
+		planner.load(clip);
+		const uint64_t sent = planner.work().packetsSent;
+		for (int64_t ask = 0; ask < 2 * kGopLength; ++ask) {
+			CAPTURE(ask);
+			CHECK(planner.frameAt(timeOf(ask / 2)).status != DecodeStatus::Ok);
+		}
+		CHECK(planner.work().packetsSent == sent + 2);
+		// Which way the playhead was going in one clip says nothing about the next.
+		planner.frameAt(timeOf(kGopLength / 2));
 	}
-	CHECK(planner.work().packetsSent == 2);
 }
 
 TEST_CASE("DecodePlanner gives up on a GOP for what the decoder refuses, not for memory or a lost device")

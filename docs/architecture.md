@@ -247,10 +247,10 @@ Runs, the stretches of a buffer from one start of its encoder, are told apart by
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
 that it lost its device, the planner lets go of every frame and opens it again. A GOP
 the decoder refuses something in is tried until two passes in a row fail at the same
-place, or four in all, then once more each time the playhead comes to that place from
-before it or to the GOP from another. Once warm, the planner allocates nothing unless a
-GOP is longer than any before it. It runs on the caller's thread, which in the plugin is
-the player's decoding thread.
+place, or four in all. Each time the playhead turns round it is tried again: once if it
+fails where it last did, and four times at most. Once warm, the planner allocates
+nothing unless a GOP is longer than any before it. It runs on the caller's thread, which
+in the plugin is the player's decoding thread.
 
 ### Decoders
 

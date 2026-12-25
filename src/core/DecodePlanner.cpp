@@ -89,6 +89,8 @@ void DecodePlanner::load(std::unique_ptr<GopSource> gops)
 	gops_ = std::move(gops);
 	streamGop_.reset();
 	lastGop_.reset();
+	lastTime_.reset();
+	heading_ = PlayDirection::Forward;
 }
 
 DecodeResult DecodePlanner::frameAt(Nanoseconds t)
@@ -96,6 +98,19 @@ DecodeResult DecodePlanner::frameAt(Nanoseconds t)
 	if (!gops_ || gops_->gopCount() == 0) {
 		return {DecodeStatus::NoFrame, {}};
 	}
+	if (lastTime_ && t != *lastTime_) {
+		const PlayDirection heading = t < *lastTime_ ? PlayDirection::Backward : PlayDirection::Forward;
+		if (heading != heading_) {
+			// The playhead cannot come again to where a GOP was given up on without
+			// turning round, so this is where each one is allowed another try.
+			for (KeptGop &kept : kept_) {
+				kept.failures = std::min(kept.failures, kMostFailures - 1);
+				kept.failedPasses = 0;
+			}
+			heading_ = heading;
+		}
+	}
+	lastTime_ = t;
 	const FrameLocation at = gops_->locate(t);
 	// A source describes a file that may be damaged, so a place it does not hold is
 	// refused rather than looked up.
@@ -103,14 +118,7 @@ DecodeResult DecodePlanner::frameAt(Nanoseconds t)
 		return {DecodeStatus::InvalidData, {}};
 	}
 	KeptGop *kept = find(at.gop);
-	if (kept && (lastGop_ != at.gop || lastPacket_ < kept->failedFrom)) {
-		// Coming from another GOP, or from before where its passes fail, allows it
-		// another try.
-		kept->failures = std::min(kept->failures, kMostFailures - 1);
-		kept->failedPasses = std::min(kept->failedPasses, kMostFailedPasses - 1);
-	}
 	lastGop_ = at.gop;
-	lastPacket_ = at.packet;
 
 	// A frame no pass has reached in a GOP the decoder has not given all it will give
 	// needs decoding, and so does one given back to stay within maxBytes; any other frame
@@ -388,8 +396,7 @@ DecodeStatus DecodePlanner::decode(size_t gop, size_t packet)
 			// Running out of memory, when the decoder reports it, or losing the device
 			// says nothing about the GOP.
 			if (status == DecodeStatus::Unsupported || status == DecodeStatus::InvalidData) {
-				const bool again = kept.failures > 0 && kept.failedFrom == passNext_;
-				kept.failures = again ? kept.failures + 1 : 1;
+				kept.failures = kept.failedFrom == passNext_ ? kept.failures + 1 : 1;
 				++kept.failedPasses;
 				kept.failedFrom = passNext_;
 			}
