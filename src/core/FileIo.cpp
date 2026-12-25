@@ -9,7 +9,7 @@
 #include <system_error>
 #include <utility>
 
-#if defined(TAPELOOP_FILE_HOOK) || defined(TAPELOOP_OBSERVE_DIRECTORY_SYNCS)
+#ifdef TAPELOOP_FILE_HOOK
 #include <atomic>
 #endif
 
@@ -51,24 +51,6 @@ std::string describe(std::string_view what, const std::filesystem::path &path)
 	return text;
 }
 
-#ifdef TAPELOOP_OBSERVE_DIRECTORY_SYNCS
-std::atomic<DirectorySyncObserver> &directorySyncObserver() noexcept
-{
-	static std::atomic<DirectorySyncObserver> observer{nullptr};
-	return observer;
-}
-
-void noteDirectorySync(const std::filesystem::path &directory)
-{
-	const DirectorySyncObserver observer = directorySyncObserver().load();
-	if (observer != nullptr) {
-		observer(directory);
-	}
-}
-#else
-void noteDirectorySync(const std::filesystem::path &) noexcept {}
-#endif
-
 #ifdef TAPELOOP_FILE_HOOK
 
 std::atomic<FileHook> &fileHook() noexcept
@@ -81,6 +63,19 @@ void beforeStep(FileStep step, uint64_t offset, size_t size)
 {
 	if (const FileHook hook = fileHook().load()) {
 		hook(step, offset, size);
+	}
+}
+
+std::atomic<DirectorySyncHook> &directorySyncHook() noexcept
+{
+	static std::atomic<DirectorySyncHook> hook{nullptr};
+	return hook;
+}
+
+void afterDirectorySync(const std::filesystem::path &directory)
+{
+	if (const DirectorySyncHook hook = directorySyncHook().load()) {
+		hook(directory);
 	}
 }
 
@@ -108,6 +103,8 @@ bool failedByHook(std::string_view call, const std::filesystem::path &path)
 }
 
 #else
+
+void afterDirectorySync(const std::filesystem::path &) noexcept {}
 
 bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
@@ -197,17 +194,15 @@ int openRegularFile(const std::filesystem::path &path, int flags)
 
 } // namespace
 
-#ifdef TAPELOOP_OBSERVE_DIRECTORY_SYNCS
-void observeDirectorySyncs(DirectorySyncObserver observer) noexcept
-{
-	directorySyncObserver().store(observer);
-}
-#endif
-
 #ifdef TAPELOOP_FILE_HOOK
 void setFileHook(FileHook hook) noexcept
 {
 	fileHook().store(hook);
+}
+
+void setDirectorySyncHook(DirectorySyncHook hook) noexcept
+{
+	directorySyncHook().store(hook);
 }
 #endif
 
@@ -414,7 +409,7 @@ void File::close() noexcept
 
 void syncDirectory(const std::filesystem::path &directory)
 {
-	noteDirectorySync(directory);
+	afterDirectorySync(directory);
 }
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
@@ -560,7 +555,7 @@ void syncDirectory(const std::filesystem::path &directory)
 		throw std::system_error(error, std::generic_category(),
 					describe("cannot flush the directory", directory));
 	}
-	noteDirectorySync(directory);
+	afterDirectorySync(directory);
 }
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)

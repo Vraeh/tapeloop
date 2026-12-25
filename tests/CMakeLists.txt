@@ -42,11 +42,9 @@ target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_LOOKUPS)
 # Counts what a parameter set lookup compares, for a test that must fail rather than hang
 # when a lookup reads the whole configuration again.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_COMPARISONS)
-# Shows a test which directories are flushed, which no file system call can tell after.
-target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_OBSERVE_DIRECTORY_SYNCS)
-# The tests follow the writes and flushes of the core's files, and make a file system
-# call fail or race it as file systems and other writers can, through hooks that the
-# plugin is built without.
+# The tests follow the writes and flushes of the core's files and the flushes of its
+# directories, and make a file system call fail or race it as file systems and other
+# writers can, through hooks that the plugin is built without.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 add_executable(tapeloop-core-tests)

@@ -33,6 +33,7 @@
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
+using tapeloop::DirectorySyncHook;
 using tapeloop::File;
 using tapeloop::FileStep;
 using tapeloop::GopBuilder;
@@ -406,15 +407,25 @@ TEST_CASE("a writer appends only to segments it created")
 
 namespace {
 
-std::vector<fs::path> &syncedDirectories()
+// Sets the directory sync hook for as long as the object lives.
+class DirectorySyncHookScope {
+public:
+	explicit DirectorySyncHookScope(DirectorySyncHook hook) noexcept { tapeloop::setDirectorySyncHook(hook); }
+	~DirectorySyncHookScope() { tapeloop::setDirectorySyncHook(nullptr); }
+	DirectorySyncHookScope(const DirectorySyncHookScope &) = delete;
+	DirectorySyncHookScope &operator=(const DirectorySyncHookScope &) = delete;
+};
+
+std::vector<fs::path> syncedDirectories;
+
+void recordSync(const fs::path &directory)
 {
-	static std::vector<fs::path> synced;
-	return synced;
+	syncedDirectories.push_back(directory);
 }
 
-void noteSync(const fs::path &directory)
+bool wasSynced(const fs::path &directory)
 {
-	syncedDirectories().push_back(directory);
+	return std::find(syncedDirectories.begin(), syncedDirectories.end(), directory) != syncedDirectories.end();
 }
 
 } // namespace
@@ -425,23 +436,26 @@ TEST_CASE("a new base folder is made durable in the folder that holds it")
 	const fs::path recordings = dir.path() / "Videos";
 	fs::create_directory(recordings);
 	const fs::path base = recordings / "Tapeloop";
-	const fs::path folder = base / "Liga 2026-10-09 21-00";
+	const fs::path first = base / "Liga 2026-10-09 21-00";
+	const fs::path second = base / "Copa 2026-10-10 21-00";
+	const DirectorySyncHookScope hook(recordSync);
 
-	syncedDirectories().clear();
-	tapeloop::observeDirectorySyncs(noteSync);
-	ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(2))}));
-	tapeloop::observeDirectorySyncs(nullptr);
-
-	const std::vector<fs::path> &synced = syncedDirectories();
-	const auto wasSynced = [&synced](const fs::path &directory) {
-		return std::find(synced.begin(), synced.end(), directory) != synced.end();
-	};
+	syncedDirectories.clear();
+	ReplayWriter().write(captureOf(first, {sourceOf("a", makeGops(2))}));
 	// Each folder that gained an entry, the recording folder that already existed too.
 	CHECK(wasSynced(recordings));
 	CHECK(wasSynced(base));
-	CHECK(wasSynced(folder));
-	CHECK(wasSynced(folder / "data"));
+	CHECK(wasSynced(first));
+	CHECK(wasSynced(first / "data"));
 	CHECK_FALSE(wasSynced(dir.path()));
+
+	// Under a base folder that exists the recording folder gains nothing.
+	syncedDirectories.clear();
+	ReplayWriter().write(captureOf(second, {sourceOf("a", makeGops(2))}));
+	CHECK(wasSynced(base));
+	CHECK(wasSynced(second));
+	CHECK(wasSynced(second / "data"));
+	CHECK_FALSE(wasSynced(recordings));
 }
 
 TEST_CASE("a writer starts over in another broadcast folder")
