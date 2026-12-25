@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -111,6 +112,18 @@ public:
 	// no source reference is kept, so that the frontend can free them all. The replays
 	// stay, but none stays picked: the pick was made for the collection that goes.
 	void onSceneCollectionCleanup();
+	// The frontend goes to another scene collection, and once it finished opening it, whose
+	// settings are in place by then. A collection renamed or duplicated opens again too,
+	// but nothing said that it would change.
+	void onSceneCollectionChanging() noexcept { collectionChanging_ = true; }
+	void onSceneCollectionChanged() noexcept
+	{
+		if (std::exchange(collectionChanging_, false)) {
+			++collectionsOpened_;
+		}
+	}
+	// How many times it went to one. It does not rise while one is still loading.
+	uint64_t collectionsOpened() const noexcept { return collectionsOpened_; }
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size
@@ -252,6 +265,8 @@ private:
 	// By ticket, so in the order they were asked for.
 	std::map<uint64_t, ExportStatus> exports_;
 	BufferSettings settings_;
+	bool collectionChanging_ = false;
+	uint64_t collectionsOpened_ = 0;
 	uint64_t physicalMemory_ = 0;
 	mutable std::optional<Vendor> renderVendor_;
 	BufferLifecycle lifecycle_;

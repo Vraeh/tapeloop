@@ -559,7 +559,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	connect(timer, &QTimer::timeout, this, [this] {
 		if (isVisible()) {
 			refresh();
-		} else if (playerWindow_ && playerWindow_->isVisible()) {
+		} else if ((playerWindow_ && playerWindow_->isVisible()) ||
+			   (mainWindow_ && mainWindow_->isVisible() &&
+			    backend_.collectionsOpened() != collectionsSeen_)) {
 			guarded([this] { updatePlayer(backend_.settings()); });
 		}
 	});
@@ -634,6 +636,12 @@ void TapeloopDock::refresh()
 TapeloopDock::~TapeloopDock()
 {
 	// The main window owns the player's window and may outlive the dock.
+	deletePlayerWindow();
+}
+
+void TapeloopDock::deletePlayerWindow()
+{
+	playerMoved_->stop();
 	if (playerWindow_) {
 		playerWindow_->removeEventFilter(this);
 		delete playerWindow_.data();
@@ -644,13 +652,21 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 {
 	const bool inWindow = settings.playerPlace == PlayerPlace::Window;
 	showPlayer_->setVisible(inWindow);
-	if (!inWindow && playerWindow_) {
-		playerWindow_->hide();
-	}
 	// OBS adds docks hidden, before its main window shows. The player waits for what
 	// holds it: the dock, or for its own window the main window, which then opens it with
 	// the dock closed.
 	const QWidget *holder = inWindow && mainWindow_ ? mainWindow_ : this;
+	// Each scene collection starts with a window of its own, so it opens even if the user
+	// closed the last one, and nothing of where that one stood is kept in this collection.
+	// With OBS in the tray the last one stays until the new one can open.
+	const uint64_t collections = backend_.collectionsOpened();
+	if (collections != collectionsSeen_ && (!inWindow || holder->isVisible())) {
+		collectionsSeen_ = collections;
+		deletePlayerWindow();
+	}
+	if (!inWindow && playerWindow_) {
+		playerWindow_->hide();
+	}
 	if (!holder->isVisible()) {
 		return;
 	}
@@ -678,6 +694,9 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 	if (!playerWindow_) {
 		playerWindow_ = new QWidget(mainWindow_ ? mainWindow_ : this, Qt::Tool);
 		playerWindow_->setObjectName("playerWindow");
+		// It opens on its own after a collection change, maybe while the user types. Qt reads
+		// this when it creates the native window; showPlayerWindow() still activates it.
+		playerWindow_->setAttribute(Qt::WA_ShowWithoutActivating);
 		playerWindow_->setWindowTitle(text_("Dock.Player.Window"));
 		new QVBoxLayout(playerWindow_);
 		if (!restorePlayerGeometry(settings.playerGeometry)) {
@@ -715,8 +734,12 @@ void TapeloopDock::savePlayerGeometry()
 		return;
 	}
 	guarded([this] {
+		// The window is still the last collection's; updatePlayer() replaces it.
+		if (backend_.collectionsOpened() != collectionsSeen_) {
+			return;
+		}
 		BufferSettings settings = backend_.settings();
-		// The collection changed since the dock last looked: its place is not this one's.
+		// Another collection is still loading: its place is not this window's.
 		if (settings.playerGeometry != playerGeometry_) {
 			restorePlayerGeometry(settings.playerGeometry);
 			return;

@@ -21,6 +21,7 @@
 #include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -2881,6 +2882,46 @@ TEST_CASE_METHOD(ObsFixture, "a collection change in the order OBS sends it leav
 	CHECK_FALSE(setup.sequence->closed());
 	CHECK(setup.sequence->putOnAir(setup.captured.id()));
 	CHECK(setup.phase() == AirPhase::Source);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a collection counts as opened once its settings are in place", "[obs][sequence][dock]")
+{
+	registerFade();
+	EventSetup setup;
+	const tapeloop::obs::ManagerDockBackend dock(setup.manager, &*setup.sequence);
+	OBSDataAutoRelease collection = obs_data_create();
+	setup.settings.playerPlace = tapeloop::PlayerPlace::Window;
+	setup.manager.setSettings(setup.settings);
+	setup.manager.save(collection);
+	const uint64_t opened = dock.collectionsOpened();
+
+	setup.answer(AirEvent::CollectionChanging);
+	setup.answer(AirEvent::CollectionCleanup);
+	CHECK(dock.settings().playerPlace == tapeloop::PlayerPlace::Dock);
+	CHECK(dock.collectionsOpened() == opened);
+	setup.manager.load(collection);
+	CHECK(dock.collectionsOpened() == opened);
+	setup.answer(AirEvent::CollectionChanged);
+	CHECK(dock.collectionsOpened() == opened + 1);
+	CHECK(dock.settings().playerPlace == tapeloop::PlayerPlace::Window);
+
+	// OBS opens a collection again to rename it, and says so only from the cleanup on.
+	setup.answer(AirEvent::CollectionCleanup);
+	setup.manager.load(collection);
+	setup.answer(AirEvent::CollectionChanged);
+	CHECK(dock.collectionsOpened() == opened + 1);
+
+	// A new collection has no file to load yet.
+	setup.answer(AirEvent::CollectionChanging);
+	setup.answer(AirEvent::CollectionCleanup);
+	setup.answer(AirEvent::CollectionChanged);
+	CHECK(dock.collectionsOpened() == opened + 2);
+	CHECK(dock.settings().playerPlace == tapeloop::PlayerPlace::Dock);
+
+	setup.answer(AirEvent::ScriptingShutdown);
+	setup.answer(AirEvent::CollectionCleanup);
+	setup.answer(AirEvent::Exit);
+	CHECK(dock.collectionsOpened() == opened + 2);
 }
 
 TEST_CASE_METHOD(ObsFixture, "OBS exiting lets go of what the composition made and ends the manager",

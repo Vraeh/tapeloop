@@ -20,6 +20,8 @@ class FakeBackend : public tapeloop::ui::DockBackend {
 public:
 	std::vector<tapeloop::ui::DockSource> shown;
 	BufferSettings current;
+	uint64_t collections = 0;
+	mutable int settingsReads = 0;
 	std::vector<std::string> transitionNames;
 	bool isRunning = false;
 	bool manualEnabled = true;
@@ -99,13 +101,19 @@ public:
 		return true;
 	}
 
-	BufferSettings settings() const override { return current; }
+	BufferSettings settings() const override
+	{
+		++settingsReads;
+		return current;
+	}
 
 	void setSettings(const BufferSettings &settings) override
 	{
 		current = settings;
 		++settingsChanges;
 	}
+
+	uint64_t collectionsOpened() const override { return collections; }
 
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override { return choices; }
 	std::vector<std::string> transitions() const override { return transitionNames; }
