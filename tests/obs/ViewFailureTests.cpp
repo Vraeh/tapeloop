@@ -7,6 +7,7 @@
 #include "ViewComputer.hpp"
 
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -36,6 +37,7 @@ using namespace std::chrono_literals;
 using tapeloop::ViewMemoryGate;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
+using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SourceCapture;
 using tapeloop::obs::StartResult;
 using tapeloop::obs::ViewTrouble;
@@ -46,6 +48,7 @@ using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
+using tapeloop::ui::SourceState;
 
 namespace {
 
@@ -489,6 +492,45 @@ TEST_CASE_METHOD(ObsFixture, "a view that keeps failing waits for the user", "[o
 	}
 	CHECK(runs(manager, uuid));
 	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source left to the user is tried again when it is ticked again",
+		 "[obs][capture][dock][view-memory]")
+{
+	struct RecordingHost : IdleHost {
+		bool recording = false;
+		bool recordingActive() const override { return recording; }
+	};
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360);
+	const auto ticked = capturing({obs_source_get_uuid(pattern)});
+	RecordingHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	ManagerDockBackend backend(manager);
+	const auto state = [&] {
+		return backend.sources().front().state;
+	};
+	backend.setSettings(ticked);
+	host.recording = true;
+	{
+		const NoNewThreads none;
+		manager.poll();
+		CHECK(state() == SourceState::WaitingForVideoMemory);
+		for (int i = 0; i < ViewMemoryGate::kRehearsedViews; ++i) {
+			computer.now += ViewMemoryGate::kLongestRetry;
+			manager.poll();
+		}
+		CHECK(state() == SourceState::NoVideoMemory);
+	}
+	REQUIRE(releaseContext() == 0);
+
+	// The buffers follow the recording, so nothing else starts them again meanwhile.
+	CHECK_FALSE(backend.manualControlEnabled());
+	CHECK_FALSE(backend.toggleRunning());
+	backend.setSettings(capturing({}));
+	CHECK(state() == SourceState::Stopped);
+	backend.setSettings(ticked);
+	CHECK(state() == SourceState::Running);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a failed rehearsal creates no view and leaves the graphics running",

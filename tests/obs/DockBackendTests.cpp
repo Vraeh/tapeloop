@@ -7,15 +7,18 @@
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
+#include "ViewComputer.hpp"
 
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/ViewMemory.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 
 #include <algorithm>
@@ -34,10 +37,14 @@ using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::SequenceEntry;
+using tapeloop::ViewMemoryGate;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::ViewComputer;
+using tapeloop::test::waitFor;
 using tapeloop::ui::SourceState;
 
 namespace {
@@ -154,6 +161,79 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees a source waiting for its size", "[ob
 	REQUIRE(sources.size() == 1);
 	CHECK(sources[0].state == SourceState::Waiting);
 	REQUIRE(backend.toggleRunning());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees what the video memory allows a source", "[obs][dock][view-memory]")
+{
+	OBSSourceAutoRelease large = createTestPattern(5120, 1440, "Large");
+	OBSSourceAutoRelease small = createTestPattern(320, 180, "Small");
+	OfflineHost host;
+	ViewComputer computer;
+	// The small source runs on whatever there is.
+	computer.room = 0;
+	CaptureManager manager(host, {}, computer.conditions());
+	ManagerDockBackend backend(manager);
+	backend.setSettings(capturing({obs_source_get_uuid(large), obs_source_get_uuid(small)}));
+	REQUIRE(backend.toggleRunning());
+
+	auto sources = backend.sources();
+	REQUIRE(sources.size() == 2);
+	CHECK(sources[0].state == SourceState::WaitingForVideoMemory);
+	CHECK_FALSE(sources[0].lowVideoMemory);
+	CHECK(sources[1].state == SourceState::Running);
+	CHECK(sources[1].lowVideoMemory);
+
+	computer.room = uint64_t{4} << 30;
+	computer.now += ViewMemoryGate::kRecheck;
+	manager.poll();
+	sources = backend.sources();
+	CHECK(sources[0].state == SourceState::Running);
+	CHECK_FALSE(sources[1].lowVideoMemory);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees a source too large to capture until it is smaller",
+		 "[obs][dock][view-memory]")
+{
+	// What a hidden source reports: no size, or an old one.
+	const char *hiddenSize = GENERATE("size_only_when_shown", "size_of_last_shown");
+	CAPTURE(hiddenSize);
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 8193);
+	obs_data_set_int(settings, "height", 180);
+	obs_data_set_bool(settings, hiddenSize, true);
+	OBSSourceAutoRelease window = obs_source_create(tapeloop::test::kTestPatternId, "Window", settings, nullptr);
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	const auto state = [&] {
+		return backend.sources().front().state;
+	};
+	const auto turnsTo = [&](SourceState wanted) {
+		return waitFor(
+			[&] {
+				manager.poll();
+				return state() == wanted;
+			},
+			std::chrono::seconds(5));
+	};
+	backend.setSettings(capturing({obs_source_get_uuid(window)}));
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(turnsTo(SourceState::TooLarge));
+
+	obs_data_set_int(settings, "width", 320);
+	obs_source_update(window, settings);
+	// OBS hands the source its settings with a later frame.
+	const uint32_t frames = obs_get_total_frames();
+	REQUIRE(waitFor([&] { return obs_get_total_frames() - frames > 3; }, std::chrono::seconds(5)));
+	manager.poll();
+	CHECK(state() == SourceState::TooLarge);
+
+	// Showing it once is enough: from then on its buffer shows it.
+	obs_source_inc_showing(window);
+	CHECK(turnsTo(SourceState::Running));
+	obs_source_dec_showing(window);
+	manager.poll();
+	CHECK(state() == SourceState::Running);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock sees a source left out of activation", "[obs][dock]")
