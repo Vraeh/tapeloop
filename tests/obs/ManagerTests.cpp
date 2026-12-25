@@ -798,7 +798,26 @@ struct NvencCapture {
 		REQUIRE(manager.manualStart());
 		return manager.status(uuid).stats.encoderId;
 	}
+
+	void select(bool selected)
+	{
+		settings.sources[uuid].selected = selected;
+		manager.setSettings(settings);
+	}
+
+	CaptureState state() const { return manager.status(uuid).stats.state; }
 };
+
+// What poll waits between the restarts of a source whose encoder fails, for one test.
+struct RestartWait {
+	explicit RestartWait(std::chrono::milliseconds wait) { CaptureManager::setRestartWait(wait); }
+	~RestartWait() { CaptureManager::setRestartWait(CaptureManager::kRestartWait); }
+	RestartWait(const RestartWait &) = delete;
+	RestartWait &operator=(const RestartWait &) = delete;
+};
+
+constexpr const char *kRestarting = "restarting its capture (try";
+constexpr const char *kGaveUp = "is not restarted again after its encoder failed";
 
 TEST_CASE_METHOD(ObsFixture, "a source whose HEVC encoder fails uses that vendor's H.264 from its next start",
 		 "[obs][manager]")
@@ -883,11 +902,282 @@ TEST_CASE_METHOD(ObsFixture, "a source whose H.264 encoder fails or that cannot 
 		REQUIRE(waitFor(
 			[&] { return capture.manager.status(capture.uuid).stats.state == CaptureState::Failed; }, 60s));
 		CHECK_FALSE(capture.manager.status(capture.uuid).stats.encoderFailed);
+		LogCounter restarts(kRestarting);
 		capture.manager.poll();
+		capture.manager.poll();
+		CHECK(restarts.lines == 0);
+		CHECK(capture.state() == CaptureState::Failed);
 		CHECK_FALSE(capture.manager.status(capture.uuid).hevcFailed);
 		CHECK(capture.restartedWith() == tapeloop::test::kNvencHevcId);
 		capture.manager.manualStop();
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture whose encoder fails is restarted with its buffer", "[obs][manager]")
+{
+	const char *encoder = nullptr;
+	size_t codecs = 0;
+	SECTION("HEVC, which gives way to H.264")
+	{
+		encoder = tapeloop::test::kNvencHevcId;
+		codecs = 2;
+	}
+	SECTION("H.264, which has nothing to give way to")
+	{
+		encoder = tapeloop::test::kNvencH264Id;
+		codecs = 1;
+	}
+	NvencCapture capture(encoder);
+	CaptureManager &manager = capture.manager;
+	capture.settings.activateOffAir = true;
+	manager.setSettings(capture.settings);
+	const tapeloop::SourceBuffer *buffer = manager.buffer(capture.uuid);
+	LogCounter restarts(kRestarting);
+
+	capture.failEncoding();
+	const tapeloop::SourceBufferStats held = buffer->stats();
+	CHECK(manager.captureReplay() != 0);
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 1);
+	CHECK(manager.status(capture.uuid).stats.encoderId == tapeloop::test::kNvencH264Id);
+	CHECK(manager.buffer(capture.uuid) == buffer);
+	CHECK(obs_source_active(capture.pattern));
+	REQUIRE(waitFor([&] { return buffer->stats().gopCount >= held.gopCount + 2; }, 60s));
+	CHECK(buffer->stats().oldestTime == held.oldestTime);
+	CHECK(buffer->stats().newestTime > held.newestTime);
+	CHECK(buffer->stats().discontinuities == 1);
+
+	// A replay goes over the restart, and over the change of codec.
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(id != 0);
+	manager.finishWrites();
+	REQUIRE(manager.library().find(id)->state == ReplayState::Stored);
+	const tapeloop::StoredSource &stored = sourceOf(*manager.library().find(id), capture.uuid);
+	CHECK(stored.runs.size() == codecs);
+	CHECK(stored.gops.size() >= held.gopCount + 2);
+
+	// The capture still hears that its source goes.
+	obs_source_remove(capture.pattern);
+	manager.poll();
+	CHECK(manager.buffer(capture.uuid) == nullptr);
+	CHECK_FALSE(obs_source_active(capture.pattern));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder that fails again soon waits for its next restart", "[obs][manager]")
+{
+	const RestartWait wait(1h);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	LogCounter restarts(kRestarting);
+	capture.failEncoding();
+	capture.manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+
+	capture.failEncoding();
+	capture.manager.poll();
+	capture.manager.poll();
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(restarts.lines == 1);
+
+	CaptureManager::setRestartWait(200ms);
+	CHECK(waitFor(
+		[&] {
+			capture.manager.poll();
+			return capture.state() == CaptureState::Running;
+		},
+		60s));
+	CHECK(restarts.lines == 2);
+	capture.manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture is restarted three times until its buffer starts anew", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter gaveUp(kGaveUp);
+	for (int restart = 1; restart <= 3; ++restart) {
+		CAPTURE(restart);
+		capture.failEncoding();
+		manager.poll();
+		REQUIRE(capture.state() == CaptureState::Running);
+		CHECK(restarts.lines == restart);
+		// Running well does not start the count over.
+		const size_t gops = manager.buffer(capture.uuid)->stats().gopCount;
+		REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, gops + 1); }, 60s));
+		manager.poll();
+	}
+	CHECK(gaveUp.lines == 0);
+
+	capture.failEncoding();
+	manager.poll();
+	manager.poll();
+	manager.setSettings(capture.settings);
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(restarts.lines == 3);
+	CHECK(gaveUp.lines == 1);
+
+	SECTION("the buffers stopped and started")
+	{
+		REQUIRE(manager.manualStop());
+		CHECK(capture.state() == CaptureState::Stopped);
+		REQUIRE(manager.manualStart());
+	}
+	SECTION("the source unticked and ticked")
+	{
+		capture.select(false);
+		capture.select(true);
+	}
+	REQUIRE(capture.state() == CaptureState::Running);
+	capture.failEncoding();
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 4);
+	CHECK(gaveUp.lines == 1);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a restart no encoder takes counts and the next one still comes", "[obs][manager]")
+{
+	const RestartWait wait(1h);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	capture.settings.activateOffAir = true;
+	manager.setSettings(capture.settings);
+	LogCounter restarts(kRestarting);
+	LogCounter gaveUp(kGaveUp);
+	capture.failEncoding();
+	const tapeloop::SourceBuffer *buffer = manager.buffer(capture.uuid);
+	const auto oldest = buffer->stats().oldestTime;
+
+	tapeloop::test::refuseCaptureStarts(true);
+	manager.poll();
+	CHECK(restarts.lines == 1);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK_FALSE(obs_source_active(capture.pattern));
+	tapeloop::test::refuseCaptureStarts(false);
+	// Nothing else starts it in the meantime, which would empty its buffer.
+	manager.poll();
+	manager.setSettings(capture.settings);
+	CHECK(restarts.lines == 1);
+	CHECK(capture.state() == CaptureState::Failed);
+
+	CaptureManager::setRestartWait(0ms);
+	SECTION("the next one starts")
+	{
+		manager.poll();
+		CHECK(restarts.lines == 2);
+		REQUIRE(capture.state() == CaptureState::Running);
+		CHECK(obs_source_active(capture.pattern));
+		const size_t gops = buffer->stats().gopCount;
+		REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, gops + 2); }, 60s));
+		CHECK(manager.buffer(capture.uuid) == buffer);
+		CHECK(buffer->stats().oldestTime == oldest);
+		manager.manualStop();
+	}
+	SECTION("none starts")
+	{
+		tapeloop::test::refuseCaptureStarts(true);
+		for (int poll = 0; poll < 4; ++poll) {
+			manager.poll();
+		}
+		tapeloop::test::refuseCaptureStarts(false);
+		manager.poll();
+		CHECK(restarts.lines == 3);
+		CHECK(gaveUp.lines == 1);
+		CHECK(capture.state() == CaptureState::Failed);
+		REQUIRE(manager.manualStop());
+		CHECK(capture.state() == CaptureState::Stopped);
+		REQUIRE(manager.manualStart());
+		CHECK(capture.state() == CaptureState::Running);
+		manager.manualStop();
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a restart that finds no picture waits for one as a single try", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	capture.failEncoding();
+	const tapeloop::SourceBuffer *buffer = manager.buffer(capture.uuid);
+	const tapeloop::SourceBufferStats held = buffer->stats();
+
+	const auto resize = [&](uint32_t width, uint32_t height) {
+		OBSDataAutoRelease size = obs_data_create();
+		obs_data_set_int(size, "width", width);
+		obs_data_set_int(size, "height", height);
+		obs_source_update(capture.pattern, size);
+		REQUIRE(waitFor([&] { return obs_source_get_width(capture.pattern) == width; }, 5s));
+	};
+	resize(0, 0);
+	for (int poll = 0; poll < 4; ++poll) {
+		manager.poll();
+		CHECK(capture.state() == CaptureState::Waiting);
+	}
+	manager.setSettings(capture.settings);
+	CHECK(restarts.lines == 1);
+
+	resize(320, 180);
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, held.gopCount + 2); }, 60s));
+	CHECK(buffer->stats().oldestTime == held.oldestTime);
+	CHECK(restarts.lines == 1);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not restarted", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	HeldStops::letGo();
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter left("never stopped and was left as it is");
+	LogCounter gaveUp(kGaveUp);
+	{
+		const std::vector<OBSOutputAutoRelease> outputs = HeldStops::outputs();
+		REQUIRE(outputs.size() == 1);
+		HeldStops::holdEnd(outputs.front());
+	}
+	capture.failEncoding();
+	for (int poll = 0; poll < 3; ++poll) {
+		manager.poll();
+		CHECK(capture.state() == CaptureState::Failed);
+	}
+	manager.setSettings(capture.settings);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(restarts.lines == 1);
+	CHECK(left.lines == 1);
+	CHECK(gaveUp.lines == 1);
+	CHECK(HeldStops::outputs().size() == 1);
+	CHECK(hasGops(manager, capture.uuid, 2));
+
+	// The operator's ways back do not wait for it again, and give it its restarts again.
+	SECTION("the buffers stopped and started")
+	{
+		REQUIRE(manager.manualStop());
+		REQUIRE(manager.manualStart());
+	}
+	SECTION("the source unticked and ticked")
+	{
+		capture.select(false);
+		capture.select(true);
+	}
+	REQUIRE(capture.state() == CaptureState::Running);
+	capture.failEncoding();
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 2);
+	REQUIRE(manager.manualStop());
+	CHECK(left.lines == 1);
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never stops", "[obs][manager]")

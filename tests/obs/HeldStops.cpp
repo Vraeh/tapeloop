@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <obs-module.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -21,6 +22,13 @@ namespace {
 
 std::mutex heldMutex;
 std::function<void()> held;
+std::atomic<bool> startsRefused{false};
+std::atomic<bool> endHeld{false};
+
+bool start(void *data) noexcept
+{
+	return !startsRefused && tapeloop::obs::captureOutputInfo().start(data);
+}
 
 void stop(void *data, uint64_t ts) noexcept
 {
@@ -42,6 +50,11 @@ void hold(std::function<void()> onStop)
 	held = std::move(onStop);
 }
 
+void waitInEnd(void *, calldata_t *) noexcept
+{
+	endHeld.wait(true);
+}
+
 bool addCaptureOutput(void *param, obs_output_t *output) noexcept
 {
 	if (std::strcmp(obs_output_get_id(output), tapeloop::obs::kCaptureOutputId) == 0) {
@@ -54,9 +67,16 @@ bool addCaptureOutput(void *param, obs_output_t *output) noexcept
 
 void registerHeldCaptureOutput()
 {
+	startsRefused = false;
 	obs_output_info info = tapeloop::obs::captureOutputInfo();
+	info.start = start;
 	info.stop = stop;
 	obs_register_output(&info);
+}
+
+void refuseCaptureStarts(bool refuse)
+{
+	startsRefused = refuse;
 }
 
 HeldStops::HeldStops(std::function<void()> onStop)
@@ -75,6 +95,14 @@ HeldStops::~HeldStops()
 void HeldStops::letGo()
 {
 	hold(nullptr);
+	endHeld = false;
+	endHeld.notify_all();
+}
+
+void HeldStops::holdEnd(obs_output_t *output)
+{
+	endHeld = true;
+	signal_handler_connect(obs_output_get_signal_handler(output), "deactivate", waitInEnd, nullptr);
 }
 
 std::vector<OBSOutputAutoRelease> HeldStops::outputs()

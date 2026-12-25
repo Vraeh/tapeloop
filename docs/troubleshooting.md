@@ -105,10 +105,20 @@ Encoder failed:
   on doing so until OBS closes. A buffer starts again when it is started, or when its
   source is unticked and ticked." After that, the source shows "This source's HEVC
   encoder failed earlier, so until OBS closes it tries the H.264 encoder of the same
-  graphics card first." For any other encoder, start the buffers again or untick and
-  tick the source: it tries the same encoders again. If it fails again, send the log.
-  The status can also mean the buffer could not store what the encoder gave it, which
-  the log may not mention.
+  graphics card first." Any other encoder is tried again as it is.
+- `[tapeloop] The encoder of '%s' failed, restarting its capture (try %d of %d)`: the
+  buffer starts again by itself within a second or so and keeps what it holds. If the
+  encoder fails again, the next try comes ten seconds or more after the one before, and
+  the source shows "Encoder failed" meanwhile. There are three tries until the buffers
+  stop or the source is unticked, however long the encoder ran in between.
+- `[tapeloop] '%s' is not restarted again after its encoder failed. To try again, stop
+  and start the buffers, or untick and tick the source`: the three tries are used up, or
+  the encoder never stopped (see below). Both ways empty its buffer and give the source
+  three more tries. While the buffers follow a stream or a recording, only the source can
+  be unticked. Send the log.
+- "Encoder failed" with none of these lines in the log can also mean the buffer could
+  not store what the encoder gave it. That is not tried again: start the buffers again
+  or untick and tick the source.
 
 Slower paths. These work but cost more CPU time or memory bandwidth. The dock shows
 an information icon with a tooltip, and the log has a warning:

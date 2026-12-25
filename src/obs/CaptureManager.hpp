@@ -13,6 +13,7 @@
 #include <obs.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -113,12 +114,21 @@ public:
 	void onSceneCollectionCleanup();
 	void onExit();
 
-	// Stops the captures of removed sources, restarts captures whose source changed size
-	// keeping their buffers, retries selected sources that had no size or were not found,
-	// catches up with output changes the frontend did not report, takes in what the store
-	// did, and lets the library forget the frames of replays the buffers no longer hold.
-	// Meant to run every second or so.
+	// Stops the captures of removed sources, restarts captures whose encoder failed or whose
+	// source changed size keeping their buffers, retries selected sources that had no size or
+	// were not found, catches up with output changes the frontend did not report, takes in
+	// what the store did, and lets the library forget the frames of replays the buffers no
+	// longer hold. Meant to run every second or so.
 	void poll();
+
+	// How many times poll() restarts the capture of a source whose encoder fails, until the
+	// buffers stop or the source is unselected, and how long after one restart the next can
+	// come. libobs may never free a hardware encoder that failed, and a graphics card takes
+	// only so many, so a capture that ran well in between gets no more of them.
+	static constexpr int kMaxRestarts = 3;
+	static constexpr std::chrono::milliseconds kRestartWait = std::chrono::seconds(10);
+	// Changes the wait between restarts in every manager, for tests.
+	static void setRestartWait(std::chrono::milliseconds wait) noexcept { restartWait_ = wait; }
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
 	// sources the collection no longer has. Loading finds a source whose UUID changed,
@@ -196,6 +206,22 @@ private:
 		obs_source_t *source_ = nullptr;
 	};
 
+	// What became of an encoder that failed, since the buffers started or the source was
+	// selected.
+	struct Recovery {
+		// It failed and the capture has not started since.
+		bool failed = false;
+		int restarts = 0;
+		// When the last restart was over.
+		Nanoseconds lastRestart{0};
+		// An encoder never stopped, which ends the restarts: another could hold OBS up again.
+		bool encoderLeft = false;
+		// The log says that no restart is left.
+		bool gaveUp = false;
+
+		bool over() const noexcept { return encoderLeft || restarts >= kMaxRestarts; }
+	};
+
 	struct Entry {
 		SourceCapture capture;
 		// Held while capturing, with the remove signal connected to removed.
@@ -211,6 +237,7 @@ private:
 		Activation activation;
 		bool activationLeftOut = false;
 		bool budgetLimited = false;
+		Recovery recovery;
 	};
 
 	// What a start found out about the source.
@@ -224,6 +251,11 @@ private:
 	// shows it on the capture's view, without logging.
 	StartOutcome start(const std::string &uuid, Entry &entry, bool keepBuffer, bool quiet,
 			   std::optional<std::vector<EncoderInfo>> &candidates);
+	// Takes in an encoder that failed, and says so once when no restart is left for it.
+	static void noteFailure(const std::string &uuid, Entry &entry, const CaptureStats &stats);
+	static bool restartDue(const Entry &entry, Nanoseconds now) noexcept;
+	StartOutcome restartFailed(const std::string &uuid, Entry &entry,
+				   std::optional<std::vector<EncoderInfo>> &candidates);
 	// What a start of the source is given, candidates filled as for start.
 	CaptureSettings captureSettings(const std::string &uuid,
 					std::optional<std::vector<EncoderInfo>> &candidates) const;
@@ -246,6 +278,8 @@ private:
 	// Has the store write the replay's tags when it is stored on disk.
 	void saveTags(uint64_t id);
 	static void handleRemove(void *data, calldata_t *) noexcept;
+
+	static inline std::chrono::milliseconds restartWait_ = kRestartWait;
 
 	CaptureHost &host_;
 	ReplayExporter exporter_;

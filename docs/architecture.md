@@ -87,7 +87,8 @@ on it:
   converting it to RGB;
 - the dock's player picture, an `obs_display` that draws the replay source;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
-  second, which restarts captures that failed or whose source changed size, drops
+  second, which restarts captures whose encoder failed (three times at most, ten
+  seconds apart, until the buffers start anew) or whose source changed size, drops
   removed sources, collects the store's results and lets the library forget what the
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
   its end and hands that to the UI thread. The AirComposition's, while it is on the

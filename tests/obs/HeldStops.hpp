@@ -12,6 +12,8 @@ namespace tapeloop::test {
 
 // Registers the capture output of the plugin, whose stop a HeldStops can hold.
 void registerHeldCaptureOutput();
+// While set, no capture output starts, as when every encoder refuses to open.
+void refuseCaptureStarts(bool refuse);
 
 // While holding, a capture output told to stop goes on, as if libobs never got its encoder
 // to stop, and captures give up on it after a moment. The destructor ends the outputs that
@@ -26,8 +28,11 @@ public:
 	HeldStops(const HeldStops &) = delete;
 	HeldStops &operator=(const HeldStops &) = delete;
 
-	// Outputs told to stop from now on do so.
+	// Outputs told to stop from now on do so, and those of holdEnd go inactive.
 	static void letGo();
+	// Once the output ends, even by itself, it does not go inactive until letGo: libobs's
+	// thread that ends it stays in there.
+	static void holdEnd(obs_output_t *output);
 	// Every capture output libobs has.
 	static std::vector<OBSOutputAutoRelease> outputs();
 	// Ends and releases every capture output, for when the captures left all of them, and
