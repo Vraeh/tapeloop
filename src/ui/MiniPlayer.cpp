@@ -18,11 +18,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 namespace tapeloop::ui {
 namespace {
 
 constexpr int kRefreshMs = 100;
+// About a frame at 60 fps.
+constexpr int kSeekDelayMs = 16;
 constexpr int kSeekStepMs = 100;
 constexpr int kSeekPageMs = 1000;
 
@@ -131,8 +134,19 @@ MiniPlayer::MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows
 		previous = button;
 	}
 
-	connect(position_, &QSlider::valueChanged, this,
-		[this](int ms) { guarded([&] { backend_.seekPlayer(std::chrono::milliseconds(ms)); }); });
+	seekTimer_ = new QTimer(this);
+	seekTimer_->setSingleShot(true);
+	connect(seekTimer_, &QTimer::timeout, this, [this] { sendSeek(); });
+	// A drag changes the value with every move of the mouse, far more often than the
+	// player can show. The timer is not started again while it runs, so that the player
+	// follows a drag that never pauses.
+	connect(position_, &QSlider::valueChanged, this, [this](int ms) {
+		pendingSeek_ = ms;
+		if (!seekTimer_->isActive()) {
+			seekTimer_->start(kSeekDelayMs);
+		}
+	});
+	connect(position_, &QSlider::sliderReleased, this, [this] { sendSeek(); });
 	timer_ = new QTimer(this);
 	connect(timer_, &QTimer::timeout, this, [this] { refresh(); });
 	refresh();
@@ -182,6 +196,8 @@ QPushButton *MiniPlayer::addScrubButton(const char *name, const char *label, con
 
 void MiniPlayer::control(PlayerControl control, bool pressed) noexcept
 {
+	// The player takes both in the order they were made.
+	sendSeek();
 	guarded([&] { backend_.controlPlayer(control, pressed); });
 	refresh();
 }
@@ -196,6 +212,21 @@ void MiniPlayer::releaseScrub() noexcept
 	guarded([&] { backend_.controlPlayer(held, false); });
 }
 
+void MiniPlayer::sendSeek() noexcept
+{
+	if (!pendingSeek_) {
+		return;
+	}
+	const int ms = *std::exchange(pendingSeek_, std::nullopt);
+	guarded([&] {
+		seekTimer_->stop();
+		const DockPlayer player = backend_.player();
+		if (player.loaded && player.clip == shownClip_) {
+			backend_.seekPlayer(std::chrono::milliseconds(ms));
+		}
+	});
+}
+
 void MiniPlayer::refresh()
 {
 	if (!controls_) {
@@ -206,6 +237,11 @@ void MiniPlayer::refresh()
 		if (!player.loaded) {
 			releaseScrub();
 		}
+		// Before the slider is disabled, which lets go of a drag.
+		if (!player.loaded || player.clip != shownClip_) {
+			pendingSeek_.reset();
+		}
+		shownClip_ = player.clip;
 		for (QPushButton *button : buttons_) {
 			button->setEnabled(player.loaded);
 		}
@@ -214,8 +250,9 @@ void MiniPlayer::refresh()
 		{
 			const QSignalBlocker block(position_);
 			position_->setRange(0, milliseconds(player.length));
-			// A drag in progress is not pulled back to where the player was.
-			if (!position_->isSliderDown()) {
+			// Neither a drag in progress nor a place the player was not asked for yet is
+			// pulled back to where the player was.
+			if (!position_->isSliderDown() && !pendingSeek_) {
 				position_->setValue(milliseconds(player.position));
 			}
 		}
@@ -245,6 +282,7 @@ void MiniPlayer::showEvent(QShowEvent *event)
 void MiniPlayer::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
+	sendSeek();
 	releaseScrub();
 	if (timer_) {
 		timer_->stop();

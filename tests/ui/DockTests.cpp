@@ -2101,6 +2101,27 @@ void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key)
 	QApplication::sendEvent(widget, &event);
 }
 
+template<typename Condition> bool eventually(Condition &&condition)
+{
+	const auto deadline = std::chrono::steady_clock::now() + 5s;
+	while (!condition()) {
+		if (std::chrono::steady_clock::now() > deadline) {
+			return false;
+		}
+		QCoreApplication::processEvents();
+	}
+	return true;
+}
+
+// Long enough for a seek still waiting to be sent.
+void settle()
+{
+	const auto end = std::chrono::steady_clock::now() + 60ms;
+	while (std::chrono::steady_clock::now() < end) {
+		QCoreApplication::processEvents();
+	}
+}
+
 } // namespace
 
 TEST_CASE("each control of the mini player reaches the player")
@@ -2183,14 +2204,110 @@ TEST_CASE("the mini player's slider seeks and follows the player")
 	CHECK(backend.seeks.empty());
 
 	position->setValue(2500);
-	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2500ms});
+	// The player is still at 3 s, and the slider stays where it was put until it seeks.
+	dock.refresh();
+	CHECK(position->value() == 2500);
+	backend.playerState.position = 2500ms;
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
 	sendKey(position, QEvent::KeyPress, Qt::Key_Right);
-	CHECK(backend.seeks.back() == 2600ms);
+	backend.playerState.position = 2600ms;
+	CHECK(eventually([&] { return backend.seeks.size() > 1; }));
+
+	// A click on the groove moves by a page.
+	const QPointF groove(position->width() - 2, position->height() / 2);
+	for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+		QMouseEvent event(type, groove, position->mapToGlobal(groove), Qt::LeftButton,
+				  type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(position, &event);
+	}
+	CHECK(eventually([&] { return backend.seeks.size() > 2; }));
+	settle();
+	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2500ms, 2600ms, 3600ms});
 
 	backend.playerState.position = 7s;
 	dock.refresh();
 	CHECK(position->value() == 7000);
-	CHECK(backend.seeks.size() == 2);
+	settle();
+	CHECK(backend.seeks.size() == 3);
+}
+
+TEST_CASE("a drag of the mini player's slider seeks at most once a frame")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *position = child<QSlider>(dock, "position");
+	position->setSliderDown(true);
+	for (int ms = 10; ms <= 3000; ms += 10) {
+		position->setSliderPosition(ms);
+	}
+	CHECK(backend.seeks.empty());
+
+	SECTION("the player follows to the last place")
+	{
+		CHECK(eventually([&] { return !backend.seeks.empty(); }));
+		settle();
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{3s});
+		// Letting go where the player already is asks for nothing more.
+		position->setSliderDown(false);
+		settle();
+		CHECK(backend.seeks.size() == 1);
+	}
+	SECTION("the player follows a drag that never pauses")
+	{
+		CHECK(eventually([&] {
+			position->setSliderPosition(position->value() == 3000 ? 4000 : 3000);
+			return !backend.seeks.empty();
+		}));
+	}
+	SECTION("letting go seeks at once")
+	{
+		position->setSliderDown(false);
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{3s});
+		settle();
+		CHECK(backend.seeks.size() == 1);
+	}
+	SECTION("a control acts after the seek made before it")
+	{
+		child<QPushButton>(dock, "nextFrame")->click();
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{3s});
+		CHECK(backend.controls.size() == 1);
+		settle();
+		CHECK(backend.seeks.size() == 1);
+	}
+	SECTION("hiding the dock leaves no seek waiting")
+	{
+		dock.hide();
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{3s});
+		settle();
+		CHECK(backend.seeks.size() == 1);
+	}
+	SECTION("the player losing its replay drops the seek")
+	{
+		backend.playerState = {};
+		dock.refresh();
+		settle();
+		CHECK(backend.seeks.empty());
+	}
+	SECTION("another clip in the player drops the seek")
+	{
+		backend.playerState.clip = 1;
+		SECTION("once the dock has read it")
+		{
+			dock.refresh();
+		}
+		SECTION("before the dock has read it") {}
+		position->setSliderDown(false);
+		settle();
+		CHECK(backend.seeks.empty());
+		// The slider is back with the player, and seeks in the new clip.
+		dock.refresh();
+		CHECK(position->value() == 0);
+		position->setValue(500);
+		CHECK(eventually([&] { return !backend.seeks.empty(); }));
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{500ms});
+	}
 }
 
 TEST_CASE("the mini player's controls are off while it holds no replay")

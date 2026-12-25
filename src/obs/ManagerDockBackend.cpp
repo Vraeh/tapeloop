@@ -197,6 +197,7 @@ ui::DockPlayer ManagerDockBackend::player() const
 	shown.rate = state.rate;
 	shown.position = std::clamp(state.position, state.start, state.end) - state.start;
 	shown.length = state.end - state.start;
+	shown.clip = state.clip;
 	return shown;
 }
 

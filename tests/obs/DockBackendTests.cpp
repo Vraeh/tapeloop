@@ -662,6 +662,8 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	CHECK_FALSE(player.onAir);
 	CHECK_FALSE(player.playing);
 	CHECK(player.position.count() == 0);
+	CHECK(player.clip != 0);
+	CHECK(player.clip == sequence.player()->state().clip);
 
 	backend.controlPlayer(PlayerControl::Faster, true);
 	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 2000; }));

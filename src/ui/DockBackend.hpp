@@ -113,6 +113,8 @@ struct DockPlayer {
 	// From the clip's first frame.
 	Nanoseconds position{0};
 	Nanoseconds length{0};
+	// A number that changes with the clip the player holds.
+	uint64_t clip = 0;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture
