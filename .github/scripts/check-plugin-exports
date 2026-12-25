@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fails when the plugin exports anything besides the functions OBS looks up in a module,
+# or lacks one of them. OBS loads its own FFmpeg and other plugins into the same process,
+# and an exported copy of a library's symbol could stand in for theirs.
+# Usage: check-plugin-exports <plugin>
+set -euo pipefail
+plugin="$1"
+expected=(
+  obs_module_description
+  obs_module_free_locale
+  obs_module_get_string
+  obs_module_load
+  obs_module_name
+  obs_module_set_locale
+  obs_module_set_pointer
+  obs_module_unload
+  obs_module_ver
+)
+
+# A versioned symbol reads name@@VERSION; the name is what counts.
+exported="$(nm -D --defined-only "${plugin}" | awk '{ sub(/@.*/, "", $NF); print $NF }' | sort -u)"
+status=0
+if others="$(grep -v '^obs_module_' <<< "${exported}")"; then
+  echo "${others}"
+  echo "::error::${plugin} exports more than the functions of an OBS module"
+  status=1
+fi
+for name in "${expected[@]}"; do
+  if ! grep -qxF "${name}" <<< "${exported}"; then
+    echo "::error::${plugin} does not export ${name}"
+    status=1
+  fi
+done
+if [[ ${status} != 0 ]]; then
+  exit "${status}"
+fi
+echo "${plugin}: $(stat -L -c %s "${plugin}") bytes, $(wc -l <<< "${exported}") exported symbols, all of an OBS module"
