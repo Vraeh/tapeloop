@@ -95,6 +95,12 @@ of the broadcast, inside a `Tapeloop` folder in the recording folder of OBS. Wit
 a recording folder in OBS the replay is not saved, it is listed as "not saved", and it
 plays only while the buffers still hold it. Replays stay on disk across restarts.
 
+The dock cannot delete a replay, and Tapeloop never deletes old ones. To free the
+space, close OBS and delete the folder of a whole broadcast, which takes the exports
+inside it too. The replays of a broadcast share the files in its `data` folder: deleting
+the `.tplp` of one takes it off the list but frees almost no space, and deleting files
+in `data` damages every replay that uses them.
+
 After they stop, the buffers go on dropping their oldest part as if they were
 running, so a replay captured just after the stream or recording ends still holds the
 last moments, less the time since the stop. A buffer length after the stop they hold
@@ -209,7 +215,8 @@ replay. What you stream and record shows it. The replay is scaled to the canvas 
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
 for an intro or outro. Replays play without audio for now, and the program audio goes
-on as it was.
+on as it was. The sound of an intro or outro video, or of a stinger transition that is
+not set to "Monitor Only", is added to it, but this has not been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
@@ -243,10 +250,11 @@ dialog), and a transition.
 - "Back to live" has an "Outro" and a transition from the outro, or from the replay
   when there is no outro, back to live.
 
-A video plays to its end. An image shows for "Image time", 0.5 to 60 seconds, 3 by
-default. The transition is "Default fade" or any transition you have in OBS, picked
-by name, with a length of 50 to 20000 ms, 300 by default. Steps in between are cuts.
-A picked transition that is no longer in OBS shows as "(not found)" in the list.
+A video plays to its end, and its sound goes out with the program audio (see "Putting
+a replay on air"). An image shows for "Image time", 0.5 to 60 seconds, 3 by default.
+The transition is "Default fade" or any transition you have in OBS, picked by name,
+with a length of 50 to 20000 ms, 300 by default. Steps in between are cuts. A picked
+transition that is no longer in OBS shows as "(not found)" in the list.
 
 When an intro or outro file is missing, replays go on air without it and the dock says
 so. A file that is there but cannot be played is not detected: a video leaves the
@@ -301,6 +309,8 @@ saved in the recording folder.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
 - The order of the sources and the Shown boxes are not kept (see "The sequence").
 - Putting on air and taking off air have no dock button.
+- Replays cannot be deleted from the dock, and old ones are never deleted (see
+  "Capturing a replay").
 - Only NVENC has been tried. Quick Sync and AMF can be used, but have not been
   tried.
 - macOS has not been run in OBS on a Mac, and its build cannot play replays or export
