@@ -30,6 +30,8 @@ constexpr Nanoseconds kDelay = 15ms;
 constexpr Nanoseconds kLength = 10ms;
 // A source that counts from somewhere else, an hour ahead of the OBS clock.
 constexpr Nanoseconds kFarAhead = 3600s;
+// What the audio thread takes from a source at a time, 1024 frames at 48 kHz.
+constexpr Nanoseconds kTick{1024 * 1'000'000'000LL / 48000};
 
 // Sends packets of 10 ms, 480 frames at 48 kHz, that arrive 15 ms after their time.
 class Sender {
@@ -55,7 +57,11 @@ public:
 
 	void sendWithoutFrames(Nanoseconds offset = 0ns) { CHECK_FALSE(clock_.place(next(offset))); }
 
+	// When the next packet starts, on the OBS clock.
+	Nanoseconds now() const { return now_; }
+
 	Nanoseconds delay = kDelay;
+	Nanoseconds bufferStart{0};
 	AudioFormat format{48000, 2, 2};
 	uint64_t source = 0;
 
@@ -68,6 +74,7 @@ private:
 		packet.rawTime = static_cast<uint64_t>((now_ + ahead_).count());
 		packet.arrival = now_ + delay;
 		packet.syncOffset = offset;
+		packet.bufferStart = bufferStart;
 		return packet;
 	}
 
@@ -1001,11 +1008,495 @@ TEST_CASE("Audio can go from one end of the range to the other")
 	CHECK(again->discontinuity);
 }
 
+TEST_CASE("Audio after a buffer that ran short plays a tick later")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	CHECK(sender.send().time == kStart);
+	CHECK(sender.send().time == kStart + kLength);
+
+	// 20 ms were too little for the tick.
+	sender.bufferStart = kStart + kTick;
+	const TimedAudio late = sender.send();
+	CHECK(late.time == kStart + 2 * kLength + kTick);
+	CHECK(late.discontinuity);
+	CHECK(late.run == 0);
+
+	// Once, however long the buffer stays there, and not when it has enough.
+	const TimedAudio next = sender.send();
+	CHECK(next.time == late.time + kLength);
+	CHECK_FALSE(next.discontinuity);
+	sender.bufferStart += kTick;
+	CHECK_FALSE(sender.send().discontinuity);
+
+	// The ticks add up.
+	sender.bufferStart += 2 * kTick;
+	CHECK(sender.send().time == kStart + 5 * kLength + 2 * kTick);
+}
+
+TEST_CASE("Audio plays later by whole ticks as long as the buffer is short")
+{
+	struct Case {
+		Nanoseconds past;
+		int64_t ticks;
+	};
+	// From the end of the audio, half a sample of 20833 ns being nothing.
+	const Case c = GENERATE(Case{0ns, 0}, Case{10'416ns, 0}, Case{10'417ns, 1}, Case{kTick + 10'416ns, 1},
+				Case{kTick + 10'417ns, 2}, Case{2 * kTick, 2});
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.send();
+	sender.send();
+	sender.bufferStart = kStart + 3 * kLength + c.past;
+	const TimedAudio timed = sender.send();
+	CHECK(timed.time == kStart + 3 * kLength + c.ticks * kTick);
+	CHECK(timed.discontinuity == (c.ticks > 0));
+}
+
+TEST_CASE("The tick a buffer runs short of is one at the rate of its audio")
+{
+	Sender sender;
+	sender.format.sampleRate = 44100;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.send();
+	sender.bufferStart = kStart + framesToTime(1024, 44100);
+	CHECK(sender.send().time == kStart + 2 * kLength + framesToTime(1024, 44100));
+}
+
+TEST_CASE("A buffer that started inside a tick moves by the rest of it")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.bufferStart = kStart + 12ms;
+	CHECK(sender.send().time == kStart + kLength + 12ms);
+}
+
+TEST_CASE("A packet without frames can show that the buffer ran short")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.send();
+	sender.bufferStart = kStart + kTick;
+	sender.sendWithoutFrames();
+	const TimedAudio timed = sender.send();
+	CHECK(timed.time == kStart + 2 * kLength + kTick);
+	CHECK(timed.discontinuity);
+	CHECK(timed.run == 0);
+}
+
+TEST_CASE("Audio put a tick late by a tick during the callback is right after the next short one")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.send();
+
+	// The packet came in time, and the tick took its audio before the start was read.
+	sender.bufferStart = kStart + kTick;
+	CHECK(sender.send().time == kStart + 2 * kLength + kTick);
+
+	// 30 ms were too little for this one, so now the program is a tick late too.
+	sender.bufferStart = kStart + 2 * kTick;
+	const TimedAudio timed = sender.send();
+	CHECK(timed.time == kStart + 3 * kLength + kTick);
+	CHECK_FALSE(timed.discontinuity);
+}
+
+TEST_CASE("Audio close to the last starts again if the buffer was emptied")
+{
+	const Nanoseconds ahead = GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead);
+	const Nanoseconds offset = GENERATE(as<Nanoseconds>{}, 0ns, 300ms);
+	const Nanoseconds first = kStart + offset + (ahead == 0ns ? 0ns : kDelay);
+	Sender sender(ahead);
+	sender.bufferStart = first;
+	sender.send(offset);
+	sender.send(offset);
+	// It ran short twice and was emptied, and then a packet came in time for its stamp.
+	sender.bufferStart = first + kTick;
+	CHECK(sender.send(offset).time == first + 2 * kLength + kTick);
+	sender.bufferStart = first + 3 * kLength;
+	const TimedAudio timed = sender.send(offset);
+	CHECK(timed.time == first + 3 * kLength);
+	CHECK(timed.syncOffset == offset);
+	CHECK(timed.discontinuity);
+	// Before the end of what was given out for the last one.
+	CHECK(timed.run == 1);
+}
+
+TEST_CASE("A buffer that starts right where the packet belongs starts with it")
+{
+	// Emptied before any end of a tick was seen, and the offset set meanwhile applies.
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.bufferStart = kStart + kLength + 30ms;
+	const TimedAudio timed = sender.send(30ms);
+	CHECK(timed.time == kStart + kLength + 30ms);
+	CHECK(timed.syncOffset == 30ms);
+	CHECK(timed.discontinuity);
+}
+
+TEST_CASE("The packet after one that starts the buffer again can land at its arrival")
+{
+	Sender sender;
+	sender.bufferStart = kStart + 5s;
+	sender.send(5s);
+	sender.send(5s);
+	sender.send(5s);
+	sender.skip(1s);
+	const Nanoseconds again = sender.now() + 5s;
+	sender.bufferStart = again;
+	CHECK(sender.send(5s).time == again);
+	CHECK(sender.send(5s).time == again + kLength + kDelay);
+}
+
+TEST_CASE("A buffer that already had audio does not start with the first packet")
+{
+	// What is in it goes back 40 ms, so libobs expects the next packet after this one.
+	Sender sender;
+	sender.bufferStart = kStart + 5s - 40ms;
+	CHECK(sender.send(5s).time == kStart + 5s);
+	const TimedAudio timed = sender.send(5s);
+	CHECK(timed.time == kStart + 5s + kLength);
+	CHECK_FALSE(timed.discontinuity);
+}
+
+TEST_CASE("The start of the buffer places its first packet within 2 ms")
+{
+	const Nanoseconds off = GENERATE(as<Nanoseconds>{}, -2ms, -340us, 5us, 2ms);
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + off;
+	CHECK(sender.send().time == kStart + kDelay + off);
+	const TimedAudio next = sender.send();
+	CHECK(next.time == kStart + kDelay + off + kLength);
+	CHECK_FALSE(next.discontinuity);
+
+	// The correction of the source has it too.
+	sender.moveSourceClock(100ms);
+	CHECK(sender.send().time == kStart + kDelay + off + 2 * kLength + 100ms);
+}
+
+TEST_CASE("A buffer that starts over 2 ms from the first packet started before it")
+{
+	const Nanoseconds off = GENERATE(as<Nanoseconds>{}, -2'000'001ns, 2'000'001ns);
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + off;
+	CHECK(sender.send().time == kStart + kDelay);
+}
+
+TEST_CASE("The end of a tick close to a packet's own place is not its start")
+{
+	// The new offset waits, and with it the packet would start next to the end of the tick.
+	SECTION("Whole ticks after another")
+	{
+		const Nanoseconds rounding = GENERATE(as<Nanoseconds>{}, 0ns, 3ns, -3ns);
+		Sender sender;
+		sender.bufferStart = kStart;
+		sender.send();
+		sender.send();
+		sender.bufferStart = kStart + kTick;
+		sender.send();
+		sender.bufferStart = kStart + 3 * kTick + rounding;
+		CHECK(sender.send(34ms + 500us).time == kStart + 3 * kLength + 2 * kTick);
+	}
+	SECTION("The first one seen")
+	{
+		Sender sender;
+		sender.bufferStart = kStart;
+		sender.send();
+		sender.bufferStart = kStart + kTick;
+		CHECK(sender.send(12ms).time == kStart + kLength + kTick);
+	}
+}
+
+TEST_CASE("A buffer that has not moved does not start with a packet that would go there")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	const TimedAudio timed = sender.send(-kLength);
+	CHECK(timed.time == kStart + kLength);
+	CHECK(timed.syncOffset == 0ns);
+	CHECK_FALSE(timed.discontinuity);
+}
+
+TEST_CASE("A source on another clock can get its correction again")
+{
+	const Nanoseconds offset = GENERATE(as<Nanoseconds>{}, 0ns, 200ms);
+	// The arrival stays, and the stamp goes from less than 70 ms to over two seconds away.
+	const Nanoseconds jump = GENERATE(as<Nanoseconds>{}, 0ns, 50ms, -50ms, 500ms, 7200s);
+	const Nanoseconds first = kStart + kDelay + offset;
+	Sender sender(kFarAhead);
+	sender.bufferStart = first;
+	sender.send(offset);
+	sender.send(offset);
+	sender.bufferStart = first + kTick;
+	sender.send(offset);
+
+	// At the maximum buffering libobs forgot the source, and it reads the clock before the
+	// callback does.
+	sender.delay = 40ms;
+	sender.moveSourceClock(jump);
+	const Nanoseconds again = sender.now() + sender.delay + offset - 10us;
+	sender.bufferStart = again;
+	const TimedAudio timed = sender.send(offset);
+	CHECK(timed.time == again);
+	CHECK(timed.syncOffset == offset);
+	CHECK(timed.discontinuity);
+
+	sender.delay = kDelay;
+	sender.send(offset);
+	sender.moveSourceClock(100ms);
+	CHECK(sender.send(offset).time == again + 2 * kLength + 100ms);
+}
+
+TEST_CASE("A buffer starts again past three ticks also at the end of one")
+{
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay;
+	sender.send();
+	sender.send();
+	sender.bufferStart += kTick;
+	sender.send();
+	const Nanoseconds again = sender.bufferStart + 20 * kTick;
+	sender.skip(again + 10us - kDelay - 25ms - sender.now());
+	sender.delay = kDelay + 25ms;
+	sender.bufferStart = again;
+	CHECK(sender.send().time == again);
+}
+
+TEST_CASE("A buffer that starts before it did starts with the packet")
+{
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + 200ms;
+	sender.send(200ms);
+	sender.send(200ms);
+	sender.delay = 40ms;
+	const Nanoseconds again = sender.now() + sender.delay - 10us;
+	sender.bufferStart = again;
+	CHECK(sender.send().time == again);
+}
+
+TEST_CASE("A source on the OBS clock has no correction to get again")
+{
+	// The buffer ran short up to when the packet arrived.
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.send();
+	sender.bufferStart = kStart + 2 * kLength + kDelay;
+	sender.moveSourceClock(30ms);
+	CHECK(sender.send().time == kStart + 2 * kLength + kTick);
+	// The next one is expected after the 30 ms were left out, so 45 more put it by itself.
+	sender.moveSourceClock(45ms);
+	CHECK(sender.send().time == kStart + 3 * kLength + 75ms);
+}
+
+TEST_CASE("Audio that starts again after a jump leaves no tick behind")
+{
+	// Another offset at the jump puts the audio later in the emptied buffer.
+	const Nanoseconds offset = GENERATE(as<Nanoseconds>{}, 200ms, 100ms);
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + 200ms;
+	sender.send(200ms);
+	sender.skip(300ms);
+	sender.moveSourceClock(7200s);
+	// The buffer starts at the arrival, which is no end of a tick.
+	const Nanoseconds restarted = sender.now() + kDelay;
+	sender.bufferStart = restarted;
+	CHECK(sender.send(offset).time == restarted + (offset == 200ms ? 0ns : offset));
+	// So the end of the first tick after it is not taken for the start of this packet.
+	sender.bufferStart = restarted + kLength - 500us;
+	CHECK(sender.send(500us).time == restarted + kLength + 500us);
+}
+
+TEST_CASE("Long audio that starts again after a jump goes on where it ends")
+{
+	const Nanoseconds offset = GENERATE(as<Nanoseconds>{}, 0ns, 1ms);
+	constexpr Nanoseconds kLong = 100ms;
+	AudioClock clock;
+	CapturedAudio packet = packetAt(raw(kStart + kFarAhead), kStart, offset);
+	packet.frames = 4800;
+	packet.bufferStart = kStart + offset;
+	REQUIRE(clock.place(packet));
+
+	// The buffer starts again shortly before the packet is seen, and with it the audio.
+	const Nanoseconds restarted = kStart + 10s;
+	packet.rawTime += raw(7200s);
+	packet.arrival = restarted + 20us;
+	packet.bufferStart = restarted;
+	auto timed = clock.place(packet);
+	REQUIRE(timed);
+	CHECK(timed->time == restarted);
+	CHECK(timed->syncOffset == 0ns);
+
+	packet.rawTime += raw(kLong);
+	packet.arrival += kLong;
+	if (offset == 0ns) {
+		// Set from zero, it waits for a packet that is not appended.
+		packet.syncOffset = 300ms;
+	}
+	timed = clock.place(packet);
+	REQUIRE(timed);
+	CHECK(timed->time == restarted + kLong);
+	CHECK_FALSE(timed->discontinuity);
+}
+
+TEST_CASE("A gap of 70 ms after audio that starts again is kept")
+{
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay;
+	sender.send();
+	sender.skip(10s);
+	sender.moveSourceClock(7200s);
+	// The threshold counts from where the audio is, and not from where the arrival put it.
+	const Nanoseconds restarted = sender.now() + kDelay - 1ms;
+	sender.bufferStart = restarted;
+	CHECK(sender.send().time == restarted);
+	sender.skip(70ms);
+	const TimedAudio later = sender.send();
+	CHECK(later.time == restarted + kLength + 70ms);
+	CHECK(later.discontinuity);
+}
+
+TEST_CASE("Audio dropped before a jump starts again with its sync offset")
+{
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + 300ms;
+	sender.send(300ms);
+	sender.skip(10s);
+	sender.moveSourceClock(7200s);
+	const Nanoseconds place = sender.now() + kDelay + 300ms;
+	sender.bufferStart = place;
+	const TimedAudio timed = sender.send(300ms);
+	CHECK(timed.time == place);
+	CHECK(timed.syncOffset == 300ms);
+}
+
+TEST_CASE("Audio dropped when the source's zero was expected starts at its arrival")
+{
+	AudioClock clock;
+	CapturedAudio packet = packetAt(0 - raw(kLength), kStart);
+	packet.bufferStart = kStart;
+	REQUIRE(clock.place(packet));
+	// Over two seconds from the zero, and less from where the last packet went.
+	packet.rawTime = 0 - raw(2005ms);
+	packet.arrival = kStart + 10s;
+	packet.bufferStart = packet.arrival;
+	const auto timed = clock.place(packet);
+	REQUIRE(timed);
+	CHECK(timed->time == packet.arrival);
+}
+
+TEST_CASE("The audio is timed as before without the start of the buffer")
+{
+	const Nanoseconds unknown = GENERATE(as<Nanoseconds>{}, -1ns, -kStart, Nanoseconds::min());
+	const Nanoseconds ahead = GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead);
+	Sender plain(ahead);
+	Sender sender(ahead);
+	sender.bufferStart = unknown;
+	for (int i = 0; i < 60; ++i) {
+		const Nanoseconds offset = i < 30 ? 0ns : 5s;
+		if (i % 7 == 6) {
+			plain.skip(i * 3ms);
+			sender.skip(i * 3ms);
+		}
+		if (i == 20 || i == 50) {
+			plain.moveSourceClock(3s);
+			sender.moveSourceClock(3s);
+		}
+		const TimedAudio expected = plain.send(offset);
+		const TimedAudio timed = sender.send(offset);
+		CHECK(timed.time == expected.time);
+		CHECK(timed.syncOffset == expected.syncOffset);
+		CHECK(timed.run == expected.run);
+		CHECK(timed.discontinuity == expected.discontinuity);
+	}
+}
+
+TEST_CASE("A start of the buffer before the zero of the OBS clock is not known")
+{
+	const bool told = GENERATE(false, true);
+	Sender sender;
+	sender.send(-200s);
+	CHECK(sender.send(-200s).time == kStart + kLength + kDelay - 200s);
+	if (told) {
+		sender.bufferStart = sender.now() - 200s;
+	}
+	const TimedAudio timed = sender.send(-200s);
+	CHECK(timed.time == kStart + 2 * kLength + kDelay - 200s);
+	CHECK_FALSE(timed.discontinuity);
+}
+
+TEST_CASE("The start of the buffer is remembered while it is unknown")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.bufferStart = GENERATE(as<Nanoseconds>{}, 0ns, -1ns, Nanoseconds::min());
+	CHECK(sender.send().time == kStart + kLength);
+	sender.bufferStart = kStart + kTick;
+	CHECK(sender.send().time == kStart + 2 * kLength + kTick);
+}
+
+TEST_CASE("The first start of the buffer known does not say that it ran short")
+{
+	Sender sender;
+	sender.send();
+	sender.bufferStart = kStart + 1h;
+	const TimedAudio timed = sender.send();
+	CHECK(timed.time == kStart + kLength);
+	CHECK_FALSE(timed.discontinuity);
+}
+
+TEST_CASE("No start of the buffer moves the audio back within its run")
+{
+	const Nanoseconds start = GENERATE(as<Nanoseconds>{}, 1ns, kStart - 1h, kStart + kLength, kStart + 1h,
+					   Nanoseconds::max() - 1ns, Nanoseconds::max());
+	const Nanoseconds before = GENERATE(as<Nanoseconds>{}, 1ns, kStart, Nanoseconds::max());
+	Sender sender;
+	sender.bufferStart = kStart;
+	TimedAudio last = sender.send();
+	for (const Nanoseconds next : {before, start, before, start, kStart, 0ns, start}) {
+		sender.bufferStart = next;
+		const TimedAudio timed = sender.send();
+		CHECK(timed.time >= last.time);
+		CHECK(timed.run == 0);
+		last = timed;
+	}
+}
+
+TEST_CASE("A start of the buffer at the end of the range puts the audio there")
+{
+	Sender sender;
+	sender.bufferStart = 1ns;
+	sender.send();
+	sender.bufferStart = Nanoseconds::max();
+	CHECK(sender.send().time == Nanoseconds::max());
+	sender.bufferStart = kStart;
+	CHECK(sender.send().time == Nanoseconds::max());
+}
+
+TEST_CASE("Another source has another buffer")
+{
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.source = 1;
+	sender.bufferStart = kStart + 1h;
+	CHECK(sender.send().time == kStart + kLength);
+}
+
 TEST_CASE("Placing a packet allocates nothing")
 {
 	// The first one, one that goes on, a jump, another format, another offset, one without
-	// frames, another source and one that cannot be read.
-	std::array<CapturedAudio, 8> packets;
+	// frames, another source, one that cannot be read, one after a short buffer and one that
+	// starts it again.
+	std::array<CapturedAudio, 11> packets;
 	for (size_t i = 0; i < packets.size(); ++i) {
 		const Nanoseconds time = kStart + static_cast<int64_t>(i) * kLength;
 		packets[i] = packetAt(raw(time + kFarAhead), time, 200ms);
@@ -1018,6 +1509,12 @@ TEST_CASE("Placing a packet allocates nothing")
 	packets[5].frames = 0;
 	packets[6].source = 7;
 	packets[7].arrival = -1ns;
+	packets[8].source = 7;
+	packets[8].bufferStart = kStart + 200ms;
+	packets[9].source = 7;
+	packets[9].bufferStart = kStart + 400ms;
+	packets[10].source = 7;
+	packets[10].bufferStart = packets[10].arrival + 200ms;
 
 	AudioClock clock;
 	size_t placed = 0;
@@ -1029,6 +1526,6 @@ TEST_CASE("Placing a packet allocates nothing")
 		}
 		allocations = counter.count();
 	}
-	CHECK(placed == 6);
+	CHECK(placed == 9);
 	CHECK(allocations == 0);
 }

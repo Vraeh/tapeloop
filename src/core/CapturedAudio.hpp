@@ -37,6 +37,9 @@ struct CapturedAudio {
 	Nanoseconds arrival{0};
 	// The source's sync offset when the packet arrived.
 	Nanoseconds syncOffset{0};
+	// Where OBS's buffer of the source starts on the OBS clock once the packet is in it:
+	// what obs_source_get_audio_timestamp gives in the callback. Zero or less if unknown.
+	Nanoseconds bufferStart{0};
 	// Another number for another source, and for the same one if its callback was off in
 	// between. Packets lost after the callback are no reason for one.
 	uint64_t source = 0;

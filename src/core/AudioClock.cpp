@@ -3,6 +3,8 @@
 
 #include "core/AudioClock.hpp"
 
+#include <algorithm>
+
 namespace tapeloop {
 
 namespace {
@@ -10,6 +12,12 @@ namespace {
 // libobs's MAX_TS_VAR and TS_SMOOTHING_THRESHOLD.
 constexpr uint64_t kJump = 2'000'000'000;
 constexpr uint64_t kSnap = 70'000'000;
+
+// libobs's AUDIO_OUTPUT_FRAMES: what its audio thread takes from every source at a time.
+constexpr uint64_t kTickFrames = 1024;
+// How far from its expected place the start of the buffer can be: the delay of the resampler,
+// and the time between libobs reading the clock and the callback doing it.
+constexpr Nanoseconds kPlaceSlack{2'000'000};
 
 constexpr uint64_t distance(uint64_t a, uint64_t b) noexcept
 {
@@ -32,7 +40,6 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 		return std::nullopt;
 	}
 	const uint32_t rate = packet.format.sampleRate;
-	const auto arrival = static_cast<uint64_t>(packet.arrival.count());
 	if (started_ && packet.source != source_) {
 		// libobs keeps all of this per source, so nothing of the last one applies.
 		const uint64_t runs = runs_;
@@ -43,67 +50,17 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 	const bool first = !started_;
 	started_ = true;
 
-	const bool usesObsClock = distance(packet.rawTime, arrival) < kJump;
-	if (usesObsClock) {
-		adjust_ = 0;
-	} else if (first) {
-		adjust_ = arrival - packet.rawTime;
-	}
+	Placement placement = followTimestamps(packet, first);
+	followBuffer(packet, first, placement);
 
-	uint64_t raw = packet.rawTime;
-	bool restarted = false;
-	if (expectedRaw_ != 0) {
-		const uint64_t off = distance(expectedRaw_, raw);
-		if (off > kJump && !usesObsClock) {
-			// libobs empties the source's buffer and starts it again at the clock.
-			adjust_ = arrival - raw;
-			expectedPlace_ = arrival;
-			restarted = true;
-		} else if (off < kSnap) {
-			raw = expectedRaw_;
-		}
-	}
-	// The sum of rounded lengths drifts from the samples, but the program has the same
-	// drift in where it expects the next packet.
-	expectedRaw_ = raw + static_cast<uint64_t>(framesToTime(packet.frames, rate).count());
-
-	uint64_t position = raw + adjust_;
-	bool append = false;
-	if (expectedPlace_ != 0) {
-		const uint64_t off = distance(expectedPlace_, position);
-		append = off < kSnap;
-		if (off > kJump) {
-			adjust_ = arrival - packet.rawTime;
-			position = arrival;
-		}
-	}
-
-	// A new offset moves contiguous audio only if there was one before: set from zero, it
-	// waits for the next packet that is placed instead of appended.
-	if (packet.syncOffset != lastOffset_ && lastOffset_ != Nanoseconds{0}) {
-		append = false;
-	}
-	lastOffset_ = packet.syncOffset;
-
-	expectedPlace_ = expectedRaw_ + adjust_;
-	if (first) {
-		// Placing a packet before what the source has makes libobs expect the next one at
-		// the start of this one, offset included. With an offset over 2 s the next packet
-		// then looks like a jump and lands at its arrival. The audio thread moves the start
-		// of what the source has, unseen from here, so this is done only for the first
-		// packet, when there is nothing yet.
-		expectedPlace_ = position + static_cast<uint64_t>(packet.syncOffset.count());
-	}
-
-	// Where the audio so far ends, at the rate it had, and so where more of it is appended.
-	const Nanoseconds end = saturatingAdd(start_, framesToTime(frames_, format_.sampleRate));
+	const Nanoseconds end = audioEnd();
 	Nanoseconds time = end;
-	bool contiguous = append && !restarted;
+	bool contiguous = placement.append && !placement.restarted;
 	if (!contiguous) {
 		// After a restart the packet is appended to the empty buffer, so it plays without
 		// the offset.
-		placedOffset_ = append ? Nanoseconds{0} : packet.syncOffset;
-		const Nanoseconds placed = saturatingAdd(onClock(position, packet.arrival), placedOffset_);
+		placedOffset_ = placement.append ? Nanoseconds{0} : packet.syncOffset;
+		const Nanoseconds placed = saturatingAdd(onClock(placement.position, packet.arrival), placedOffset_);
 		// Audio can be placed right where the last ended, give or take the rounding.
 		const Nanoseconds gap = saturatingSub(placed, end);
 		const Nanoseconds sample = framesToTime(1, rate);
@@ -132,7 +89,7 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 	}
 	format_ = packet.format;
 	frames_ += packet.frames;
-	lastEnd_ = saturatingAdd(start_, framesToTime(frames_, rate));
+	lastEnd_ = audioEnd();
 
 	TimedAudio timed;
 	timed.time = time;
@@ -143,6 +100,143 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 	timed.discontinuity = apart_;
 	apart_ = false;
 	return timed;
+}
+
+AudioClock::Placement AudioClock::followTimestamps(const CapturedAudio &packet, bool first) noexcept
+{
+	const auto arrival = static_cast<uint64_t>(packet.arrival.count());
+	const bool usesObsClock = distance(packet.rawTime, arrival) < kJump;
+	const bool jumped = expectedRaw_ != 0 && !usesObsClock && distance(expectedRaw_, packet.rawTime) > kJump;
+	const bool restarted = jumped && startsBuffer(packet, packet.arrival);
+	// At the maximum audio buffering libobs can drop the audio of a source and take its
+	// correction again, as on the first packet.
+	const bool fresh = first || (!usesObsClock && !restarted &&
+				     startsBuffer(packet, saturatingAdd(packet.arrival, packet.syncOffset)));
+	if (usesObsClock) {
+		adjust_ = 0;
+	} else if (fresh) {
+		adjust_ = arrival - packet.rawTime;
+	}
+
+	Placement placement;
+	uint64_t raw = packet.rawTime;
+	if (expectedRaw_ != 0 && !fresh) {
+		if (jumped) {
+			// libobs empties the source's buffer and starts it again at the clock.
+			adjust_ = arrival - raw;
+			expectedPlace_ = arrival;
+			placement.restarted = true;
+		} else if (distance(expectedRaw_, raw) < kSnap) {
+			raw = expectedRaw_;
+		}
+	}
+	// The sum of rounded lengths drifts from the samples, but the program has the same
+	// drift in where it expects the next packet.
+	expectedRaw_ = raw + static_cast<uint64_t>(framesToTime(packet.frames, packet.format.sampleRate).count());
+
+	placement.position = raw + adjust_;
+	if (expectedPlace_ != 0) {
+		const uint64_t off = distance(expectedPlace_, placement.position);
+		placement.append = off < kSnap;
+		if (off > kJump) {
+			adjust_ = arrival - packet.rawTime;
+			placement.position = arrival;
+		}
+	}
+
+	// A new offset moves contiguous audio only if there was one before: set from zero, it
+	// waits for the next packet that is placed instead of appended.
+	if (packet.syncOffset != lastOffset_ && lastOffset_ != Nanoseconds{0}) {
+		placement.append = false;
+	}
+	lastOffset_ = packet.syncOffset;
+
+	expectedPlace_ = expectedRaw_ + adjust_;
+	return placement;
+}
+
+// Corrects where the packet goes with what the audio thread did to the buffer meanwhile.
+void AudioClock::followBuffer(const CapturedAudio &packet, bool first, Placement &placement) noexcept
+{
+	// The packet after a jump is appended to the emptied buffer, without the offset.
+	const bool appended = placement.restarted && placement.append;
+	const auto offset = appended ? uint64_t{0} : static_cast<uint64_t>(packet.syncOffset.count());
+	const Nanoseconds place = onClock(placement.position + offset, packet.arrival);
+	const bool starts = startsBuffer(packet, place);
+	if (starts) {
+		const auto error = static_cast<uint64_t>(saturatingSub(packet.bufferStart, place).count());
+		placement.position += error;
+		placement.append = appended;
+		adjust_ += error;
+		expectedPlace_ += error;
+	} else if (!placement.restarted) {
+		followUnderruns(packet);
+	}
+	if ((starts && !appended) || (first && packet.bufferStart <= Nanoseconds{0})) {
+		// libobs expects the packet after one placed at the start of the buffer where that
+		// one starts, offset included. With an offset over 2 s the next packet then looks
+		// like a jump and lands at its arrival.
+		expectedPlace_ = placement.position + offset;
+	}
+	if (packet.bufferStart > Nanoseconds{0}) {
+		bufferStart_ = packet.bufferStart;
+	}
+}
+
+// Whether the buffer starts with this packet, which would be placed there, and not where the
+// audio thread left it at the end of a tick.
+bool AudioClock::startsBuffer(const CapturedAudio &packet, Nanoseconds place) const noexcept
+{
+	const Nanoseconds start = packet.bufferStart;
+	if (start <= Nanoseconds{0} || start == bufferStart_) {
+		return false;
+	}
+	if (start == place) {
+		return true;
+	}
+	// Ticks follow each other without a gap, so all their ends are whole ticks apart. A
+	// buffer that still has audio is emptied before it starts three ticks after its end.
+	const Nanoseconds tick = framesToTime(kTickFrames, packet.format.sampleRate);
+	if (bufferStart_ != Nanoseconds{0} && start > bufferStart_ && start <= saturatingAdd(audioEnd(), 3 * tick)) {
+		if (tickEnd_ == Nanoseconds{0}) {
+			return false;
+		}
+		const Nanoseconds sample = framesToTime(1, packet.format.sampleRate);
+		const Nanoseconds past = std::chrono::abs(start - tickEnd_) % tick;
+		if (past <= sample || past >= tick - sample) {
+			return false;
+		}
+	}
+	const Nanoseconds off = saturatingSub(start, place);
+	return off >= -kPlaceSlack && off <= kPlaceSlack;
+}
+
+// A tick that finds too little in the buffer leaves it there and moves its start to the end of
+// the tick, so what the buffer has, and what is appended to it, plays later by as much.
+void AudioClock::followUnderruns(const CapturedAudio &packet) noexcept
+{
+	if (bufferStart_ == Nanoseconds{0} || packet.bufferStart <= bufferStart_) {
+		return;
+	}
+	tickEnd_ = packet.bufferStart;
+	// A buffer that ran out to the sample is not short, whatever the rounding says.
+	const Nanoseconds halfSample = framesToTime(1, packet.format.sampleRate) / 2;
+	const Nanoseconds late = saturatingSub(packet.bufferStart, saturatingAdd(audioEnd(), halfSample));
+	if (late <= Nanoseconds{0}) {
+		return;
+	}
+	const Nanoseconds tick = framesToTime(kTickFrames, packet.format.sampleRate);
+	const Nanoseconds ticks = saturatingAdd((late - Nanoseconds{1}) / tick * tick, tick);
+	// A buffer that started inside its first tick moves by the rest of it.
+	start_ = saturatingAdd(audioEnd(), std::min(ticks, packet.bufferStart - bufferStart_));
+	frames_ = 0;
+	apart_ = true;
+}
+
+// Where the audio so far ends, at the rate it had, and so where more of it is appended.
+Nanoseconds AudioClock::audioEnd() const noexcept
+{
+	return saturatingAdd(start_, framesToTime(frames_, format_.sampleRate));
 }
 
 } // namespace tapeloop

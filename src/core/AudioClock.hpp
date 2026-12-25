@@ -19,18 +19,31 @@ namespace tapeloop {
 // the callback, in order: also one without frames, and one whose samples are lost later.
 //
 // What it cannot see is left out:
-// - The delay of libobs's resampler. It has no getter, and is zero for a source already in
-//   OBS's format.
+// - The delay of libobs's resampler, a third of a millisecond at 44.1 kHz. It has no getter,
+//   and is zero for a source already in OBS's format. Only a packet that starts the source's
+//   buffer shows it.
 // - The correction libobs takes from the video of a source on another clock when it draws a
 //   frame. Here it always comes from the audio.
 // - A source both unbuffered and decoupled from its video, whose correction libobs works out
 //   again on every packet.
-// - What OBS's audio thread does to the source's buffer. Each time the buffer has too little
-//   for a tick of 1024 frames, what is left of it and all that is appended after it play up
-//   to a tick later than given here, until a packet is placed by its own time. The buffer of
-//   a source that stops is emptied, and then the next packet is placed by its own time even
-//   if here it is close enough to be appended. At the maximum audio buffering libobs can
-//   drop a source's audio and take its correction again.
+// - That the source's buffer ran short, until the next packet. Each time the buffer has too
+//   little for a tick of 1024 frames, what is left of it and all that is appended after it
+//   play up to a tick later. The start of the buffer shows it when the next packet comes,
+//   and the audio is timed right from there on, but what was given out before and had not
+//   played yet keeps its earlier time. If less than a sample was missing, it can go unseen
+//   until the next time.
+// - A tick between libobs taking the packet and the callback reading the start of the buffer.
+//   It is rare, and matters only to a packet that came just in time: the audio is then given
+//   a tick late until the buffer runs short or starts again. If that packet started the
+//   buffer inside a tick, the audio is given early instead, by the rest of that tick, until a
+//   packet is placed by its own time.
+// - How late the buffer already was when the clock starts on a source that was running. The
+//   audio can be about a tick off, early or late, until a packet is placed by its own time.
+// - Without the start of the buffer, none of what the audio thread does: that the buffer ran
+//   short, a tick each time and adding up until a packet is placed by its own time; that the
+//   buffer of a source that stopped was emptied, so the next packet is placed by its own time
+//   even if here it is close enough to be appended; and that at the maximum audio buffering
+//   libobs dropped the source's audio and took its correction again.
 //
 // It belongs to one thread at a time, never reads a clock and never allocates.
 class AudioClock {
@@ -53,6 +66,20 @@ public:
 	std::optional<TimedAudio> place(const CapturedAudio &packet) noexcept;
 
 private:
+	// Where libobs would put a packet by its timestamp, before the sync offset.
+	struct Placement {
+		uint64_t position = 0;
+		// It goes after what the source has, wherever that ends.
+		bool append = false;
+		// The buffer was emptied and starts at the arrival, without the offset.
+		bool restarted = false;
+	};
+	Placement followTimestamps(const CapturedAudio &packet, bool first) noexcept;
+	void followBuffer(const CapturedAudio &packet, bool first, Placement &placement) noexcept;
+	bool startsBuffer(const CapturedAudio &packet, Nanoseconds place) const noexcept;
+	void followUnderruns(const CapturedAudio &packet) noexcept;
+	Nanoseconds audioEnd() const noexcept;
+
 	bool started_ = false;
 	uint64_t source_ = 0;
 	// The runs given out so far, over all the sources.
@@ -76,6 +103,11 @@ private:
 	Nanoseconds placedOffset_{0};
 	// It does not go on from the last packet given out.
 	bool apart_ = true;
+
+	// Where the source's buffer last started, and the last of those places known to be the
+	// end of a tick. Zero is not known.
+	Nanoseconds bufferStart_{0};
+	Nanoseconds tickEnd_{0};
 
 	// The last packet of the source given out: its format, and its end if there is one.
 	// Packets without frames can move the contiguous audio away from there.

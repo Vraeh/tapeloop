@@ -97,7 +97,27 @@ AudioFormat readFormat(FuzzInput &input)
 	return format;
 }
 
-// Follows the runs the clock gives out in 128 bits, so that nothing here can overflow.
+Nanoseconds readBufferStart(FuzzInput &input, const CapturedAudio &packet)
+{
+	switch (input.byte() % 4) {
+	case 0:
+		return Nanoseconds{0};
+	case 1:
+		return Nanoseconds{input.i64()};
+	case 2: {
+		// Around where the packet would start it, up to 3 ms either way.
+		const auto off = static_cast<int64_t>(input.below(6'000'001)) - 3'000'000;
+		return saturatingAdd(saturatingAdd(packet.arrival, packet.syncOffset), Nanoseconds{off});
+	}
+	default: {
+		const uint64_t ticks = input.below(8);
+		return saturatingAdd(packet.bufferStart, framesToTime(ticks * 1024, packet.format.sampleRate));
+	}
+	}
+}
+
+// Follows the runs of a clock that never knows where the buffer starts, in 128 bits, so that
+// nothing here can overflow.
 class Model {
 public:
 	// A packet without frames gives nothing to check, but the audio after it can go on from
@@ -216,12 +236,14 @@ private:
 	}
 
 	// Where a packet was put before its offset, or nothing next to the ends of the OBS clock,
-	// where the place can have wrapped around or been cut.
+	// where the place can have wrapped around or been cut, also if the audio then goes on
+	// from less than a sample before the end.
 	static std::optional<Int128> placeOf(const TimedAudio &timed)
 	{
 		const Int128 time = timed.time.count();
 		const Int128 place = time - timed.syncOffset.count();
-		if (time <= kFirstTime || time >= kLastTime || place < 2 * kJump || place >= kLastTime) {
+		if (time <= kFirstTime + kJump || time >= kLastTime - kJump || place < 2 * kJump ||
+		    place >= kLastTime) {
 			return std::nullopt;
 		}
 		return place;
@@ -279,6 +301,80 @@ private:
 	int steady_ = 0;
 };
 
+// What holds wherever the buffer is said to start: it can move the audio, but forward within
+// a run, and only when it moves itself.
+class BufferModel {
+public:
+	void skip(const CapturedAudio &packet)
+	{
+		follow(packet);
+		skipped_ = true;
+		steady_ = 0;
+	}
+
+	void check(const CapturedAudio &packet, const TimedAudio &timed)
+	{
+		follow(packet);
+		require(timed.frames == packet.frames && timed.rawTime == packet.rawTime);
+		const Int128 time = timed.time.count();
+		if (last_) {
+			const Int128 end = std::min(start_ + duration(frames_, last_->format.sampleRate), kLastTime);
+			const bool newRun = packet.format != last_->format || time < end;
+			require(timed.discontinuity || (time == end && !newRun));
+			require(timed.run == *run_ + (newRun ? 1 : 0));
+			require(skipped_ || timed.syncOffset == packet.syncOffset ||
+				timed.syncOffset == Nanoseconds{0} || timed.syncOffset == offset_);
+			checkSteady(packet, timed);
+		} else {
+			require(timed.discontinuity && timed.run == (run_ ? *run_ + 1 : 0));
+		}
+		skipped_ = false;
+
+		if (timed.discontinuity) {
+			start_ = time;
+			frames_ = 0;
+		}
+		frames_ += packet.frames;
+		last_ = packet;
+		offset_ = timed.syncOffset;
+		run_ = timed.run;
+	}
+
+private:
+	void follow(const CapturedAudio &packet)
+	{
+		if (packet.source != source_) {
+			source_ = packet.source;
+			last_.reset();
+			skipped_ = false;
+			steady_ = 0;
+		}
+	}
+
+	// A source on the OBS clock that stamps each packet where the last one ended plays on
+	// unbroken while its buffer stays where it was.
+	void checkSteady(const CapturedAudio &packet, const TimedAudio &timed)
+	{
+		const Int128 length = duration(last_->frames, last_->format.sampleRate);
+		const bool steady = !skipped_ && packet.format == last_->format &&
+				    packet.syncOffset == last_->syncOffset &&
+				    packet.bufferStart == last_->bufferStart && length > 0 && onObsClock(packet) &&
+				    onObsClock(*last_) && packet.arrival.count() >= kSnap &&
+				    Int128{packet.rawTime} == Int128{last_->rawTime} + length;
+		steady_ = steady ? std::min(steady_ + 1, 3) : 0;
+		require(steady_ < 3 || !timed.discontinuity);
+	}
+
+	std::optional<uint64_t> source_;
+	std::optional<CapturedAudio> last_;
+	std::optional<uint64_t> run_;
+	bool skipped_ = false;
+	Nanoseconds offset_{0};
+	Int128 start_ = 0;
+	Int128 frames_ = 0;
+	int steady_ = 0;
+};
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -292,12 +388,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	packet.rawTime = input.flag() ? input.u64() : static_cast<uint64_t>(packet.arrival.count());
 
 	AudioClock clock;
-	// Gets only the packets that can be read, to show that the others change nothing.
+	// Gets only the packets that can be read, and nothing for a start of the buffer that is
+	// not known, to show that the others change nothing.
 	AudioClock undisturbed;
+	// Never gets the start of the buffer.
+	AudioClock blind;
 	Model model;
+	BufferModel bufferModel;
+	bool bufferKnown = false;
 	while (!input.empty()) {
 		uint64_t count = 1;
-		switch (input.byte() % 8) {
+		switch (input.byte() % 9) {
 		case 0:
 			count += input.byte() % 64;
 			break;
@@ -332,8 +433,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			packet.frames = input.flag() ? static_cast<uint32_t>(input.i32())
 						     : static_cast<uint32_t>(input.below(4096));
 			break;
-		default:
+		case 7:
 			packet.source = input.byte();
+			break;
+		default:
+			packet.bufferStart = readBufferStart(input, packet);
 			break;
 		}
 
@@ -343,14 +447,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			if (!readable(packet)) {
 				break;
 			}
-			const std::optional<TimedAudio> expected = undisturbed.place(packet);
-			require(expected.has_value() == timed.has_value());
+			CapturedAudio plain = packet;
+			plain.bufferStart = std::max(packet.bufferStart, Nanoseconds{0});
+			const std::optional<TimedAudio> expected = undisturbed.place(plain);
+			plain.bufferStart = Nanoseconds{0};
+			const std::optional<TimedAudio> unseen = blind.place(plain);
+			require(expected.has_value() == timed.has_value() && unseen.has_value() == timed.has_value());
+			bufferKnown = bufferKnown || packet.bufferStart > Nanoseconds{0};
 			if (!timed) {
 				model.skip(packet);
+				bufferModel.skip(packet);
 				break;
 			}
 			require(same(*timed, *expected));
-			model.check(packet, *timed);
+			require(bufferKnown || same(*timed, *unseen));
+			model.check(packet, *unseen);
+			bufferModel.check(packet, *timed);
 
 			const Nanoseconds length = framesToTime(packet.frames, packet.format.sampleRate);
 			packet.rawTime += static_cast<uint64_t>(length.count());
