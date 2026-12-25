@@ -947,6 +947,29 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
+TEST_CASE_METHOD(ObsFixture, "exit writes the replays before it stops the captures", "[obs][manager][replay]")
+{
+	const CaptureManager *exiting = nullptr;
+	uint64_t id = 0;
+	std::optional<ReplayState> atStop;
+	HeldStops stops([&] {
+		if (exiting && !atStop) {
+			atStop = exiting->library().find(id)->state;
+		}
+	});
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	id = capture.manager.captureReplay();
+	REQUIRE(id != 0);
+	exiting = &capture.manager;
+	capture.manager.onExit();
+	exiting = nullptr;
+	REQUIRE(atStop);
+	CHECK(*atStop == ReplayState::Stored);
+	CHECK(fs::exists(capture.manager.library().find(id)->manifest));
+	CHECK(capture.manager.buffer(capture.uuid) == nullptr);
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
 TEST_CASE_METHOD(ObsFixture, "settings are saved with the scene collection and loaded back", "[obs][manager]")
 {
 	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");

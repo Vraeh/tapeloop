@@ -178,9 +178,17 @@ void CaptureManager::onSceneCollectionCleanup()
 void CaptureManager::onExit()
 {
 	exiting_ = true;
-	releaseAll();
 	// An export running stops rather than hold OBS's exit, and the others do not start.
 	exporter_.stop();
+	// Before the captures stop: libobs may never stop an encoder that failed, and then OBS
+	// does not close by itself, and ending it would lose what is still to be written.
+	try {
+		finishWrites();
+	} catch (...) {
+		// The captures hold sources, which must go whatever happens here.
+		blog(LOG_ERROR, "[tapeloop] Waiting for the replays being written failed as OBS exits");
+	}
+	releaseAll();
 	takeExportResults();
 	for (const auto &[ticket, export_] : exports_) {
 		if (export_.state == ExportStatus::State::Waiting) {
@@ -188,9 +196,6 @@ void CaptureManager::onExit()
 			     export_.name.c_str());
 		}
 	}
-	// The store would finish them anyway when it goes; waiting here logs what became of
-	// them.
-	finishWrites();
 }
 
 void CaptureManager::poll()

@@ -292,7 +292,7 @@ What the sequence answers, all on the UI thread:
 | Scene collection changed | The sequence opens and cues the current replay |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
+| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends: it stops the exports, waits for the replays being written and stops the captures |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's

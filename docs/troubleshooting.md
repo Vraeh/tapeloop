@@ -300,6 +300,8 @@ Log lines:
   outro could not be made, or its file is missing.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
+- `[tapeloop] Waiting for the replays being written failed as OBS exits` (error): send
+  the log.
 
 ## Export
 
