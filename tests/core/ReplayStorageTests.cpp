@@ -509,10 +509,6 @@ TEST_CASE("a disk that fills during a capture fails that capture, and the next o
 	}
 }
 
-// Writes 8 sources of 60 s at about 30 Mbps, as a capture of a full buffer does, then a
-// capture 20 s later and one of the same window again, and reads GOPs back. Not run by
-// default: it writes about 2.5 GB. Run on the machine to measure with
-// tapeloop-core-tests "[.measure]", with TMPDIR on the disk to measure.
 TEST_CASE("packets a replay on disk could not give back never enter a buffer")
 {
 	// Two GOPs of an encoder that shows each frame twenty ticks after its dts.
@@ -597,6 +593,10 @@ TEST_CASE("whatever a buffer keeps reads back from disk GOP for GOP")
 	}
 }
 
+// Writes 8 sources of 60 s at about 30 Mbps, as a capture of a full buffer does, then a
+// capture 20 s later and one of the same window again, and reads GOPs back. Not run by
+// default: it writes about 2.5 GB. Run on the machine to measure with
+// tapeloop-core-tests "[.measure]", with TMPDIR on the disk to measure.
 TEST_CASE("replay storage costs", "[.measure]")
 {
 	// Keyframes of 230 KB and frames of 55 KB, 29 Mbps at 60 fps.

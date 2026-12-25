@@ -428,7 +428,7 @@ What the readers enforce:
 | Key and name sizes in the index | 16-bit fields, 65535 bytes each |
 | Tag slot payload | At most 4064 bytes |
 | Frame duration | More than 0, at most 2147483647 seconds |
-| `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 |
+| `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 ticks of the encoder's time base, a whole frame each only at integer frame rates |
 | Packet size | 32-bit field; the sizes must add up to the data size exactly |
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
@@ -500,7 +500,7 @@ Each GOP, when it is read:
   checked against the file before its bytes are read;
 - the payload CRC matches; the run key is the run's; the packet entries fit; the data
   size is exactly what is left; the first packet is a keyframe; packet times strictly
-  increase; `dts` is not above `pts`, and `pts - dts` is at most 16; the packet sizes
+  increase; `dts` is not above `pts`, and `pts - dts` is at most 16 ticks; the packet sizes
   add up to the data size;
 - the packet count equals the index's, and every packet time equals the index's frame
   time for it. A GOP whose times differ is not the one the index lists, whatever its

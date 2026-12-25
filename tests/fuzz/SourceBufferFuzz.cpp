@@ -62,11 +62,11 @@ struct SyncModel {
 		configs.push_back(codecConfig);
 	}
 
-	// Shown at its dts or up to kMaxDecodeDelayFrames ticks after, written apart from the
+	// Shown at its dts or up to kMaxDecodeDelayTicks ticks after, written apart from the
 	// buffer's own check.
 	static bool wellTimed(const EncodedPacket &packet)
 	{
-		constexpr auto kDelay = static_cast<int64_t>(tapeloop::kMaxDecodeDelayFrames);
+		constexpr auto kDelay = static_cast<int64_t>(tapeloop::kMaxDecodeDelayTicks);
 		const int64_t latest = packet.dts > std::numeric_limits<int64_t>::max() - kDelay
 					       ? std::numeric_limits<int64_t>::max()
 					       : packet.dts + kDelay;

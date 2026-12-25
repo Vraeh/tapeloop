@@ -25,16 +25,18 @@ struct EncodedPacket {
 	bool keyframe = false;
 };
 
-// The encoders make no B-frames, so a packet is shown as it is decoded. A few frames of
-// delay are let through; more would make the gap, counted in frame lengths, overflow.
-inline constexpr uint64_t kMaxDecodeDelayFrames = 16;
+// The encoders make no B-frames, so a packet is shown as it is decoded. A few ticks of
+// delay are let through; more would make the gap, counted in frame lengths, overflow. They
+// are ticks of the encoder's time base, each a whole frame only at rates such as 30 or
+// 60: at 59.94 a frame is 1001 of them.
+inline constexpr uint64_t kMaxDecodeDelayTicks = 16;
 
-// Whether a packet is shown when it is decoded or at most kMaxDecodeDelayFrames ticks after,
+// Whether a packet is shown when it is decoded or at most kMaxDecodeDelayTicks ticks after,
 // for any pts and dts. A buffer keeps no other packet and the reader of replay files takes
 // no other, so what is kept can be read back.
 constexpr bool validPacketTiming(int64_t pts, int64_t dts) noexcept
 {
-	return dts <= pts && static_cast<uint64_t>(pts) - static_cast<uint64_t>(dts) <= kMaxDecodeDelayFrames;
+	return dts <= pts && static_cast<uint64_t>(pts) - static_cast<uint64_t>(dts) <= kMaxDecodeDelayTicks;
 }
 
 // The codec configuration an encoder reports for one run, as obs_encoder_get_extra_data
