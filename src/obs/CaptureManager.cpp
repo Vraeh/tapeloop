@@ -11,6 +11,7 @@
 #include "core/ReplayWriter.hpp"
 
 #include "obs/ObsEncoders.hpp"
+#include "obs/RenderAdapter.hpp"
 #include "obs/SettingsData.hpp"
 
 #include <obs.hpp>
@@ -104,13 +105,63 @@ bool reactsToActivation(obs_source_t *source)
 	return false;
 }
 
+unsigned long long mib(uint64_t bytes) noexcept
+{
+	return (bytes >> 20) + ((bytes & 0xFFFFF) != 0 ? 1 : 0);
+}
+
+void logViewTrouble(obs_source_t *source, ViewTrouble trouble, ViewDoubt doubt, const ViewRequest &request)
+{
+	const char *name = obs_source_get_name(source);
+	switch (trouble) {
+	case ViewTrouble::LowMemory:
+		blog(LOG_WARNING,
+		     "[tapeloop] Video memory is short for '%s'. Its replays work, but OBS may stutter: it is not the "
+		     "optimal path",
+		     name);
+		break;
+	case ViewTrouble::WaitingForMemory:
+		if (doubt == ViewDoubt::LowMemory && request.room) {
+			const uint64_t extra = request.cost - std::min(request.cost, request.replaced);
+			blog(LOG_WARNING,
+			     "[tapeloop] '%s' needs about %llu MiB of free video memory and there are %llu MiB; trying "
+			     "again on its own",
+			     name, mib(extra + ViewMemoryGate::kReserve),
+			     static_cast<unsigned long long>(*request.room >> 20));
+		} else {
+			blog(LOG_WARNING,
+			     "[tapeloop] Could not get about %llu MiB of video memory for '%s'; trying again on its own",
+			     mib(request.cost), name);
+		}
+		break;
+	case ViewTrouble::WaitingForUser:
+		blog(LOG_WARNING,
+		     "[tapeloop] Could not get about %llu MiB of video memory for '%s' after several tries; to try "
+		     "again, untick it in the dock and tick it again",
+		     mib(request.cost), name);
+		break;
+	case ViewTrouble::None:
+	case ViewTrouble::TooLarge: // Logged by the capture, with the size.
+		break;
+	}
+}
+
 } // namespace
 
-CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4)
+CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions)
 	: host_(host),
 	  exporter_(std::move(mp4)),
+	  conditions_(std::move(conditions)),
 	  physicalMemory_(os_get_sys_total_size())
 {
+	if (!conditions_.room) {
+		conditions_.room = videoMemoryRoom;
+	}
+	if (!conditions_.now) {
+		conditions_.now = [] {
+			return Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
+		};
+	}
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
 }
 
@@ -205,7 +256,9 @@ void CaptureManager::onExit()
 
 void CaptureManager::poll()
 {
-	if (exiting_) {
+	// With the graphics context entered no capture starts, and stopping one can deadlock
+	// with the graphics thread; the next poll does what this one would have.
+	if (exiting_ || gs_get_context()) {
 		return;
 	}
 	takeStoreResults();
@@ -237,6 +290,7 @@ void CaptureManager::poll()
 	}
 
 	std::optional<std::vector<EncoderInfo>> candidates;
+	roundRoom_.reset();
 	for (const std::string &uuid : settings_.selectedSources()) {
 		auto found = entries_.find(uuid);
 		const bool fresh = found == entries_.end();
@@ -256,10 +310,13 @@ void CaptureManager::poll()
 			// source's new size; the buffer sees the restart as a discontinuity.
 			blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
 			stop(uuid, entry);
+			entry.replacedCost = entry.viewCost;
 			outcome = start(uuid, entry, true, false, candidates);
+			entry.replacedCost = 0;
 		} else {
 			// What leaves a source out of activation can change while it is captured.
 			updateActivation(uuid, entry, entry.source);
+			recheckLowMemory(entry);
 		}
 		// A failed entry stays, so that only what poll is meant to retry is tried again.
 		if (outcome == StartOutcome::SourceRemoved) {
@@ -356,6 +413,7 @@ SourceStatus CaptureManager::status(const std::string &uuid) const
 		status.stats = found->second->capture.stats();
 		status.activationLeftOut = found->second->activationLeftOut;
 		status.budgetLimited = found->second->budgetLimited;
+		status.viewTrouble = found->second->viewTrouble;
 	}
 	status.hevcFailed = failedHevc_.contains(uuid);
 	return status;
@@ -698,6 +756,9 @@ void CaptureManager::reconcile()
 	const bool stopped = wasRunning_ && !lifecycle_.running();
 	if (lifecycle_.running() && !wasRunning_) {
 		nameBroadcast();
+		for (auto &[uuid, entry] : entries_) {
+			entry->viewHistory.buffersStarted();
+		}
 	}
 	wasRunning_ = lifecycle_.running();
 
@@ -714,6 +775,12 @@ void CaptureManager::reconcile()
 	if (!lifecycle_.running()) {
 		for (auto &[uuid, entry] : entries_) {
 			stop(uuid, *entry);
+			// The next start keeps neither the replays nor the place of this one.
+			entry->retry = false;
+			entry->retryKeepsBuffer = false;
+			entry->viewTrouble = ViewTrouble::None;
+			entry->loggedTrouble = ViewTrouble::None;
+			entry->viewCost = 0;
 		}
 		applyBudget();
 		if (stopped) {
@@ -722,6 +789,7 @@ void CaptureManager::reconcile()
 		return;
 	}
 	std::optional<std::vector<EncoderInfo>> candidates;
+	roundRoom_.reset();
 	for (const std::string &uuid : settings_.selectedSources()) {
 		auto found = entries_.find(uuid);
 		if (found == entries_.end()) {
@@ -730,7 +798,11 @@ void CaptureManager::reconcile()
 		Entry &entry = *found->second;
 		if (entry.capture.active()) {
 			updateActivation(uuid, entry, entry.source);
-		} else if (start(uuid, entry, false, false, candidates) == StartOutcome::SourceRemoved) {
+			continue;
+		}
+		// A restart that waits still has the replays from before it.
+		const bool keepBuffer = entry.retry && entry.retryKeepsBuffer;
+		if (start(uuid, entry, keepBuffer, false, candidates) == StartOutcome::SourceRemoved) {
 			entries_.erase(found);
 		}
 	}
@@ -839,19 +911,44 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 		entry.retry = true;
 		return StartOutcome::Failed;
 	}
+	if (entry.viewTrouble == ViewTrouble::WaitingForUser) {
+		return StartOutcome::Failed;
+	}
+	FrameSize size{obs_source_get_width(source), obs_source_get_height(source)};
+	const bool sized = size.width > 0 && size.height > 0;
+	// Nothing here shows it meanwhile, and some sources have no size then. Showing one to
+	// look would find it too large again, every other poll.
+	if (entry.viewTrouble == ViewTrouble::TooLarge && (!sized || SourceCapture::tooLarge(size))) {
+		entry.retry = true;
+		return StartOutcome::Failed;
+	}
 	// Before the size: a media source that plays only while active has no size until it
 	// is.
 	updateActivation(uuid, entry, source);
-	if (quiet && (obs_source_get_width(source) == 0 || obs_source_get_height(source) == 0)) {
+	size = {obs_source_get_width(source), obs_source_get_height(source)};
+	if (quiet && (size.width == 0 || size.height == 0)) {
 		entry.capture.hold(source);
+		entry.viewTrouble = ViewTrouble::None;
+		entry.retry = true;
+		return StartOutcome::Failed;
+	}
+	if (quiet && entry.viewTrouble == ViewTrouble::WaitingForMemory && size == entry.triedSize &&
+	    conditions_.now() < entry.lookAt) {
 		entry.retry = true;
 		return StartOutcome::Failed;
 	}
 
-	const StartResult result = entry.capture.start(source, captureSettings(uuid, candidates), keepBuffer);
+	ViewAttempt attempt;
+	CaptureSettings settings = captureSettings(uuid, candidates);
+	settings.admitView = [&](const ViewPlan &plan) {
+		return admitView(entry, plan, attempt);
+	};
+	const StartResult result = entry.capture.start(source, settings, keepBuffer);
+	settleView(entry, source, attempt, result);
 	if (result != StartResult::Started) {
-		entry.retry = result == StartResult::NoSourceSize;
-		if (!entry.retry) {
+		entry.retry = entry.retry || result == StartResult::NoSourceSize ||
+			      result == StartResult::InsideGraphics;
+		if (!entry.retry || entry.viewTrouble == ViewTrouble::TooLarge) {
 			entry.activation.reset();
 		}
 		return StartOutcome::Failed;
@@ -861,6 +958,103 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	signal_handler_connect(obs_source_get_signal_handler(source), "remove", handleRemove, &entry.removed);
 	entry.source = std::move(source);
 	return StartOutcome::Started;
+}
+
+bool CaptureManager::admitView(Entry &entry, const ViewPlan &plan, ViewAttempt &attempt)
+{
+	attempt.asked = true;
+	attempt.size = plan.source;
+	attempt.request = {.cost = viewMemoryCost(plan.source, plan.output, plan.encoderTextures),
+			   .replaced = entry.replacedCost,
+			   .ran = entry.viewCost,
+			   .room = roomLeft(),
+			   .now = conditions_.now()};
+	attempt.answer = viewGate_.ask(entry.viewHistory, attempt.request);
+	if (attempt.answer.start == ViewStart::Rehearse && !rehearseView(plan)) {
+		viewGate_.failed(entry.viewHistory, attempt.request, ViewFailure::Rehearsal);
+		attempt.answer = viewGate_.ask(entry.viewHistory, attempt.request);
+	}
+	return attempt.answer.start != ViewStart::Wait;
+}
+
+void CaptureManager::settleView(Entry &entry, obs_source_t *source, const ViewAttempt &attempt, StartResult result)
+{
+	if (result == StartResult::InsideGraphics) {
+		return;
+	}
+	const ViewRequest &request = attempt.request;
+	ViewAnswer answer = attempt.answer;
+	ViewTrouble trouble = ViewTrouble::None;
+	if (result == StartResult::SourceTooLarge) {
+		trouble = ViewTrouble::TooLarge;
+	} else if (attempt.asked && (result == StartResult::ViewRefused || result == StartResult::ViewFailed)) {
+		if (result == StartResult::ViewFailed) {
+			viewGate_.failed(entry.viewHistory, request,
+					 answer.start == ViewStart::Rehearse ? ViewFailure::RehearsedView
+									     : ViewFailure::PlainView);
+			answer = viewGate_.ask(entry.viewHistory, request);
+		}
+		trouble = answer.until ? ViewTrouble::WaitingForMemory : ViewTrouble::WaitingForUser;
+		entry.triedSize = attempt.size;
+		entry.lookAt = answer.until.value_or(Nanoseconds{0});
+	} else if (attempt.asked && result != StartResult::Error) {
+		entry.viewHistory.viewStarted();
+	}
+
+	if (result == StartResult::Started) {
+		entry.viewCost = request.cost;
+		if (std::optional<uint64_t> &room = roomLeft()) {
+			// Whole, even when it replaces another: the report may count that one as gone.
+			*room -= std::min(*room, request.cost);
+		}
+		// A view no larger than the one it replaces is let in whatever the room, which
+		// may or may not show yet what the old one gave back.
+		const bool stillLow = entry.viewTrouble == ViewTrouble::LowMemory && request.room &&
+				      *request.room < request.cost + ViewMemoryGate::kReserve;
+		if (answer.doubt == ViewDoubt::LowMemory || stillLow) {
+			trouble = ViewTrouble::LowMemory;
+			entry.lookAt = request.now + ViewMemoryGate::kRecheck;
+		}
+	} else if (trouble == ViewTrouble::TooLarge) {
+		entry.retry = true;
+	} else if (trouble == ViewTrouble::WaitingForMemory) {
+		// Shown, so that a source that only has its size while shown can change it.
+		entry.capture.hold(source);
+		entry.retry = true;
+	} else if (trouble == ViewTrouble::WaitingForUser) {
+		entry.capture.stop();
+	}
+
+	if (trouble != entry.loggedTrouble) {
+		logViewTrouble(source, trouble, answer.doubt, request);
+	}
+	entry.viewTrouble = trouble;
+	entry.loggedTrouble = trouble;
+}
+
+void CaptureManager::recheckLowMemory(Entry &entry)
+{
+	if (entry.viewTrouble != ViewTrouble::LowMemory) {
+		return;
+	}
+	const Nanoseconds now = conditions_.now();
+	if (now < entry.lookAt) {
+		return;
+	}
+	entry.lookAt = now + ViewMemoryGate::kRecheck;
+	const std::optional<uint64_t> &room = roomLeft();
+	if (room && *room >= ViewMemoryGate::kReserve) {
+		entry.viewTrouble = ViewTrouble::None;
+		entry.loggedTrouble = ViewTrouble::None;
+	}
+}
+
+std::optional<uint64_t> &CaptureManager::roomLeft()
+{
+	if (!roundRoom_) {
+		roundRoom_ = conditions_.room();
+	}
+	return *roundRoom_;
 }
 
 void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats)

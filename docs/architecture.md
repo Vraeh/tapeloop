@@ -128,11 +128,12 @@ any thread. Controls go into a fixed array of commands under a mutex. Seeks meas
 from the start of the clip, as the dock's are, share one place when they come in a row:
 the last one replaces the one before, unless a load came between them. A control that
 finds the array full, as when OBS does not tick for a while, is dropped, and the log
-says so at most once a minute. A load waits beside the array, under the same mutex, with
-its place among the commands, and replaces a load still waiting. The next tick applies
-them all to the playhead in that order. Pictures in memory come back through three
-buffers (one being filled, one being drawn, one ready); pictures on the GPU go through
-GpuPictures.
+says so at most once a minute. Letting go of a scrub is never dropped: the array keeps
+room for one release of each hold. A load waits beside the array, under the same mutex,
+with its place among the commands, and replaces a load still waiting. The next tick
+applies them all to the playhead in that order. Pictures in memory come back through
+three buffers (one being filled, one being drawn, one ready); pictures on the GPU go
+through GpuPictures.
 
 ### The export thread
 
@@ -327,7 +328,7 @@ profile change loads the bindings again.
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
-| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui` |
+| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests) gives the commands for the core presets,
@@ -355,6 +356,8 @@ set Qt's offscreen platform themselves:
 cd tests/ui
 cmake --workflow --preset linux-ui
 ```
+
+The `linux-ui-asan` preset runs them with ASan and UBSan.
 
 The libobs harness on Windows builds against the libobs in `.deps`, which the plugin's
 configure builds with its Direct3D 11 renderer and obs-x264 when asked. It needs the

@@ -94,6 +94,26 @@ const char *fallbackNote(DecodeFallback fallback)
 	return nullptr;
 }
 
+// Why a buffer that should run has not started.
+const char *notStartedNote(SourceState state)
+{
+	switch (state) {
+	case SourceState::Waiting:
+		return "Dock.Status.Waiting.Tooltip";
+	case SourceState::WaitingForVideoMemory:
+		return "Dock.Status.WaitingForVideoMemory.Tooltip";
+	case SourceState::NoVideoMemory:
+		return "Dock.Status.NoVideoMemory.Tooltip";
+	case SourceState::TooLarge:
+		return "Dock.Status.TooLarge.Tooltip";
+	case SourceState::Stopped:
+	case SourceState::Running:
+	case SourceState::Failed:
+		break;
+	}
+	return nullptr;
+}
+
 // Qt cannot let an exception through its event loop; a failed change is dropped and the
 // next refresh shows the state as it is.
 template<typename Function> void guarded(Function &&function) noexcept
@@ -994,12 +1014,15 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		sources_->item(row, kShownColumn)->setCheckState(sources[i].shown ? Qt::Checked : Qt::Unchecked);
 		QTableWidgetItem *status = sources_->item(row, kStatusColumn);
 		status->setText(statusText(sources[i]));
-		// Left out of activation explains waiting too, so it comes first.
+		// Left out of activation explains waiting for a picture too, so it takes its place,
+		// but not the memory or the size.
 		QString note;
-		if (sources[i].selected && sources[i].activationLeftOut) {
+		const char *notStarted = sources[i].selected ? notStartedNote(sources[i].state) : nullptr;
+		if (sources[i].selected && sources[i].activationLeftOut &&
+		    (!notStarted || sources[i].state == SourceState::Waiting)) {
 			note = text_("Dock.Status.NotActivated.Tooltip");
-		} else if (sources[i].selected && sources[i].state == SourceState::Waiting) {
-			note = text_("Dock.Status.Waiting.Tooltip");
+		} else if (notStarted) {
+			note = text_(notStarted);
 		}
 		const char *path = nullptr;
 		if (sources[i].selected && sources[i].state == SourceState::Running) {
@@ -1035,9 +1058,15 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 			}
 		}
 		if (sources[i].selected && sources[i].hevcFailed) {
+			// The states of a buffer that has not started say what to do themselves.
+			const bool ended = sources[i].state == SourceState::Failed ||
+					   sources[i].state == SourceState::Stopped;
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
-				text_(sources[i].state == SourceState::Running ? "Dock.Status.HevcFallback.Tooltip"
-									       : "Dock.Status.HevcFailed.Tooltip");
+				text_(ended ? "Dock.Status.HevcFailed.Tooltip" : "Dock.Status.HevcFallback.Tooltip");
+		}
+		if (sources[i].selected && sources[i].state == SourceState::Running && sources[i].lowVideoMemory) {
+			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
+				text_("Dock.Status.LowVideoMemory.Tooltip");
 		}
 		status->setIcon(note.isEmpty() ? QIcon() : style()->standardIcon(QStyle::SP_MessageBoxInformation));
 		status->setToolTip(note);
@@ -1059,6 +1088,12 @@ QString TapeloopDock::statusText(const DockSource &source) const
 		return text_("Dock.Status.Failed");
 	case SourceState::Waiting:
 		return text_("Dock.Status.Waiting");
+	case SourceState::WaitingForVideoMemory:
+		return text_("Dock.Status.WaitingForVideoMemory");
+	case SourceState::NoVideoMemory:
+		return text_("Dock.Status.NoVideoMemory");
+	case SourceState::TooLarge:
+		return text_("Dock.Status.TooLarge");
 	case SourceState::Stopped:
 		break;
 	}
@@ -1394,7 +1429,7 @@ void TapeloopDock::openSourceSettings(int row)
 		dialog->setObjectName("sourceSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
 		connect(dialog, &QDialog::accepted, this,
-			[this, dialog, uuid] { applySourceSettings(uuid, dialog->result()); });
+			[this, dialog, uuid] { applySourceSettings(uuid, dialog->chosen()); });
 		dialog->open();
 	});
 }

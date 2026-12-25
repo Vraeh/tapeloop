@@ -292,6 +292,10 @@ DecodeStatus FFmpegDecoder::send(std::span<const uint8_t> data, int64_t pts, int
 		return DecodeStatus::InvalidData;
 	}
 
+	// Not a failure: the packet has no picture, so receive() has none to give for it.
+	if (knownSets_.nothingToDecodeIn(data)) {
+		return DecodeStatus::Ok;
+	}
 	// A packet without a buffer of its own would be copied into a new one by FFmpeg, on
 	// every frame. Buffers come from a pool instead, as large as the largest packet so far
 	// and some more, so keyframes that grow a little do not start a new pool each time.
