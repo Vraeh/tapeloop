@@ -228,10 +228,10 @@ been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources has anything to play. When another source holds the channel,
-or the replay cannot be read or is damaged, the dock says why, for instance "Another
-source is on the replay's channel, so the replay did not go on air." When no shown
-source has anything to play, or a replay is already on air, nothing happens.
+none of its shown sources can play. In each case the dock says why, for instance
+"Another source is on the replay's channel, so the replay did not go on air." When a
+replay is already on air, it goes on undisturbed and the dock says so until it goes back
+to live. With no replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip

@@ -1168,6 +1168,12 @@ void TapeloopDock::updateAirStatus()
 	case AirRefusal::Damaged:
 		lines << text_("Dock.Air.Damaged");
 		break;
+	case AirRefusal::CannotPlay:
+		lines << text_("Dock.Air.CannotPlay");
+		break;
+	case AirRefusal::AlreadyOnAir:
+		lines << text_("Dock.Air.AlreadyOnAir");
+		break;
 	}
 	const auto fileName = [](const std::string &path) {
 		return QFileInfo(QString::fromStdString(path)).fileName();

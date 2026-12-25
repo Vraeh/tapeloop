@@ -119,11 +119,30 @@ bool SequencePlayer::putOnAir(uint64_t id)
 {
 	refusal_ = AirRefusal::None;
 	const Replay *replay = library_.find(id);
-	if (closed_ || !player_ || state_.phase() != AirPhase::Live || !replay) {
+	if (closed_) {
+		return false;
+	}
+	if (state_.phase() != AirPhase::Live) {
+		refusal_ = AirRefusal::AlreadyOnAir;
+		blog(LOG_INFO, "[tapeloop] A replay is already on air, so replay %llu does not go on air",
+		     static_cast<unsigned long long>(id));
+		return false;
+	}
+	if (!replay) {
+		return false;
+	}
+	// Stands until the replay is on air or a better reason is found, so that a failure that
+	// throws on the way is not silent.
+	refusal_ = AirRefusal::CannotPlay;
+	if (!player_) {
+		blog(LOG_WARNING, "[tapeloop] The replay player could not be made, so replay %llu cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (replay->state == ReplayState::Damaged) {
 		refusal_ = AirRefusal::Damaged;
+		blog(LOG_WARNING, "[tapeloop] Replay %llu is damaged, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (!air_.channelFree()) {
@@ -138,6 +157,9 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		return false;
 	}
 	std::shared_ptr<const ReplayFiles> files = filesOf(*replay, index);
+	// Copied before the replay starts, since running out of memory after that would leave it
+	// partly on air.
+	std::vector<std::vector<std::weak_ptr<const Gop>>> live = replay->live;
 	// Read before anything changes the list, whose first source the cue follows.
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
@@ -167,6 +189,9 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	air_.prepare();
 	state_.setConfig({air_.hasIntro(), air_.hasOutro()});
 	if (!state_.start(std::move(sources))) {
+		blog(LOG_WARNING,
+		     "[tapeloop] No shown source of replay %llu has anything to play, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (carry) {
@@ -181,7 +206,8 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	replay_ = id;
 	files_ = std::move(files);
 	index_ = std::move(index);
-	live_ = replay->live;
+	live_ = std::move(live);
+	anyLoaded_ = false;
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
 	// replay off air by the next tick at the latest, and only this press can say why.
@@ -189,7 +215,17 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		refuseChannel(id);
 		return false;
 	}
+	if (state_.phase() == AirPhase::Live) {
+		return false;
+	}
+	refusal_ = AirRefusal::None;
 	return true;
+}
+
+AirRefusal SequencePlayer::airRefusal() const noexcept
+{
+	// Looked at here, since a replay leaves the air in more than one way.
+	return refusal_ == AirRefusal::AlreadyOnAir && state_.phase() == AirPhase::Live ? AirRefusal::None : refusal_;
 }
 
 void SequencePlayer::refuseChannel(uint64_t id)
@@ -271,12 +307,21 @@ void SequencePlayer::follow()
 			carriedClip_ = 0;
 			carriedSource_.clear();
 			if (clip_ != 0) {
+				anyLoaded_ = true;
 				watching_.store(true, std::memory_order_relaxed);
 				air_.show(phase);
 				return;
 			}
 			// A source that cannot play ends at once, and the next one gets its turn.
 			state_.ended(token_);
+			if (!anyLoaded_ && state_.phase() != AirPhase::Source) {
+				// An outro would follow a replay that showed nothing.
+				state_.cutShort();
+				refusal_ = AirRefusal::CannotPlay;
+				blog(LOG_WARNING,
+				     "[tapeloop] No shown source of replay %llu could be loaded, so it cannot go on air",
+				     static_cast<unsigned long long>(replay_));
+			}
 			continue;
 		}
 		watching_.store(false, std::memory_order_relaxed);
