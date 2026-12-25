@@ -194,8 +194,8 @@ Other reasons a buffer does not start:
   sends before the next. The line is said once and not again while this lasts, and at most
   once a minute when keyframes come and stop again. Once the length of the buffer has
   passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
-  do not go up again, pick another encoder, then stop and start the buffers, and send the
-  log.
+  do not go up again, or the line comes back, pick another encoder, then stop and start the
+  buffers, and send the log.
 - `[tapeloop] Still waiting for the encoder to stop after %lld s` repeats every five
   seconds while a buffer stops. If it goes on, OBS may look stuck: send the log.
 
