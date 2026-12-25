@@ -30,6 +30,8 @@ constexpr Int128 kLastTime = std::numeric_limits<int64_t>::max();
 constexpr Int128 kFirstTime = std::numeric_limits<int64_t>::min();
 constexpr Int128 kJump = 2'000'000'000;
 constexpr Int128 kSnap = 70'000'000;
+// Audio can be a sample off, which at the lowest rates is more than kSnap.
+constexpr uint32_t kLowestRate = 8000;
 
 Int128 inRange(Int128 time)
 {
@@ -54,6 +56,24 @@ bool onObsClock(const CapturedAudio &packet)
 {
 	const Int128 delay = Int128{packet.arrival.count()} - Int128{packet.rawTime};
 	return delay > -kJump && delay < kJump;
+}
+
+Int128 distance(Int128 a, Int128 b)
+{
+	return a < b ? b - a : a - b;
+}
+
+// How far the packet is stamped from where the one before it ended, or nothing next to the
+// ends of the source's clock, where a small step can wrap around.
+std::optional<Int128> stepOf(const CapturedAudio &last, const CapturedAudio &packet)
+{
+	constexpr Int128 kLastRaw = std::numeric_limits<uint64_t>::max();
+	const Int128 expected = Int128{last.rawTime} + duration(last.frames, last.format.sampleRate);
+	const Int128 raw = packet.rawTime;
+	if (std::min(expected, raw) < kJump || std::max(expected, raw) > kLastRaw - kJump) {
+		return std::nullopt;
+	}
+	return distance(raw, expected);
 }
 
 bool same(const TimedAudio &a, const TimedAudio &b)
@@ -90,6 +110,7 @@ public:
 		}
 		skipped_ = true;
 		steady_ = 0;
+		correction_.reset();
 	}
 
 	void check(const CapturedAudio &packet, const TimedAudio &timed)
@@ -104,11 +125,16 @@ public:
 		if (skipped_) {
 			checkSkipped(packet, timed);
 			steady_ = 0;
+			second_ = false;
 		} else if (!last_) {
 			checkFirst(packet, timed);
 			steady_ = 0;
+			correction_.reset();
+			second_ = true;
 		} else {
 			checkNext(packet, timed);
+			checkCorrection(packet, timed);
+			second_ = false;
 		}
 		skipped_ = false;
 
@@ -180,11 +206,63 @@ private:
 		// arrival by one packet and back by the next, and then plays on unbroken. Not in the
 		// first 70 ms of the OBS clock, where the place libobs expects can wrap below zero.
 		const Int128 length = duration(last_->frames, last_->format.sampleRate);
-		const bool steady = !newFormat && !newOffset && onObsClock(packet) && length > 0 &&
-				    packet.arrival.count() >= kSnap &&
+		const bool clear = onObsClock(packet) ? packet.arrival.count() >= kSnap
+						      : stepOf(*last_, packet) && placeOf(timed);
+		const bool steady = !newFormat && !newOffset && length > 0 && clear &&
+				    onObsClock(packet) == onObsClock(*last_) &&
 				    Int128{packet.rawTime} == Int128{last_->rawTime} + length;
 		steady_ = steady ? std::min(steady_ + 1, 3) : 0;
 		require(steady_ < 3 || !timed.discontinuity);
+	}
+
+	// Where a packet was put before its offset, or nothing next to the ends of the OBS clock,
+	// where the place can have wrapped around or been cut.
+	static std::optional<Int128> placeOf(const TimedAudio &timed)
+	{
+		const Int128 time = timed.time.count();
+		const Int128 place = time - timed.syncOffset.count();
+		if (time <= kFirstTime || time >= kLastTime || place < 2 * kJump || place >= kLastTime) {
+			return std::nullopt;
+		}
+		return place;
+	}
+
+	// A source off the OBS clock keeps the difference between the two clocks until a jump
+	// over two seconds, which starts it again at its arrival. The last stamp and the one
+	// libobs expected can be up to 70 ms apart, and there the rules leave a margin.
+	void checkCorrection(const CapturedAudio &packet, const TimedAudio &timed)
+	{
+		const std::optional<Int128> step = stepOf(*last_, packet);
+		const std::optional<Int128> place = placeOf(timed);
+		if (onObsClock(packet) || packet.format.sampleRate < kLowestRate || !step || !place) {
+			correction_.reset();
+			return;
+		}
+		const Int128 time = timed.time.count();
+		const bool contiguous = time ==
+					std::min(start_ + duration(frames_, last_->format.sampleRate), kLastTime);
+		const bool newOffset = packet.syncOffset != last_->syncOffset;
+		const bool restarted = *step > kJump + kSnap;
+		if (restarted) {
+			const bool moved = newOffset && last_->syncOffset != Nanoseconds{0};
+			require(contiguous || *place == packet.arrival.count());
+			require(timed.syncOffset == (moved ? packet.syncOffset : Nanoseconds{0}));
+		}
+
+		// The offset of the first packet can make the second one look like a jump.
+		const bool canJump = *step >= kJump - kSnap || (second_ && last_->syncOffset != Nanoseconds{0});
+		const Int128 correction = *place - Int128{packet.rawTime};
+		// Audio that goes on is timed by its samples and not by its stamps, and a stamp up to
+		// 70 ms off is not used even when a new offset moves the audio.
+		const bool exact = !contiguous && !newOffset;
+		if (correction_ && !canJump) {
+			require(distance(correction, *correction_) <= (exact ? 0 : 2 * kSnap));
+		}
+		if (exact) {
+			correction_ = correction;
+		} else if (canJump) {
+			correction_.reset();
+		}
 	}
 
 	std::optional<uint64_t> source_;
@@ -192,7 +270,10 @@ private:
 	std::optional<CapturedAudio> last_;
 	std::optional<uint64_t> run_;
 	bool skipped_ = false;
+	bool second_ = false;
 	Nanoseconds offset_{0};
+	// What is added to the stamps of a source off the OBS clock, once a packet shows it.
+	std::optional<Int128> correction_;
 	Int128 start_ = 0;
 	Int128 frames_ = 0;
 	int steady_ = 0;

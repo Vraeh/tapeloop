@@ -3,14 +3,17 @@
 
 #include "core/AudioClock.hpp"
 
+#include "AllocationCounter.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <type_traits>
 
 using namespace std::chrono_literals;
 using tapeloop::AudioClock;
@@ -199,7 +202,7 @@ TEST_CASE("A packet 70 ms off or more is placed by its own time")
 
 TEST_CASE("A packet is compared with the time expected and not with the last one stamped")
 {
-	Sender sender;
+	Sender sender(GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead));
 	const TimedAudio first = sender.send();
 	sender.moveSourceClock(69'999'999ns);
 	CHECK_FALSE(sender.send().discontinuity);
@@ -371,6 +374,32 @@ TEST_CASE("A sync offset over two seconds puts the audio after its first packet 
 	}
 }
 
+TEST_CASE("A second packet put at its arrival is corrected from its own stamp")
+{
+	const Nanoseconds offset = 5s;
+	Sender sender(kFarAhead);
+	sender.send(offset);
+	// Close enough to be taken as stamped on time, which the correction does not do.
+	sender.moveSourceClock(30ms);
+	const TimedAudio second = sender.send(offset);
+	CHECK(second.time == kStart + kLength + kDelay + offset);
+
+	sender.skip(500ms);
+	CHECK(sender.send(offset).time == second.time + kLength + 500ms);
+}
+
+TEST_CASE("Audio that comes back late with another sync offset gets both")
+{
+	Sender sender;
+	sender.send(200ms);
+	sender.send(200ms);
+	sender.skip(3s);
+	const TimedAudio back = sender.send(300ms);
+	CHECK(back.time == kStart + 2 * kLength + 3s + kDelay + 300ms);
+	CHECK(back.syncOffset == 300ms);
+	CHECK(back.discontinuity);
+}
+
 TEST_CASE("Audio that starts again after a jump plays without the sync offset")
 {
 	Sender sender(kFarAhead);
@@ -425,6 +454,19 @@ TEST_CASE("Audio placed within a sample of where it ended continues")
 		CHECK(second.time == kStart + kLength + offset);
 		CHECK(second.discontinuity);
 	}
+}
+
+TEST_CASE("The sample of tolerance is one at the rate of the packet placed")
+{
+	// A sample at 44.1 kHz lasts 22675.74 ns, more than one at 48 kHz.
+	const int64_t shift = GENERATE(22'675, -22'675, 22'676, -22'676);
+	const Nanoseconds offset = 200ms + Nanoseconds{shift};
+	Sender sender;
+	const TimedAudio first = sender.send(200ms);
+	sender.format = {44100, 2, 2};
+	const TimedAudio second = sender.send(offset);
+	const bool within = shift == 22'675 || shift == -22'675;
+	CHECK(second.time == (within ? first.time + kLength : kStart + kLength + offset));
 }
 
 TEST_CASE("An hour of contiguous audio at 44.1 kHz does not drift from its samples")
@@ -959,7 +1001,34 @@ TEST_CASE("Audio can go from one end of the range to the other")
 	CHECK(again->discontinuity);
 }
 
-TEST_CASE("The audio clock is plain data, so placing a packet allocates nothing")
+TEST_CASE("Placing a packet allocates nothing")
 {
-	STATIC_REQUIRE(std::is_trivially_copyable_v<AudioClock>);
+	// The first one, one that goes on, a jump, another format, another offset, one without
+	// frames, another source and one that cannot be read.
+	std::array<CapturedAudio, 8> packets;
+	for (size_t i = 0; i < packets.size(); ++i) {
+		const Nanoseconds time = kStart + static_cast<int64_t>(i) * kLength;
+		packets[i] = packetAt(raw(time + kFarAhead), time, 200ms);
+	}
+	for (size_t i = 2; i < packets.size(); ++i) {
+		packets[i].rawTime += raw(7200s);
+	}
+	packets[3].format = {44100, 1, 1};
+	packets[4].syncOffset = 300ms;
+	packets[5].frames = 0;
+	packets[6].source = 7;
+	packets[7].arrival = -1ns;
+
+	AudioClock clock;
+	size_t placed = 0;
+	size_t allocations = 0;
+	{
+		const tapeloop::test::AllocationCounter counter;
+		for (const CapturedAudio &packet : packets) {
+			placed += clock.place(packet) ? size_t{1} : size_t{0};
+		}
+		allocations = counter.count();
+	}
+	CHECK(placed == 6);
+	CHECK(allocations == 0);
 }
