@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28...3.30)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
 
-project(${_name} VERSION ${_version})
+project(${_name} VERSION ${PLUGIN_VERSION_CANONICAL})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
@@ -19,6 +19,11 @@ add_subdirectory(src/obs)
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs tapeloop-core tapeloop-obs)
+
+# Tapeloop's own license goes with every package, named so that it is not taken for
+# FFmpeg's, which is installed beside it.
+configure_file(LICENSE "${CMAKE_CURRENT_BINARY_DIR}/Tapeloop-LICENSE.txt" COPYONLY)
+target_add_resource(${CMAKE_PROJECT_NAME} "${CMAKE_CURRENT_BINARY_DIR}/Tapeloop-LICENSE.txt")
 
 # Decoding uses a private, static FFmpeg; macOS will decode with VideoToolbox instead.
 if(NOT APPLE)

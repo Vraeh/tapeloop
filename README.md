@@ -54,8 +54,6 @@ one version to the next.
 - Replay audio. Replays play without sound for now.
 - Overlays on replays.
 - Stream Deck and MIDI controls.
-- Keeping the order of the sources and which ones are shown when OBS closes or the
-  scene collection changes.
 
 ## Requirements
 
@@ -106,7 +104,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes.
 
 ## License
 
-GPL-2.0-or-later. See [LICENSE](LICENSE).
+GPL-2.0-or-later. See [LICENSE](LICENSE), installed with the plugin's data as
+`Tapeloop-LICENSE.txt`.
 
 The Windows and Linux builds include [FFmpeg](https://ffmpeg.org) 8.1, linked
 statically for decoding and for exporting replays to MP4, under the LGPL 2.1 or later.

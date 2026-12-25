@@ -50,7 +50,8 @@ can still change from one version to the next.
   frame at a time in both directions, on air as well as in the player.
 - Scrubbing in both directions while a button or a key is held, speeding up to 4x.
 - A sequence: the sources of a replay play one after another, in an order you set by
-  dragging them, without the ones you leave out.
+  dragging them, without the ones you leave out. The order and the ones left out are
+  saved with the scene collection.
 - Putting a replay on air over the program with a hotkey, without touching your scenes.
   It goes back to live when the replay ends, or earlier with another hotkey.
 - An optional intro and outro, each a video or an image, and a transition of your choice
@@ -70,7 +71,8 @@ can still change from one version to the next.
 
 - Replays have no audio: not in the player, on air or in the exported MP4 files. The
   program audio goes on as it was. The sound of an intro or outro video, or of a
-  stinger, is added to it, but this has not been tried yet.
+  stinger not set to "Monitor Only (mute output)", is added to it, but this has not been
+  tried yet.
 - There are no overlays on replays.
 - There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Going on air, coming off air and skipping to the next source have no button in the
@@ -78,11 +80,10 @@ can still change from one version to the next.
 - A replay on air also ends when the buffers stop, on Fade to Black, when the scene
   collection changes or when another source takes output channel 32. It does not go on
   air while another source is there.
-- The order of the sources and the ones left out of the sequence are forgotten when OBS
-  closes or the scene collection changes.
 - Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. To free
   the space, close OBS and delete the folder of a whole broadcast, with any exports in
-  it. Its replays share the files in `data`, so they cannot be deleted one by one.
+  it. Its replays share the files in `data`: deleting the `.tplp` of one frees almost no
+  space, and deleting files in `data` damages every replay that uses them.
 - There is no import button for `.tplp` files.
 - NVIDIA NVENC is the only hardware encoder tried so far. Intel Quick Sync and AMD AMF
   can be used but have not been tried.
