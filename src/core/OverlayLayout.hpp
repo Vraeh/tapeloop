@@ -118,7 +118,8 @@ struct OverlaySettings {
 
 // Brings a canvas size within 1 to kMaxCanvasSize on each side.
 CanvasSize clampCanvas(CanvasSize canvas) noexcept;
-// Brings every value within its range and keeps the first kMaxOverlays items.
+// Brings every value within its range and keeps the first kMaxOverlays items. An anchor,
+// fit or blend that is none of the named ones becomes the top left, inner and normal.
 void clampOverlays(OverlaySettings &settings);
 
 // The safe margin of each side of the canvas: 5% of its width or height.
@@ -139,7 +140,8 @@ void applyPreset(OverlayItem &item, OverlayPreset preset, CanvasSize canvas) noe
 std::optional<OverlayPreset> matchingPreset(const OverlayItem &item, CanvasSize canvas) noexcept;
 
 // Scales distances and sizes from the canvas they were made at to `canvas`, which they
-// are then made at. Crops are source pixels and stay.
+// are then made at. An item placed as a preset gives is placed as that preset gives on
+// the new canvas. Crops are source pixels and stay.
 void rescaleOverlays(OverlaySettings &settings, CanvasSize canvas);
 
 // A new overlay of a source of the given size, which is zero when unknown: centered, at

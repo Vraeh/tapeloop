@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using tapeloop::boxOf;
 using tapeloop::CanvasPoint;
@@ -234,9 +235,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				layout.nudge(input.i32(), input.i32());
 			}
 			break;
-		case 10:
+		case 10: {
+			std::vector<std::optional<OverlayPreset>> presets;
+			for (const OverlayItem &item : layout.items()) {
+				presets.push_back(tapeloop::matchingPreset(item, layout.canvas()));
+			}
 			layout.setCanvas(readCanvas(input));
+			// Applied again, a preset changes nothing. Asking for the match would not do:
+			// on a tiny canvas a corner can match full screen too.
+			for (size_t index = 0; index < presets.size(); ++index) {
+				if (presets[index]) {
+					OverlayItem placed = layout.items()[index];
+					tapeloop::applyPreset(placed, *presets[index], layout.canvas());
+					require(placed == layout.items()[index]);
+				}
+			}
 			break;
+		}
 		case 11:
 			layout.setMode(input.flag() ? OverlayMode::Scene : OverlayMode::Simple);
 			layout.setScene({readName(input), readName(input)});

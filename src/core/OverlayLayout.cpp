@@ -137,6 +137,15 @@ void clampItem(OverlayItem &item) noexcept
 	item.crop.top = clampTo(item.crop.top, 0, kMaxOverlayExtent);
 	item.crop.right = clampTo(item.crop.right, 0, kMaxOverlayExtent);
 	item.crop.bottom = clampTo(item.crop.bottom, 0, kMaxOverlayExtent);
+	if (static_cast<size_t>(item.anchor) >= kAnchorNames.size()) {
+		item.anchor = OverlayAnchor::TopLeft;
+	}
+	if (static_cast<size_t>(item.fit) >= kFitNames.size()) {
+		item.fit = OverlayFit::Inner;
+	}
+	if (static_cast<size_t>(item.blend) >= kBlendNames.size()) {
+		item.blend = OverlayBlend::Normal;
+	}
 }
 
 int32_t scaleTo(int32_t value, int32_t to, int32_t from) noexcept
@@ -480,10 +489,15 @@ void rescaleOverlays(OverlaySettings &settings, CanvasSize canvas)
 		return;
 	}
 	for (OverlayItem &item : settings.items) {
+		const std::optional<OverlayPreset> preset = matchingPreset(item, from);
 		item.x = clampDistance(scaleTo(item.x, to.width, from.width));
 		item.width = clampSize(scaleTo(item.width, to.width, from.width));
 		item.y = clampDistance(scaleTo(item.y, to.height, from.height));
 		item.height = clampSize(scaleTo(item.height, to.height, from.height));
+		// Rounded on their own, the values can be a pixel off the ones the preset gives.
+		if (preset) {
+			applyPreset(item, *preset, to);
+		}
 	}
 }
 

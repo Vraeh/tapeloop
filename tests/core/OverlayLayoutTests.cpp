@@ -210,6 +210,27 @@ TEST_CASE("another canvas scales distances and sizes but not the crop")
 	CHECK(settings.items[0].height == 4096);
 }
 
+TEST_CASE("a preset stays exact on another canvas")
+{
+	for (const OverlayPreset preset :
+	     {OverlayPreset::TopLeft, OverlayPreset::TopRight, OverlayPreset::BottomLeft, OverlayPreset::BottomRight,
+	      OverlayPreset::LowerThird, OverlayPreset::FullScreen}) {
+		// The safe margins of 852x480 and 647x363 are not whole.
+		for (const CanvasSize from : {kHd, CanvasSize{852, 480}, CanvasSize{647, 363}}) {
+			OverlaySettings settings;
+			settings.canvas = from;
+			settings.items.push_back(item("a", OverlayAnchor::Center, 5, 5, 480, 270));
+			tapeloop::applyPreset(settings.items[0], preset, from);
+			for (const CanvasSize to :
+			     {CanvasSize{1366, 768}, CanvasSize{852, 480}, CanvasSize{1080, 1920}, kHd}) {
+				CAPTURE(static_cast<int>(preset), from.width, from.height, to.width, to.height);
+				const OverlaySettings loaded = loadOverlays(saveOverlays(settings), to);
+				CHECK(matchingPreset(loaded.items.at(0), to) == preset);
+			}
+		}
+	}
+}
+
 TEST_CASE("a new overlay is centered at its source's size within the canvas")
 {
 	OverlayItem added = newOverlay("u", "Score", 400, 100, kHd);
@@ -590,6 +611,26 @@ TEST_CASE("edits bring every value within its range")
 	CHECK(layout.items()[0].width == 1);
 	layout.setItem(1, wild);
 	CHECK(layout.items().size() == 1);
+}
+
+TEST_CASE("an anchor, fit or blend no name stands for becomes the default")
+{
+	OverlayItem wild = item("a", static_cast<OverlayAnchor>(42), 10, 20, 480, 270);
+	wild.fit = static_cast<OverlayFit>(-1);
+	wild.blend = static_cast<OverlayBlend>(7);
+	OverlaySettings settings;
+	settings.items.push_back(wild);
+	OverlayLayout layout(settings);
+	REQUIRE(layout.add(wild));
+	REQUIRE(layout.add(item("b", OverlayAnchor::Center, 0, 0, 10, 10)));
+	layout.setItem(2, wild);
+
+	for (const OverlayItem &kept : layout.items()) {
+		CHECK(kept.anchor == OverlayAnchor::TopLeft);
+		CHECK(kept.fit == OverlayFit::Inner);
+		CHECK(kept.blend == OverlayBlend::Normal);
+	}
+	CHECK(loadOverlays(saveOverlays(layout.settings()), layout.canvas()) == layout.settings());
 }
 
 TEST_CASE("the layout's own changes reach the settings")
