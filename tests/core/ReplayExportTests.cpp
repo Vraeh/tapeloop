@@ -22,8 +22,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -208,6 +210,16 @@ int failOnceCreated(std::string_view call, const fs::path &)
 {
 	if (call == "create") {
 		memoryFailure.failure.emplace(memoryFailure.skip);
+	}
+	return 0;
+}
+
+// Creates the half-written file of an export right before the export does, as another OBS
+// exporting the same replay could.
+int takePartFile(std::string_view call, const fs::path &path)
+{
+	if (call == "create" && path.extension() == ".tapeloop-part") {
+		std::ofstream(path, std::ios::binary) << "theirs";
 	}
 	return 0;
 }
@@ -433,6 +445,24 @@ TEST_CASE("an MP4 export that cannot open its file leaves the file at that path"
 	REQUIRE(namesIn(folder) == std::vector<std::string>{"2026-10-09 21-05-42 - Camera a.mp4.tapeloop-part"});
 	CHECK(tapeloop::test::fileBytes(folder / "2026-10-09 21-05-42 - Camera a.mp4.tapeloop-part") ==
 	      std::vector<uint8_t>{3});
+}
+
+TEST_CASE("a self-contained export whose half-written file is another's leaves it there")
+{
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(1))}));
+	ReplayExporter exporter;
+	ExportResult result;
+	{
+		const tapeloop::test::ClaimHookScope hook(takePartFile);
+		result = exportOnce(exporter, requestFor(written, ExportFormat::Replay));
+	}
+	CHECK_FALSE(result.error.empty());
+	CHECK(result.files.empty());
+	const fs::path folder = dir.path() / "Export";
+	REQUIRE(namesIn(folder) == std::vector<std::string>{"2026-10-09 21-05-42.tplp.tapeloop-part"});
+	CHECK(tapeloop::test::fileBytes(folder / "2026-10-09 21-05-42.tplp.tapeloop-part") ==
+	      std::vector<uint8_t>{'t', 'h', 'e', 'i', 'r', 's'});
 }
 
 TEST_CASE("a self-contained export plays without the broadcast folder")
@@ -751,6 +781,30 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 			CHECK(namesIn(dir.path() / "Export").size() == (failed ? 0 : 1));
 		}
 	}
+}
+
+TEST_CASE("a poll that runs out of memory leaves the finished exports to the next")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(1))}));
+	ReplayExporter exporter;
+	const uint64_t first = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
+	const uint64_t second = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
+	exporter.waitUntilIdle();
+	{
+		const tapeloop::test::AllocationFailure failure;
+		CHECK_THROWS_AS(exporter.poll(), std::bad_alloc);
+	}
+	const std::vector<ExportResult> results = exporter.poll();
+	REQUIRE(results.size() == 2);
+	CHECK(results[0].ticket == first);
+	CHECK(results[0].files.size() == 1);
+	CHECK(results[1].ticket == second);
+	CHECK(results[1].files.size() == 1);
+	CHECK(exporter.poll().empty());
 }
 
 TEST_CASE("an MP4 export without an MP4 writer fails, and so does one of a replay that is gone")

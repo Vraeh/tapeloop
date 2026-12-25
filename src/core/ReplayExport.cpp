@@ -258,12 +258,13 @@ uint64_t ReplayExporter::exportReplay(ExportRequest request)
 
 std::vector<ExportResult> ReplayExporter::poll()
 {
-	std::list<ExportResult> done;
-	{
-		const std::lock_guard lock(mutex_);
-		done.swap(results_);
-	}
-	return {std::make_move_iterator(done.begin()), std::make_move_iterator(done.end())};
+	std::vector<ExportResult> done;
+	const std::lock_guard lock(mutex_);
+	// The only memory it needs, before any result leaves the list.
+	done.reserve(results_.size());
+	std::move(results_.begin(), results_.end(), std::back_inserter(done));
+	results_.clear();
+	return done;
 }
 
 std::optional<ExportProgress> ReplayExporter::progress() const

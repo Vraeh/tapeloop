@@ -135,6 +135,7 @@ public:
 	// dropped and no result carries it.
 	uint64_t exportReplay(ExportRequest request);
 	// The results of the exports finished since the last call, in the order they finished.
+	// Running out of memory leaves them for the next call.
 	std::vector<ExportResult> poll();
 	// The export running; nothing while none runs.
 	std::optional<ExportProgress> progress() const;

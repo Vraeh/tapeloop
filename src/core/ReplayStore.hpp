@@ -62,6 +62,7 @@ public:
 	uint64_t scan(std::filesystem::path base);
 
 	// The results of the jobs finished since the last call, in the order they finished.
+	// Running out of memory leaves them for the next call.
 	std::vector<StoreResult> poll();
 	// Returns once every job asked for so far has finished.
 	void waitUntilIdle();

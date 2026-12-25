@@ -3,6 +3,7 @@
 
 #include "core/ReplayStore.hpp"
 
+#include "AllocationCounter.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -104,6 +106,29 @@ TEST_CASE("a failed job says why and the store goes on")
 	CHECK(results[1].manifest == dir.path() / "missing.tplp");
 	CHECK(results[2].error.empty());
 	CHECK(results[2].written);
+}
+
+TEST_CASE("a poll that runs out of memory leaves the finished jobs to the next")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	TempDirectory dir;
+	ReplayStore store;
+	const uint64_t capture = store.write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "one"));
+	const uint64_t scan = store.scan(dir.path());
+	store.waitUntilIdle();
+	{
+		const tapeloop::test::AllocationFailure failure;
+		CHECK_THROWS_AS(store.poll(), std::bad_alloc);
+	}
+	const std::vector<StoreResult> results = store.poll();
+	REQUIRE(results.size() == 2);
+	CHECK(results[0].ticket == capture);
+	CHECK(results[0].written);
+	CHECK(results[1].ticket == scan);
+	CHECK(results[1].scan);
+	CHECK(store.poll().empty());
 }
 
 TEST_CASE("a capture lets go of its GOPs once written")
