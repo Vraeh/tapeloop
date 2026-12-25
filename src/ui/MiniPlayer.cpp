@@ -210,7 +210,12 @@ void MiniPlayer::refresh()
 			button->setEnabled(player.loaded);
 		}
 		position_->setEnabled(player.loaded);
-		playPause_->setText(text_(player.playing ? "Dock.Player.Pause" : "Dock.Player.Play"));
+		const QString action = text_(player.playing ? "Dock.Player.Pause" : "Dock.Player.Play");
+		playPause_->setText(action);
+		// Assistive technology hears of every name and description set, changed or not.
+		if (playPause_->accessibleName() != action) {
+			playPause_->setAccessibleName(action);
+		}
 		{
 			const QSignalBlocker block(position_);
 			position_->setRange(0, milliseconds(player.length));
@@ -218,6 +223,13 @@ void MiniPlayer::refresh()
 			if (!position_->isSliderDown()) {
 				position_->setValue(milliseconds(player.position));
 			}
+		}
+		// The slider's own value is read as a bare number of milliseconds.
+		const QString position = player.loaded ? text_("Dock.Player.Position.Description")
+								 .arg(seconds(player.position), seconds(player.length))
+						       : QString();
+		if (position_->accessibleDescription() != position) {
+			position_->setAccessibleDescription(position);
 		}
 		if (!player.loaded) {
 			state_->setText(text_("Dock.Player.Empty"));

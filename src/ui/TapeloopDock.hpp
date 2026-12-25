@@ -81,6 +81,8 @@ private:
 	void updateStartStop();
 	void rebuildSources(const std::vector<DockSource> &sources);
 	void updateSources(const std::vector<DockSource> &sources);
+	// Shows the note of the current source under the list, where the keyboard reaches it too.
+	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
 	void updateAirStatus();
@@ -111,6 +113,7 @@ private:
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
 	QTableWidget *sources_;
+	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;
 	QSpinBox *length_;
 	QComboBox *resolution_;

@@ -49,6 +49,7 @@ using tapeloop::DecodeStatus;
 using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
 using tapeloop::decode::Picture;
@@ -575,7 +576,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay source steps, seeks and scrubs on the fra
 	player.play();
 	state = run.frame();
 	// The tick that applies a control first moves the playhead the way it was going.
-	run.control().beginScrub(ScrubDirection::Backward);
+	run.control().holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	state = run.frame();
 	size_t previous = state.frame;
 	// Held long enough for the scrub to speed up, and short of the front of the clip.
@@ -587,7 +588,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay source steps, seeks and scrubs on the fra
 		previous = state.frame;
 	}
 	CHECK(state.frame < starts[2]);
-	run.control().beginScrub(ScrubDirection::Forward);
+	run.control().holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	state = run.frame();
 	previous = state.frame;
 	for (int tick = 0; tick < 60 && state.frame <= starts[2]; ++tick) {
@@ -597,7 +598,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay source steps, seeks and scrubs on the fra
 		previous = state.frame;
 	}
 	CHECK(state.frame > starts[2]);
-	run.control().endScrub();
+	run.control().releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+	run.control().releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	state = run.frame();
 	CHECK_FALSE(state.scrubbing);
 	CHECK(state.playing);
@@ -654,15 +656,16 @@ TEST_CASE_METHOD(ObsFixture, "a playing replay source allocates nothing per fram
 		play(-1000);
 		play(2000);
 		run.control().seek(expected[starts[2]].time);
-		run.control().beginScrub(ScrubDirection::Backward);
+		run.control().holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 		for (int tick = 0; tick < 20; ++tick) {
 			run.frame(&renders);
 		}
-		run.control().beginScrub(ScrubDirection::Forward);
+		run.control().holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		for (int tick = 0; tick < 20; ++tick) {
 			run.frame(&renders);
 		}
-		run.control().endScrub();
+		run.control().releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		run.control().releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		run.control().pause();
 		for (int step = 0; step < 10; ++step) {
 			run.control().step(step % 2 == 0 ? -3 : 1);
