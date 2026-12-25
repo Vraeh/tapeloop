@@ -1,0 +1,6 @@
+{
+  global:
+    obs_module_*;
+  local:
+    *;
+};

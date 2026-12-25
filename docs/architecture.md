@@ -93,6 +93,12 @@ on it:
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
 
+The replay source can also be drawn on another thread, one of a plugin that takes a
+screenshot of it for instance, inside the graphics context and while the source ticks.
+`render()` shares what it needs with `tick()` under the player's lock. What draws the
+pictures relies on the graphics context, which lets in one thread at a time, and not on
+which thread entered it.
+
 ### Encoder threads
 
 Each buffered source has its own encoder, fed from an `obs_view` of its own. libobs
@@ -247,8 +253,9 @@ cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame thr
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
 source's decoders decode there. Their pictures go to SharedPictures: two NV12 textures
 shared between the decoder's device and OBS's, with a keyed mutex. The decoding thread
-publishes into them, and the graphics thread latches the newest and draws it. When OBS
-rebuilds its device, the player hands the frame on screen over again.
+publishes into them, and whichever thread draws the source latches the newest and draws
+it, inside the graphics context. When OBS rebuilds its device, the player hands the
+frame on screen over again.
 
 If the shared textures cannot be prepared for the decoder's pictures, the player makes
 a new decoder that gives pictures in memory, picks the clip up at the frame the
@@ -269,9 +276,10 @@ source that has a clip, in the order of the sequence, then the outro, then live.
 next part starts once the clip played forward to its end. Each source starts from the
 first frame of its clip at the speed the one before had, and the first one at real
 time. The first source of a cued replay instead goes on from where its playhead stands,
-forward at the speed it has. With nothing on air, the current replay is cued: the
-replay source holds its first clip paused on its first frame, for the dock's player and
-the controls, and nothing goes on the channel.
+or from its first frame when the playhead stands on the last, forward at the speed it
+has. With nothing on air, the current replay is cued: the replay source holds its first
+clip paused on its first frame, for the dock's player and the controls, and nothing goes
+on the channel.
 
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one
@@ -285,7 +293,7 @@ What the sequence answers, all on the UI thread:
 | Event | What happens |
 |---|---|
 | Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
