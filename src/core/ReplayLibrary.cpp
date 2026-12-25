@@ -72,8 +72,14 @@ std::chrono::system_clock::time_point fromUnixNanoseconds(int64_t nanoseconds)
 		std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds(nanoseconds)));
 }
 
-// The tag trimmed, or empty when it is not valid.
-std::string_view validTag(std::string_view tag) noexcept
+struct CheckedTag {
+	// The tag trimmed, or empty when it is not valid.
+	std::string_view name;
+	// Its length is all that is wrong with it.
+	bool tooLong = false;
+};
+
+CheckedTag checkTag(std::string_view tag) noexcept
 {
 	const auto blank = [](char c) {
 		return c == ' ' || c == '\t';
@@ -91,12 +97,29 @@ std::string_view validTag(std::string_view tag) noexcept
 			return {};
 		}
 		const char32_t code = utf8CodePoint(tag.substr(at, bytes));
-		if (code < 0x20 || code == 0x7F || isLayoutControl(code) || ++length > kMaxTagLength) {
+		if (code < 0x20 || code == 0x7F || isLayoutControl(code)) {
 			return {};
 		}
+		++length;
 		at += bytes;
 	}
-	return tag;
+	if (length > kMaxTagLength) {
+		return {{}, true};
+	}
+	return {tag, false};
+}
+
+// The tag trimmed, or empty when it is not valid.
+std::string_view validTag(std::string_view tag) noexcept
+{
+	return checkTag(tag).name;
+}
+
+// Whether a tag as a file spells it is the one a valid name stands for.
+bool spells(std::string_view tag, std::string_view name) noexcept
+{
+	const std::string_view valid = validTag(tag);
+	return !valid.empty() && sameIgnoringCase(valid, name);
 }
 
 // Newer first: by capture time, then by id, which follows the order replays came in.
@@ -172,8 +195,11 @@ uint64_t ReplayLibrary::addFound(const FoundReplay &found, LeftOutTags &leftOut)
 	std::vector<std::string> added;
 	LeftOutTags past;
 	for (const std::string &tag : found.tags) {
-		const std::string_view name = validTag(tag);
+		const auto [name, tooLong] = checkTag(tag);
 		if (name.empty()) {
+			if (tooLong) {
+				++past.tooLong;
+			}
 			replay.fileOnlyTags.push_back(tag);
 			continue;
 		}
@@ -218,6 +244,7 @@ uint64_t ReplayLibrary::addFound(const FoundReplay &found, LeftOutTags &leftOut)
 	}
 	leftOut.pastReplayLimit += past.pastReplayLimit;
 	leftOut.pastLibraryLimit += past.pastLibraryLimit;
+	leftOut.tooLong += past.tooLong;
 	return id;
 }
 
@@ -315,6 +342,23 @@ std::vector<uint64_t> ReplayLibrary::list(std::string_view tag) const
 	return ids;
 }
 
+std::vector<uint64_t> ReplayLibrary::heldBy(std::string_view tag) const
+{
+	const std::string name = canonical(tag);
+	std::vector<uint64_t> ids;
+	if (name.empty()) {
+		return ids;
+	}
+	for (const auto &[id, replay] : replays_) {
+		if (containsSorted(replay.tags, name) ||
+		    std::ranges::any_of(replay.fileOnlyTags,
+					[&](const std::string &left) { return spells(left, name); })) {
+			ids.push_back(id);
+		}
+	}
+	return ids;
+}
+
 const Replay *ReplayLibrary::find(uint64_t id) const
 {
 	const auto found = replays_.find(id);
@@ -340,6 +384,7 @@ bool ReplayLibrary::deleteTag(std::string_view tag)
 	tagIndex_.erase(tagIndex_.begin() + static_cast<std::ptrdiff_t>(indexIgnoringCase(tagIndex_, name)));
 	for (auto &[id, replay] : replays_) {
 		eraseSorted(replay.tags, name);
+		std::erase_if(replay.fileOnlyTags, [&](const std::string &left) { return spells(left, name); });
 	}
 	return true;
 }
@@ -361,8 +406,12 @@ bool ReplayLibrary::addTag(uint64_t id, std::string_view tag)
 	if (!insertSorted(tags, kept)) {
 		return false;
 	}
-	std::vector<std::string> written = tagsToWrite(replay);
-	written.push_back(kept);
+	// One its file holds already moves from the tags left out to those listed: in both, it
+	// would take room twice, and taking it off the replay would leave it in the file.
+	std::vector<std::string> fileOnly = replay.fileOnlyTags;
+	std::erase_if(fileOnly, [&](const std::string &left) { return spells(left, kept); });
+	std::vector<std::string> written = tags;
+	written.insert(written.end(), fileOnly.begin(), fileOnly.end());
 	if (!tagsFit(written)) {
 		return false;
 	}
@@ -370,6 +419,7 @@ bool ReplayLibrary::addTag(uint64_t id, std::string_view tag)
 		insertTag(kept);
 	}
 	replay.tags.swap(tags);
+	replay.fileOnlyTags.swap(fileOnly);
 	return true;
 }
 

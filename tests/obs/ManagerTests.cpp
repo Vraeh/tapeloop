@@ -33,9 +33,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -126,6 +128,15 @@ const tapeloop::StoredSource &sourceOf(const Replay &replay, const std::string &
 	}
 	FAIL("no source " << uuid);
 	return replay.index->sources.front();
+}
+
+std::vector<std::string> numberedTags(int count)
+{
+	std::vector<std::string> tags;
+	for (int i = 0; i < count; ++i) {
+		tags.push_back((i < 10 ? "t0" : "t") + std::to_string(i));
+	}
+	return tags;
 }
 
 } // namespace
@@ -1957,11 +1968,10 @@ TEST_CASE_METHOD(ObsFixture, "tags a replay on disk has past the limit stay in i
 		manifest = manager.library().find(id)->manifest;
 		manager.onExit();
 	}
-	// More tags than a replay lists, as a file from elsewhere can have.
-	std::vector<std::string> tags;
-	for (int i = 0; i < 34; ++i) {
-		tags.push_back((i < 10 ? "t0" : "t") + std::to_string(i));
-	}
+	// More tags than a replay lists, and one longer than the dock takes, as a file from
+	// elsewhere can have.
+	std::vector<std::string> tags = numberedTags(34);
+	tags.push_back(std::string(65, 'x'));
 	tapeloop::ReplayWriter().writeTags(manifest, tags);
 
 	LogCounter leftOut("out of the tag list");
@@ -1971,8 +1981,9 @@ TEST_CASE_METHOD(ObsFixture, "tags a replay on disk has past the limit stay in i
 	REQUIRE(manager.library().size() == 1);
 	CHECK(leftOut.lines == 1);
 	CHECK(leftOut.lastLine() ==
-	      "[tapeloop] Left 2 tags of replays on disk out of the tag list, 2 for being past 32 "
-	      "on one replay and 0 for being past 2000 in all; their files keep them");
+	      "[tapeloop] Left 3 tags of replays on disk out of the tag list, 2 for being past 32 "
+	      "on a replay, 0 for being past 2000 in all and 1 for being longer than 64 characters; "
+	      "their files keep them");
 	const uint64_t id = manager.library().list().front();
 	CHECK(manager.library().tagsOf(id).size() == 32);
 
@@ -1982,6 +1993,79 @@ TEST_CASE_METHOD(ObsFixture, "tags a replay on disk has past the limit stay in i
 	const tapeloop::ReplayScan scan = tapeloop::scanReplays(host.dir.path() / "Tapeloop");
 	REQUIRE(scan.replays.size() == 1);
 	CHECK(scan.replays[0].tags == std::vector<std::string>(tags.begin() + 1, tags.end()));
+
+	// So does a copy of it.
+	REQUIRE(manager.exportReplay(id, ExportFormat::Replay));
+	manager.finishExports();
+	const std::vector<ExportStatus> exports = manager.exports();
+	REQUIRE(exports.size() == 1);
+	REQUIRE(exports[0].files.size() == 1);
+	const std::filesystem::path imported = host.dir.path() / "Copies" / "Imported";
+	std::filesystem::create_directories(imported);
+	std::filesystem::copy_file(exports[0].files[0], imported / "copy.tplp");
+	const tapeloop::ReplayScan copies = tapeloop::scanReplays(host.dir.path() / "Copies");
+	REQUIRE(copies.replays.size() == 1);
+	CHECK(copies.replays[0].tags == scan.replays[0].tags);
+}
+
+TEST_CASE_METHOD(ObsFixture, "deleting a tag takes it out of the files that hold it past the limit",
+		 "[obs][manager][replay]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	std::vector<std::filesystem::path> manifests;
+	{
+		CaptureManager manager(host);
+		BufferSettings settings = selecting(uuid);
+		settings.startWithOutputs = false;
+		manager.setSettings(settings);
+		REQUIRE(manager.manualStart());
+		REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+		const std::vector<uint64_t> ids = {manager.captureReplay(), manager.captureReplay()};
+		manager.finishWrites();
+		for (const uint64_t id : ids) {
+			manifests.push_back(manager.library().find(id)->manifest);
+		}
+		manager.onExit();
+	}
+	std::vector<std::string> tags = numberedTags(32);
+	tags.insert(tags.end(), {"Foul", "offside"});
+	tapeloop::ReplayWriter().writeTags(manifests[0], tags);
+	tapeloop::ReplayWriter().writeTags(manifests[1], std::vector<std::string>{"goal"});
+
+	CaptureManager manager(host);
+	manager.loadLibrary();
+	manager.finishWrites();
+	REQUIRE(manager.library().size() == 2);
+	REQUIRE(manager.library().list("foul").empty());
+	tapeloop::obs::ManagerDockBackend backend(manager);
+	uint64_t other = 0;
+	for (const uint64_t id : manager.library().list()) {
+		if (manager.library().find(id)->manifest == manifests[1]) {
+			other = id;
+		}
+	}
+	REQUIRE(backend.tagReplay(other, "foul"));
+	REQUIRE(backend.untagReplay(other, "foul"));
+	manager.finishWrites();
+	const auto contents = [](const std::filesystem::path &path) {
+		std::ifstream file(path, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(file), {});
+	};
+	const std::string before = contents(manifests[1]);
+	REQUIRE_FALSE(before.empty());
+
+	CHECK(backend.deleteTag("foul"));
+	manager.finishWrites();
+	const tapeloop::ReplayScan scan = tapeloop::scanReplays(host.dir.path() / "Tapeloop");
+	REQUIRE(scan.replays.size() == 2);
+	std::erase(tags, "Foul");
+	for (const tapeloop::FoundReplay &found : scan.replays) {
+		CHECK(found.tags == (found.manifest == manifests[0] ? tags : std::vector<std::string>{"goal"}));
+	}
+	// A file without the tag is not written again.
+	CHECK(contents(manifests[1]) == before);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay that cannot be saved still plays from the buffers", "[obs][manager][replay]")

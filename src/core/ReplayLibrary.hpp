@@ -70,6 +70,8 @@ std::vector<std::string> tagsToWrite(const Replay &replay);
 struct LeftOutTags {
 	size_t pastReplayLimit = 0;
 	size_t pastLibraryLimit = 0;
+	// Longer than kMaxTagLength, and valid but for that.
+	size_t tooLong = 0;
 };
 
 // The replays of every broadcast, as an index: their pictures live in the buffers while
@@ -89,8 +91,8 @@ public:
 	// tag list. Zero when the library has it already, as when a scan comes upon a replay
 	// captured since OBS started. Nothing changes when it throws. Its tags that are not
 	// valid go to fileOnlyTags, as do, in the file's order, those past kMaxTagsPerReplay
-	// on it or kMaxTags in the library; the second form adds how many were past a limit
-	// to leftOut.
+	// on it or kMaxTags in the library; the second form adds how many were past a limit,
+	// that of a tag's length included, to leftOut.
 	uint64_t addFound(const FoundReplay &found);
 	uint64_t addFound(const FoundReplay &found, LeftOutTags &leftOut);
 	// What became of a replay being written. False for one that is not being written.
@@ -106,6 +108,8 @@ public:
 
 	// Newest first, by capture time; with a tag, only the replays that carry it.
 	std::vector<uint64_t> list(std::string_view tag = {}) const;
+	// Every replay whose file is to hold the tag, listed on it or left out past a limit.
+	std::vector<uint64_t> heldBy(std::string_view tag) const;
 	// Null when absent. The pointer is valid until the library next changes.
 	const Replay *find(uint64_t id) const;
 	size_t size() const noexcept { return replays_.size(); }
@@ -114,11 +118,11 @@ public:
 	std::span<const std::string> tags() const noexcept { return tags_; }
 	// False for a name that is not valid or exists already, or with kMaxTags already.
 	bool createTag(std::string_view tag);
-	// Also takes it off every replay.
+	// Also takes it off every replay, those whose files hold it past a limit included.
 	bool deleteTag(std::string_view tag);
-	// Creates the tag if it is new. False when there is no such replay or it is damaged,
-	// or the tag is not valid, already on it, or more than its file has room for, or past
-	// a limit.
+	// Creates the tag if it is new, and takes it out of the replay's fileOnlyTags. False
+	// when there is no such replay or it is damaged, or the tag is not valid, already on
+	// it, or more than its file has room for, or past a limit.
 	bool addTag(uint64_t id, std::string_view tag);
 	bool removeTag(uint64_t id, std::string_view tag);
 	// Sorted; empty for an unknown replay.

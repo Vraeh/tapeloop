@@ -460,11 +460,11 @@ bool CaptureManager::untagReplay(uint64_t id, std::string_view tag)
 
 bool CaptureManager::deleteReplayTag(std::string_view tag)
 {
-	const std::vector<uint64_t> carrying = library_.list(tag);
+	const std::vector<uint64_t> holding = library_.heldBy(tag);
 	if (!library_.deleteTag(tag)) {
 		return false;
 	}
-	for (const uint64_t id : carrying) {
+	for (const uint64_t id : holding) {
 		saveTags(id);
 	}
 	return true;
@@ -515,7 +515,7 @@ bool CaptureManager::exportReplay(uint64_t id, ExportFormat format)
 	request.manifest = replay->manifest;
 	request.index = replay->index;
 	request.live = replay->live;
-	request.tags = replay->tags;
+	request.tags = tagsToWrite(*replay);
 	blog(LOG_INFO, "[tapeloop] Exporting '%s' %s", status.name.c_str(),
 	     format == ExportFormat::Mp4 ? "to MP4" : "as a replay file");
 	const uint64_t ticket = exporter_.exportReplay(std::move(request));
@@ -639,12 +639,14 @@ void CaptureManager::takeStoreResults()
 				library_.addFound(found, leftOut);
 			}
 			blog(LOG_INFO, "[tapeloop] Found %zu replays on disk", result.scan->replays.size());
-			if (const size_t left = leftOut.pastReplayLimit + leftOut.pastLibraryLimit; left != 0) {
+			if (const size_t left = leftOut.pastReplayLimit + leftOut.pastLibraryLimit + leftOut.tooLong;
+			    left != 0) {
 				blog(LOG_WARNING,
 				     "[tapeloop] Left %zu tags of replays on disk out of the tag list, %zu for being "
-				     "past %zu on one replay and %zu for being past %zu in all; their files keep them",
+				     "past %zu on a replay, %zu for being past %zu in all and %zu for being longer than "
+				     "%zu characters; their files keep them",
 				     left, leftOut.pastReplayLimit, kMaxTagsPerReplay, leftOut.pastLibraryLimit,
-				     kMaxTags);
+				     kMaxTags, leftOut.tooLong, kMaxTagLength);
 			}
 			break;
 		}

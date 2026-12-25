@@ -492,10 +492,97 @@ TEST_CASE("ReplayLibrary keeps in a replay's file the tags it leaves out")
 	REQUIRE(library.removeTag(id, "goals"));
 	written.erase(written.begin());
 	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
-	// Deleting a tag takes it off the list, not out of the files that keep it.
-	REQUIRE(library.createTag("t31"));
-	REQUIRE(library.deleteTag("t31"));
+}
+
+TEST_CASE("ReplayLibrary counts the tags longer than 64 characters it leaves out")
+{
+	ReplayLibrary library;
+	const std::string tooLong = repeated("\xC3\xB1", 65);
+	const std::vector<std::string> tags = {"goal", tooLong, repeated("a", 65) + "\n", "  " + repeated("b", 64)};
+	tapeloop::LeftOutTags leftOut;
+	const uint64_t id = library.addFound(foundAt(10, tags), leftOut);
+	// The third is not valid whatever its length.
+	CHECK(leftOut.tooLong == 1);
+	CHECK(leftOut.pastReplayLimit == 0);
+	CHECK(leftOut.pastLibraryLimit == 0);
+	CHECK(library.tagsOf(id).size() == 2);
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>{tags[1], tags[2]});
+
+	library.addFound(foundAt(20, {tooLong}), leftOut);
+	CHECK(leftOut.tooLong == 2);
+}
+
+TEST_CASE("ReplayLibrary lists a tag it had left out once it is added")
+{
+	ReplayLibrary library;
+	std::vector<std::string> tags = numbered("t", 32);
+	tags.insert(tags.end(), {" T32", "t33", "t32"});
+	const uint64_t id = library.addFound(foundAt(10, tags));
+	REQUIRE(library.find(id)->fileOnlyTags == std::vector<std::string>{" T32", "t33", "t32"});
+	// While there is no room for it, it stays where it is.
+	CHECK_FALSE(library.addTag(id, "t32"));
+	CHECK(library.find(id)->fileOnlyTags.size() == 3);
+
+	REQUIRE(library.removeTag(id, "t00"));
+	REQUIRE(library.addTag(id, "t32"));
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>{"t33"});
+	std::vector<std::string> written = numbered("t", 34);
+	written.erase(written.begin());
 	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
+
+	// Taken off again, it is gone from the file too.
+	REQUIRE(library.removeTag(id, "T32"));
+	written.erase(written.end() - 2);
+	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
+}
+
+TEST_CASE("ReplayLibrary takes no more room for a tag the file already holds")
+{
+	ReplayLibrary library;
+	for (const std::string &name : numbered("t", 2000)) {
+		REQUIRE(library.createTag(name));
+	}
+	// Ten of the 15 tags of this size a file has room for.
+	std::vector<std::string> tags;
+	for (char32_t code = 0x1F600; code < 0x1F60A; ++code) {
+		tags.push_back(repeated(utf8(code), 64));
+	}
+	const uint64_t id = library.addFound(foundAt(10, tags));
+	REQUIRE(library.find(id)->fileOnlyTags == tags);
+	for (const std::string &name : numbered("t", 10)) {
+		REQUIRE(library.deleteTag(name));
+	}
+	for (const std::string &tag : tags) {
+		CHECK(library.addTag(id, tag));
+	}
+	CHECK(library.find(id)->tags == tags);
+	CHECK(library.find(id)->fileOnlyTags.empty());
+}
+
+TEST_CASE("ReplayLibrary deletes a tag from the replays that hold it past a limit too")
+{
+	ReplayLibrary library;
+	const uint64_t listed = library.addFound(foundAt(10, {"Fouls", "goals"}));
+	std::vector<std::string> tags = numbered("t", 32);
+	const std::string notUtf8 = "fouls\xC3";
+	tags.insert(tags.end(), {"fouls", "offside", " FOULS ", notUtf8, "fouls 2"});
+	const uint64_t past = library.addFound(foundAt(20, tags));
+	const uint64_t without = library.addFound(foundAt(30, {"goals", notUtf8}));
+	REQUIRE(library.list("fouls") == std::vector<uint64_t>{listed});
+
+	CHECK(library.heldBy("fOULS") == std::vector<uint64_t>{listed, past});
+	CHECK(library.heldBy("goals") == std::vector<uint64_t>{listed, without});
+	CHECK(library.heldBy("offside") == std::vector<uint64_t>{past});
+	CHECK(library.heldBy(notUtf8).empty());
+	CHECK(library.heldBy("").empty());
+
+	REQUIRE(library.deleteTag("fouls"));
+	CHECK(library.heldBy("fouls").empty());
+	CHECK(tapeloop::tagsToWrite(*library.find(listed)) == std::vector<std::string>{"goals"});
+	std::vector<std::string> written = numbered("t", 32);
+	written.insert(written.end(), {"offside", notUtf8, "fouls 2"});
+	CHECK(tapeloop::tagsToWrite(*library.find(past)) == written);
+	CHECK(tapeloop::tagsToWrite(*library.find(without)) == std::vector<std::string>{"goals", notUtf8});
 }
 
 TEST_CASE("ReplayLibrary counts the tags a file keeps in the room it has")
