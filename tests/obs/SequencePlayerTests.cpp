@@ -176,10 +176,27 @@ public:
 		changed_.wait_for(lock, 10s, [&] { return !closedFrom_ || source < *closedFrom_; });
 	}
 
+	void given(int64_t source) noexcept
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			++given_[static_cast<size_t>(source) % given_.size()];
+		}
+		changed_.notify_all();
+	}
+
+	// Waits until a player was given that many pictures of the source.
+	bool untilGiven(int64_t source, int pictures)
+	{
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, 10s, [&] { return given_[static_cast<size_t>(source)] >= pictures; });
+	}
+
 private:
 	std::mutex mutex_;
 	std::condition_variable changed_;
 	std::optional<int64_t> closedFrom_;
+	std::array<int, 3> given_{};
 };
 
 // Decodes as a FakeDecoder does, into small pictures of one color for each source of the
@@ -217,6 +234,7 @@ public:
 
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
 	{
+		gate_.given(frame.pts / kColorApart);
 		const auto color = static_cast<size_t>(frame.pts / kColorApart) % luma_.size();
 		Picture picture;
 		picture.width = kWidth;
@@ -1291,6 +1309,81 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air draws on every pass from its first
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the replay on the same pass",
+		 "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const Captured captured(library, {"a", "b", "c"}, 120, kColorApart);
+	std::optional<Captured> newer;
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
+	sequence->setAir(air);
+	setSize(sequence->air().partSource(AirPhase::Intro));
+
+	int64_t first = 0;
+	int given = 0;
+	bool hidden = false;
+	SECTION("with nothing cued") {}
+	SECTION("with another replay cued")
+	{
+		newer.emplace(library, std::vector<std::string>{"z"}, 2);
+		sequence->cueCurrent();
+		REQUIRE(sequence->cuedReplay() == newer->id());
+		// Its frames are numbered as those of the first source.
+		given = 1;
+		REQUIRE(gate.untilGiven(first, given));
+	}
+	SECTION("with another source first once the intro plays")
+	{
+		hidden = true;
+	}
+	SECTION("with the replay cued, and another source first once the intro plays")
+	{
+		sequence->cueCurrent();
+		REQUIRE(sequence->cuedReplay() == captured.id());
+		hidden = true;
+	}
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(passes->untilDrawn('i'));
+	if (hidden) {
+		REQUIRE(sequence->setShown("a", false));
+		first = 1;
+	}
+	REQUIRE(sequence->state().phase() == AirPhase::Intro);
+	// Nobody draws the replay source yet. A second picture asked for says that the player
+	// is done with the first.
+	REQUIRE(gate.untilGiven(first, given + 1));
+	const PlayerState waiting = sequence->player()->state();
+	CHECK(waiting.frame == 0);
+	CHECK_FALSE(waiting.playing);
+	sequence->player()->step(1);
+	REQUIRE(gate.untilGiven(first, given + 2));
+	const uint64_t clip = sequence->player()->state().clip;
+
+	gate.close(0);
+	sequence->skip();
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(passes->untilDrawn(static_cast<char>('1' + first)));
+	CHECK(sequence->player()->state().clip == clip);
+	CHECK(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK_FALSE(hasGap(drawn));
+	gate.open();
+
+	passes.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay put on air shows nothing of what was cued before", "[obs][sequence][air]")
 {
 	DecodeGate gate;
@@ -1781,9 +1874,13 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air through its intro and outro a
 	CHECK(sequence->state().phase() == AirPhase::Intro);
 	CHECK(channelName() == "Tapeloop in");
 	CHECK(shownName() == "Tapeloop intro");
-	CHECK_FALSE(sequence->player()->state().loaded);
+	// Its first source waits for the intro to end.
+	CHECK(playerUntil(*sequence, [](const PlayerState &state) { return state.loaded; }));
 	REQUIRE(runUntil([&] { return started->value() > 0; }));
 	CHECK(sequence->state().phase() == AirPhase::Intro);
+	const PlayerState waiting = sequence->player()->state();
+	CHECK_FALSE(waiting.playing);
+	CHECK(waiting.frame == 0);
 
 	obs_source_media_ended(intro);
 	REQUIRE(runUntil([&] { return sequence->state().phase() != AirPhase::Intro; }));

@@ -30,16 +30,17 @@ namespace tapeloop::obs {
 // own, as a ReplayPlayerState decides: each source from the first frame of its clip at
 // the speed the last one had, the next one once the clip played forward to its end, and
 // back to live after the last. The last picture of a source stays on air until the next
-// one has a picture to show. An AirComposition shows each part on air: the intro and
-// outro when there are any, the replay source in between, and the way back. With nothing
-// on air, the library's current replay is cued: the replay source holds the clip of the
-// first source it would show, paused on its first frame at real time, for a look at it
-// off air and for the controls, and nothing of it goes on the channel. Once the way back
-// is over the current replay is cued again, and with none nothing is loaded. Everything
-// here runs on the UI thread except the player's controls, which may come from anywhere.
-// A clip's end is seen on the graphics thread and handed to the UI thread, which ignores
-// it once the source it was for is no longer on air or someone moved the playhead off
-// the end.
+// one has a picture to show, and the first source waits through the intro paused on its
+// first frame, so that the intro gives way to a picture as well. An AirComposition shows
+// each part on air: the intro and outro when there are any, the replay source in between,
+// and the way back. With nothing on air, the library's current replay is cued: the replay
+// source holds the clip of the first source it would show, paused on its first frame at
+// real time, for a look at it off air and for the controls, and nothing of it goes on the
+// channel. Once the way back is over the current replay is cued again, and with none
+// nothing is loaded. Everything here runs on the UI thread except the player's controls,
+// which may come from anywhere. A clip's end is seen on the graphics thread and handed to
+// the UI thread, which ignores it once the source it was for is no longer on air or
+// someone moved the playhead off the end.
 class SequencePlayer : private AirListener {
 public:
 	// Plays the library's replays, and the library outlives it. Creates the replay source;
@@ -111,9 +112,12 @@ public:
 
 private:
 	void refuseChannel(uint64_t replay);
-	// What follows the state's part on air, if it changed: the clip of a source, or else
-	// nothing loaded, and the cue once the replay is live.
+	// What follows the state's part on air, if it changed: the clip of a source, during
+	// the intro the one that comes after it, or else nothing loaded, and the cue once the
+	// replay is live.
 	void follow();
+	// Loads the clip of the source the intro leads to, unless it is the one carried.
+	void carryFirst() noexcept;
 	// Unloads the cue; uncue() also forgets the replay it looked at.
 	void unloadCue() noexcept;
 	void uncue() noexcept;
@@ -152,8 +156,8 @@ private:
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
-	// The cued clip, which the replay put on air keeps for its first source through the
-	// intro.
+	// The clip kept for the first source through the intro: the cued one, when the replay
+	// put on air was cued and shows that source first, or one loaded for it.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its

@@ -301,7 +301,7 @@ void SequencePlayer::follow()
 		if (token_ != token) {
 			continue;
 		}
-		if (phase == AirPhase::Intro && carriedClip_ != 0) {
+		if (phase == AirPhase::Intro) {
 			continue;
 		}
 		carriedClip_ = 0;
@@ -312,6 +312,30 @@ void SequencePlayer::follow()
 	}
 	if (state_.phase() == AirPhase::Live) {
 		cueCurrent();
+	} else if (state_.phase() == AirPhase::Intro) {
+		carryFirst();
+	}
+}
+
+void SequencePlayer::carryFirst() noexcept
+{
+	const std::string_view first = state_.afterIntro();
+	if (first.empty() || (carriedClip_ != 0 && first == carriedSource_)) {
+		return;
+	}
+	std::string source;
+	try {
+		source = first;
+	} catch (const std::bad_alloc &) {
+		// It is loaded once the intro ends.
+		return;
+	}
+	carriedClip_ = load(source);
+	carriedSource_ = std::move(source);
+	if (carriedClip_ != 0) {
+		player_->setRate(state_.rate());
+	} else if (player_) {
+		player_->load(nullptr);
 	}
 }
 
