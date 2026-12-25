@@ -283,7 +283,7 @@ What the sequence answers, all on the UI thread:
 | Event | What happens |
 |---|---|
 | Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and all the settings, the selected sources and the replay audio source included, go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |

@@ -74,9 +74,11 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
 Dock texts:
 
 - "%1 (not found)" in "Replay audio from", in the on-air settings: the source you chose
-  is not in OBS, for instance because it was deleted. Tapeloop keeps the choice. If
-  exactly one source with audio has that name when the scene collection is next loaded,
-  as when OBS starts, Tapeloop takes that one. You can also pick another source or
+  is not in OBS, or its plugin did not load. This happens for instance when you disable
+  an audio device in OBS's audio settings and enable it again: OBS makes a new source
+  with the same name, and the list shows both. Tapeloop keeps the choice. If exactly one
+  source with audio has that name when the scene collection is next loaded, as when OBS
+  starts, Tapeloop takes that one. You can also pick it yourself, or another source or
   "None". Replays have no sound yet, so nothing else is affected.
 - "This is more than half of this computer's memory: OBS and the other programs may
   run short of it." appears under "Memory for buffers" when the value is too high.
