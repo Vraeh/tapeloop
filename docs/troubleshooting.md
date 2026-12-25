@@ -284,6 +284,13 @@ A source that restarts when it becomes active:
 - `[tapeloop] Deleted '%s', which a crash left half written` is informational.
 - `[tapeloop] The tags of '%s' could not be saved: %s`: the tag edit did not reach
   the disk. Check the reason that follows.
+- `[tapeloop] Left %zu tags of replays on disk out of the tag list, %zu for being past
+  %zu on a replay, %zu for being past %zu in all and %zu for being longer than %zu
+  characters; their files keep them`: replay files hold more tags, or longer ones, than
+  the dock lists. The counts add up every replay read, and the replays play as usual. To
+  list a tag that was one too many, take another off that replay, or delete one if there
+  are 2000 in all, and add it by its name. One that is too long cannot be listed. See
+  "Tags" in the [user guide](user-guide.md#tags).
 
 A `.tplp` file is listed only when it sits in a folder inside the `Tapeloop` folder,
 such as `Tapeloop\Imported\`, after OBS starts or after the buffers next start with a
