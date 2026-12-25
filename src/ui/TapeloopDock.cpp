@@ -1357,6 +1357,14 @@ void TapeloopDock::updateAirStatus()
 	if (!outro.empty()) {
 		lines << text_("Dock.Air.OutroMissing").arg(fileName(outro));
 	}
+	const std::string unplayableIntro = backend_.unplayableIntro();
+	if (!unplayableIntro.empty()) {
+		lines << text_("Dock.Air.IntroUnplayable").arg(fileName(unplayableIntro));
+	}
+	const std::string unplayableOutro = backend_.unplayableOutro();
+	if (!unplayableOutro.empty()) {
+		lines << text_("Dock.Air.OutroUnplayable").arg(fileName(unplayableOutro));
+	}
 	const QString text = breakLongWords(lines.join('\n'));
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {

@@ -369,6 +369,15 @@ Dock messages:
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
   settings looks for the file again at once.
+- "The intro could not be played and only delays replays. Fix the file or pick another:
+  %1" and "The outro could not be played and only delays the way back to live. Fix the
+  file or pick another: %1". The file is there, but in the last replay that got to it OBS
+  showed nothing of it, for up to 5 seconds, or for its whole length when OBS can read
+  that. Try it in a Media Source of OBS: it may be damaged, still being copied, in a
+  format OBS does not play, hold only sound, or be on a drive too slow to open it in
+  time. The message goes once the file plays in a replay, or when you pick another. Log:
+  `%s could not be played, so the %s showed nothing`, with OBS's own lines about the
+  file, which start with `MP:`, before it.
 
 Log lines:
 

@@ -186,6 +186,10 @@ public:
 	// empty when there is none.
 	virtual std::string missingIntro() const = 0;
 	virtual std::string missingOutro() const = 0;
+	// The file of an intro or outro that showed nothing the last time it had its time on
+	// air, empty when there is none.
+	virtual std::string unplayableIntro() const = 0;
+	virtual std::string unplayableOutro() const = 0;
 
 	virtual bool canExport(ExportFormat format) const = 0;
 	// Exports a stored replay in the background. False when refused.
