@@ -52,7 +52,7 @@ private:
 	void control(PlayerControl control, bool pressed) noexcept;
 	// Ends a scrub still held, as when its button lets go.
 	void releaseScrub() noexcept;
-	// Sends the seek still waiting, unless the player no longer holds the clip it was for.
+	// Sends the seek still waiting, for the clip the slider shows.
 	void sendSeek() noexcept;
 
 	DockBackend &backend_;
@@ -72,6 +72,8 @@ private:
 	QTimer *seekTimer_ = nullptr;
 	// The clip the slider shows.
 	uint64_t shownClip_ = 0;
+	// The clip the slider showed when the mouse button now down on it was pressed.
+	std::optional<uint64_t> heldClip_;
 };
 
 } // namespace tapeloop::ui

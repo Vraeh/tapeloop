@@ -239,11 +239,11 @@ void ManagerDockBackend::controlPlayer(ui::PlayerControl control, bool pressed)
 	runHotkey(action, pressed, manager_, *sequence_);
 }
 
-void ManagerDockBackend::seekPlayer(Nanoseconds position)
+void ManagerDockBackend::seekPlayer(Nanoseconds position, uint64_t clip)
 {
 	ReplayPlayer *player = sequence_ ? controlledPlayer(*sequence_) : nullptr;
 	if (player) {
-		player->seekFromStart(position);
+		player->seekFromStart(position, clip);
 	}
 }
 

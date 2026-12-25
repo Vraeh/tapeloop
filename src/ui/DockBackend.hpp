@@ -199,8 +199,9 @@ public:
 	// Acts as the hotkey of the control does: a scrub runs from its press to its
 	// release, every other control acts on the press.
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
-	// From the clip's first frame.
-	virtual void seekPlayer(Nanoseconds position) = 0;
+	// From the first frame of the clip, which is the one player() gave. Does nothing once
+	// the player was given another, even one player() does not tell of yet.
+	virtual void seekPlayer(Nanoseconds position, uint64_t clip) = 0;
 };
 
 } // namespace tapeloop::ui

@@ -134,7 +134,8 @@ public:
 	void seek(Nanoseconds time) noexcept;
 	// Measured from the first frame of the clip the seek applies to, so that one given
 	// right after load() lands in the new clip, which state() reports only after a tick.
-	void seekFromStart(Nanoseconds offset) noexcept;
+	// One given for a clip, by its number, is dropped when that is not the last one loaded.
+	void seekFromStart(Nanoseconds offset, std::optional<uint64_t> clip = std::nullopt) noexcept;
 	void beginScrub(ScrubDirection direction) noexcept;
 	void endScrub() noexcept;
 
@@ -210,7 +211,7 @@ private:
 	// tick for a while, is dropped, and the log says so at most once a minute.
 	static constexpr size_t kMaxCommands = 64;
 
-	void command(Control control, int64_t value) noexcept;
+	void command(Control control, int64_t value, std::optional<uint64_t> clip = std::nullopt) noexcept;
 	static void apply(Playhead &playhead, const Command &command) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;

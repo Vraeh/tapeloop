@@ -8,6 +8,7 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -141,12 +142,18 @@ MiniPlayer::MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows
 	// player can show. The timer is not started again while it runs, so that the player
 	// follows a drag that never pauses.
 	connect(position_, &QSlider::valueChanged, this, [this](int ms) {
+		if (heldClip_ && *heldClip_ != shownClip_) {
+			return;
+		}
 		pendingSeek_ = ms;
 		if (!seekTimer_->isActive()) {
 			seekTimer_->start(kSeekDelayMs);
 		}
 	});
 	connect(position_, &QSlider::sliderReleased, this, [this] { sendSeek(); });
+	// The slider lets go when it is disabled, but goes on with the same drag once it is
+	// enabled again, so only the mouse says how long it is held.
+	position_->installEventFilter(this);
 	timer_ = new QTimer(this);
 	connect(timer_, &QTimer::timeout, this, [this] { refresh(); });
 	refresh();
@@ -220,10 +227,7 @@ void MiniPlayer::sendSeek() noexcept
 	const int ms = *std::exchange(pendingSeek_, std::nullopt);
 	guarded([&] {
 		seekTimer_->stop();
-		const DockPlayer player = backend_.player();
-		if (player.loaded && player.clip == shownClip_) {
-			backend_.seekPlayer(std::chrono::milliseconds(ms));
-		}
+		backend_.seekPlayer(std::chrono::milliseconds(ms), shownClip_);
 	});
 }
 
@@ -283,6 +287,7 @@ void MiniPlayer::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
 	sendSeek();
+	heldClip_.reset();
 	releaseScrub();
 	if (timer_) {
 		timer_->stop();
@@ -291,7 +296,18 @@ void MiniPlayer::hideEvent(QHideEvent *event)
 
 bool MiniPlayer::eventFilter(QObject *watched, QEvent *event)
 {
-	if (event->type() == QEvent::FocusOut && scrubbing_) {
+	if (watched == position_) {
+		const QEvent::Type type = event->type();
+		if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+			const auto *mouse = static_cast<QMouseEvent *>(event);
+			if (mouse->buttons() == mouse->button()) {
+				heldClip_ = shownClip_;
+			}
+		} else if (type == QEvent::MouseButtonRelease &&
+			   static_cast<QMouseEvent *>(event)->buttons() == Qt::NoButton) {
+			heldClip_.reset();
+		}
+	} else if (event->type() == QEvent::FocusOut && scrubbing_) {
 		auto *button = qobject_cast<QPushButton *>(watched);
 		if (button && button->isDown()) {
 			button->setDown(false);

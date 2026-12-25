@@ -910,6 +910,37 @@ TEST_CASE_METHOD(ObsFixture, "a seek from the start given with a load lands in t
 	CHECK(player.state().position.count() == 0);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a seek for one clip never moves another", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	REQUIRE(expected.size() > 30);
+	auto fromStart = [&](size_t frame) {
+		return expected[frame].time - expected.front().time;
+	};
+
+	ReplayPlayer player(makeDecoder);
+	const uint64_t first = player.load(gopsOf(clip));
+	player.tick(kTick);
+	player.seekFromStart(fromStart(10), first);
+	player.tick(0ns);
+	REQUIRE(player.state().frame == 10);
+
+	// state() goes on giving the first clip's number until the tick.
+	const uint64_t second = player.load(gopsOf(clip));
+	REQUIRE(player.state().clip == first);
+	player.seekFromStart(fromStart(20), first);
+	player.tick(0ns);
+	CHECK(player.state().clip == second);
+	CHECK(player.state().frame == 0);
+
+	// Nor does it take the place of a seek given for the clip loaded last.
+	player.seekFromStart(fromStart(30), second);
+	player.seekFromStart(fromStart(20), first);
+	player.tick(0ns);
+	CHECK(player.state().frame == 30);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay player keeps the last of the seeks given between two ticks", "[obs][player]")
 {
 	const Clip clip = captureClip(4);

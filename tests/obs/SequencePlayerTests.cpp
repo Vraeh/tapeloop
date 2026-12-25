@@ -3450,6 +3450,39 @@ TEST_CASE_METHOD(ObsFixture, "a closed sequence unloads the replay cued and cues
 	CHECK(channelName().empty());
 }
 
+TEST_CASE_METHOD(ObsFixture, "a seek made on the dock for one source never moves the next", "[obs][sequence][dock]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	EventHost host;
+	CaptureManager manager(host);
+	ReplayLibrary library;
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	ManagerDockBackend dock(manager, &*sequence);
+
+	const Captured captured(library, {"a", "b"}, 120);
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(playing(*sequence) == "a");
+	const uint64_t first = dock.player().clip;
+	{
+		const TicksHeld held;
+		sequence->skip();
+		// The dock still reads the clip of the source before.
+		REQUIRE(dock.player().clip == first);
+		dock.seekPlayer(5s, first);
+	}
+	CHECK(sequence->state().source() == "b");
+	REQUIRE(playerUntil(*sequence, [&](const PlayerState &state) { return state.clip != first; }));
+	CHECK(dock.player().position < 5s);
+
+	dock.seekPlayer(5s, dock.player().clip);
+	CHECK(playerUntil(*sequence, [&](const PlayerState &) { return dock.player().position >= 5s; }));
+
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
 TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of the budget", "[obs][sequence][cue]")
 {
 	// Declared before the source, whose decoding thread writes it until it is destroyed.
