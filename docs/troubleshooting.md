@@ -251,8 +251,8 @@ A source that restarts when it becomes active:
   disk already` confirms the replay is on disk.
 - `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
   %s`, on macOS and Linux only: the replay is saved and plays as usual, but OBS is not
-  allowed to read the folder where Tapeloop made the new one, which it needs to be sure
-  that the new folder has reached the disk. The line comes only when a folder is made.
+  allowed to read the folder where Tapeloop made the new one, so Tapeloop could not make
+  sure that the new folder reached the disk. The line comes only when a folder is made.
   Giving OBS permission to read the folder that the line names helps the next folder made
   there, not the one already made.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be

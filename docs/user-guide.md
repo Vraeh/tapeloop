@@ -158,7 +158,8 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 - "<< Hold" and "Hold >>" scrub while held. A scrub starts at 0.5x, speeds up after a
   quarter of a second and reaches 4x after a second and a half, and stops when
   released. With more than one scrub button or hotkey held, it goes the way of the last
-  one pressed that is still held, and stops when none is.
+  one pressed that is still held, and stops when none is. It also stops when the player
+  goes on to another source or replay.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
