@@ -542,6 +542,47 @@ private:
 	bool released_ = false;
 };
 
+// Counts the UI tasks queued between a tick and the pass that follows it, where a cut has
+// that pass drawn out of place. Made before the sequence, for its tick to come first, and
+// right only while nothing runs those tasks between the two.
+class TasksMidPass {
+public:
+	TasksMidPass()
+	{
+		obs_add_tick_callback(tick, this);
+		obs_add_main_render_callback(render, this);
+	}
+
+	~TasksMidPass()
+	{
+		obs_remove_main_render_callback(render, this);
+		obs_remove_tick_callback(tick, this);
+	}
+
+	TasksMidPass(const TasksMidPass &) = delete;
+	TasksMidPass &operator=(const TasksMidPass &) = delete;
+	TasksMidPass(TasksMidPass &&) = delete;
+	TasksMidPass &operator=(TasksMidPass &&) = delete;
+
+	size_t value() const noexcept { return count_; }
+
+private:
+	static void tick(void *param, float) noexcept
+	{
+		static_cast<TasksMidPass *>(param)->before_ = UiTasks::pending();
+	}
+
+	static void render(void *param, uint32_t, uint32_t) noexcept
+	{
+		auto &self = *static_cast<TasksMidPass *>(param);
+		self.count_ += UiTasks::pending() - self.before_;
+	}
+
+	// The graphics thread only.
+	size_t before_ = 0;
+	std::atomic<size_t> count_{0};
+};
+
 // The source on air once the player has its clip and plays it.
 std::string playing(SequencePlayer &sequence)
 {
@@ -1393,6 +1434,50 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a part that plays out reaches the UI thread once, after a pass is drawn",
+		 "[obs][sequence][air]")
+{
+	registerReplaySource({});
+	registerFade();
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	// A clip of a sixth of a second.
+	const Captured captured(library, {"a"}, 2);
+	std::optional<TasksMidPass> early(std::in_place);
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 100ms};
+	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 100ms};
+	air.back.duration = 100ms;
+	sequence->setAir(air);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(sequence->state().phase() == AirPhase::Intro);
+	for (const AirPhase next : {AirPhase::Source, AirPhase::Outro, AirPhase::Live}) {
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+		// The pass that had it queued is over.
+		const TicksHeld held;
+		CHECK(UiTasks::run() == 1);
+		CHECK(sequence->state().phase() == next);
+	}
+	CHECK(sequence->air().leaving());
+	REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+	{
+		const TicksHeld held;
+		CHECK(UiTasks::run() == 1);
+	}
+	CHECK_FALSE(sequence->air().onAir());
+	waitForPasses(2);
+	CHECK(UiTasks::pending() == 0);
+	CHECK(early->value() == 0);
+
+	sequence.reset();
+	early.reset();
+	obs_wait_for_destroy_queue();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay put on air shows nothing of what was cued before", "[obs][sequence][air]")
 {
 	DecodeGate gate;
@@ -1462,7 +1547,7 @@ TEST_CASE_METHOD(ObsFixture, "a sequence goes back to live when cut short, and n
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.ended; }));
 	sequence->player()->step(-1);
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return !state.ended; }));
-	REQUIRE(UiTasks::pending() > 0);
+	REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
 	UiTasks::run();
 	CHECK(sequence->state().phase() == AirPhase::Source);
 	CHECK(sequence->state().source() == "a");
@@ -2283,25 +2368,15 @@ TEST_CASE_METHOD(ObsFixture, "a video intro put on air as soon as a way back tha
 {
 	registerFade();
 	VideoIntroSetup setup;
-	OBSSourceAutoRelease out;
-	SourcesHeld sources;
 	setup.playIntro();
-	{
-		// So that the way back cannot end before the hold is set.
-		const TicksHeld held;
-		setup.sequence->takeOffAir();
-		REQUIRE(setup.leaving());
-		out = obs_get_output_source(kAirChannel);
-		sources.holdWhen(
-			[&] { return !OBSSourceAutoRelease(obs_transition_get_source(out, OBS_TRANSITION_SOURCE_A)); });
-	}
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
 
-	// The tick that hands the end to the UI thread has yet to reach the intro's own.
-	REQUIRE(sources.waitHeld());
+	// The tick that saw the end was over before the UI thread heard of it, so libobs saw the
+	// intro go inactive and starts it again too, a tick apart.
 	REQUIRE(runUntil([&] { return !setup.leaving(); }));
 	setup.putOnAir();
-	sources.release();
-	REQUIRE(setup.startedTwice());
+	REQUIRE(runUntil([&] { return setup.started->value() >= 2; }));
 	CHECK(holdsFor(5500ms, [&] { return setup.phase() == AirPhase::Intro; }));
 }
 

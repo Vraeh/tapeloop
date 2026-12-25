@@ -90,6 +90,11 @@ on it:
   its end and hands that to the UI thread. The AirComposition's, while it is on the
   channel, hands what its signals noted and the deadline of a part to the UI thread.
 
+What the tick callbacks of the SequencePlayer and the AirComposition see reaches the UI
+thread once libobs has drawn the pass that follows the tick. A transition places what it
+shows as it ticks, so the pass that follows a cut made between the two could draw the
+new part out of place or not at all.
+
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
 
@@ -141,9 +146,9 @@ lock is released, in the order the presses came.
 
 The AirComposition listens to the `channel_change`, `media_started`, `media_ended` and
 `transition_stop` signals, which come on whatever thread libobs raises them. Their
-handlers only note what they saw, under a mutex, and the composition's tick callback
-queues a task to the UI thread for it. The handlers make no libobs call while that
-mutex is held, because `channel_change` comes with libobs's channel lock held. A
+handlers only note what they saw, under a mutex, and the composition queues a task to
+the UI thread for it from the graphics thread. The handlers make no libobs call while
+that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and

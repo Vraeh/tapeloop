@@ -80,13 +80,15 @@ SequencePlayer::SequencePlayer(const ReplayLibrary &library)
 	if (source_) {
 		player_ = replayPlayer(source_);
 	}
+	obs_add_main_rendered_callback(handleRendered, this);
 	obs_add_tick_callback(handleTick, this);
 }
 
 SequencePlayer::~SequencePlayer()
 {
-	// Waits for a tick running now, after which no end is handed over.
+	// Each waits for a tick or a pass running now, after which no end is handed over.
 	obs_remove_tick_callback(handleTick, this);
+	obs_remove_main_rendered_callback(handleRendered, this);
 	alive_.reset();
 	if (source_) {
 		obs_source_release(source_);
@@ -184,7 +186,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	live_ = replay->live;
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
-	// replay off air by the next tick at the latest, and only this press can say why.
+	// replay off air by the next pass at the latest, and only this press can say why.
 	if (!air_.channelFree()) {
 		refuseChannel(id);
 		return false;
@@ -522,6 +524,8 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 {
 	// Ticks run before the sources', so this sees the state of the frame before.
 	auto &self = *static_cast<SequencePlayer *>(data);
+	// Of the tick before, should libobs have drawn no pass since.
+	self.handOver();
 	if (!self.watching_.load(std::memory_order_relaxed)) {
 		return;
 	}
@@ -529,16 +533,29 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 	const bool newEnd = state.ended && !(self.seenEnded_ && self.seenClip_ == state.clip);
 	self.seenClip_ = state.clip;
 	self.seenEnded_ = state.ended;
-	if (!newEnd) {
+	if (newEnd) {
+		self.endedClip_ = state.clip;
+	}
+}
+
+void SequencePlayer::handleRendered(void *data) noexcept
+{
+	static_cast<SequencePlayer *>(data)->handOver();
+}
+
+void SequencePlayer::handOver() noexcept
+{
+	if (endedClip_ == 0) {
 		return;
 	}
+	// Should it fail, the next tick or pass tries again.
 	std::unique_ptr<EndedTask> task(new (std::nothrow) EndedTask);
 	if (!task) {
 		return;
 	}
-	task->alive = self.alive_;
-	task->player = &self;
-	task->clip = state.clip;
+	task->alive = alive_;
+	task->player = this;
+	task->clip = std::exchange(endedClip_, 0);
 	obs_queue_task(OBS_TASK_UI, runEnded, task.release(), false);
 }
 

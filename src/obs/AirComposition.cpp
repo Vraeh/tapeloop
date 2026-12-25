@@ -76,6 +76,7 @@ AirComposition::AirComposition(obs_source_t *replay, AirListener &listener)
 	  listener_(listener)
 {
 	signal_handler_connect(obs_get_signal_handler(), "channel_change", handleChannelChange, this);
+	obs_add_main_rendered_callback(handleRendered, this);
 	obs_add_tick_callback(handleTick, this);
 }
 
@@ -209,9 +210,10 @@ void AirComposition::destroy()
 	}
 	destroyed_ = true;
 	offAir(true);
-	// Waits for a tick running now, after which nothing is handed to the UI thread. The
-	// signals wait in the same way for a handler running now.
+	// Each waits for a tick or a pass running now, after which nothing is handed to the UI
+	// thread. The signals wait in the same way for a handler running now.
 	obs_remove_tick_callback(handleTick, this);
+	obs_remove_main_rendered_callback(handleRendered, this);
 	signal_handler_disconnect(obs_get_signal_handler(), "channel_change", handleChannelChange, this);
 	releaseTransition(in_);
 	releaseTransition(out_);
@@ -557,6 +559,8 @@ void AirComposition::handleTick(void *data, float) noexcept
 {
 	auto &self = *static_cast<AirComposition *>(data);
 	++self.ticks_;
+	// Of the tick before, should libobs have drawn no pass since.
+	self.handOver();
 	if (!self.armed_.load(std::memory_order_relaxed)) {
 		return;
 	}
@@ -594,7 +598,19 @@ void AirComposition::handleTick(void *data, float) noexcept
 			self.stopped_ = false;
 		}
 	}
-	obs_queue_task(OBS_TASK_UI, runTask, task.release(), false);
+	self.seen_ = std::move(task);
+}
+
+void AirComposition::handleRendered(void *data) noexcept
+{
+	static_cast<AirComposition *>(data)->handOver();
+}
+
+void AirComposition::handOver() noexcept
+{
+	if (seen_) {
+		obs_queue_task(OBS_TASK_UI, runTask, seen_.release(), false);
+	}
 }
 
 void AirComposition::runTask(void *param) noexcept

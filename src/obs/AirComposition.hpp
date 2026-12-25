@@ -170,10 +170,17 @@ private:
 	// there.
 	void offAir(bool emptyChannel);
 
+	// Gives the UI thread what the tick saw, once the pass that follows the tick is drawn. A
+	// transition places what it shows as it ticks, so a part it is set to between a tick
+	// and its pass is drawn by that pass where the part before was, or not at all. Told
+	// right after a pass, the UI thread has the time until the next tick to cut. A skip by
+	// hand comes whenever it comes, so now and then one still has a pass drawn like that.
+	void handOver() noexcept;
 	void onTask(const Task &task);
 	void probeDuration();
 
 	static void handleTick(void *data, float seconds) noexcept;
+	static void handleRendered(void *data) noexcept;
 	static void runTask(void *param) noexcept;
 	static void handleChannelChange(void *data, calldata_t *call) noexcept;
 	static void handleMediaStarted(void *data, calldata_t *call) noexcept;
@@ -228,6 +235,8 @@ private:
 	// tick's delay, or a look that finds nothing to do.
 	std::atomic<bool> armed_{false};
 	std::atomic<uint64_t> ticks_{0};
+	// The graphics thread only: what handOver() gives next.
+	std::unique_ptr<Task> seen_;
 
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

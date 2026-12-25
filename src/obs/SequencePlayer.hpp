@@ -130,10 +130,15 @@ private:
 	// Keeps the speed of the source on air for the next one, before anything that may
 	// change sources.
 	void keepRate() noexcept;
+	// Gives the UI thread the end the tick saw once the pass that follows the tick is drawn,
+	// for the reason AirComposition's handOver() has: the part after it can be an outro or
+	// the way back.
+	void handOver() noexcept;
 	void onEnded(uint64_t clip);
 	void partEnded() override;
 	void wentOffAir() override;
 	static void handleTick(void *data, float seconds) noexcept;
+	static void handleRendered(void *data) noexcept;
 	static void runEnded(void *param) noexcept;
 
 	const ReplayLibrary &library_;
@@ -169,6 +174,8 @@ private:
 	// The graphics thread only: the clip and end it saw last.
 	uint64_t seenClip_ = 0;
 	bool seenEnded_ = false;
+	// The clip whose end handOver() gives next; zero for none.
+	uint64_t endedClip_ = 0;
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
 
