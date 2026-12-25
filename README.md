@@ -54,8 +54,6 @@ one version to the next.
 - Replay audio. Replays play without sound for now.
 - Overlays on replays.
 - Stream Deck and MIDI controls.
-- Keeping the order of the sources and which ones are shown when OBS closes or the
-  scene collection changes.
 
 ## Requirements
 
