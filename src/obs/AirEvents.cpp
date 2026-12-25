@@ -30,6 +30,8 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 {
 	switch (event) {
 	case AirEvent::CollectionChanging:
+		manager.onSceneCollectionChanging();
+		[[fallthrough]];
 	case AirEvent::ScriptingShutdown:
 		// The last the frontend says before it empties every channel, which would look
 		// like another source taking the replay's.
@@ -46,6 +48,7 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 	case AirEvent::CollectionChanged:
 		// OBS sends it after every collection it loads, the first one included;
 		// FINISHED_LOADING comes only once.
+		manager.onSceneCollectionChanged();
 		sequence.open();
 		sequence.cueCurrent();
 		break;

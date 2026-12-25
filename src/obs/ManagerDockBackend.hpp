@@ -27,6 +27,7 @@ public:
 	bool moveSource(const std::string &uuid, const std::string &target) override;
 	BufferSettings settings() const override { return manager_.settings(); }
 	void setSettings(const BufferSettings &settings) override;
+	uint64_t collectionsOpened() const override { return manager_.collectionsOpened(); }
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
 

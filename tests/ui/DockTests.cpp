@@ -9,6 +9,7 @@
 #include "ui/TapeloopDock.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
@@ -26,6 +27,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFocusEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QListWidget>
 #include <QMimeData>
@@ -35,6 +37,7 @@
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <chrono>
@@ -2141,6 +2144,20 @@ bool isHold(PlayerControl control)
 	return control == PlayerControl::ScrubBackward || control == PlayerControl::ScrubForward;
 }
 
+// Has the dock's running timers end at once: the one that reads the backend, or the one
+// waiting for the player's window to stop moving.
+void runTimer(TapeloopDock &dock, bool singleShot = false)
+{
+	for (QTimer *timer : dock.findChildren<QTimer *>(Qt::FindDirectChildrenOnly)) {
+		if (timer->isActive() && timer->isSingleShot() == singleShot) {
+			const int interval = timer->interval();
+			timer->setInterval(0);
+			QApplication::processEvents();
+			timer->setInterval(interval);
+		}
+	}
+}
+
 void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key)
 {
 	QKeyEvent event(type, key, Qt::NoModifier);
@@ -2387,18 +2404,34 @@ TEST_CASE("the mini player's window takes the place each scene collection keeps"
 
 	// Another collection's settings put the window where that collection kept it.
 	backend.current.playerGeometry = first;
+	++backend.collections;
 	dock.refresh();
+	window = dock.playerWindow();
+	REQUIRE(window);
 	CHECK(window->size() == firstSize);
 	CHECK(backend.current.playerGeometry == first);
 
-	// Closed before the dock has seen the next collection, the window does not write the
-	// place it had over the one that collection kept.
+	// Closed while the next collection loads, or before the dock has seen it, the window
+	// does not write the place it had over the one that collection kept.
+	const bool loaded = GENERATE(false, true);
+	CAPTURE(loaded);
 	backend.current.playerGeometry = second;
+	if (loaded) {
+		++backend.collections;
+	}
 	CHECK(window->close());
 	CHECK(backend.current.playerGeometry == second);
+	if (!loaded) {
+		++backend.collections;
+	}
+	dock.refresh();
+	window = dock.playerWindow();
+	REQUIRE(window);
+	CHECK(window->isVisible());
 	CHECK(window->size() == secondSize);
+	CHECK(window->close());
 
-	// A collection that shows something else does not open the window the user closed.
+	// Settings that show something else do not open the window the user closed.
 	backend.current.playerShows = PlayerShows::Picture;
 	dock.refresh();
 	CHECK_FALSE(window->isVisible());
@@ -2431,6 +2464,194 @@ TEST_CASE("the mini player's window opens with the main window while the dock is
 	dock.refresh();
 	CHECK_FALSE(window->isVisible());
 	CHECK_FALSE(child<QWidget>(dock, "playerSlot")->findChild<QSlider *>("position"));
+}
+
+TEST_CASE("a scene collection opens the mini player's window while the dock is closed")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	BufferSettings inDock;
+	BufferSettings inWindow;
+	inWindow.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	const auto open = [&](const BufferSettings &settings) {
+		backend.current = settings;
+		++backend.collections;
+		runTimer(dock);
+	};
+	const auto windowOpen = [&] {
+		return dock.playerWindow() && dock.playerWindow()->isVisible();
+	};
+
+	SECTION("from a collection with the player in the dock")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->findChild<QSlider *>("position"));
+	}
+	SECTION("again after one with the player in the dock")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK(windowOpen());
+	}
+	SECTION("closed by the user, only with the next collection, even with the same settings")
+	{
+		// OBS opens the first collection before its main window shows.
+		backend.current = inWindow;
+		++backend.collections;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(backend.current);
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+	}
+	SECTION("with the dock open too")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		dock.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		CHECK(dock.playerWindow()->close());
+		runTimer(dock);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK(windowOpen());
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+		CHECK(child<QWidget>(dock, "playerSlot")->findChild<QSlider *>("position"));
+		dock.hide();
+	}
+	SECTION("without taking the keyboard, unlike the button")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		open(inWindow);
+		REQUIRE(windowOpen());
+		// The offscreen platform activates it all the same.
+		CHECK(dock.playerWindow()->testAttribute(Qt::WA_ShowWithoutActivating));
+		mainWindow.activateWindow();
+		QApplication::processEvents();
+		REQUIRE_FALSE(dock.playerWindow()->isActiveWindow());
+		child<QPushButton>(dock, "showPlayer")->click();
+		QApplication::processEvents();
+		CHECK(dock.playerWindow()->isActiveWindow());
+	}
+	SECTION("while OBS is in the tray, once its main window is back")
+	{
+		backend.current = inWindow;
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(windowOpen());
+		const QPointer<QWidget> last = dock.playerWindow();
+		mainWindow.hide();
+		open(inWindow);
+		REQUIRE(last);
+		CHECK(windowOpen());
+
+		// Closed, there is nothing to read the settings for until then.
+		CHECK(last->close());
+		const int reads = backend.settingsReads;
+		runTimer(dock);
+		CHECK(backend.settingsReads == reads);
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK(windowOpen());
+		CHECK_FALSE(last);
+
+		mainWindow.hide();
+		open(inDock);
+		CHECK_FALSE(windowOpen());
+	}
+	SECTION("not before the main window shows")
+	{
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+		mainWindow.show();
+		QApplication::processEvents();
+		CHECK(windowOpen());
+	}
+	SECTION("not once the main window is gone")
+	{
+		backend.current = inDock;
+		mainWindow.show();
+		QApplication::processEvents();
+		mainWindow.hide();
+		open(inWindow);
+		CHECK_FALSE(windowOpen());
+	}
+	CHECK_FALSE(dock.isVisible());
+}
+
+TEST_CASE("the place of the mini player's window stays in its own scene collection")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	mainWindow.show();
+	QApplication::processEvents();
+	REQUIRE(dock.playerWindow());
+	const QSize usual = dock.playerWindow()->size();
+	const QSize moved(usual.width() + 120, usual.height() + 90);
+
+	// Moved, and another collection opens before the place is kept. That one never kept
+	// a place either, so the settings do not tell the two apart.
+	dock.playerWindow()->resize(moved);
+	++backend.collections;
+	SECTION("the move ends before the dock sees the collection")
+	{
+		runTimer(dock, true);
+		CHECK(backend.settingsChanges == 0);
+	}
+	SECTION("the user closes the window before the dock sees the collection")
+	{
+		CHECK(dock.playerWindow()->close());
+		CHECK(backend.settingsChanges == 0);
+	}
+	SECTION("the dock sees the collection first") {}
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->isVisible());
+	CHECK(dock.playerWindow()->size() == usual);
+	CHECK(dock.playerWindow()->close());
+	CHECK(backend.current.playerGeometry != "");
+
+	// The first collection comes back with a place of its own, and keeps it.
+	QWidget elsewhere;
+	elsewhere.resize(moved);
+	const std::string kept = elsewhere.saveGeometry().toBase64().toStdString();
+	backend.current.playerGeometry = kept;
+	++backend.collections;
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->isVisible());
+	CHECK(dock.playerWindow()->size() == moved);
+	CHECK(backend.current.playerGeometry == kept);
 }
 
 TEST_CASE("every control of the mini player can be reached with the keyboard in order")
