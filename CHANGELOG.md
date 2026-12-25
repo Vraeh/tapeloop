@@ -6,3 +6,76 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+First version of Tapeloop, an instant replay plugin for OBS Studio 32.0 or newer on
+Windows 10 or 11, x64. It is an early test version: settings, names and file formats
+can still change from one version to the next.
+
+### Added
+
+- A Tapeloop dock that lists the video sources of the scene collection. Each source you
+  tick gets a buffer, a rolling compressed copy of its last seconds.
+- Buffers of 10 to 300 seconds, 60 by default, kept at the height of the canvas, of the
+  output or a fixed one from 360p to 2160p, and never above the source's own. Each
+  source can have its own length and resolution.
+- Buffers that start and stop with streaming and recording, or by hand with a button or
+  a hotkey.
+- A limit on the memory all buffers may hold together, a quarter of the computer's
+  memory by default. When the sources need more, every buffer is shortened by the same
+  share and the dock says so.
+- An option to keep the selected sources active while they are off air, for sources
+  that only run while active.
+- Automatic choice of the replay encoder: the hardware encoders of the graphics card
+  OBS renders on first, then those of other cards, then x264 on the CPU. It can use
+  NVENC, Quick Sync, AMF, Apple VideoToolbox and x264, and any of them the computer has
+  can be picked by hand. The encoders you stream and record with are never touched.
+- Replays in HEVC where the graphics card can encode it and in H.264 elsewhere, with an
+  option to use H.264 only.
+- Notes in the dock and in the OBS log when a source is not encoded the fastest way,
+  with the reason.
+- Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
+  with one clip per source, while the buffers go on recording.
+- Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
+  recording folder, with one folder per broadcast. They are listed again after a
+  restart.
+- A list of the replays of every broadcast, newest first. Replay files are checked when
+  they are read, and one that is damaged is marked and cannot be selected.
+- Tags on replays, saved with them, and a filter that shows only the replays with a tag.
+- A mini player, in the dock or in its own window, to look at a replay and find the
+  moment before it goes on air. It can show the controls, the picture or both.
+- Play and pause, reverse, speeds of 0.25x, 0.5x, 0.75x, 1x and 2x, and stepping one
+  frame at a time in both directions, on air as well as in the player.
+- Scrubbing in both directions while a button or a key is held, speeding up to 4x.
+- A sequence: the sources of a replay play one after another, in an order you set by
+  dragging them, without the ones you leave out.
+- Putting a replay on air over the program with a hotkey, without touching your scenes.
+  It goes back to live when the replay ends, or earlier with another hotkey.
+- An optional intro and outro, each a video or an image, and a transition of your choice
+  for going on air and for going back to live.
+- Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
+  speed, frames, scrubbing, skipping to the next source and moving between replays. None
+  has a key until you set one in the OBS hotkey settings.
+- Export of a replay to MP4 without encoding it again, one file per source, or more when
+  its codec or picture size changed during the replay.
+- Export of a whole replay with its tags to a single `.tplp` file. Another computer
+  lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
+- Settings saved with the scene collection.
+- A [user guide](docs/user-guide.md), a [troubleshooting page](docs/troubleshooting.md)
+  and a description of the [replay file format](docs/file-format.md).
+
+### Known limitations
+
+- Replays have no audio: not in the player, on air or in the exported MP4 files. The
+  program audio goes on as it was.
+- There are no overlays on replays.
+- There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
+- Going on air and coming off air have no button in the dock, only hotkeys.
+- The order of the sources and the ones left out of the sequence are forgotten when OBS
+  closes or the scene collection changes.
+- Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. They
+  take up disk space until you delete their files.
+- There is no import button for `.tplp` files.
+- NVIDIA NVENC is the only hardware encoder tried so far. Intel Quick Sync and AMD AMF
+  can be used but have not been tried.
+- The macOS build has not been run in OBS on a Mac, and it cannot play replays or export
+  them to MP4.
