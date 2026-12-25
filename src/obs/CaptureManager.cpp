@@ -11,6 +11,7 @@
 #include "core/ReplayWriter.hpp"
 
 #include "obs/ObsEncoders.hpp"
+#include "obs/RenderAdapter.hpp"
 #include "obs/SettingsData.hpp"
 
 #include <obs.hpp>
@@ -116,13 +117,63 @@ bool reactsToActivation(obs_source_t *source)
 	return false;
 }
 
+unsigned long long mib(uint64_t bytes) noexcept
+{
+	return (bytes >> 20) + ((bytes & 0xFFFFF) != 0 ? 1 : 0);
+}
+
+void logViewTrouble(obs_source_t *source, ViewTrouble trouble, ViewDoubt doubt, const ViewRequest &request)
+{
+	const char *name = obs_source_get_name(source);
+	switch (trouble) {
+	case ViewTrouble::LowMemory:
+		blog(LOG_WARNING,
+		     "[tapeloop] Video memory is short for '%s'. Its replays work, but OBS may stutter: it is not the "
+		     "optimal path",
+		     name);
+		break;
+	case ViewTrouble::WaitingForMemory:
+		if (doubt == ViewDoubt::LowMemory && request.room) {
+			const uint64_t extra = request.cost - std::min(request.cost, request.replaced);
+			blog(LOG_WARNING,
+			     "[tapeloop] '%s' needs about %llu MiB of free video memory and there are %llu MiB; trying "
+			     "again on its own",
+			     name, mib(extra + ViewMemoryGate::kReserve),
+			     static_cast<unsigned long long>(*request.room >> 20));
+		} else {
+			blog(LOG_WARNING,
+			     "[tapeloop] Could not get about %llu MiB of video memory for '%s'; trying again on its own",
+			     mib(request.cost), name);
+		}
+		break;
+	case ViewTrouble::WaitingForUser:
+		blog(LOG_WARNING,
+		     "[tapeloop] Could not get about %llu MiB of video memory for '%s' after several tries; to try "
+		     "again, untick it in the dock and tick it again",
+		     mib(request.cost), name);
+		break;
+	case ViewTrouble::None:
+	case ViewTrouble::TooLarge: // Logged by the capture, with the size.
+		break;
+	}
+}
+
 } // namespace
 
-CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4)
+CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions)
 	: host_(host),
 	  exporter_(std::move(mp4)),
+	  conditions_(std::move(conditions)),
 	  physicalMemory_(os_get_sys_total_size())
 {
+	if (!conditions_.room) {
+		conditions_.room = videoMemoryRoom;
+	}
+	if (!conditions_.now) {
+		conditions_.now = [] {
+			return Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
+		};
+	}
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
 }
 
@@ -133,17 +184,27 @@ CaptureManager::~CaptureManager()
 
 void CaptureManager::setSettings(BufferSettings settings)
 {
-	if (foreignSettings_) {
-		blog(LOG_WARNING, "[tapeloop] This scene collection holds settings of another version; "
-				  "changes made here are not saved");
-	}
 	settings_ = std::move(settings);
 	updateName(settings_.replayAudio);
 	lifecycle_.setStartWithOutputs(settings_.startWithOutputs);
 	reconcile();
-	if (!foreignSettings_) {
-		host_.requestSave();
+	saveEdit();
+}
+
+void CaptureManager::setSequence(std::vector<SequenceEntry> sequence)
+{
+	settings_.sequence = std::move(sequence);
+	saveEdit();
+}
+
+void CaptureManager::saveEdit()
+{
+	if (foreignSettings_) {
+		blog(LOG_WARNING, "[tapeloop] This scene collection holds settings of another version; "
+				  "changes made here are not saved");
+		return;
 	}
+	host_.requestSave();
 }
 
 bool CaptureManager::manualStart()
@@ -208,7 +269,9 @@ void CaptureManager::onExit()
 
 void CaptureManager::poll()
 {
-	if (exiting_) {
+	// With the graphics context entered no capture starts, and stopping one can deadlock
+	// with the graphics thread; the next poll does what this one would have.
+	if (exiting_ || gs_get_context()) {
 		return;
 	}
 	takeStoreResults();
@@ -242,6 +305,7 @@ void CaptureManager::poll()
 	}
 
 	std::optional<std::vector<EncoderInfo>> candidates;
+	roundRoom_.reset();
 	for (const std::string &uuid : settings_.selectedSources()) {
 		auto found = entries_.find(uuid);
 		const bool fresh = found == entries_.end();
@@ -261,10 +325,13 @@ void CaptureManager::poll()
 			// source's new size; the buffer sees the restart as a discontinuity.
 			blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
 			stop(uuid, entry);
+			entry.replacedCost = entry.viewCost;
 			outcome = start(uuid, entry, true, false, candidates);
+			entry.replacedCost = 0;
 		} else {
 			// What leaves a source out of activation can change while it is captured.
 			updateActivation(uuid, entry, entry.source);
+			recheckLowMemory(entry);
 		}
 		// A failed entry stays, so that only what poll is meant to retry is tried again.
 		if (outcome == StartOutcome::SourceRemoved) {
@@ -295,6 +362,15 @@ void CaptureManager::save(obs_data_t *collection) const
 		}
 	}
 	saved.sources = std::move(kept);
+	std::vector<SavedSequenceEntry> listed;
+	for (SavedSequenceEntry &entry : saved.sequence) {
+		OBSSourceAutoRelease found = sourceByUuid(entry.uuid);
+		if (found) {
+			entry.name = obs_source_get_name(found);
+			listed.push_back(std::move(entry));
+		}
+	}
+	saved.sequence = std::move(listed);
 	OBSDataAutoRelease data = createSettingsData(saved);
 	obs_data_set_obj(collection, kSettingsKey, data);
 }
@@ -304,6 +380,7 @@ void CaptureManager::load(obs_data_t *collection)
 	foreignSettings_ = nullptr;
 	savedNames_.clear();
 	BufferSettings settings;
+	std::map<std::string, std::string> listedNames;
 	OBSDataAutoRelease data = obs_data_get_obj(collection, kSettingsKey);
 	if (data) {
 		const SavedSettings saved = readSettingsData(data);
@@ -311,6 +388,9 @@ void CaptureManager::load(obs_data_t *collection)
 			settings = std::move(*loaded);
 			for (const SavedSource &source : saved.sources) {
 				savedNames_[source.uuid] = source.name;
+			}
+			for (const SavedSequenceEntry &entry : saved.sequence) {
+				listedNames.emplace(entry.uuid, entry.name);
 			}
 		} else {
 			blog(LOG_WARNING,
@@ -332,6 +412,7 @@ void CaptureManager::load(obs_data_t *collection)
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());
 	}
+	matchSequenceByName(settings.sequence, listedNames, inputs);
 
 	settings_ = std::move(settings);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
@@ -356,6 +437,7 @@ SourceStatus CaptureManager::status(const std::string &uuid) const
 		status.stats = found->second->capture.stats();
 		status.activationLeftOut = found->second->activationLeftOut;
 		status.budgetLimited = found->second->budgetLimited;
+		status.viewTrouble = found->second->viewTrouble;
 	}
 	status.hevcFailed = failedHevc_.contains(uuid);
 	return status;
@@ -484,11 +566,11 @@ bool CaptureManager::untagReplay(uint64_t id, std::string_view tag)
 
 bool CaptureManager::deleteReplayTag(std::string_view tag)
 {
-	const std::vector<uint64_t> carrying = library_.list(tag);
+	const std::vector<uint64_t> holding = library_.heldBy(tag);
 	if (!library_.deleteTag(tag)) {
 		return false;
 	}
-	for (const uint64_t id : carrying) {
+	for (const uint64_t id : holding) {
 		saveTags(id);
 	}
 	return true;
@@ -539,7 +621,7 @@ bool CaptureManager::exportReplay(uint64_t id, ExportFormat format)
 	request.manifest = replay->manifest;
 	request.index = replay->index;
 	request.live = replay->live;
-	request.tags = replay->tags;
+	request.tags = tagsToWrite(*replay);
 	blog(LOG_INFO, "[tapeloop] Exporting '%s' %s", status.name.c_str(),
 	     format == ExportFormat::Mp4 ? "to MP4" : "as a replay file");
 	const uint64_t ticket = exporter_.exportReplay(std::move(request));
@@ -627,6 +709,11 @@ void CaptureManager::takeStoreResults()
 			     static_cast<unsigned long long>(id), utf8FromPath(result.written->manifest).c_str(),
 			     static_cast<unsigned long long>(result.written->bytesAppended),
 			     result.written->gopsAppended, result.written->gopsShared);
+			if (!result.written->warning.empty()) {
+				blog(LOG_WARNING,
+				     "[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss: %s",
+				     static_cast<unsigned long long>(id), result.written->warning.c_str());
+			}
 			// Tags given while it was being written were not in the capture.
 			const bool tagged = !library_.tagsOf(id).empty();
 			library_.stored(id, result.written->manifest, std::move(result.written->index));
@@ -654,14 +741,24 @@ void CaptureManager::takeStoreResults()
 			for (const std::string &error : result.scan->errors) {
 				blog(LOG_WARNING, "[tapeloop] Reading the replays on disk: %s", error.c_str());
 			}
+			LeftOutTags leftOut;
 			for (const FoundReplay &found : result.scan->replays) {
 				if (!found.intact) {
 					blog(LOG_WARNING, "[tapeloop] The replay '%s' is damaged",
 					     utf8FromPath(found.manifest).c_str());
 				}
-				library_.addFound(found);
+				library_.addFound(found, leftOut);
 			}
 			blog(LOG_INFO, "[tapeloop] Found %zu replays on disk", result.scan->replays.size());
+			if (const size_t left = leftOut.pastReplayLimit + leftOut.pastLibraryLimit + leftOut.tooLong;
+			    left != 0) {
+				blog(LOG_WARNING,
+				     "[tapeloop] Left %zu tags of replays on disk out of the tag list, %zu for being "
+				     "past %zu on a replay, %zu for being past %zu in all and %zu for being longer than "
+				     "%zu characters; their files keep them",
+				     left, leftOut.pastReplayLimit, kMaxTagsPerReplay, leftOut.pastLibraryLimit,
+				     kMaxTags, leftOut.tooLong, kMaxTagLength);
+			}
 			break;
 		}
 	}
@@ -681,7 +778,7 @@ void CaptureManager::saveTags(uint64_t id)
 {
 	const Replay *replay = library_.find(id);
 	if (replay && replay->state == ReplayState::Stored && !replay->manifest.empty()) {
-		store_.writeTags(replay->manifest, replay->tags);
+		store_.writeTags(replay->manifest, tagsToWrite(*replay));
 	}
 }
 
@@ -693,6 +790,9 @@ void CaptureManager::reconcile()
 	const bool stopped = wasRunning_ && !lifecycle_.running();
 	if (lifecycle_.running() && !wasRunning_) {
 		nameBroadcast();
+		for (auto &[uuid, entry] : entries_) {
+			entry->viewHistory.buffersStarted();
+		}
 	}
 	wasRunning_ = lifecycle_.running();
 
@@ -709,6 +809,12 @@ void CaptureManager::reconcile()
 	if (!lifecycle_.running()) {
 		for (auto &[uuid, entry] : entries_) {
 			stop(uuid, *entry);
+			// The next start keeps neither the replays nor the place of this one.
+			entry->retry = false;
+			entry->retryKeepsBuffer = false;
+			entry->viewTrouble = ViewTrouble::None;
+			entry->loggedTrouble = ViewTrouble::None;
+			entry->viewCost = 0;
 		}
 		applyBudget();
 		if (stopped) {
@@ -717,6 +823,7 @@ void CaptureManager::reconcile()
 		return;
 	}
 	std::optional<std::vector<EncoderInfo>> candidates;
+	roundRoom_.reset();
 	for (const std::string &uuid : settings_.selectedSources()) {
 		auto found = entries_.find(uuid);
 		if (found == entries_.end()) {
@@ -725,7 +832,11 @@ void CaptureManager::reconcile()
 		Entry &entry = *found->second;
 		if (entry.capture.active()) {
 			updateActivation(uuid, entry, entry.source);
-		} else if (start(uuid, entry, false, false, candidates) == StartOutcome::SourceRemoved) {
+			continue;
+		}
+		// A restart that waits still has the replays from before it.
+		const bool keepBuffer = entry.retry && entry.retryKeepsBuffer;
+		if (start(uuid, entry, keepBuffer, false, candidates) == StartOutcome::SourceRemoved) {
 			entries_.erase(found);
 		}
 	}
@@ -808,7 +919,16 @@ uint64_t CaptureManager::memoryNeeded() const
 
 uint64_t CaptureManager::memoryBudget() const
 {
-	return bufferBudget(settings_.bufferMemoryMiB, physicalMemory_);
+	return budgetBesidePlayback(bufferBudget(settings_.bufferMemoryMiB, physicalMemory_), playbackBytes_);
+}
+
+void CaptureManager::setPlaybackBytes(uint64_t bytes)
+{
+	if (bytes == playbackBytes_) {
+		return;
+	}
+	playbackBytes_ = bytes;
+	applyBudget();
 }
 
 CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entry &entry, bool keepBuffer, bool quiet,
@@ -825,19 +945,44 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 		entry.retry = true;
 		return StartOutcome::Failed;
 	}
+	if (entry.viewTrouble == ViewTrouble::WaitingForUser) {
+		return StartOutcome::Failed;
+	}
+	FrameSize size{obs_source_get_width(source), obs_source_get_height(source)};
+	const bool sized = size.width > 0 && size.height > 0;
+	// Nothing here shows it meanwhile, and some sources have no size then. Showing one to
+	// look would find it too large again, every other poll.
+	if (entry.viewTrouble == ViewTrouble::TooLarge && (!sized || SourceCapture::tooLarge(size))) {
+		entry.retry = true;
+		return StartOutcome::Failed;
+	}
 	// Before the size: a media source that plays only while active has no size until it
 	// is.
 	updateActivation(uuid, entry, source);
-	if (quiet && (obs_source_get_width(source) == 0 || obs_source_get_height(source) == 0)) {
+	size = {obs_source_get_width(source), obs_source_get_height(source)};
+	if (quiet && (size.width == 0 || size.height == 0)) {
 		entry.capture.hold(source);
+		entry.viewTrouble = ViewTrouble::None;
+		entry.retry = true;
+		return StartOutcome::Failed;
+	}
+	if (quiet && entry.viewTrouble == ViewTrouble::WaitingForMemory && size == entry.triedSize &&
+	    conditions_.now() < entry.lookAt) {
 		entry.retry = true;
 		return StartOutcome::Failed;
 	}
 
-	const StartResult result = entry.capture.start(source, captureSettings(uuid, candidates), keepBuffer);
+	ViewAttempt attempt;
+	CaptureSettings settings = captureSettings(uuid, candidates);
+	settings.admitView = [&](const ViewPlan &plan) {
+		return admitView(entry, plan, attempt);
+	};
+	const StartResult result = entry.capture.start(source, settings, keepBuffer);
+	settleView(entry, source, attempt, result);
 	if (result != StartResult::Started) {
-		entry.retry = result == StartResult::NoSourceSize;
-		if (!entry.retry) {
+		entry.retry = entry.retry || result == StartResult::NoSourceSize ||
+			      result == StartResult::InsideGraphics;
+		if (!entry.retry || entry.viewTrouble == ViewTrouble::TooLarge) {
 			entry.activation.reset();
 		}
 		return StartOutcome::Failed;
@@ -847,6 +992,103 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	signal_handler_connect(obs_source_get_signal_handler(source), "remove", handleRemove, &entry.removed);
 	entry.source = std::move(source);
 	return StartOutcome::Started;
+}
+
+bool CaptureManager::admitView(Entry &entry, const ViewPlan &plan, ViewAttempt &attempt)
+{
+	attempt.asked = true;
+	attempt.size = plan.source;
+	attempt.request = {.cost = viewMemoryCost(plan.source, plan.output, plan.encoderTextures),
+			   .replaced = entry.replacedCost,
+			   .ran = entry.viewCost,
+			   .room = roomLeft(),
+			   .now = conditions_.now()};
+	attempt.answer = viewGate_.ask(entry.viewHistory, attempt.request);
+	if (attempt.answer.start == ViewStart::Rehearse && !rehearseView(plan)) {
+		viewGate_.failed(entry.viewHistory, attempt.request, ViewFailure::Rehearsal);
+		attempt.answer = viewGate_.ask(entry.viewHistory, attempt.request);
+	}
+	return attempt.answer.start != ViewStart::Wait;
+}
+
+void CaptureManager::settleView(Entry &entry, obs_source_t *source, const ViewAttempt &attempt, StartResult result)
+{
+	if (result == StartResult::InsideGraphics) {
+		return;
+	}
+	const ViewRequest &request = attempt.request;
+	ViewAnswer answer = attempt.answer;
+	ViewTrouble trouble = ViewTrouble::None;
+	if (result == StartResult::SourceTooLarge) {
+		trouble = ViewTrouble::TooLarge;
+	} else if (attempt.asked && (result == StartResult::ViewRefused || result == StartResult::ViewFailed)) {
+		if (result == StartResult::ViewFailed) {
+			viewGate_.failed(entry.viewHistory, request,
+					 answer.start == ViewStart::Rehearse ? ViewFailure::RehearsedView
+									     : ViewFailure::PlainView);
+			answer = viewGate_.ask(entry.viewHistory, request);
+		}
+		trouble = answer.until ? ViewTrouble::WaitingForMemory : ViewTrouble::WaitingForUser;
+		entry.triedSize = attempt.size;
+		entry.lookAt = answer.until.value_or(Nanoseconds{0});
+	} else if (attempt.asked && result != StartResult::Error) {
+		entry.viewHistory.viewStarted();
+	}
+
+	if (result == StartResult::Started) {
+		entry.viewCost = request.cost;
+		if (std::optional<uint64_t> &room = roomLeft()) {
+			// Whole, even when it replaces another: the report may count that one as gone.
+			*room -= std::min(*room, request.cost);
+		}
+		// A view no larger than the one it replaces is let in whatever the room, which
+		// may or may not show yet what the old one gave back.
+		const bool stillLow = entry.viewTrouble == ViewTrouble::LowMemory && request.room &&
+				      *request.room < request.cost + ViewMemoryGate::kReserve;
+		if (answer.doubt == ViewDoubt::LowMemory || stillLow) {
+			trouble = ViewTrouble::LowMemory;
+			entry.lookAt = request.now + ViewMemoryGate::kRecheck;
+		}
+	} else if (trouble == ViewTrouble::TooLarge) {
+		entry.retry = true;
+	} else if (trouble == ViewTrouble::WaitingForMemory) {
+		// Shown, so that a source that only has its size while shown can change it.
+		entry.capture.hold(source);
+		entry.retry = true;
+	} else if (trouble == ViewTrouble::WaitingForUser) {
+		entry.capture.stop();
+	}
+
+	if (trouble != entry.loggedTrouble) {
+		logViewTrouble(source, trouble, answer.doubt, request);
+	}
+	entry.viewTrouble = trouble;
+	entry.loggedTrouble = trouble;
+}
+
+void CaptureManager::recheckLowMemory(Entry &entry)
+{
+	if (entry.viewTrouble != ViewTrouble::LowMemory) {
+		return;
+	}
+	const Nanoseconds now = conditions_.now();
+	if (now < entry.lookAt) {
+		return;
+	}
+	entry.lookAt = now + ViewMemoryGate::kRecheck;
+	const std::optional<uint64_t> &room = roomLeft();
+	if (room && *room >= ViewMemoryGate::kReserve) {
+		entry.viewTrouble = ViewTrouble::None;
+		entry.loggedTrouble = ViewTrouble::None;
+	}
+}
+
+std::optional<uint64_t> &CaptureManager::roomLeft()
+{
+	if (!roundRoom_) {
+		roundRoom_ = conditions_.room();
+	}
+	return *roundRoom_;
 }
 
 void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats)

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/DecodePlanner.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
@@ -134,8 +135,10 @@ public:
 	// Measured from the first frame of the clip the seek applies to, so that one given
 	// right after load() lands in the new clip, which state() reports only after a tick.
 	void seekFromStart(Nanoseconds offset) noexcept;
-	void beginScrub(ScrubDirection direction) noexcept;
-	void endScrub() noexcept;
+	// As the Playhead's. The release of a hold is never dropped, however many controls
+	// came before it.
+	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
+	void releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 
 	void tick(Nanoseconds elapsed) noexcept;
 	// Inside the graphics context. Draws at the origin of the current matrix, scaled to
@@ -163,8 +166,8 @@ private:
 		Step,
 		Seek,
 		SeekFromStart,
-		BeginScrub,
-		EndScrub
+		HoldScrub,
+		ReleaseScrub
 	};
 	struct Command {
 		Control control = Control::Play;
@@ -205,8 +208,12 @@ private:
 		bool onGpu = false;
 	};
 
-	// The controls of a tick are far fewer than this; one past them is dropped.
+	// The controls of a tick are far fewer than this. One past them, as when OBS does not
+	// tick for a while, is dropped, and the log says so at most once a minute. The release
+	// of a scrub hold is not, as a scrub must not outlast the input that held it: the room
+	// past them fits one release of each hold.
 	static constexpr size_t kMaxCommands = 64;
+	static constexpr size_t kCommandRoom = kMaxCommands + kScrubHolders * kScrubDirections;
 
 	void command(Control control, int64_t value) noexcept;
 	static void apply(Playhead &playhead, const Command &command) noexcept;
@@ -226,12 +233,14 @@ private:
 	DecodePlannerConfig plannerConfig_;
 	GpuPictures *gpu_;
 
-	// Under mutex_: the controls given since the last tick, the clip loaded last, what
-	// the decoding side is asked for, and the state.
+	// Under mutex_: the controls given since the last tick and the pace of the log line
+	// for those dropped, the clip loaded last, what the decoding side is asked for, and
+	// the state.
 	mutable std::mutex mutex_;
 	std::condition_variable wake_;
-	std::array<Command, kMaxCommands> commands_{};
+	std::array<Command, kCommandRoom> commands_{};
 	size_t commandCount_ = 0;
+	FailurePacer drops_;
 	uint64_t loads_ = 0;
 	bool timesPending_ = false;
 	// How many of the commands came before the load.
@@ -251,7 +260,7 @@ private:
 
 	// tick() only. The clip goes to render() through state_.
 	Playhead playhead_;
-	std::array<Command, kMaxCommands> applying_{};
+	std::array<Command, kCommandRoom> applying_{};
 	std::vector<Nanoseconds> loadingTimes_;
 	uint64_t clip_ = 0;
 	size_t frames_ = 0;

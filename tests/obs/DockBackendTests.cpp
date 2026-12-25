@@ -3,19 +3,25 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
+#include "ViewComputer.hpp"
 
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/ViewMemory.hpp"
+#include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 
 #include <algorithm>
@@ -34,10 +40,14 @@ using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::SequenceEntry;
+using tapeloop::ViewMemoryGate;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::ViewComputer;
+using tapeloop::test::waitFor;
 using tapeloop::ui::AudioSourceChoice;
 using tapeloop::ui::SourceState;
 
@@ -155,6 +165,79 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees a source waiting for its size", "[ob
 	REQUIRE(sources.size() == 1);
 	CHECK(sources[0].state == SourceState::Waiting);
 	REQUIRE(backend.toggleRunning());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees what the video memory allows a source", "[obs][dock][view-memory]")
+{
+	OBSSourceAutoRelease large = createTestPattern(5120, 1440, "Large");
+	OBSSourceAutoRelease small = createTestPattern(320, 180, "Small");
+	OfflineHost host;
+	ViewComputer computer;
+	// The small source runs on whatever there is.
+	computer.room = 0;
+	CaptureManager manager(host, {}, computer.conditions());
+	ManagerDockBackend backend(manager);
+	backend.setSettings(capturing({obs_source_get_uuid(large), obs_source_get_uuid(small)}));
+	REQUIRE(backend.toggleRunning());
+
+	auto sources = backend.sources();
+	REQUIRE(sources.size() == 2);
+	CHECK(sources[0].state == SourceState::WaitingForVideoMemory);
+	CHECK_FALSE(sources[0].lowVideoMemory);
+	CHECK(sources[1].state == SourceState::Running);
+	CHECK(sources[1].lowVideoMemory);
+
+	computer.room = uint64_t{4} << 30;
+	computer.now += ViewMemoryGate::kRecheck;
+	manager.poll();
+	sources = backend.sources();
+	CHECK(sources[0].state == SourceState::Running);
+	CHECK_FALSE(sources[1].lowVideoMemory);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees a source too large to capture until it is smaller",
+		 "[obs][dock][view-memory]")
+{
+	// What a hidden source reports: no size, or an old one.
+	const char *hiddenSize = GENERATE("size_only_when_shown", "size_of_last_shown");
+	CAPTURE(hiddenSize);
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 8193);
+	obs_data_set_int(settings, "height", 180);
+	obs_data_set_bool(settings, hiddenSize, true);
+	OBSSourceAutoRelease window = obs_source_create(tapeloop::test::kTestPatternId, "Window", settings, nullptr);
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	const auto state = [&] {
+		return backend.sources().front().state;
+	};
+	const auto turnsTo = [&](SourceState wanted) {
+		return waitFor(
+			[&] {
+				manager.poll();
+				return state() == wanted;
+			},
+			std::chrono::seconds(5));
+	};
+	backend.setSettings(capturing({obs_source_get_uuid(window)}));
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(turnsTo(SourceState::TooLarge));
+
+	obs_data_set_int(settings, "width", 320);
+	obs_source_update(window, settings);
+	// OBS hands the source its settings with a later frame.
+	const uint32_t frames = obs_get_total_frames();
+	REQUIRE(waitFor([&] { return obs_get_total_frames() - frames > 3; }, std::chrono::seconds(5)));
+	manager.poll();
+	CHECK(state() == SourceState::TooLarge);
+
+	// Showing it once is enough: from then on its buffer shows it.
+	obs_source_inc_showing(window);
+	CHECK(turnsTo(SourceState::Running));
+	obs_source_dec_showing(window);
+	manager.poll();
+	CHECK(state() == SourceState::Running);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock sees a source left out of activation", "[obs][dock]")
@@ -665,6 +748,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources in the order of the rep
 		// The sources it did not have yet join the sequence where the dock lists them.
 		REQUIRE(backend.setShown(uuidB, false));
 		CHECK(keysOf(sequence) == std::vector<std::string>{"gone", uuidC + "-", uuidA, uuidB + "-"});
+		CHECK(host.saves == 1);
+		CHECK(manager.settings().sequence ==
+		      std::vector<SequenceEntry>(sequence.state().sequence().entries().begin(),
+						 sequence.state().sequence().entries().end()));
 		CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera-", "A camera", "B camera-"});
 
 		REQUIRE(backend.moveSource(uuidB, uuidC));
@@ -673,14 +760,54 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources in the order of the rep
 		REQUIRE(backend.moveSource(uuidB, uuidA));
 		CHECK(keysOf(sequence) == std::vector<std::string>{"gone", uuidC + "-", uuidA, uuidB + "-"});
 
+		CHECK(host.saves == 3);
+		CHECK(manager.settings().sequence.size() == 4);
+		CHECK(manager.settings().sequence[1] == SequenceEntry{uuidC, false});
+
 		CHECK_FALSE(backend.moveSource(uuidA, "unknown"));
 		CHECK_FALSE(backend.setShown("unknown", true));
+		CHECK(host.saves == 3);
 	}
 
 	ManagerDockBackend alone(manager);
 	CHECK(namesOf(alone.sources()) == std::vector<std::string>{"A camera", "B camera", "C camera"});
 	CHECK_FALSE(alone.setShown(uuidA, false));
 	CHECK_FALSE(alone.moveSource(uuidA, uuidB));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock's list comes back with the scene collection", "[obs][dock]")
+{
+	tapeloop::obs::registerReplaySource({});
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 320);
+	obs_data_set_int(settings, "height", 180);
+	OBSSourceAutoRelease a = obs_source_create(tapeloop::test::kTestPatternId, "A camera", settings, nullptr);
+	OBSSourceAutoRelease c = obs_source_create(tapeloop::test::kTestPatternId, "C camera", settings, nullptr);
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidC = obs_source_get_uuid(c);
+	OfflineHost host;
+	OBSDataAutoRelease collection = obs_data_create();
+	{
+		OBSSourceAutoRelease b =
+			obs_source_create(tapeloop::test::kTestPatternId, "B camera", settings, nullptr);
+		CaptureManager manager(host);
+		SequencePlayer sequence(manager.library());
+		ManagerDockBackend backend(manager, &sequence);
+		REQUIRE(backend.moveSource(obs_source_get_uuid(b), uuidA));
+		REQUIRE(backend.moveSource(uuidC, uuidA));
+		REQUIRE(backend.setShown(uuidA, false));
+		CHECK(namesOf(backend.sources()) == std::vector<std::string>{"B camera", "C camera", "A camera-"});
+		manager.save(collection);
+	}
+
+	// B camera is deleted since the save, and a source that sorts first is added.
+	OBSSourceAutoRelease added = obs_source_create(tapeloop::test::kTestPatternId, "0 camera", settings, nullptr);
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library());
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA + "-"});
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera-", "0 camera"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a drag moves the source the dock showed, though the list changed since", "[obs][dock]")
@@ -730,6 +857,16 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	REQUIRE(backend.moveSource(uuidC, uuidA));
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA, uuidB + "-"});
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera", "B camera-"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what the dock logs goes to the log of OBS as it is", "[obs][dock]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	const tapeloop::test::LogCounter said("[tapeloop] %s");
+	// Not taken for a format.
+	ManagerDockBackend(manager).log("The dock could not update the sources: 100%s %n");
+	CHECK(said.lines == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when there is one", "[obs][dock]")
@@ -815,6 +952,32 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::ScrubForward, false);
 	REQUIRE(tapeloop::test::waitFor([&] { return !sequence.player()->state().scrubbing; },
 					std::chrono::seconds(10)));
+
+	// The keys and the dock each let go of their own hold only, and the scrub goes on the
+	// way of the one still held.
+	using tapeloop::obs::HotkeyAction;
+	using tapeloop::obs::runHotkey;
+	const auto scrubbing = [&] {
+		return sequence.player()->state().scrubbing;
+	};
+	const auto stillScrubbing = [&] {
+		return !tapeloop::test::waitFor([&] { return !scrubbing(); }, std::chrono::milliseconds(500));
+	};
+	backend.controlPlayer(PlayerControl::ScrubForward, true);
+	runHotkey(HotkeyAction::ScrubBackward, true, manager, sequence);
+	REQUIRE(tapeloop::test::waitFor(scrubbing, std::chrono::seconds(10)));
+	runHotkey(HotkeyAction::ScrubBackward, false, manager, sequence);
+	const tapeloop::Nanoseconds turned = backend.player().position;
+	REQUIRE(tapeloop::test::waitFor([&] { return scrubbing() && backend.player().position > turned; },
+					std::chrono::seconds(10)));
+	runHotkey(HotkeyAction::ScrubForward, true, manager, sequence);
+	backend.controlPlayer(PlayerControl::ScrubForward, false);
+	CHECK(stillScrubbing());
+	backend.controlPlayer(PlayerControl::ScrubBackward, true);
+	runHotkey(HotkeyAction::ScrubForward, false, manager, sequence);
+	CHECK(stillScrubbing());
+	backend.controlPlayer(PlayerControl::ScrubBackward, false);
+	REQUIRE(tapeloop::test::waitFor([&] { return !scrubbing(); }, std::chrono::seconds(10)));
 	sequence.takeOffAir();
 
 	REQUIRE(backend.toggleRunning());

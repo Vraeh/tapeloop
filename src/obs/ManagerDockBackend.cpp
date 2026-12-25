@@ -3,6 +3,7 @@
 
 #include "obs/ManagerDockBackend.hpp"
 
+#include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
 
 #include "obs/ObsEncoders.hpp"
@@ -39,19 +40,27 @@ bool addVideoInput(void *param, obs_source_t *source) noexcept
 	return true;
 }
 
-ui::SourceState stateOf(CaptureState state)
+ui::SourceState stateOf(const SourceStatus &status)
 {
-	switch (state) {
-	case CaptureState::Running:
+	const CaptureState state = status.stats.state;
+	if (state == CaptureState::Running) {
 		return ui::SourceState::Running;
-	case CaptureState::Failed:
+	}
+	if (state == CaptureState::Failed) {
 		return ui::SourceState::Failed;
-	case CaptureState::Waiting:
-		return ui::SourceState::Waiting;
-	case CaptureState::Stopped:
+	}
+	switch (status.viewTrouble) {
+	case ViewTrouble::WaitingForMemory:
+		return ui::SourceState::WaitingForVideoMemory;
+	case ViewTrouble::WaitingForUser:
+		return ui::SourceState::NoVideoMemory;
+	case ViewTrouble::TooLarge:
+		return ui::SourceState::TooLarge;
+	case ViewTrouble::None:
+	case ViewTrouble::LowMemory:
 		break;
 	}
-	return ui::SourceState::Stopped;
+	return state == CaptureState::Waiting ? ui::SourceState::Waiting : ui::SourceState::Stopped;
 }
 
 // Where OBS's frontend puts its global audio devices: desktop audio on the first two
@@ -97,7 +106,7 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 	for (ui::DockSource &source : sources) {
 		const SourceStatus status = manager_.status(source.uuid);
 		source.selected = status.selected;
-		source.state = stateOf(status.stats.state);
+		source.state = stateOf(status);
 		source.buffered = status.stats.bufferedDuration;
 		source.bytes = status.stats.buffer.bytes;
 		source.activationLeftOut = status.activationLeftOut;
@@ -107,6 +116,7 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 		source.choiceSkipped = status.stats.choiceSkipped;
 		source.hevcFailed = status.hevcFailed;
 		source.budgetLimited = status.budgetLimited;
+		source.lowVideoMemory = status.viewTrouble == ViewTrouble::LowMemory;
 	}
 	std::sort(sources.begin(), sources.end(), [](const ui::DockSource &a, const ui::DockSource &b) {
 		return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
@@ -157,7 +167,11 @@ bool ManagerDockBackend::setShown(const std::string &uuid, bool shown)
 		return false;
 	}
 	enlist(sources());
-	return sequence_->setShown(uuid, shown);
+	if (!sequence_->setShown(uuid, shown)) {
+		return false;
+	}
+	keepSequence();
+	return true;
 }
 
 bool ManagerDockBackend::moveSource(const std::string &uuid, const std::string &target)
@@ -171,7 +185,17 @@ bool ManagerDockBackend::moveSource(const std::string &uuid, const std::string &
 	const ReplaySequence &order = sequence_->state().sequence();
 	const std::optional<size_t> moving = order.indexOf(uuid);
 	const std::optional<size_t> place = order.indexOf(target);
-	return moving && place && sequence_->move(*moving, *place);
+	if (!moving || !place || !sequence_->move(*moving, *place)) {
+		return false;
+	}
+	keepSequence();
+	return true;
+}
+
+void ManagerDockBackend::keepSequence()
+{
+	const std::span<const SequenceEntry> entries = sequence_->state().sequence().entries();
+	manager_.setSequence({entries.begin(), entries.end()});
 }
 
 void ManagerDockBackend::enlist(const std::vector<ui::DockSource> &listed)
@@ -251,11 +275,11 @@ void ManagerDockBackend::controlPlayer(ui::PlayerControl control, bool pressed)
 		action = HotkeyAction::NormalSpeed;
 		break;
 	case ui::PlayerControl::ScrubBackward:
-		action = HotkeyAction::ScrubBackward;
-		break;
+		runScrub(ScrubHolder::Dock, ScrubDirection::Backward, pressed, *sequence_);
+		return;
 	case ui::PlayerControl::ScrubForward:
-		action = HotkeyAction::ScrubForward;
-		break;
+		runScrub(ScrubHolder::Dock, ScrubDirection::Forward, pressed, *sequence_);
+		return;
 	}
 	runHotkey(action, pressed, manager_, *sequence_);
 }
@@ -266,6 +290,11 @@ void ManagerDockBackend::seekPlayer(Nanoseconds position)
 	if (player) {
 		player->seekFromStart(position);
 	}
+}
+
+void ManagerDockBackend::log(const std::string &message)
+{
+	blog(LOG_WARNING, "[tapeloop] %s", message.c_str());
 }
 
 std::vector<ui::DockExport> ManagerDockBackend::exports() const
@@ -302,15 +331,12 @@ std::vector<ui::DockExport> ManagerDockBackend::exports() const
 
 std::vector<ui::DockReplay> ManagerDockBackend::replays(const std::string &tag) const
 {
-	const ReplayLibrary &library = manager_.library();
+	const std::vector<const Replay *> listed = replaysByBroadcast(manager_.library(), tag);
 	std::vector<ui::DockReplay> replays;
-	for (const uint64_t id : library.list(tag)) {
-		const Replay *found = library.find(id);
-		if (!found) {
-			continue;
-		}
+	replays.reserve(listed.size());
+	for (const Replay *found : listed) {
 		ui::DockReplay replay;
-		replay.id = id;
+		replay.id = found->id;
 		replay.capturedAt = found->capturedAt;
 		replay.sources = found->sources.size();
 		replay.tags = found->tags;
@@ -319,18 +345,6 @@ std::vector<ui::DockReplay> ManagerDockBackend::replays(const std::string &tag) 
 		replay.fileName = utf8FromPath(found->manifest.stem());
 		replays.push_back(std::move(replay));
 	}
-	// A broadcast's replays together, the broadcast with the newest replay first; the
-	// order within each stays newest first.
-	std::vector<std::string> order;
-	for (const ui::DockReplay &replay : replays) {
-		if (std::find(order.begin(), order.end(), replay.broadcast) == order.end()) {
-			order.push_back(replay.broadcast);
-		}
-	}
-	std::stable_sort(replays.begin(), replays.end(), [&](const ui::DockReplay &a, const ui::DockReplay &b) {
-		return std::find(order.begin(), order.end(), a.broadcast) <
-		       std::find(order.begin(), order.end(), b.broadcast);
-	});
 	return replays;
 }
 

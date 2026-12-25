@@ -10,6 +10,16 @@
 #include <cmath>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace tapeloop::ui {
 
 PlayerPicture::PlayerPicture(std::unique_ptr<PictureSurface> surface, QWidget *parent)
@@ -55,8 +65,24 @@ bool PlayerPicture::eventFilter(QObject *watched, QEvent *event)
 				   QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
 			detach();
 		}
+	} else if (watched == window() && event->type() == QEvent::Move) {
+		// The picture gets no event of its own when its window moves, and it can be on
+		// another screen than the one Qt counts the window on.
+		sync();
 	}
 	return QWidget::eventFilter(watched, event);
+}
+
+bool PlayerPicture::nativeEvent(const QByteArray &type, void *message, qintptr *result)
+{
+#ifdef _WIN32
+	// For a screen that turns HDR on or off, as OBS's own displays do. Qt has no signal
+	// for that.
+	if (static_cast<const MSG *>(message)->message == WM_DISPLAYCHANGE) {
+		sync();
+	}
+#endif
+	return QWidget::nativeEvent(type, message, result);
 }
 
 void PlayerPicture::showEvent(QShowEvent *event)
@@ -64,6 +90,8 @@ void PlayerPicture::showEvent(QShowEvent *event)
 	QWidget::showEvent(event);
 	shown_ = true;
 	refused_ = false;
+	// A dock changes windows as it floats and docks, and is shown again each time.
+	window()->installEventFilter(this);
 	sync();
 }
 
@@ -109,6 +137,7 @@ void PlayerPicture::sync()
 	if (pixelWidth != 0 && pixelHeight != 0) {
 		surface_->resize(pixelWidth, pixelHeight);
 	}
+	surface_->updateColorSpace();
 	surface_->setEnabled(drawn);
 }
 

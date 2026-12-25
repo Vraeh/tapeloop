@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
@@ -33,7 +35,8 @@ class MiniPlayer;
 // stop. While shown it reads the backend again every second. Everything follows the OBS
 // theme. In the source list, Space toggles the current source and Enter opens its
 // settings. The replay player is in the dock or in a tool window of mainWindow, as the
-// settings choose; that window opens with mainWindow, also while the dock is closed.
+// settings choose; that window opens with mainWindow and with each scene collection that
+// has the player there, also while the dock is closed.
 class TapeloopDock : public QWidget {
 public:
 	TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainWindow = nullptr, QWidget *parent = nullptr);
@@ -46,7 +49,8 @@ public:
 
 	// Reads the backend again.
 	void refresh();
-	// The player's own window, null until the settings first put the player there.
+	// The player's own window, null until the settings of the scene collection put the
+	// player there.
 	QWidget *playerWindow() const { return playerWindow_; }
 
 protected:
@@ -54,6 +58,16 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	// What refresh() updates on its own, so that one part that fails leaves the others
+	// following the backend.
+	enum class Part { StartStop, AirStatus, Sources, Settings, Player, Memory, Encoders, Replays, Exports };
+	static constexpr size_t kPartCount = 9;
+
+	// Logs a failure once, until the part has worked again.
+	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
+	static const char *partName(Part part);
+	void reportFailure(Part part, const char *reason) noexcept;
+	void updateStartStop();
 	void rebuildSources(const std::vector<DockSource> &sources);
 	void updateSources(const std::vector<DockSource> &sources);
 	void updateReplays();
@@ -74,6 +88,7 @@ private:
 	// either changed, and moves its window where they keep it.
 	void updatePlayer(const BufferSettings &settings);
 	void showPlayerWindow();
+	void deletePlayerWindow();
 	bool restorePlayerGeometry(const std::string &geometry);
 	// Keeps where the player's window is, when it moved since it was last kept, in the
 	// settings it was placed from.
@@ -123,8 +138,11 @@ private:
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;
 	QPointer<QWidget> playerWindow_;
+	// The backend's collectionsOpened() that the player's window belongs to.
+	uint64_t collectionsSeen_ = 0;
 	// The place of the window as last taken from the settings or kept in them. Another
-	// one in the settings came with another scene collection.
+	// one in the settings came with a scene collection that is still loading, which
+	// collectionsOpened() does not count yet.
 	std::string playerGeometry_;
 	// Waits for the window to stop moving before its place is kept.
 	QTimer *playerMoved_;
@@ -136,6 +154,8 @@ private:
 	std::vector<std::string> shownTags_;
 	// The last capture the list has seen, to tell a new capture from a pick.
 	uint64_t lastCaptureSeen_ = 0;
+	// By part, whether its last failure is in the log already.
+	std::array<bool, kPartCount> reported_{};
 	bool refreshQueued_ = false;
 	bool leftButtonHeld_ = false;
 	// The replay to show next when the left button was pressed on the list, until the

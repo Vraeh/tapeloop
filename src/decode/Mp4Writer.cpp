@@ -191,6 +191,10 @@ void Mp4Writer::open(const std::filesystem::path &path, const Gop &first)
 		if (error < 0) {
 			fail("cannot write the start of " + utf8FromPath(path), error);
 		}
+		// The muxer may choose a time base of its own here, and write() counts in ours.
+		if (av_cmp_q(stream->time_base, kTimeBase) != 0) {
+			throw std::runtime_error("the MP4 muxer changed the time base of the video");
+		}
 	} catch (...) {
 		// The caller deletes the file only once open has made it, so what failed here
 		// removes it, after closing it.
