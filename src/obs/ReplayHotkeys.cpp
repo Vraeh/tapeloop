@@ -51,14 +51,6 @@ size_t indexOf(HotkeyAction action) noexcept
 	return static_cast<size_t>(action);
 }
 
-// What a press or release hands to the UI thread.
-struct HotkeyTask {
-	std::weak_ptr<int> alive;
-	const ReplayHotkeys::Handler *handler = nullptr;
-	HotkeyAction action = HotkeyAction::CaptureReplay;
-	bool pressed = false;
-};
-
 // The next replay that is not damaged from the current one, newer or older, as the full
 // list has them; zero when there is none that way.
 uint64_t nextReplay(const ReplayLibrary &library, bool newer)
@@ -104,12 +96,6 @@ void runPlayerControl(HotkeyAction action, ReplayPlayer &player)
 	case HotkeyAction::NormalSpeed:
 		player.normalSpeed();
 		break;
-	case HotkeyAction::ScrubForward:
-		player.beginScrub(ScrubDirection::Forward);
-		break;
-	case HotkeyAction::ScrubBackward:
-		player.beginScrub(ScrubDirection::Backward);
-		break;
 	default:
 		break;
 	}
@@ -117,11 +103,20 @@ void runPlayerControl(HotkeyAction action, ReplayPlayer &player)
 
 } // namespace
 
+// What a press or release hands to the UI thread.
+struct ReplayHotkeys::Task {
+	std::weak_ptr<int> alive;
+	const Handler *handler = nullptr;
+	HotkeyAction action = HotkeyAction::CaptureReplay;
+	bool pressed = false;
+};
+
 ReplayHotkeys::ReplayHotkeys(Handler handler, const char *(*text)(const char *key)) : handler_(std::move(handler))
 {
 	ids_.fill(OBS_INVALID_HOTKEY_ID);
 	for (size_t i = 0; i < kHotkeyActions; ++i) {
-		bindings_[i] = {this, static_cast<HotkeyAction>(i)};
+		bindings_[i].owner = this;
+		bindings_[i].action = static_cast<HotkeyAction>(i);
 	}
 	// Registered last: a hotkey can fire at once, and reads the bindings and alive_.
 	for (size_t i = 0; i < kHotkeyActions; ++i) {
@@ -167,12 +162,23 @@ const char *ReplayHotkeys::textKey(HotkeyAction action) noexcept
 
 void ReplayHotkeys::handle(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed) noexcept
 {
-	const auto &binding = *static_cast<const Binding *>(data);
+	auto &binding = *static_cast<Binding *>(data);
 	const bool hold = binding.action == HotkeyAction::ScrubForward || binding.action == HotkeyAction::ScrubBackward;
-	if (!pressed && !hold) {
-		return;
+	std::unique_ptr<Task> task;
+	if (pressed) {
+		std::unique_ptr<Task> press(new (std::nothrow) Task);
+		if (press && hold && !binding.release) {
+			std::unique_ptr<Task> release(new (std::nothrow) Task);
+			binding.release = std::move(release);
+		}
+		// A press whose release could not be handed over would hold a scrub for good. A
+		// release is made only along with its press, so a dropped press sends none.
+		if (!hold || binding.release) {
+			task = std::move(press);
+		}
+	} else {
+		task = std::move(binding.release);
 	}
-	std::unique_ptr<HotkeyTask> task(new (std::nothrow) HotkeyTask);
 	if (!task) {
 		return;
 	}
@@ -194,7 +200,7 @@ void ReplayHotkeys::toUiThread(void *param) noexcept
 
 void ReplayHotkeys::run(void *param) noexcept
 {
-	const std::unique_ptr<HotkeyTask> task(static_cast<HotkeyTask *>(param));
+	const std::unique_ptr<Task> task(static_cast<Task *>(param));
 	if (!task->alive.lock()) {
 		return;
 	}
@@ -212,11 +218,13 @@ void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, Seque
 	if (sequence.closed()) {
 		return;
 	}
+	if (action == HotkeyAction::ScrubForward || action == HotkeyAction::ScrubBackward) {
+		runScrub(ScrubHolder::Hotkeys,
+			 action == HotkeyAction::ScrubForward ? ScrubDirection::Forward : ScrubDirection::Backward,
+			 pressed, sequence);
+		return;
+	}
 	if (!pressed) {
-		// Only a scrub hears of its release, and ends whatever it began.
-		if (ReplayPlayer *player = sequence.player()) {
-			player->endScrub();
-		}
 		return;
 	}
 	switch (action) {
@@ -252,6 +260,22 @@ void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, Seque
 	}
 	if (ReplayPlayer *player = controlledPlayer(sequence)) {
 		runPlayerControl(action, *player);
+	}
+}
+
+void runScrub(ScrubHolder holder, ScrubDirection direction, bool pressed, SequencePlayer &sequence) noexcept
+{
+	if (sequence.closed()) {
+		return;
+	}
+	if (pressed) {
+		if (ReplayPlayer *player = controlledPlayer(sequence)) {
+			player->holdScrub(holder, direction);
+		}
+	} else if (ReplayPlayer *player = sequence.player()) {
+		// Not controlledPlayer(): on the way back off air the controls act on nothing, but
+		// the sequence's one player keeps its clip, and the hold on it, until that ends.
+		player->releaseScrub(holder, direction);
 	}
 }
 

@@ -135,14 +135,26 @@ Tags help to find a replay later: type a name in the "Tag" field and press "Add 
 "Remove tag" takes the tag typed in the field off the selected replay. Tags show
 after the replay in the list, as `#name`.
 
-A tag is trimmed of spaces and tabs at both ends, cannot be empty or hold control
-characters, and is matched without regard to case for the letters A to Z: typing
-"Goal" when "goal" exists uses "goal". Accented letters are matched as typed, so
-"Ñuble" and "ñuble" are two tags. All the tags of one replay must fit in about 4 KB.
+A tag is trimmed of spaces and tabs at both ends and is matched without regard to
+case for the letters A to Z: typing "Goal" when "goal" exists uses "goal". Accented
+letters are matched as typed, so "Ñuble" and "ñuble" are two tags.
+
+A tag has at most 64 characters. It cannot be empty or hold control characters, line
+separators or the invisible marks that change the direction of the text. A replay
+takes up to 32 tags, which must also fit in about 4 KB, and there can be up to 2000
+tags in all. The field stops at 64 characters, and a tag that breaks another of these
+rules is not added and stays in the field.
+
+A replay file from elsewhere can hold tags that break them. The dock leaves those out
+of its lists, and they stay in the file: editing the other tags of the replay keeps
+them, and so does "Export replay file". The OBS log says how many were left out for
+being too many or too long; see "Replay list and files" in
+[troubleshooting](troubleshooting.md#replay-list-and-files).
 
 The filter above the list ("All replays" or a tag) shows only the replays that carry
 the tag. "Delete tag" takes the filtered tag off every replay and deletes it, after
-asking. The replays stay. Tags are saved with the replay.
+asking, and also takes it out of the files that hold it past a limit. The replays
+stay. Tags are saved with the replay.
 
 ## The player
 
@@ -157,7 +169,9 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 - "< Frame" and "Frame >" step one frame.
 - "<< Hold" and "Hold >>" scrub while held. A scrub starts at 0.5x, speeds up after a
   quarter of a second and reaches 4x after a second and a half, and stops when
-  released.
+  released. With more than one scrub button or hotkey held, it goes the way of the last
+  one pressed that is still held, and stops when none is. It also stops when the player
+  goes on to another source or replay.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -168,6 +182,11 @@ playing to the end, it starts from the first frame.
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
 only". Both are saved with the scene collection.
+
+In a scene collection that has the player in its own window, that window opens by itself
+when OBS starts and each time you switch to the collection, even if you had closed it
+and with the dock closed. With OBS in the system tray, it opens once OBS's main window
+shows.
 
 Playback reads from the buffer while it still holds the replay and from disk after.
 
