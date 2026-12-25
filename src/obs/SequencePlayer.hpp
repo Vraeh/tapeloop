@@ -74,12 +74,13 @@ public:
 	// is left out. False while closed or a replay is on air, while another source holds
 	// the channel the replay goes on air through or takes it during this call, for an
 	// unknown or damaged replay or one whose index cannot be read, and when none of its
-	// shown sources has a clip. The replay cued goes on from where the playhead of its
-	// first source stands, forward at the speed it has.
+	// shown sources has a clip or none can be loaded. The replay cued goes on from where
+	// the playhead of its first source stands, forward at the speed it has.
 	bool putOnAir(uint64_t replay);
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
-	AirRefusal airRefusal() const noexcept { return refusal_; }
+	// One that throws leaves CannotPlay, and AlreadyOnAir goes once the replay is off air.
+	AirRefusal airRefusal() const noexcept;
 	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
 	void takeOffAir();
 	// Ends the part on air as if it had played out.

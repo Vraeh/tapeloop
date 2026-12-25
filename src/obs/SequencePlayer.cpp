@@ -119,7 +119,24 @@ bool SequencePlayer::putOnAir(uint64_t id)
 {
 	refusal_ = AirRefusal::None;
 	const Replay *replay = library_.find(id);
-	if (closed_ || !player_ || state_.phase() != AirPhase::Live || !replay) {
+	if (closed_) {
+		return false;
+	}
+	if (state_.phase() != AirPhase::Live) {
+		refusal_ = AirRefusal::AlreadyOnAir;
+		blog(LOG_INFO, "[tapeloop] A replay is already on air, so replay %llu does not go on air",
+		     static_cast<unsigned long long>(id));
+		return false;
+	}
+	if (!replay) {
+		return false;
+	}
+	// Stands until the replay is on air or a better reason is found, so that a failure that
+	// throws on the way is not silent.
+	refusal_ = AirRefusal::CannotPlay;
+	if (!player_) {
+		blog(LOG_WARNING, "[tapeloop] The replay player could not be made, so replay %llu cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (replay->state == ReplayState::Damaged) {
@@ -167,6 +184,9 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	air_.prepare();
 	state_.setConfig({air_.hasIntro(), air_.hasOutro()});
 	if (!state_.start(std::move(sources))) {
+		blog(LOG_WARNING,
+		     "[tapeloop] No shown source of replay %llu has anything to play, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (carry) {
@@ -189,7 +209,19 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		refuseChannel(id);
 		return false;
 	}
+	if (state_.phase() == AirPhase::Live) {
+		blog(LOG_WARNING, "[tapeloop] No shown source of replay %llu could be loaded, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
+		return false;
+	}
+	refusal_ = AirRefusal::None;
 	return true;
+}
+
+AirRefusal SequencePlayer::airRefusal() const noexcept
+{
+	// Looked at here, since a replay leaves the air in more than one way.
+	return refusal_ == AirRefusal::AlreadyOnAir && state_.phase() == AirPhase::Live ? AirRefusal::None : refusal_;
 }
 
 void SequencePlayer::refuseChannel(uint64_t id)

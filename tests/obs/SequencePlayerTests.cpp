@@ -1122,21 +1122,96 @@ TEST_CASE_METHOD(ObsFixture, "a replay that did not go on air says why until the
 	REQUIRE(damaged != 0);
 	CHECK(refusalOf(damaged) == AirRefusal::Damaged);
 
+	// Neither a replay with every source hidden nor one with a single frame has anything to
+	// play.
+	{
+		const tapeloop::test::LogCounter logged("has anything to play");
+		setup.sequence->setEntries({{"a", false}});
+		CHECK(refusalOf(setup.captured.id()) == AirRefusal::CannotPlay);
+		REQUIRE(setup.sequence->setShown("a", true));
+		// Shown again, it can go on air, and the reason stands until the next try.
+		CHECK(setup.sequence->airRefusal() == AirRefusal::CannotPlay);
+		CHECK(logged.lines == 1);
+
+		const Gops gops = makeGops(1);
+		const Nanoseconds first = gops.front()->startTime();
+		const uint64_t still = setup.library.addCaptured(
+			captureOf("unused", {{"a", "Camera a", tapeloop::Clip(gops, first, first)}}), "Broadcast");
+		REQUIRE(still != 0);
+		CHECK(refusalOf(still) == AirRefusal::CannotPlay);
+		CHECK(logged.lines == 2);
+	}
+
 	// No replay at all is not a refusal to explain.
 	CHECK(refusalOf(0) == AirRefusal::None);
 
 	// A collection going away leaves nothing to say, and nothing goes on air until opened.
-	CHECK(refusalOf(damaged) == AirRefusal::Damaged);
+	setup.sequence->setEntries({{"a", false}});
+	CHECK(refusalOf(setup.captured.id()) == AirRefusal::CannotPlay);
 	setup.sequence->close();
 	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
 	CHECK(refusalOf(damaged) == AirRefusal::None);
 	setup.sequence->open();
 
 	CHECK(refusalOf(damaged) == AirRefusal::Damaged);
+	setup.sequence->setEntries({{"a", false}});
+	CHECK(refusalOf(setup.captured.id()) == AirRefusal::CannotPlay);
+	REQUIRE(setup.sequence->setShown("a", true));
 	setup.putOnAir();
 	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
-	// With a replay on air, the press does nothing whatever it names.
-	CHECK(refusalOf(damaged) == AirRefusal::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a press with a replay on air says so and leaves it alone", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	setup.putOnAir();
+	REQUIRE(playerUntil(*setup.sequence, [](const PlayerState &state) { return state.loaded && state.playing; }));
+	const uint64_t clip = setup.sequence->player()->state().clip;
+	const tapeloop::test::LogCounter logged("A replay is already on air");
+	// Whatever the press names.
+	for (const uint64_t id : {setup.captured.id(), uint64_t{0}}) {
+		CAPTURE(id);
+		CHECK_FALSE(setup.sequence->putOnAir(id));
+		CHECK(setup.sequence->airRefusal() == AirRefusal::AlreadyOnAir);
+	}
+	CHECK(logged.lines == 2);
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->player()->state().clip == clip);
+	CHECK(setup.sequence->player()->state().playing);
+
+	// Gone with the replay, and not back with the next one.
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.phase() == AirPhase::Live);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	setup.putOnAir();
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+
+	// The same when it ends by itself rather than by a press.
+	CHECK_FALSE(setup.sequence->putOnAir(setup.captured.id()));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::AlreadyOnAir);
+	setup.sequence->programWentBlack();
+	REQUIRE(setup.phase() == AirPhase::Live);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay without a player to go on air through says so", "[obs][sequence][air]")
+{
+	// The replay source is not registered, so libobs cannot make it.
+	const UiTasks ui;
+	ReplayLibrary library;
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE_FALSE(sequence->player());
+	const Captured captured(library, {"a"}, 2);
+
+	const tapeloop::test::LogCounter logged("replay player could not be made");
+	CHECK_FALSE(sequence->putOnAir(captured.id()));
+	CHECK(sequence->airRefusal() == AirRefusal::CannotPlay);
+	CHECK(logged.lines == 1);
+	CHECK_FALSE(sequence->putOnAir(0));
+	CHECK(sequence->airRefusal() == AirRefusal::None);
+
+	sequence.reset();
+	obs_wait_for_destroy_queue();
 }
 
 #ifndef _WIN32
@@ -1196,8 +1271,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay that finds the channel taken on its way o
 	CHECK(channelName() == "Tapeloop in");
 }
 
-TEST_CASE_METHOD(ObsFixture, "a replay out of memory on its way on air does not blame the channel",
-		 "[obs][sequence][air]")
+TEST_CASE_METHOD(ObsFixture, "a replay out of memory on its way on air says it could not play", "[obs][sequence][air]")
 {
 	if (!tapeloop::test::kAllocationFailures) {
 		SKIP("allocations cannot be made to fail in this build");
@@ -1217,18 +1291,21 @@ TEST_CASE_METHOD(ObsFixture, "a replay out of memory on its way on air does not 
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		bool threw = false;
+		bool wentOnAir = false;
 		bool triggered = false;
 		{
 			// Nothing of the test's own may allocate in here.
 			const tapeloop::test::AllocationFailure failure(skip);
 			try {
-				setup.sequence->putOnAir(setup.captured.id());
+				wentOnAir = setup.sequence->putOnAir(setup.captured.id());
 			} catch (const std::bad_alloc &) {
 				threw = true;
 			}
 			triggered = failure.triggered();
 		}
-		CHECK(setup.sequence->airRefusal() != AirRefusal::ChannelBusy);
+		CHECK(setup.sequence->airRefusal() ==
+		      (setup.phase() == AirPhase::Live ? AirRefusal::CannotPlay : AirRefusal::None));
+		CHECK(wentOnAir == (setup.phase() != AirPhase::Live));
 		if (!threw && setup.phase() == AirPhase::Live) {
 			leftLive = true;
 		}
@@ -1240,7 +1317,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay out of memory on its way on air does not 
 			break;
 		}
 	}
-	// No clip could load in at least one of these, which is what the channel is told from.
+	// No clip could load in at least one of these, without an exception to tell it by.
 	// The replay cued has its clip already.
 	if (newer) {
 		CHECK(leftLive);

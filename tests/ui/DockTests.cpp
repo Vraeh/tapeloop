@@ -2028,6 +2028,16 @@ TEST_CASE("the dock says why a replay did not go on air")
 	dock.refresh();
 	CHECK(status->text() == localeText()("Dock.Air.Damaged"));
 
+	backend.refusal = AirRefusal::CannotPlay;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
+
 	backend.refusal = AirRefusal::None;
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
