@@ -100,9 +100,9 @@ mkdir -p ../build_tests/corpus
 
 libFuzzer writes new inputs into the first directory it is given, so keep the committed
 corpus second. To reproduce a crash from the `fuzz-crashes` artifact of a CI run, pass
-the file instead of the directories. The Nightly Fuzzing workflow runs the same harnesses
-for half an hour each, starting from the inputs that earlier nights found, and keeps its
-crashes in `nightly-fuzz-crashes`, each under its fuzzer's name.
+the file instead of the directories to the fuzzer its name starts with. The Nightly
+Fuzzing workflow runs the same harnesses for half an hour each, starting from the inputs
+that earlier nights found, and keeps its crashes in `nightly-fuzz-crashes`.
 
 The libobs glue is tested in `tests/obs` against a real libobs running headless: the
 OBS sources pinned in `buildspec.json`, built without the frontend or the plugin set,
