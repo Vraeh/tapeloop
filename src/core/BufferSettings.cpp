@@ -195,6 +195,7 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.playerShows = showsName(settings.playerShows);
 	saved.playerGeometry = settings.playerGeometry;
 	saved.bufferMemoryMiB = settings.bufferMemoryMiB;
+	saved.decodedCacheMiB = settings.decodedCacheMiB;
 	for (const auto &[uuid, source] : settings.sources) {
 		SavedSource entry;
 		entry.uuid = uuid;
@@ -235,6 +236,7 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	settings.playerShows = showsFrom(saved.playerShows);
 	settings.playerGeometry = saved.playerGeometry;
 	settings.bufferMemoryMiB = std::max<int64_t>(saved.bufferMemoryMiB, 0);
+	settings.decodedCacheMiB = std::max(saved.decodedCacheMiB, kLeastDecodedCacheMiB);
 	for (const SavedSource &entry : saved.sources) {
 		if (entry.uuid.empty()) {
 			continue;

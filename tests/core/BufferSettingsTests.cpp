@@ -6,6 +6,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -81,6 +83,7 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.playerShows = tapeloop::PlayerShows::Controls;
 	settings.playerGeometry = "AdnQywADAAA=";
 	settings.bufferMemoryMiB = 2048;
+	settings.decodedCacheMiB = 1024;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
 	settings.sources["c"] = {true, std::nullopt, std::nullopt, std::nullopt};
@@ -106,6 +109,26 @@ TEST_CASE("buffer settings survive a save and a load")
 	SavedSettings negative = saved;
 	negative.bufferMemoryMiB = -1;
 	CHECK(tapeloop::loadSettings(negative)->bufferMemoryMiB == 0);
+}
+
+TEST_CASE("the size of the decoded cache is loaded within what any computer allows")
+{
+	CHECK(BufferSettings{}.decodedCacheMiB == 512);
+	SavedSettings saved = tapeloop::saveSettings(BufferSettings{});
+	CHECK(saved.decodedCacheMiB == 512);
+	for (const int64_t low : {int64_t{127}, int64_t{0}, int64_t{-1}, std::numeric_limits<int64_t>::min()}) {
+		saved.decodedCacheMiB = low;
+		CHECK(tapeloop::loadSettings(saved)->decodedCacheMiB == 128);
+	}
+	// A computer with less memory bounds a larger one where it is used, and keeps it for
+	// the computer it was set on.
+	for (const int64_t kept : {int64_t{128}, int64_t{200}, int64_t{4096}, std::numeric_limits<int64_t>::max()}) {
+		saved.decodedCacheMiB = kept;
+		const std::optional<BufferSettings> loaded = tapeloop::loadSettings(saved);
+		REQUIRE(loaded);
+		CHECK(loaded->decodedCacheMiB == kept);
+		CHECK(tapeloop::saveSettings(*loaded).decodedCacheMiB == kept);
+	}
 }
 
 TEST_CASE("the mini player is in the dock with controls and picture unless saved otherwise")
