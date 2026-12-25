@@ -30,6 +30,7 @@
 #include <obs.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -91,24 +92,27 @@ using tapeloop::test::waitFor;
 namespace {
 
 // A replay just captured, with a clip of every source the GOPs given: the buffer's GOPs,
-// which the test holds, so nothing is read from disk.
+// which the test holds, so nothing is read from disk. The frames of each source are numbered
+// that many apart from those of the one before.
 class Captured {
 public:
-	Captured(ReplayLibrary &library, const std::vector<std::string> &keys, size_t gops) : gops_(makeGops(gops))
+	Captured(ReplayLibrary &library, const std::vector<std::string> &keys, size_t gops, int64_t apart = 0)
 	{
 		std::vector<tapeloop::CaptureSource> sources;
 		for (const std::string &key : keys) {
-			sources.push_back(sourceOf(key, gops_));
+			gops_.push_back(makeGops(gops, static_cast<int64_t>(gops_.size()) * apart));
+			sources.push_back(sourceOf(key, gops_.back()));
 		}
 		id_ = library.addCaptured(captureOf("unused", std::move(sources)), "Broadcast");
 		REQUIRE(id_ != 0);
 	}
 
 	uint64_t id() const noexcept { return id_; }
-	Nanoseconds lastFrame() const { return gops_.back()->lastTime(); }
+	// Of the first source.
+	Nanoseconds lastFrame() const { return gops_.front().back()->lastTime(); }
 
 private:
-	Gops gops_;
+	std::vector<Gops> gops_;
 	uint64_t id_ = 0;
 };
 
@@ -142,6 +146,238 @@ private:
 	std::atomic<int64_t> &newest_;
 	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
 };
+
+// How far apart the frames of the sources of a replay are numbered for a ColorDecoder.
+constexpr int64_t kColorApart = 1000;
+
+// Where the ColorDecoders of a test wait while it is closed. Waits are bounded, so that a
+// test gone wrong fails instead of hanging.
+class DecodeGate {
+public:
+	// Nothing is decoded of the sources from that one on, counting from zero.
+	void close(int64_t source) noexcept
+	{
+		const std::lock_guard lock(mutex_);
+		closedFrom_ = source;
+	}
+
+	void open() noexcept
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			closedFrom_.reset();
+		}
+		changed_.notify_all();
+	}
+
+	void pass(int64_t source) noexcept
+	{
+		std::unique_lock lock(mutex_);
+		changed_.wait_for(lock, 10s, [&] { return !closedFrom_ || source < *closedFrom_; });
+	}
+
+private:
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	std::optional<int64_t> closedFrom_;
+};
+
+// Decodes as a FakeDecoder does, into small pictures of one color for each source of the
+// replay: red for the first one, then green and blue.
+class ColorDecoder final : public PictureDecoder {
+public:
+	explicit ColorDecoder(DecodeGate &gate) : gate_(gate)
+	{
+		// In BT.709, limited range.
+		constexpr std::array<std::array<uint8_t, 3>, 3> kYuv{{{63, 102, 240}, {173, 42, 26}, {32, 240, 118}}};
+		for (size_t color = 0; color < kYuv.size(); ++color) {
+			luma_[color].fill(kYuv[color][0]);
+			for (size_t i = 0; i < chroma_[color].size(); ++i) {
+				chroma_[color][i] = kYuv[color][1 + i % 2];
+			}
+		}
+	}
+
+	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
+	{
+		return decoder_.open(codec, config);
+	}
+
+	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
+	{
+		gate_.pass(pts / kColorApart);
+		return decoder_.send(data, pts, dts);
+	}
+
+	DecodeStatus receive(DecodedFrame &frame) noexcept override { return decoder_.receive(frame); }
+	DecodeStatus flush() noexcept override { return decoder_.flush(); }
+	void reset() noexcept override { decoder_.reset(); }
+	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
+	void close() noexcept override { decoder_.close(); }
+
+	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
+	{
+		const auto color = static_cast<size_t>(frame.pts / kColorApart) % luma_.size();
+		Picture picture;
+		picture.width = kWidth;
+		picture.height = kHeight;
+		picture.matrix = tapeloop::decode::ColorMatrix::Bt709;
+		picture.layout = tapeloop::decode::PixelLayout::Nv12;
+		picture.planes = {luma_[color].data(), chroma_[color].data(), nullptr};
+		picture.strides = {kWidth, kWidth, 0};
+		return picture;
+	}
+
+private:
+	static constexpr uint32_t kWidth = 64;
+	static constexpr uint32_t kHeight = 36;
+
+	DecodeGate &gate_;
+	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
+	std::array<std::array<uint8_t, size_t{kWidth} * kHeight>, 3> luma_{};
+	std::array<std::array<uint8_t, size_t{kWidth} * kHeight / 2>, 3> chroma_{};
+};
+
+// Notes, on the graphics thread, what each pass of libobs drew near the corner of the
+// canvas, once per pass and whatever it was: 1, 2 or 3 for the source a picture of a
+// ColorDecoder is of, i for an intro or outro, which the test pattern stands in for, and -
+// for nothing.
+class PassWatch {
+public:
+	explicit PassWatch(const SequencePlayer &sequence) : player_(*sequence.player())
+	{
+		obs_add_main_rendered_callback(rendered, this);
+	}
+
+	~PassWatch()
+	{
+		obs_remove_main_rendered_callback(rendered, this);
+		obs_enter_graphics();
+		gs_stagesurface_destroy(stage_);
+		obs_leave_graphics();
+	}
+
+	PassWatch(const PassWatch &) = delete;
+	PassWatch &operator=(const PassWatch &) = delete;
+	PassWatch(PassWatch &&) = delete;
+	PassWatch &operator=(PassWatch &&) = delete;
+
+	// A letter for each pass so far.
+	std::string drawn() const
+	{
+		const std::lock_guard lock(mutex_);
+		return drawn_;
+	}
+
+	// Waits for the last pass to draw that.
+	bool untilDrawn(char what)
+	{
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, 10s, [&] { return !drawn_.empty() && drawn_.back() == what; });
+	}
+
+	// Waits for that many passes in a row in which the player held a clip loaded after that
+	// one, and returns what they drew, or nothing should they not come.
+	std::string afterClip(uint64_t clip, size_t passes)
+	{
+		std::unique_lock lock(mutex_);
+		after_ = clip;
+		afterDrawn_.clear();
+		changed_.wait_for(lock, 10s, [&] { return afterDrawn_.size() >= passes; });
+		return afterDrawn_.size() >= passes ? afterDrawn_ : std::string();
+	}
+
+private:
+	static void rendered(void *param) noexcept
+	{
+		auto &self = *static_cast<PassWatch *>(param);
+		const char drawn = self.read();
+		const uint64_t clip = self.player_.state().clip;
+		{
+			const std::lock_guard lock(self.mutex_);
+			self.drawn_ += drawn;
+			if (clip > self.after_) {
+				self.afterDrawn_ += drawn;
+			}
+		}
+		self.changed_.notify_all();
+	}
+
+	char read() noexcept
+	{
+		constexpr uint32_t kAt = 8;
+		gs_texture_t *canvas = obs_get_main_texture();
+		if (!stage_) {
+			stage_ = gs_stagesurface_create(gs_texture_get_width(canvas), gs_texture_get_height(canvas),
+							gs_texture_get_color_format(canvas));
+		}
+		gs_stage_texture(stage_, canvas);
+		uint8_t *data = nullptr;
+		uint32_t stride = 0;
+		if (!gs_stagesurface_map(stage_, &data, &stride)) {
+			return '?';
+		}
+		// BGRA, as the canvas of an 8-bit output is.
+		const std::span<const uint8_t> pixel(data + size_t{kAt} * stride + size_t{kAt} * 4, 4);
+		const int blue = pixel[0];
+		const int green = pixel[1];
+		const int red = pixel[2];
+		gs_stagesurface_unmap(stage_);
+		constexpr int kClear = 100;
+		if (std::max({red, green, blue}) < 16) {
+			return '-';
+		}
+		if (red > green + kClear && red > blue + kClear) {
+			return '1';
+		}
+		if (green > red + kClear && green > blue + kClear) {
+			return '2';
+		}
+		if (blue > red + kClear && blue > green + kClear) {
+			return '3';
+		}
+		return 'i';
+	}
+
+	const tapeloop::obs::ReplayPlayer &player_;
+	// The graphics thread's.
+	gs_stagesurf_t *stage_ = nullptr;
+	mutable std::mutex mutex_;
+	std::condition_variable changed_;
+	std::string drawn_;
+	uint64_t after_ = UINT64_MAX;
+	std::string afterDrawn_;
+};
+
+// Gives the stand-in of an intro or outro something to draw.
+void setSize(obs_source_t *media)
+{
+	const OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 320);
+	obs_data_set_int(settings, "height", 180);
+	obs_source_update(media, settings);
+}
+
+// Draws the replay source away from the canvas, as the mini player does.
+void drawOffAir(obs_source_t *source)
+{
+	obs_enter_graphics();
+	gs_texrender_t *target = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	if (gs_texrender_begin(target, 64, 36)) {
+		obs_source_video_render(source);
+		gs_texrender_end(target);
+	}
+	gs_texrender_destroy(target);
+	obs_leave_graphics();
+}
+
+// Whether nothing was drawn at some pass between the first and the last that drew.
+bool hasGap(const std::string &drawn)
+{
+	const size_t first = drawn.find_first_not_of('-');
+	const size_t last = drawn.find_last_not_of('-');
+	return first != std::string::npos && drawn.find('-', first) < last;
+}
 
 // Runs the UI thread's tasks until the condition holds, as OBS ticks on its own.
 bool runUntil(const std::function<bool()> &condition)
@@ -984,6 +1220,123 @@ TEST_CASE_METHOD(ObsFixture, "a speed given in the frame of a skip or an end car
 	REQUIRE(playerUntil(*sequence, [&](const PlayerState &state) { return state.clip != clip; }));
 	CHECK(sequence->player()->state().rate == 2000);
 
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay on air draws on every pass from its first source to the way back",
+		 "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const Captured captured(library, {"a", "b", "c"}, 120, kColorApart);
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 200ms};
+	sequence->setAir(air);
+	setSize(sequence->air().partSource(AirPhase::Outro));
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(passes->untilDrawn('1'));
+	const uint64_t first = sequence->player()->state().clip;
+
+	// The next source takes its time to decode, as on a loaded machine.
+	gate.close(1);
+	char next = '2';
+	SECTION("as a source ends")
+	{
+		sequence->player()->seek(captured.lastFrame() - 50ms);
+		REQUIRE(runUntil([&] { return sequence->state().source() == "b"; }));
+	}
+	SECTION("as a source is skipped")
+	{
+		sequence->skip();
+	}
+	SECTION("as a source is hidden")
+	{
+		REQUIRE(sequence->setShown("a", false));
+	}
+	SECTION("as the next is skipped before it shows")
+	{
+		sequence->skip();
+		REQUIRE_FALSE(passes->afterClip(first, 1).empty());
+		sequence->skip();
+		REQUIRE(sequence->state().source() == "c");
+		next = '3';
+	}
+	const std::string waiting = passes->afterClip(first, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '1'));
+	CHECK_FALSE(sequence->player()->state().drawn);
+	gate.open();
+	REQUIRE(passes->untilDrawn(next));
+
+	while (sequence->state().phase() == AirPhase::Source) {
+		sequence->skip();
+	}
+	REQUIRE(sequence->state().phase() == AirPhase::Outro);
+	REQUIRE(passes->untilDrawn('i'));
+	REQUIRE(runUntil([&] { return !sequence->air().onAir(); }));
+	REQUIRE(passes->untilDrawn('-'));
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK_FALSE(hasGap(drawn));
+
+	passes.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air shows nothing of what was cued before", "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	const UiTasks ui;
+	ReplayLibrary library;
+	const Captured older(library, {"a", "b"}, 120, kColorApart);
+	const Captured newer(library, {"a", "b", "c"}, 120, kColorApart);
+	std::optional<SequencePlayer> sequence(std::in_place, library);
+	REQUIRE(sequence->player());
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+	sequence->setEntries({{"c", true}, {"a", true}, {"b", true}});
+	sequence->cueCurrent();
+	REQUIRE(sequence->cuedSource() == "c");
+	REQUIRE(runUntil([&] {
+		drawOffAir(sequence->source());
+		return sequence->player()->state().drawn.has_value();
+	}));
+	const uint64_t before = sequence->player()->state().clip;
+
+	// Nothing is decoded of the first source while it is on air, nor of the one after it.
+	gate.close(0);
+	SECTION("the replay cued, on another source by then")
+	{
+		REQUIRE(sequence->setShown("c", false));
+		REQUIRE(sequence->cuedSource() == "a");
+		const TicksHeld held;
+		REQUIRE(sequence->putOnAir(newer.id()));
+	}
+	SECTION("another replay")
+	{
+		const TicksHeld held;
+		REQUIRE(sequence->putOnAir(older.id()));
+	}
+	CHECK(playing(*sequence) == "a");
+	const std::string started = passes->afterClip(before, 3);
+	CHECK(started == std::string(std::max<size_t>(started.size(), 3), '-'));
+	const uint64_t first = sequence->player()->state().clip;
+	sequence->skip();
+	REQUIRE(playing(*sequence) == "b");
+	const std::string waiting = passes->afterClip(first, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '-'));
+	gate.open();
+	CHECK(passes->untilDrawn('2'));
+
+	passes.reset();
 	sequence.reset();
 	obs_wait_for_destroy_queue();
 }

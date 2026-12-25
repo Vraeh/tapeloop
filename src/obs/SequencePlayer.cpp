@@ -407,7 +407,7 @@ std::optional<std::string> SequencePlayer::firstShown() const
 	return std::nullopt;
 }
 
-uint64_t SequencePlayer::load(std::string_view sourceKey)
+uint64_t SequencePlayer::load(std::string_view sourceKey, UntilReady untilReady)
 {
 	if (!player_ || !index_ || !files_) {
 		return 0;
@@ -424,14 +424,18 @@ uint64_t SequencePlayer::load(std::string_view sourceKey)
 		} catch (const std::bad_alloc &) {
 			return 0;
 		}
-		return player_->load(std::move(gops));
+		return player_->load(std::move(gops), untilReady);
 	}
 	return 0;
 }
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)
 {
-	const uint64_t clip = load(sourceKey);
+	// With a source of this replay on air already, its last picture stays until this one
+	// has one to show, or the program would show through. The first source has none before
+	// it but those of whatever was loaded last, which must not show again.
+	const bool following = air_.shown() == AirPhase::Source;
+	const uint64_t clip = load(sourceKey, following ? UntilReady::HoldPicture : UntilReady::DrawNothing);
 	if (clip != 0) {
 		// The player keeps the speed and direction of the clip before; the sequence
 		// always plays forward.

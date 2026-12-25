@@ -29,7 +29,8 @@ namespace tapeloop::obs {
 // Plays the shown sources of one replay after another through a replay source of its
 // own, as a ReplayPlayerState decides: each source from the first frame of its clip at
 // the speed the last one had, the next one once the clip played forward to its end, and
-// back to live after the last. An AirComposition shows each part on air: the intro and
+// back to live after the last. The last picture of a source stays on air until the next
+// one has a picture to show. An AirComposition shows each part on air: the intro and
 // outro when there are any, the replay source in between, and the way back. With nothing
 // on air, the library's current replay is cued: the replay source holds the clip of the
 // first source it would show, paused on its first frame at real time, for a look at it
@@ -119,7 +120,7 @@ private:
 	// The source of the replay in index_ that putOnAir() would show first.
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
-	uint64_t load(std::string_view sourceKey);
+	uint64_t load(std::string_view sourceKey, UntilReady untilReady = UntilReady::DrawNothing);
 	// Loads the source's clip and plays it; zero when it cannot be loaded.
 	uint64_t play(std::string_view sourceKey);
 	// Keeps the speed of the source on air for the next one, before anything that may
