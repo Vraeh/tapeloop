@@ -23,9 +23,11 @@ namespace tapeloop::test {
 // - A restart starts it only while it is showing. Starting drops the picture it had and
 //   then says "media_started", with no frame yet.
 // - It keeps its last frame at its end, and drops it when stopped.
+// - Its thread takes a stop in late: when it starts again in the same tick, "media_ended"
+//   for the play before comes after "media_started", and ahead of the first frame.
 // - It takes some ticks to open its file, on that thread. An update before then frees what
 //   the thread reads, whatever it changes, so none may come.
-// Each frame comes when the test gives it, and so does the end.
+// Each frame comes when the test gives it, and so do the ends.
 class AsyncMedia {
 public:
 	explicit AsyncMedia(obs_source_t *source);
@@ -44,10 +46,13 @@ public:
 	bool give(uint32_t color);
 	// Ends the play. False when it is not playing.
 	bool finish();
+	// Says that end of the play before, once. False when there is none to say.
+	bool finishStopped();
 	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
 	void refuse();
 
-	// Since it was made, without the play it may begin with and the stop that ends that one.
+	// Since it was made, each counted once it was said. The play it may begin with and the
+	// stop that ends that one are left out.
 	int starts() const;
 	int stops() const;
 	bool playing() const;
@@ -63,13 +68,12 @@ public:
 	void tick();
 
 private:
-	struct Order {
-		std::optional<uint32_t> color;
-	};
+	enum class Order { Frame, End, StoppedEnd };
 
 	void play();
 	void start();
-	bool carryOut(Order order);
+	bool carryOut(Order order, uint32_t color = 0);
+	void output(uint32_t color);
 	void run();
 
 	obs_source_t *source_;
@@ -77,11 +81,14 @@ private:
 	bool restartOnActivate_ = false;
 	bool made_ = false;
 	int ticks_ = 0;
+	std::optional<int> stoppedAtTick_;
 
 	mutable std::mutex mutex_;
 	std::condition_variable changed_;
 	std::optional<Order> order_;
+	uint32_t color_ = 0;
 	bool playing_ = false;
+	bool stoppedEnd_ = false;
 	bool refusing_ = false;
 	bool closing_ = false;
 	int starts_ = 0;

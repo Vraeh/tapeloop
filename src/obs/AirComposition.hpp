@@ -64,7 +64,7 @@ public:
 
 	// The outro that show() held back is on air now, and what was there is not.
 	virtual void outroShown() = 0;
-	// The intro or outro on air played out, or the outro held back has nothing to show.
+	// The intro or outro on air played out.
 	virtual void partEnded() = 0;
 	// The composition is off air: the way back finished, or another source took the
 	// channel, which show() can find as well, so this may come from inside that call.
@@ -118,8 +118,8 @@ public:
 	// said so before the replay started: those change only once nothing is on air. When
 	// another source took the channel the composition goes off air instead, and the
 	// listener hears wentOffAir(). A video outro shows nothing until its first frame is
-	// decoded, so the part on air stays there until then, or for kOutroWait at most, and the
-	// listener hears outroShown() once the outro took over.
+	// decoded, so the part on air stays there until then, or for kOutroWait at most, after
+	// which the outro starts over on air. The listener hears outroShown() once it took over.
 	void show(AirPhase part);
 	// Whether show() is holding the outro back.
 	bool outroPending() const noexcept { return outroPending_; }
@@ -148,6 +148,8 @@ private:
 		uint64_t watch = 0;
 		bool lost = false;
 		bool cut = false;
+		// The cut comes with no frame to show.
+		bool late = false;
 		bool probe = false;
 		bool ended = false;
 	};
@@ -184,7 +186,7 @@ private:
 	// Starts the outro off air for cutToOutro() to follow. False, with nothing changed,
 	// when memory runs out.
 	bool holdOutro();
-	void cutToOutro();
+	void cutToOutro(bool late);
 	// Lets go of what holding the outro back took, whether or not it went on air.
 	void endHold();
 	// Starts the outro's video, which is showing, from the beginning.
@@ -228,10 +230,11 @@ private:
 	obs_source_t *onChannel_ = nullptr;
 	AirPhase shown_ = AirPhase::Live;
 	bool leaving_ = false;
+	// The video last shown counts as unreadable if nothing came of it by then.
+	uint64_t giveUpAt_ = 0;
 	bool outroPending_ = false;
 	// Started, and not stopped since.
 	bool outroStarted_ = false;
-	uint64_t outroStartedAt_ = 0;
 	// libobs may not have seen what went off air go inactive before this tick.
 	uint64_t goneSeenAtTick_ = 0;
 	// A transition was made and going on air has not yet waited for it.

@@ -278,9 +278,10 @@ AirComposition puts the parts on the channel. The first part enters through the 
 on air" transition when nothing was on air, each later part cuts from the one before,
 and the way back to live goes through the "Back to live" transition. The cut to a video
 outro waits until it has its first frame, for a second at most, and the replay stays on
-air until then. The transitions are private copies of the ones the user picked, made
-ahead of their first use. The intro and outro are private media or image sources. If
-another source takes the channel, the composition leaves it and goes off air.
+air until then. An outro still without one starts over once it is on air, so one of sound
+alone is heard from its start. The transitions are private copies of the ones the user
+picked, made ahead of their first use. The intro and outro are private media or image
+sources. If another source takes the channel, the composition leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 

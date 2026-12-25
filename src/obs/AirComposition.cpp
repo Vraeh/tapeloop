@@ -133,13 +133,14 @@ void AirComposition::show(AirPhase part)
 	const AirMedia &media = part == AirPhase::Intro ? introMade_ : outroMade_;
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
 	const bool videoOutro = video && part == AirPhase::Outro;
+	giveUpAt_ = now + kStartWait;
 	if (videoOutro && onChannel_ && !leaving_ && holdOutro()) {
 		return;
 	}
 	if (part == AirPhase::Source) {
 		watch(nullptr, nullptr, 0);
 	} else if (video) {
-		watch(target, nullptr, now + kStartWait);
+		watch(target, nullptr, giveUpAt_);
 	} else {
 		watch(nullptr, nullptr, now + nanoseconds(media.imageTime.count()));
 	}
@@ -207,7 +208,7 @@ bool AirComposition::holdOutro()
 	return true;
 }
 
-void AirComposition::cutToOutro()
+void AirComposition::cutToOutro(bool late)
 {
 	if (channelLost()) {
 		listener_.wentOffAir();
@@ -217,13 +218,13 @@ void AirComposition::cutToOutro()
 	shown_ = AirPhase::Outro;
 	// Only now, so that every frame is drawn by one or the other.
 	endHold();
-	{
-		const std::lock_guard lock(mutex_);
-		if (!started_) {
-			deadline_ = outroStartedAt_ + kStartWait;
-		}
+	if (late) {
+		// What it has may be a sound without a picture, and nobody heard the start of it.
+		watch(outro_, nullptr, giveUpAt_);
+		startOutro();
+	} else {
+		probeDuration();
 	}
-	probeDuration();
 	listener_.outroShown();
 }
 
@@ -246,7 +247,6 @@ void AirComposition::endHold()
 void AirComposition::startOutro()
 {
 	outroStarted_ = true;
-	outroStartedAt_ = os_gettime_ns();
 	obs_source_media_restart(outro_);
 }
 
@@ -626,7 +626,7 @@ void AirComposition::onTask(const Task &task)
 		return;
 	}
 	if (task.cut) {
-		cutToOutro();
+		cutToOutro(task.late);
 		if (task.watch != watch_) {
 			return;
 		}
@@ -660,7 +660,7 @@ void AirComposition::probeDuration()
 	} else if (time > 0) {
 		// It plays without a length to go by, so only its end ends it.
 		deadline_ = 0;
-	} else if (now < startedAt_ + kStartWait) {
+	} else if (now < giveUpAt_) {
 		deadline_ = now + kProbeEvery;
 		reprobe_ = true;
 		return;
@@ -702,9 +702,11 @@ void AirComposition::handleTick(void *data, float) noexcept
 	{
 		const std::lock_guard lock(self.mutex_);
 		const bool due = self.deadline_ != 0 && now >= self.deadline_;
-		const bool cut = self.cutPending_ && (ready == self.watch_ || due);
+		const bool framed = ready == self.watch_;
+		const bool cut = self.cutPending_ && (framed || due);
 		const bool probe = self.probe_ || (due && self.reprobe_);
-		const bool ended = self.ended_ || self.stopped_ || (due && !self.reprobe_ && !self.cutPending_);
+		// An outro held back that ended already ends the part once it was cut to.
+		const bool ended = !self.cutPending_ && (self.ended_ || self.stopped_ || (due && !self.reprobe_));
 		if (!self.lost_ && !cut && !probe && !ended) {
 			return;
 		}
@@ -718,6 +720,7 @@ void AirComposition::handleTick(void *data, float) noexcept
 		made->watch = self.watch_;
 		made->lost = std::exchange(self.lost_, false);
 		made->cut = cut;
+		made->late = cut && !framed;
 		made->probe = probe;
 		made->ended = ended;
 		task = std::move(made);
@@ -726,7 +729,7 @@ void AirComposition::handleTick(void *data, float) noexcept
 			self.deadline_ = 0;
 			self.reprobe_ = false;
 		}
-		if (cut || ended) {
+		if (cut) {
 			self.cutPending_ = false;
 		}
 		if (ended) {
@@ -816,10 +819,12 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 {
 	auto &self = *static_cast<AirComposition *>(data);
 	obs_source_t *source = sourceOf(call);
+	const bool framed = obs_source_get_width(source) != 0;
 	const std::lock_guard lock(self.mutex_);
 	// A video taken off air ends late, from its own thread; only an end after it started
-	// again counts.
-	if (source == self.watchedMedia_ && self.started_) {
+	// again counts. Stopped and started in the same tick it does so even later, but ahead
+	// of its first frame.
+	if (source == self.watchedMedia_ && self.started_ && (framed || !self.cutPending_)) {
 		self.ended_ = true;
 	}
 }

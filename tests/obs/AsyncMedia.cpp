@@ -105,21 +105,27 @@ AsyncMedia &AsyncMedia::of(obs_source_t *source)
 
 bool AsyncMedia::give(uint32_t color)
 {
-	return carryOut({color});
+	return carryOut(Order::Frame, color);
 }
 
 bool AsyncMedia::finish()
 {
-	return carryOut({std::nullopt});
+	return carryOut(Order::End);
 }
 
-bool AsyncMedia::carryOut(Order order)
+bool AsyncMedia::finishStopped()
+{
+	return carryOut(Order::StoppedEnd);
+}
+
+bool AsyncMedia::carryOut(Order order, uint32_t color)
 {
 	std::unique_lock lock(mutex_);
-	if (!playing_) {
+	if (order == Order::StoppedEnd ? !stoppedEnd_ : !playing_) {
 		return false;
 	}
 	order_ = order;
+	color_ = color;
 	changed_.notify_all();
 	changed_.wait(lock, [this] { return !order_; });
 	return true;
@@ -195,7 +201,10 @@ void AsyncMedia::stop()
 		if (starts_ > 0 || !playing_) {
 			++stops_;
 		}
-		playing_ = false;
+		if (std::exchange(playing_, false)) {
+			stoppedAtTick_ = ticks_;
+		}
+		stoppedEnd_ = false;
 	}
 	obs_source_output_video(source_, nullptr);
 }
@@ -212,9 +221,10 @@ void AsyncMedia::start()
 		if (refusing_) {
 			return;
 		}
-		++starts_;
 	}
 	play();
+	const std::lock_guard lock(mutex_);
+	++starts_;
 }
 
 void AsyncMedia::play()
@@ -223,6 +233,7 @@ void AsyncMedia::play()
 	{
 		const std::lock_guard lock(mutex_);
 		playing_ = true;
+		stoppedEnd_ = stoppedAtTick_ == ticks_;
 	}
 	obs_source_media_started(source_);
 }
@@ -236,22 +247,14 @@ void AsyncMedia::run()
 			return;
 		}
 		const Order order = *order_;
-		if (!order.color) {
+		const uint32_t color = color_;
+		if (order == Order::End) {
 			playing_ = false;
 		}
+		stoppedEnd_ = false;
 		lock.unlock();
-		if (order.color) {
-			std::array<uint32_t, size_t{kWidth} * kHeight> pixels;
-			pixels.fill(*order.color);
-			obs_source_frame frame = {};
-			frame.data[0] = reinterpret_cast<uint8_t *>(pixels.data());
-			frame.linesize[0] = kWidth * sizeof(uint32_t);
-			frame.width = kWidth;
-			frame.height = kHeight;
-			frame.timestamp = os_gettime_ns();
-			frame.format = VIDEO_FORMAT_RGBA;
-			frame.full_range = true;
-			obs_source_output_video(source_, &frame);
+		if (order == Order::Frame) {
+			output(color);
 		} else {
 			obs_source_media_ended(source_);
 		}
@@ -259,6 +262,21 @@ void AsyncMedia::run()
 		order_.reset();
 		changed_.notify_all();
 	}
+}
+
+void AsyncMedia::output(uint32_t color)
+{
+	std::array<uint32_t, size_t{kWidth} * kHeight> pixels;
+	pixels.fill(color);
+	obs_source_frame frame = {};
+	frame.data[0] = reinterpret_cast<uint8_t *>(pixels.data());
+	frame.linesize[0] = kWidth * sizeof(uint32_t);
+	frame.width = kWidth;
+	frame.height = kHeight;
+	frame.timestamp = os_gettime_ns();
+	frame.format = VIDEO_FORMAT_RGBA;
+	frame.full_range = true;
+	obs_source_output_video(source_, &frame);
 }
 
 void registerAsyncMedia()

@@ -3444,11 +3444,6 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a replay cut short as it waits for its outr
 			setup.sequence->takeOffAir();
 		}
 	}
-	SECTION("by an outro that ends with nothing to show")
-	{
-		REQUIRE(setup.outro().finish());
-		REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Outro; }));
-	}
 	CHECK(setup.phase() == AirPhase::Live);
 	REQUIRE(setup.leaving());
 	const OBSSourceAutoRelease out = obs_get_output_source(kAirChannel);
@@ -3473,7 +3468,9 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a replay cut short as it waits for its outr
 TEST_CASE_METHOD(AsyncMediaFixture, "a replay that waits for its outro leaves the channel to a source that takes it",
 		 "[obs][sequence][air]")
 {
-	registerFade();
+	if (GENERATE(true, false)) {
+		registerFade();
+	}
 	VideoOutroSetup setup;
 	setup.awaitOutro();
 	const uint64_t onAir = setup.player().clip;
@@ -3552,6 +3549,7 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all 
 	setup.checkAwaiting();
 	REQUIRE(runUntil([&] { return !setup.pending(); }));
 	CHECK(sinceStart() >= 990ms);
+	CHECK(sinceStart() < 3000ms);
 	CHECK(setup.phase() == AirPhase::Outro);
 	CHECK(shownName() == "Tapeloop outro");
 	CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.loaded; }));
@@ -3564,14 +3562,74 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all 
 	setup.checkLetGo(1);
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "an outro of sound alone plays from its start once on air", "[obs][sequence][air]")
+{
+	registerFade();
+	VideoOutroSetup setup(kOutroWait);
+	setup.putOnAir();
+	CHECK(playing(*setup.sequence) == "a");
+	const auto start = std::chrono::steady_clock::now();
+	setup.sequence->takeOffAir();
+	// The UI thread is not let cut to it here.
+	REQUIRE(waitFor([&] { return setup.outro().starts() == 1; }, 10s));
+	SECTION("longer than the wait") {}
+	SECTION("shorter")
+	{
+		REQUIRE(setup.outro().finish());
+	}
+	REQUIRE(runUntil([&] { return !setup.pending(); }));
+	CHECK(setup.phase() == AirPhase::Outro);
+	CHECK(shownName() == "Tapeloop outro");
+	REQUIRE(waitFor([&] { return setup.outro().starts() == 2; }, 10s));
+	CHECK(holdsFor(200ms, [&] { return setup.phase() == AirPhase::Outro; }));
+
+	REQUIRE(setup.outro().finish());
+	REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Outro; }));
+	// Its end, not that nothing came of it.
+	CHECK(std::chrono::steady_clock::now() - start < 4900ms);
+	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	CHECK(setup.outro().starts() == 2);
+	setup.checkLetGo(1);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro still shows off air as it reaches the channel",
+		 "[obs][sequence][air]")
+{
+	// With no fade to put it in, it is what the channel is given.
+	VideoOutroSetup setup;
+	setup.awaitOutro();
+	struct Arrival {
+		obs_source_t *outro;
+		std::atomic<int> times{0};
+		std::atomic<bool> showing{true};
+	} arrival{setup.source};
+	const auto changed = [](void *param, calldata_t *call) noexcept {
+		auto &seen = *static_cast<Arrival *>(param);
+		if (calldata_ptr(call, "source") == seen.outro) {
+			++seen.times;
+			seen.showing = seen.showing && obs_source_showing(seen.outro);
+		}
+	};
+	// Said before the channel takes hold of the source.
+	signal_handler_connect(obs_get_signal_handler(), "channel_change", changed, &arrival);
+	REQUIRE(setup.outro().give(kFirstColor));
+	const bool cut = runUntil([&] { return !setup.pending(); });
+	signal_handler_disconnect(obs_get_signal_handler(), "channel_change", changed, &arrival);
+	CHECK(cut);
+	CHECK(arrival.times == 1);
+	CHECK(arrival.showing);
+	CHECK(channelName() == "Tapeloop outro");
+}
+
 // The composition on its own, as the sequence shows an outro with no replay before it only
 // when none of the replay's sources can play.
 struct CompositionSetup {
 	struct Listener final : AirListener {
 		void outroShown() override { ++outros; }
-		void partEnded() override {}
+		void partEnded() override { ++ends; }
 		void wentOffAir() override {}
 		int outros = 0;
+		int ends = 0;
 	};
 
 	CompositionSetup()
@@ -3689,6 +3747,92 @@ TEST_CASE_METHOD(AsyncMediaFixture, "an intro stays on air until the video outro
 	CHECK(shownName() == "Tapeloop outro");
 	CHECK(setup.listener.outros == 1);
 	CHECK(setup.outro().starts() == 1);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro stopped and started in the same tick plays to its new end",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	air.prepare();
+	Passes passes;
+	const auto pass = [&] {
+		passes.next([] {});
+		UiTasks::run();
+	};
+	air.show(AirPhase::Outro);
+	pass();
+	REQUIRE(outro.starts() == 1);
+	REQUIRE(outro.give(kFirstColor));
+	pass();
+	REQUIRE(obs_source_get_width(setup.source) != 0);
+
+	// A skip, and another replay put on air and taken off again.
+	REQUIRE(air.leave());
+	air.show(AirPhase::Source);
+	air.show(AirPhase::Outro);
+	pass();
+	CHECK(outro.stops() == 1);
+	CHECK(outro.starts() == 2);
+	// What it had of the play before is not what it waits for.
+	pass();
+	CHECK(air.outroPending());
+	CHECK(air.shown() == AirPhase::Source);
+
+	REQUIRE(outro.finishStopped());
+	pass();
+	pass();
+	CHECK(air.outroPending());
+	CHECK(setup.listener.ends == 0);
+
+	REQUIRE(outro.give(kLastColor));
+	pass();
+	pass();
+	CHECK_FALSE(air.outroPending());
+	CHECK(shownName() == "Tapeloop outro");
+	CHECK(setup.listener.outros == 1);
+	CHECK(setup.listener.ends == 0);
+	REQUIRE(outro.finish());
+	pass();
+	pass();
+	CHECK(setup.listener.ends == 1);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro of a single frame shows before it ends", "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	air.prepare();
+	Passes passes;
+	const auto pass = [&] {
+		passes.next([] {});
+		UiTasks::run();
+	};
+	for (int play = 1; play <= 2; ++play) {
+		CAPTURE(play);
+		air.show(AirPhase::Source);
+		air.show(AirPhase::Outro);
+		pass();
+		REQUIRE(outro.starts() == play);
+		// Before OBS looks again.
+		REQUIRE(outro.give(kFirstColor));
+		REQUIRE(outro.finish());
+		for (int i = 0; i < 3 && air.outroPending(); ++i) {
+			pass();
+		}
+		CHECK_FALSE(air.outroPending());
+		CHECK(shownName() == "Tapeloop outro");
+		CHECK(setup.listener.outros == play);
+		CHECK(setup.listener.ends == 0);
+		if (play == 2) {
+			pass();
+			CHECK(setup.listener.ends == 1);
+		}
+		air.cut();
+		pass();
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a transition to another scene leaves a replay on air", "[obs][sequence][air]")
