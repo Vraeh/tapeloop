@@ -226,7 +226,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air goes back to live when the buffers
 	BufferSettings settings = selecting(uuid);
 	settings.startWithOutputs = false;
 	manager.setSettings(settings);
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	REQUIRE(sequence->player());
 	host.onStop = [&] {
 		tapeloop::obs::handleAirEvent(tapeloop::obs::AirEvent::BuffersStopped, *sequence, manager);

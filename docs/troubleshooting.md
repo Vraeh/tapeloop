@@ -275,7 +275,13 @@ Dock messages:
   Something else uses the output channel the replay needs. See "Putting a replay on
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
-  read, so it cannot go on air`. Check the replay in the list; its files may be gone.
+  read, so it cannot go on air`. Check the replay in the list; its files, or some of the
+  footage in its `data` folder, may be gone. Putting it on air again reads it again.
+- "That replay is still being read from disk, so it did not go on air. Try again in a
+  moment." A replay from an earlier session is read from disk when you select it. The
+  message goes once it is read, and the replay goes on air only when you ask again. If
+  it stays long, the disk or network folder is slow or does not answer. Log: `Replay
+  %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." See "Replay list and files".
 - "That replay has no shown source that can play, so it did not go on air." Usually
   every source the replay has is unticked under "Shown" in the dock, or has fewer than
@@ -288,7 +294,8 @@ Dock messages:
   already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
-  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
+  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
+  settings looks for the file again at once.
 
 Log lines:
 
@@ -300,9 +307,14 @@ Log lines:
 - `[tapeloop] OBS has no %s, so the replay cuts`: OBS could not make the transition.
 - `[tapeloop] A transition is not ready yet, so it may run short this once` is a
   one-off.
-- `[tapeloop] OBS has no %s, so the replay goes on air without %s` and
-  `[tapeloop] %s is not there, so the replay goes on air without %s`: the intro or
-  outro could not be made, or its file is missing.
+- `[tapeloop] OBS has no %s, so there is no %s` and
+  `[tapeloop] %s is not there, so there is no %s`: the intro or outro could not be made,
+  or its file is missing.
+- `[tapeloop] %s %s, so the replay goes on air without %s`: a replay went on air without
+  its intro or outro, because the file is missing or cannot be opened, or because the
+  disk had not answered yet whether it is there.
+- `[tapeloop] Taking what was read from disk failed` (error): something went wrong inside
+  Tapeloop and was caught. Send the log.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
 

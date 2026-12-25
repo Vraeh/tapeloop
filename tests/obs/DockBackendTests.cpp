@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,6 +55,18 @@ public:
 	int saves = 0;
 	tapeloop::test::TempDirectory dir;
 };
+
+// Runs the UI thread's tasks until the condition holds, as what the store's thread read is
+// taken in one.
+bool runUntil(const std::function<bool()> &condition)
+{
+	return tapeloop::test::waitFor(
+		[&] {
+			tapeloop::test::UiTasks::run();
+			return condition();
+		},
+		std::chrono::seconds(10));
+}
 
 std::vector<std::string> namesOf(const std::vector<tapeloop::ui::DockSource> &sources)
 {
@@ -229,7 +242,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the transitions the sequence k
 	CaptureManager manager(host);
 	CHECK(ManagerDockBackend(manager).transitions().empty());
 
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	const ManagerDockBackend backend(manager, &sequence);
 	CHECK(backend.transitions().empty());
 
@@ -242,9 +255,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the transitions the sequence k
 TEST_CASE_METHOD(ObsFixture, "how a replay goes on air reaches the sequence from the dock", "[obs][dock][air]")
 {
 	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
 	OfflineHost host;
 	CaptureManager manager(host);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	const std::filesystem::path outro = host.dir.path() / "outro.png";
 	std::ofstream(outro) << "unread";
@@ -253,7 +267,7 @@ TEST_CASE_METHOD(ObsFixture, "how a replay goes on air reaches the sequence from
 	settings.air.outro.kind = AirMediaKind::Image;
 	settings.air.outro.path = tapeloop::utf8FromPath(outro);
 	backend.setSettings(settings);
-	CHECK(sequence.air().hasOutro());
+	CHECK(runUntil([&] { return sequence.air().hasOutro(); }));
 	CHECK(host.saves == 1);
 
 	settings.air.outro = {};
@@ -272,7 +286,7 @@ TEST_CASE_METHOD(ObsFixture, "why a replay did not go on air reaches the dock", 
 	CaptureManager manager(host);
 	manager.loadLibrary();
 	manager.finishWrites();
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	const auto replays = backend.replays();
 	REQUIRE(replays.size() == 1);
@@ -287,9 +301,10 @@ TEST_CASE_METHOD(ObsFixture, "why a replay did not go on air reaches the dock", 
 TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches the dock", "[obs][dock][air]")
 {
 	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
 	OfflineHost host;
 	CaptureManager manager(host);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	const std::filesystem::path intro = host.dir.path() / "intro.png";
 	const std::filesystem::path outro = host.dir.path() / "outro.png";
@@ -302,20 +317,20 @@ TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches th
 	settings.air.outro.kind = AirMediaKind::Image;
 	settings.air.outro.path = tapeloop::utf8FromPath(outro);
 	backend.setSettings(settings);
-	CHECK(backend.missingIntro() == settings.air.intro.path);
-	CHECK(backend.missingOutro() == settings.air.outro.path);
+	CHECK(runUntil([&] { return backend.missingIntro() == settings.air.intro.path; }));
+	CHECK(runUntil([&] { return backend.missingOutro() == settings.air.outro.path; }));
 	// Without a sequence nothing goes on air, so nothing is missing.
 	CHECK(ManagerDockBackend(manager).missingIntro().empty());
 	CHECK(ManagerDockBackend(manager).missingOutro().empty());
 
 	std::ofstream(intro) << "unread";
 	backend.setSettings(settings);
-	CHECK(backend.missingIntro().empty());
+	CHECK(runUntil([&] { return backend.missingIntro().empty(); }));
 	CHECK(backend.missingOutro() == settings.air.outro.path);
 
 	std::ofstream(outro) << "unread";
 	backend.setSettings(settings);
-	CHECK(backend.missingOutro().empty());
+	CHECK(runUntil([&] { return backend.missingOutro().empty(); }));
 
 	std::filesystem::remove(intro);
 	std::filesystem::remove(outro);
@@ -329,8 +344,7 @@ TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches th
 	settings.air.intro.kind = AirMediaKind::Image;
 	settings.air.outro.kind = AirMediaKind::Image;
 	backend.setSettings(settings);
-	REQUIRE_FALSE(backend.missingIntro().empty());
-	REQUIRE_FALSE(backend.missingOutro().empty());
+	REQUIRE(runUntil([&] { return !backend.missingIntro().empty() && !backend.missingOutro().empty(); }));
 	// With the composition gone, nothing goes on air any more.
 	sequence.destroyAir();
 	CHECK(backend.missingIntro().empty());
@@ -344,7 +358,7 @@ TEST_CASE_METHOD(ObsFixture, "a dock edit waits for the replay on air to go off 
 	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
 	OfflineHost host;
 	CaptureManager manager(host);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	BufferSettings settings = backend.settings();
 	settings.startWithOutputs = false;
@@ -374,7 +388,7 @@ TEST_CASE_METHOD(ObsFixture, "a dock edit waits for the replay on air to go off 
 
 	sequence.takeOffAir();
 	CHECK_FALSE(sequence.air().onAir());
-	CHECK(sequence.air().hasOutro());
+	CHECK(runUntil([&] { return sequence.air().hasOutro(); }));
 
 	REQUIRE(backend.toggleRunning());
 	manager.finishWrites();
@@ -487,7 +501,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources in the order of the rep
 	CaptureManager manager(host);
 
 	{
-		SequencePlayer sequence(manager.library());
+		SequencePlayer sequence(manager.library(), manager.store());
 		sequence.setEntries({{"gone", true}, {uuidC, false}});
 		ManagerDockBackend backend(manager, &sequence);
 		// The replay's own source is private, so it is not listed.
@@ -525,7 +539,7 @@ TEST_CASE_METHOD(ObsFixture, "a drag moves the source the dock showed, though th
 	OBSSourceAutoRelease c = obs_source_create(tapeloop::test::kTestPatternId, "C camera", settings, nullptr);
 	OfflineHost host;
 	CaptureManager manager(host);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 
 	// The dock shows what it was given last; a source that sorts first comes after that.
@@ -551,7 +565,7 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	const std::string uuidB = obs_source_get_uuid(b);
 	OfflineHost host;
 	CaptureManager manager(host);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	REQUIRE(backend.setShown(uuidB, false));
 	REQUIRE(keysOf(sequence) == std::vector<std::string>{uuidA, uuidB + "-"});
@@ -570,7 +584,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when 
 	CaptureManager manager(host);
 	CHECK(ManagerDockBackend(manager).pictureSurface() == nullptr);
 
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &*sequence);
 	std::unique_ptr<tapeloop::ui::PictureSurface> picture = backend.pictureSurface();
 	CHECK(picture != nullptr);
@@ -590,7 +604,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	OfflineHost host;
 	CaptureManager manager(host);
 	CHECK_FALSE(ManagerDockBackend(manager).player().loaded);
-	SequencePlayer sequence(manager.library());
+	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
 	CHECK_FALSE(backend.player().loaded);
 	// Without a replay the controls reach nothing.

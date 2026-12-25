@@ -14,6 +14,7 @@
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
 #include "core/ReplayLibrary.hpp"
+#include "core/ReplayStore.hpp"
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/Picture.hpp"
 #include "decode/PictureDecoder.hpp"
@@ -732,11 +733,12 @@ TEST_CASE_METHOD(ObsFixture, "a sequence shows the replay it cued off air, and a
 	registerReplaySource(makeDecoder);
 	const tapeloop::test::UiTasks ui;
 	tapeloop::ReplayLibrary library;
+	tapeloop::ReplayStore store;
 	const uint64_t id = library.addCaptured(
 		tapeloop::test::captureOf("unused", {tapeloop::CaptureSource{"a", "Camera a", clip}}), "Broadcast");
 	REQUIRE(id != 0);
 	// Made before the gate, which holds the graphics thread where tick callbacks are added.
-	std::optional<tapeloop::obs::SequencePlayer> sequence(std::in_place, library);
+	std::optional<tapeloop::obs::SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->source());
 	ReplayPlayer &player = *sequence->player();
 	sequence->cueCurrent();

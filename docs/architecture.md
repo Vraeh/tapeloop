@@ -111,7 +111,10 @@ the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
 ReplayStore runs every write of a replay or its tags and every folder scan on one
 thread of its own at low I/O priority, one job at a time in the order they were asked
 for. The UI thread asks for jobs and collects their results with `poll()`. ReplayWriter
-is used only on this thread.
+is used only on this thread. The same thread reads what the UI thread must not wait for:
+the index of a replay found on disk, and whether the file of an intro or outro is there.
+These reads go behind the writes and ahead of the scans, and one that nobody holds any
+more when its turn comes is skipped.
 
 ### Each player's decoding thread
 
@@ -271,12 +274,21 @@ forward at the speed it has. With nothing on air, the current replay is cued: th
 replay source holds its first clip paused on its first frame, for the dock's player and
 the controls, and nothing goes on the channel.
 
+A replay captured this session has its index in memory. One found on disk does not, so
+the sequence has the store read it once the replay is the current one, and looks for its
+footage files then too. Until that ends the replay is neither cued nor goes on air: a
+press is refused as not ready, and does not put the replay on air later by itself. The
+graphics thread's tick sees that a read ended and queues a UI task, which takes the
+result only if the replay is still the current one.
+
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one
 before, and the way back to live goes through the "Back to live" transition. The
 transitions are private copies of the ones the user picked, made ahead of their first
-use. The intro and outro are private media or image sources. If another source takes
-the channel, the composition leaves it and goes off air.
+use. The intro and outro are private media or image sources, made once the store has
+found their files. A replay never waits for that: it goes on air without a part whose
+file is missing or still being looked for. If another source takes the channel, the
+composition leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 

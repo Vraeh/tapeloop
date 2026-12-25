@@ -135,8 +135,8 @@ int openFile(const std::filesystem::path &path, int flags)
 // A non-blocking open of a file under a lease fails at once while the kernel asks the
 // holder to let go, and NFS and Samba servers take leases for the clients that have a
 // file open. A blocking open would wait for as long as the kernel gives the holder, 45 s
-// by default, and Put on air can open a manifest on the UI thread, so the open is tried
-// again for this long at most.
+// by default, with the captures behind it waiting too, so the open is tried again for
+// this long at most.
 constexpr auto kLeaseBreakWait = std::chrono::seconds(2);
 constexpr auto kLeaseRetryEvery = std::chrono::milliseconds(10);
 

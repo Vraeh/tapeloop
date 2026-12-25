@@ -4,6 +4,7 @@
 #include "../core/AllocationCounter.hpp"
 #include "../core/FakeDecoder.hpp"
 #include "../core/FifoWatchdog.hpp"
+#include "../core/LeaseHolder.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "LogCounter.hpp"
@@ -60,6 +61,7 @@ using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayLibrary;
+using tapeloop::ReplayStore;
 using tapeloop::SequenceEntry;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
@@ -112,6 +114,23 @@ private:
 	uint64_t id_ = 0;
 };
 
+// A replay as a scan finds it: its index stays on disk.
+uint64_t addFound(ReplayLibrary &library, const std::filesystem::path &manifest,
+		  const std::vector<std::string> &keys = {"a"})
+{
+	tapeloop::FoundReplay found;
+	found.manifest = manifest;
+	found.broadcast = "Broadcast";
+	found.intact = true;
+	found.id = tapeloop::newReplayId();
+	for (const std::string &key : keys) {
+		found.sources.push_back({key, "Camera " + key});
+	}
+	const uint64_t id = library.addFound(found);
+	REQUIRE(id != 0);
+	return id;
+}
+
 // Decodes as a FakeDecoder does, and keeps the newest presentation time it was handed.
 // Its frames have no picture, so the player shows nothing.
 class NewestDecoder final : public PictureDecoder {
@@ -155,6 +174,18 @@ bool runUntil(const std::function<bool()> &condition)
 		std::this_thread::sleep_for(2ms);
 	}
 	return false;
+}
+
+// Sets how replays go on air, and waits for the store's look at the files of the intro and
+// outro, which a replay does not wait for.
+void setAir(SequencePlayer &sequence, const AirSettings &settings)
+{
+	sequence.setAir(settings);
+	const AirComposition &air = sequence.air();
+	REQUIRE(runUntil([&] {
+		return (!settings.intro.present() || air.hasIntro() || !air.missingIntro().empty()) &&
+		       (!settings.outro.present() || air.hasOutro() || !air.missingOutro().empty());
+	}));
 }
 
 // Waits, without running the UI thread's tasks, until the player's state holds.
@@ -621,7 +652,7 @@ struct AirSetup {
 	AirSetup()
 	{
 		registerReplaySource({});
-		sequence.emplace(library);
+		sequence.emplace(library, store);
 		REQUIRE(sequence->player());
 	}
 
@@ -643,6 +674,7 @@ struct AirSetup {
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
+	ReplayStore store;
 	const Captured captured{library, {"a"}, 120};
 	std::optional<SequencePlayer> sequence;
 };
@@ -668,7 +700,7 @@ struct EventSetup : AirSetup {
 		// No such source, of the length libobs reads whatever the key's size.
 		settings.sources["00000000-0000-0000-0000-000000000000"].selected = true;
 		manager.setSettings(settings);
-		sequence->setAir(settings.air);
+		setAir(*sequence, settings.air);
 		putOnAir();
 		REQUIRE(phase() == AirPhase::Source);
 		REQUIRE(sequence->air().hasOutro());
@@ -688,6 +720,35 @@ struct EventSetup : AirSetup {
 	EventHost host;
 	CaptureManager manager{host};
 };
+
+#ifdef __linux__
+
+// A sequence, and a replay found on disk as a server that does not answer leaves it: whoever
+// opens its manifest waits until the test lets the lease go, or gives up after 2 s.
+struct SlowSetup : AirSetup {
+	SlowSetup()
+	{
+		if (!slow.held()) {
+			SKIP("no lease can be taken here");
+		}
+	}
+
+	// Picks the replay, as the dock does, and returns once the store's thread is reading it.
+	void pickFound()
+	{
+		REQUIRE(library.pick(found));
+		sequence->cueCurrent();
+		REQUIRE(slow.waitAsked(10s));
+		CHECK(store.readsDone() == 0);
+	}
+
+	const std::filesystem::path manifest =
+		tapeloop::ReplayWriter().write(captureOf(folder.path(), {sourceOf("a", makeGops(120))})).manifest;
+	const uint64_t found = addFound(library, manifest);
+	tapeloop::test::LeaseHolder slow{manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s};
+};
+
+#endif
 
 // OBS's program: its transition on channel 0, showing a scene.
 struct ProgramSetup : EventSetup {
@@ -832,7 +893,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence plays the shown sources of a replay in 
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->source());
 	REQUIRE(sequence->player());
 
@@ -870,7 +932,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence follows the list as it changes while a 
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	// Clips of ten seconds, which move on only when told.
@@ -911,7 +974,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence keeps the speed for the next source and
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a", "b", "c"}, 120);
@@ -949,7 +1013,8 @@ TEST_CASE_METHOD(ObsFixture, "a speed given in the frame of a skip or an end car
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured longer(library, {"a", "b"}, 120);
@@ -993,7 +1058,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence goes back to live when cut short, and n
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a", "b"}, 120);
@@ -1033,7 +1099,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence back to live lets go of the replay", "[
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a"}, 120);
@@ -1054,7 +1121,8 @@ TEST_CASE_METHOD(ObsFixture, "a sequence leaves out what has nothing to play", "
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a", "b"}, 2);
@@ -1066,18 +1134,20 @@ TEST_CASE_METHOD(ObsFixture, "a sequence leaves out what has nothing to play", "
 	CHECK_FALSE(sequence->putOnAir(0));
 
 	// Found on disk, with a manifest that cannot be read.
-	tapeloop::FoundReplay found;
-	found.manifest = "missing.tlr";
-	found.broadcast = "Broadcast";
-	found.intact = true;
-	found.id = tapeloop::newReplayId();
-	found.sources = {{"a", "Camera a"}};
-	const uint64_t unreadable = library.addFound(found);
-	REQUIRE(unreadable != 0);
+	const uint64_t unreadable = addFound(library, "missing.tlr");
+	CHECK_FALSE(sequence->putOnAir(unreadable));
+	REQUIRE(library.pick(unreadable));
+	sequence->cueCurrent();
+	REQUIRE(waitFor([&] { return store.readsDone() == 1; }, 10s));
+	CHECK(holdsFor(50ms, [&] { return sequence->cuedReplay() == 0; }));
 	CHECK_FALSE(sequence->putOnAir(unreadable));
 
 	// Damaged, even if what it names can be read.
 	const TempDirectory folder;
+	tapeloop::FoundReplay found;
+	found.broadcast = "Broadcast";
+	found.id = tapeloop::newReplayId();
+	found.sources = {{"a", "Camera a"}};
 	found.manifest =
 		tapeloop::ReplayWriter().write(captureOf(folder.path(), {sourceOf("a", makeGops(2))})).manifest;
 	found.intact = false;
@@ -1105,16 +1175,26 @@ TEST_CASE_METHOD(ObsFixture, "a replay that did not go on air says why until the
 	CHECK(refusalOf(setup.captured.id()) == AirRefusal::ChannelBusy);
 	obs_set_output_source(kAirChannel, nullptr);
 
+	// Not the current replay, it has nothing in memory to play and is not read.
+	const uint64_t unreadable = addFound(setup.library, "missing.tlr");
+	CHECK(refusalOf(unreadable) == AirRefusal::Unreadable);
+	REQUIRE(setup.library.pick(unreadable));
+	{
+		const tapeloop::test::LogCounter logged("cannot be read, so it cannot go on air");
+		CHECK(refusalOf(unreadable) == AirRefusal::NotReady);
+		CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
+		CHECK(logged.lines == 1);
+		// Asked again, it is read again.
+		CHECK(refusalOf(unreadable) == AirRefusal::NotReady);
+		CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
+		CHECK(logged.lines == 2);
+	}
+	setup.library.unpick();
+
 	tapeloop::FoundReplay found;
-	found.manifest = "missing.tlr";
 	found.broadcast = "Broadcast";
-	found.intact = true;
 	found.id = tapeloop::newReplayId();
 	found.sources = {{"a", "Camera a"}};
-	const uint64_t unreadable = setup.library.addFound(found);
-	REQUIRE(unreadable != 0);
-	CHECK(refusalOf(unreadable) == AirRefusal::Unreadable);
-
 	found.manifest =
 		tapeloop::ReplayWriter().write(captureOf(setup.folder.path(), {sourceOf("a", makeGops(2))})).manifest;
 	found.intact = false;
@@ -1199,7 +1279,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay without a player to go on air through say
 	// The replay source is not registered, so libobs cannot make it.
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE_FALSE(sequence->player());
 	const Captured captured(library, {"a"}, 2);
 
@@ -1219,22 +1300,285 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose manifest is a named pipe is refused
 		 "[obs][sequence][air]")
 {
 	AirSetup setup;
-	tapeloop::FoundReplay found;
-	found.manifest = setup.folder.path() / "pipe.tplp";
-	// The watchdog lets a press that waits for a writer go, so that it fails the test
+	const std::filesystem::path pipe = setup.folder.path() / "pipe.tplp";
+	// The watchdog lets a read that waits for a writer go, so that it fails the test
 	// instead of hanging it.
-	const tapeloop::test::FifoWatchdog watchdog(found.manifest);
-	found.broadcast = "Broadcast";
-	found.intact = true;
-	found.id = tapeloop::newReplayId();
-	found.sources = {{"a", "Camera a"}};
-	const uint64_t id = setup.library.addFound(found);
-	REQUIRE(id != 0);
+	const tapeloop::test::FifoWatchdog watchdog(pipe);
+	const uint64_t id = addFound(setup.library, pipe);
+	REQUIRE(setup.library.pick(id));
 	CHECK_FALSE(setup.sequence->putOnAir(id));
-	CHECK(setup.sequence->airRefusal() == AirRefusal::Unreadable);
+	CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
 	CHECK_FALSE(watchdog.released());
 }
+
 #endif
+
+#ifdef __linux__
+
+TEST_CASE_METHOD(ObsFixture, "a replay still being read neither holds the UI thread nor goes on air by itself",
+		 "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	const tapeloop::test::LogCounter logged("is still being read, so it does not go on air");
+	const auto start = std::chrono::steady_clock::now();
+	REQUIRE(setup.library.pick(setup.found));
+	setup.sequence->cueCurrent();
+	CHECK_FALSE(setup.sequence->putOnAir(setup.found));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
+	// Opening the manifest here would have waited for the 2 s.
+	CHECK(std::chrono::steady_clock::now() - start < 1s);
+	CHECK(setup.store.readsDone() == 0);
+	CHECK(setup.sequence->cuedReplay() == 0);
+	CHECK(logged.lines == 1);
+
+	REQUIRE(setup.slow.waitAsked(10s));
+	setup.slow.letGo();
+	CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::None; }));
+	CHECK(cuedOn(*setup.sequence, setup.found, "a"));
+	CHECK(holdsFor(200ms, [&] { return channelName().empty() && !setup.sequence->air().onAir(); }));
+	CHECK(setup.store.readsDone() == 1);
+
+	REQUIRE(setup.sequence->putOnAir(setup.found));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(playing(*setup.sequence) == "a");
+	CHECK_FALSE(channelName().empty());
+	CHECK(setup.store.readsDone() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a read that ends too late for its replay is dropped", "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	setup.pickFound();
+	CHECK_FALSE(setup.sequence->putOnAir(setup.found));
+	REQUIRE(setup.sequence->airRefusal() == AirRefusal::NotReady);
+
+	uint64_t cued = 0;
+	SECTION("another replay is the current one")
+	{
+		setup.library.unpick();
+		setup.sequence->cueCurrent();
+		cued = setup.captured.id();
+	}
+	SECTION("the replay was deleted")
+	{
+		REQUIRE(setup.library.remove(setup.found));
+		setup.sequence->cueCurrent();
+		cued = setup.captured.id();
+	}
+	SECTION("the library was emptied for another broadcast folder")
+	{
+		setup.library.clear();
+		setup.sequence->cueCurrent();
+	}
+	SECTION("the sequence was closed")
+	{
+		setup.sequence->close();
+	}
+	SECTION("the sequence is gone")
+	{
+		setup.sequence.reset();
+	}
+	const auto asExpected = [&] {
+		return !setup.sequence || (setup.sequence->airRefusal() == AirRefusal::None &&
+					   setup.sequence->cuedReplay() == cued && !setup.sequence->air().onAir());
+	};
+	CHECK(asExpected());
+
+	setup.slow.letGo();
+	// The store reads in order, so once this one is done so is the one dropped.
+	const auto after = setup.store.readIndex(setup.manifest);
+	REQUIRE(runUntil([&] { return after->done(); }));
+	CHECK(after->index());
+	CHECK(holdsFor(100ms, asExpected));
+	CHECK(channelName().empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a read that ends too late leaves the next replay from disk to its own",
+		 "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	setup.pickFound();
+	CHECK_FALSE(setup.sequence->putOnAir(setup.found));
+	REQUIRE(setup.sequence->airRefusal() == AirRefusal::NotReady);
+
+	const std::filesystem::path manifest =
+		tapeloop::ReplayWriter()
+			.write(captureOf(setup.folder.path() / "next", {sourceOf("b", makeGops(120))}))
+			.manifest;
+	const uint64_t next = addFound(setup.library, manifest, {"b"});
+	REQUIRE(setup.library.pick(next));
+	setup.sequence->cueCurrent();
+	// The press refused was for the other replay.
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(setup.sequence->cuedReplay() == 0);
+	CHECK_FALSE(setup.sequence->putOnAir(next));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
+
+	setup.slow.letGo();
+	CHECK(cuedOn(*setup.sequence, next, "b"));
+	CHECK(setup.store.readsDone() == 2);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	REQUIRE(setup.sequence->putOnAir(next));
+	CHECK(playing(*setup.sequence) == "b");
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay captured goes on air while another one is read", "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	setup.pickFound();
+	setup.library.unpick();
+	setup.sequence->cueCurrent();
+	REQUIRE(setup.sequence->putOnAir(setup.captured.id()));
+	CHECK(playing(*setup.sequence) == "a");
+	CHECK(setup.store.readsDone() == 0);
+
+	// What the store read for the replay picked meanwhile waits for the one on air.
+	REQUIRE(setup.library.pick(setup.found));
+	setup.sequence->cueCurrent();
+	const uint64_t token = setup.sequence->state().token();
+	setup.slow.letGo();
+	REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
+	CHECK(holdsFor(100ms,
+		       [&] { return setup.sequence->state().token() == token && setup.sequence->cuedReplay() == 0; }));
+	setup.sequence->takeOffAir();
+	CHECK(cuedOn(*setup.sequence, setup.found, "a"));
+	CHECK(setup.sequence->putOnAir(setup.found));
+	CHECK(setup.store.readsDone() == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "closing with a read under way takes no longer than the read", "[obs][sequence][air]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const uint64_t found = addFound(
+		library,
+		tapeloop::ReplayWriter().write(captureOf(folder.path(), {sourceOf("a", makeGops(2))})).manifest);
+	std::optional<ReplayStore> store(std::in_place);
+	std::optional<SequencePlayer> sequence(std::in_place, library, *store);
+	tapeloop::test::LeaseHolder slow(library.find(found)->manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s);
+	if (!slow.held()) {
+		SKIP("no lease can be taken here");
+	}
+	sequence->cueCurrent();
+	REQUIRE(slow.waitAsked(10s));
+
+	// In the order the plugin goes in. Only the store waits, for the open under way.
+	const auto start = std::chrono::steady_clock::now();
+	sequence.reset();
+	CHECK(std::chrono::steady_clock::now() - start < 1s);
+	store.reset();
+	CHECK(std::chrono::steady_clock::now() - start < 10s);
+	UiTasks::run();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay goes on air without an intro still being looked for", "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	const TempDirectory media;
+	setup.pickFound();
+	setup.library.unpick();
+	setup.sequence->cueCurrent();
+
+	// The look waits behind the read.
+	AirSettings settings;
+	settings.intro = {AirMediaKind::Image, fileIn(media, "intro.png"), 20000ms};
+	setup.sequence->setAir(settings);
+	CHECK_FALSE(setup.sequence->air().hasIntro());
+	CHECK(setup.sequence->air().missingIntro().empty());
+	const tapeloop::test::LogCounter logged("so the replay goes on air without");
+	setup.putOnAir();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(logged.lines == 1);
+
+	SECTION("found with the replay on air, it is there for the next one")
+	{
+		setup.slow.letGo();
+		REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
+		CHECK(holdsFor(100ms,
+			       [&] { return setup.phase() == AirPhase::Source && !setup.sequence->air().hasIntro(); }));
+		setup.sequence->takeOffAir();
+		CHECK(runUntil([&] { return setup.sequence->air().hasIntro(); }));
+		setup.putOnAir();
+		CHECK(setup.phase() == AirPhase::Intro);
+	}
+	SECTION("a look for a file that is not the intro any more is dropped")
+	{
+		setup.sequence->takeOffAir();
+		settings.intro.path = (media.path() / "gone.png").string();
+		setup.sequence->setAir(settings);
+		setup.slow.letGo();
+		CHECK(runUntil([&] { return setup.sequence->air().missingIntro() == settings.intro.path; }));
+		CHECK_FALSE(setup.sequence->air().hasIntro());
+	}
+}
+
+#endif
+
+TEST_CASE_METHOD(ObsFixture, "a replay whose footage is gone from disk cannot be read", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	const std::filesystem::path manifest =
+		tapeloop::ReplayWriter()
+			.write(captureOf(setup.folder.path(),
+					 {sourceOf("a", makeGops(120)), sourceOf("b", makeGops(120, 1000))}))
+			.manifest;
+	const uint64_t found = addFound(setup.library, manifest, {"a", "b"});
+	// One file of one source is enough, as it is for the scan of the folder.
+	std::vector<std::filesystem::path> segments;
+	for (const auto &entry : std::filesystem::directory_iterator(manifest.parent_path() / "data")) {
+		segments.push_back(entry.path());
+	}
+	REQUIRE(segments.size() >= 2);
+	const std::filesystem::path moved = setup.folder.path() / "moved";
+	std::filesystem::rename(segments.front(), moved);
+
+	const tapeloop::test::LogCounter logged("cannot be read, so it cannot go on air");
+	REQUIRE(setup.library.pick(found));
+	CHECK_FALSE(setup.sequence->putOnAir(found));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
+	CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
+	CHECK(setup.sequence->cuedReplay() == 0);
+	CHECK(channelName().empty());
+	CHECK(logged.lines == 1);
+
+	// Back in its place, the next press reads it again.
+	std::filesystem::rename(moved, segments.front());
+	CHECK_FALSE(setup.sequence->putOnAir(found));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
+	CHECK(cuedOn(*setup.sequence, found, "a"));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(setup.sequence->putOnAir(found));
+	CHECK(playing(*setup.sequence) == "a");
+	CHECK(logged.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay saved this session goes on air with nothing to read first",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	Gops gops = makeGops(120);
+	std::optional<tapeloop::ReplayCapture> capture(captureOf(setup.folder.path(), {sourceOf("a", gops)}));
+	const uint64_t id = setup.library.addCaptured(*capture, "Broadcast");
+	setup.sequence->cueCurrent();
+	REQUIRE(cuedOn(*setup.sequence, id, "a"));
+	tapeloop::WrittenReplay written = tapeloop::ReplayWriter().write(*capture);
+	REQUIRE(setup.library.stored(id, written.manifest, std::move(written.index)));
+	// The buffers let go of the GOPs, so only its files are left.
+	capture.reset();
+	gops.clear();
+	setup.library.releaseExpired();
+	setup.sequence->cueCurrent();
+
+	REQUIRE(setup.sequence->putOnAir(id));
+	CHECK(playing(*setup.sequence) == "a");
+	setup.sequence->takeOffAir();
+	CHECK(cuedOn(*setup.sequence, id, "a"));
+	CHECK(setup.sequence->putOnAir(id));
+	CHECK(setup.store.readsDone() == 0);
+}
 
 TEST_CASE_METHOD(ObsFixture, "a replay that finds the channel taken on its way on air says so and leaves it",
 		 "[obs][sequence][air]")
@@ -1250,7 +1594,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay that finds the channel taken on its way o
 	{
 		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 	}
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 
 	const OBSSourceAutoRelease other =
 		obs_source_create_private(tapeloop::test::kTestPatternId, "Another plugin", nullptr);
@@ -1329,7 +1673,8 @@ TEST_CASE_METHOD(ObsFixture, "a closed sequence goes back to live and forgets it
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a", "b"}, 120);
@@ -1361,8 +1706,9 @@ TEST_CASE_METHOD(ObsFixture, "an end that reaches the UI thread after the sequen
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
+	ReplayStore store;
 	// On the heap, so that a sanitizer sees a use once it is gone.
-	auto sequence = std::make_unique<SequencePlayer>(library);
+	auto sequence = std::make_unique<SequencePlayer>(library, store);
 	REQUIRE(sequence->player());
 
 	// A clip of a sixth of a second plays out by itself, and its end waits for the UI
@@ -1385,7 +1731,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air while written plays its next s
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	Gops first = makeGops(120);
@@ -1419,7 +1766,8 @@ TEST_CASE_METHOD(ObsFixture, "a source on air while its replay is written plays 
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	// A replay of one source, the whole replay of a one camera match.
@@ -1451,7 +1799,8 @@ TEST_CASE_METHOD(ObsFixture, "a source on air reads its files as soon as the sto
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	Gops gops = makeGops(120);
@@ -1463,7 +1812,6 @@ TEST_CASE_METHOD(ObsFixture, "a source on air reads its files as soon as the sto
 
 	// The buffer lets go of the GOPs while the store writes them, and the store once they
 	// are written, before anyone has taken in that they are.
-	tapeloop::ReplayStore store;
 	store.write(std::move(capture), library.find(id)->files);
 	gops.clear();
 	store.waitUntilIdle();
@@ -1482,7 +1830,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air through its intro and outro a
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
@@ -1490,7 +1839,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air through its intro and outro a
 	air.into.duration = 100ms;
 	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 500ms};
 	air.back.duration = 100ms;
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	obs_source_t *intro = sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	REQUIRE(sequence->air().partSource(AirPhase::Outro));
@@ -1544,12 +1893,13 @@ TEST_CASE_METHOD(ObsFixture, "an intro ends only after it started on air", "[obs
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	obs_source_t *intro = sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	setLength(intro, 60000);
@@ -1582,13 +1932,14 @@ TEST_CASE_METHOD(ObsFixture, "a video intro or outro ends by its length when its
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
 	air.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	REQUIRE(sequence->air().partSource(AirPhase::Intro));
 	REQUIRE(sequence->air().partSource(AirPhase::Outro));
 	setLength(sequence->air().partSource(AirPhase::Intro), 300);
@@ -1621,13 +1972,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay cut short goes through its outro, and clo
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 500ms};
 	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 20000ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	const Captured captured(library, {"a"}, 120);
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -1670,13 +2022,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose channel another source takes goes b
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	// The outro stays off the channel too: it would take it back from the other source.
 	AirSettings air;
 	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 20000ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	const Captured captured(library, {"a"}, 120);
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -1711,12 +2064,13 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	registerFade();
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.back.duration = 1000ms;
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	const Captured captured(library, {"a", "b"}, 120);
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -1748,14 +2102,15 @@ TEST_CASE_METHOD(ObsFixture, "a video intro put back on air during the way back 
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
 	air.into.duration = 100ms;
 	air.back.duration = 1000ms;
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	obs_source_t *intro = sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	setLength(intro, 10000);
@@ -1790,14 +2145,15 @@ TEST_CASE_METHOD(ObsFixture, "a video intro put on air just as the way back ends
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
 	air.into.duration = 100ms;
 	air.back.duration = 100ms;
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	obs_source_t *intro = sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	setLength(intro, 10000);
@@ -1832,7 +2188,7 @@ struct VideoIntroSetup : AirSetup {
 		air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
 		air.into.duration = 100ms;
 		air.back.duration = 100ms;
-		sequence->setAir(air);
+		setAir(*sequence, air);
 		intro = sequence->air().partSource(AirPhase::Intro);
 		REQUIRE(intro);
 		setLength(intro, 10000);
@@ -1974,7 +2330,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air with copies of the user's tra
 	const UiTasks ui;
 	const Catalog catalog;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	sequence->setTransitions(&catalog);
 
@@ -1982,7 +2339,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air with copies of the user's tra
 	air.into = {"Swipe", 100ms};
 	// One OBS has, of a kind no module registered.
 	air.back = {"Ghost", 100ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	const Captured captured(library, {"a"}, 120);
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -1997,7 +2354,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air with copies of the user's tra
 
 	// One OBS does not have.
 	air.into.name = "Unknown";
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK(channelName() == "Tapeloop in");
 	CHECK(idOnChannel() == "fade_transition");
@@ -2023,14 +2380,15 @@ TEST_CASE_METHOD(ObsFixture, "a transition with a length of its own runs it the 
 	Catalog catalog;
 	catalog.stinger = R"({"media_ms": 2000})";
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	sequence->setTransitions(&catalog);
 
 	AirSettings air;
 	air.into = {"Stinger", 100ms};
 	air.back = {"Stinger", 100ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	const Captured captured(library, {"a"}, 120);
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -2071,13 +2429,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay waits for a transition's video to open on
 	Catalog catalog;
 	catalog.stinger = R"({"media_ms": 2000, "open_after_ms": 150})";
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	sequence->setTransitions(&catalog);
 
 	AirSettings air;
 	air.into = {"Stinger", 100ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	const Captured captured(library, {"a"}, 120);
 
 	auto before = std::chrono::steady_clock::now();
@@ -2089,7 +2448,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay waits for a transition's video to open on
 
 	// Made when the settings came, it has opened by the time a replay goes on air.
 	catalog.stinger = R"({"media_ms": 2000, "open_after_ms": 150, "marker": 9})";
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	CHECK(holdsFor(300ms, [] { return true; }));
 	before = std::chrono::steady_clock::now();
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -2129,7 +2488,7 @@ struct StingerOnAir {
 		registerFade();
 		registerStinger();
 		catalog.stinger = R"({"media_ms": 1000})";
-		sequence.emplace(library);
+		sequence.emplace(library, store);
 		REQUIRE(sequence->player());
 		sequence->setTransitions(&catalog);
 
@@ -2137,7 +2496,7 @@ struct StingerOnAir {
 		air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), image};
 		air.into = {"Stinger", 100ms};
 		air.back = {"Stinger", 100ms};
-		sequence->setAir(air);
+		setAir(*sequence, air);
 
 		REQUIRE(sequence->putOnAir(captured.id()));
 		const OBSSourceAutoRelease channel = obs_get_output_source(kAirChannel);
@@ -2169,6 +2528,7 @@ struct StingerOnAir {
 	const TempDirectory folder;
 	Catalog catalog;
 	ReplayLibrary library;
+	ReplayStore store;
 	const Captured captured{library, {"a"}, 120};
 	std::optional<SequencePlayer> sequence;
 	std::optional<WatchedStinger> in;
@@ -2288,13 +2648,14 @@ TEST_CASE_METHOD(ObsFixture, "a transition whose video never opens holds a repla
 	Catalog catalog;
 	catalog.stinger = R"({"media_ms": 2000, "open_after_ms": 600000})";
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	sequence->setTransitions(&catalog);
 
 	AirSettings air;
 	air.into = {"Stinger", 100ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	const Captured captured(library, {"a"}, 120);
 
 	const auto timePutOnAir = [&] {
@@ -2332,35 +2693,66 @@ TEST_CASE_METHOD(ObsFixture, "a transition whose video never opens holds a repla
 	obs_wait_for_destroy_queue();
 }
 
-TEST_CASE_METHOD(ObsFixture, "an intro whose file is missing is looked for again by the next replay",
+TEST_CASE_METHOD(ObsFixture, "an intro whose file is missing is looked for again at the press and off air",
 		 "[obs][sequence][air]")
 {
 	registerReplaySource({});
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const std::filesystem::path path = folder.path() / "intro.png";
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, path.string(), 500ms};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 	CHECK_FALSE(sequence->air().hasIntro());
 	CHECK(sequence->air().missingIntro() == path.string());
 
 	const Captured captured(library, {"a"}, 120);
+	// One look for the settings, one for the press and one as the replay goes off air.
+	uint64_t looks = 1;
+	CHECK(store.readsDone() == looks);
+	const auto looked = [&] {
+		++looks;
+		return runUntil([&] { return store.readsDone() == looks; });
+	};
+	const tapeloop::test::LogCounter without("so the replay goes on air without");
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(without.lines == 1);
+	REQUIRE(looked());
 	sequence->takeOffAir();
 	CHECK(sequence->state().phase() == AirPhase::Live);
+	REQUIRE(looked());
 
-	CHECK(fileIn(folder, "intro.png") == path.string());
-	CHECK(sequence->air().missingIntro() == path.string());
+	SECTION("back before a press, which finds it for the next one")
+	{
+		CHECK(fileIn(folder, "intro.png") == path.string());
+		CHECK(sequence->air().missingIntro() == path.string());
+		REQUIRE(sequence->putOnAir(captured.id()));
+		CHECK(sequence->state().phase() == AirPhase::Source);
+		REQUIRE(looked());
+		sequence->takeOffAir();
+	}
+	SECTION("back while a replay is on air")
+	{
+		REQUIRE(sequence->putOnAir(captured.id()));
+		REQUIRE(looked());
+		CHECK(fileIn(folder, "intro.png") == path.string());
+		sequence->takeOffAir();
+	}
+	SECTION("back as the settings are saved")
+	{
+		CHECK(fileIn(folder, "intro.png") == path.string());
+		sequence->setAir(air);
+	}
+	REQUIRE(runUntil([&] { return sequence->air().hasIntro(); }));
+	CHECK(sequence->air().missingIntro().empty());
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK(sequence->state().phase() == AirPhase::Intro);
-	CHECK(sequence->air().hasIntro());
-	CHECK(sequence->air().missingIntro().empty());
 
 	sequence.reset();
 	obs_wait_for_destroy_queue();
@@ -2371,7 +2763,8 @@ TEST_CASE_METHOD(ObsFixture, "without OBS's fade, a replay cuts on air and off",
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	const Captured captured(library, {"a"}, 120);
@@ -2399,13 +2792,14 @@ TEST_CASE_METHOD(ObsFixture, "a sequence lets go of what it made for air before 
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 20000ms};
 	air.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
-	sequence->setAir(air);
+	setAir(*sequence, air);
 
 	std::vector<OBSWeakSourceAutoRelease> made;
 	made.emplace_back(obs_source_get_weak_source(sequence->air().partSource(AirPhase::Intro)));
@@ -2457,7 +2851,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay out of memory as OBS exits still lets go 
 		CAPTURE(skip);
 		AirSetup setup;
 		setup.putOnAir();
-		// Waits for the replay to go off air, where making it can run out of memory.
+		// Waits for the replay to go off air, where looking for it can run out of memory.
 		AirSettings air;
 		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 		setup.sequence->setAir(air);
@@ -2491,7 +2885,7 @@ TEST_CASE_METHOD(ObsFixture, "a video intro that never says it started gives way
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	obs_source_t *intro = setup.sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	const OBSDataAutoRelease silent = obs_data_create();
@@ -2516,7 +2910,7 @@ TEST_CASE_METHOD(ObsFixture, "a video intro that says it started again keeps to 
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	obs_source_t *intro = setup.sequence->air().partSource(AirPhase::Intro);
 	REQUIRE(intro);
 	setLength(intro, 300);
@@ -2538,7 +2932,7 @@ TEST_CASE_METHOD(ObsFixture, "a video intro is made to play once from the start 
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	REQUIRE(setup.sequence->air().partSource(AirPhase::Intro));
 
 	// OBS's media source has its own defaults, which these must not be left to. What it does
@@ -2626,7 +3020,7 @@ TEST_CASE_METHOD(ObsFixture, "an outro just after another source took the channe
 	AirSetup setup;
 	AirSettings air;
 	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	CHECK(playing(*setup.sequence) == "a");
 	const uint64_t onAir = setup.sequence->player()->state().clip;
@@ -2651,7 +3045,7 @@ TEST_CASE_METHOD(ObsFixture, "a skip by a cut just after another source took the
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	REQUIRE(setup.phase() == AirPhase::Intro);
 	const OBSSourceAutoRelease other =
@@ -2675,7 +3069,7 @@ TEST_CASE_METHOD(ObsFixture, "a skip by a cut just after another plugin emptied 
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	REQUIRE(setup.phase() == AirPhase::Intro);
 	obs_set_output_source(kAirChannel, nullptr);
@@ -2688,7 +3082,7 @@ TEST_CASE_METHOD(ObsFixture, "a skip by a cut just after another plugin emptied 
 
 TEST_CASE_METHOD(ObsFixture, "a first part leaves a source that took the channel there", "[obs][sequence][air]")
 {
-	// Put on air checks the channel and reads the replay before its first part, a gap the
+	// Put on air checks the channel and loads the replay before its first part, a gap the
 	// sequence offers no way into, so the composition is driven on its own here.
 	struct Listener final : AirListener {
 		void partEnded() override {}
@@ -2703,7 +3097,8 @@ TEST_CASE_METHOD(ObsFixture, "a first part leaves a source that took the channel
 	REQUIRE(replay);
 	REQUIRE(other);
 	Listener listener;
-	AirComposition air(replay, listener);
+	ReplayStore store;
+	AirComposition air(replay, store, listener);
 
 	obs_set_output_source(kAirChannel, other);
 	air.show(AirPhase::Source);
@@ -2745,7 +3140,7 @@ TEST_CASE_METHOD(ObsFixture, "the end of a part skipped before the UI thread hea
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 100ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 
 	REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 5000ms));
@@ -2763,7 +3158,7 @@ TEST_CASE_METHOD(ObsFixture,
 	AirSettings air;
 	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 100ms};
 	air.back = {"", 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	setup.sequence->takeOffAir();
 	REQUIRE(setup.phase() == AirPhase::Outro);
@@ -2794,7 +3189,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay's transitions fit the parts to the canvas
 	AirSetup setup;
 	AirSettings air;
 	air.back = {"", 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 
 	setup.putOnAir();
 	CHECK(channelName() == "Tapeloop in");
@@ -2812,7 +3207,7 @@ TEST_CASE_METHOD(ObsFixture, "a way back that ran out lets go of the replay's la
 	AirSetup setup;
 	AirSettings air;
 	air.back = {"", 100ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	CHECK(playing(*setup.sequence) == "a");
 	const uint64_t onAir = setup.sequence->player()->state().clip;
@@ -2843,7 +3238,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay closed during a way back lets go of its l
 	AirSetup setup;
 	AirSettings air;
 	air.back = {"", 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	CHECK(playing(*setup.sequence) == "a");
 
@@ -2877,7 +3272,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air changes nothing in OBS's lists", "
 		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 		air.outro = {AirMediaKind::Video, fileIn(setup.folder, "outro.mp4")};
 		air.back = {"", 20000ms};
-		setup.sequence->setAir(air);
+		setAir(*setup.sequence, air);
 		CHECK(listsOfObs() == before);
 
 		setup.putOnAir();
@@ -3037,7 +3432,7 @@ TEST_CASE_METHOD(ObsFixture, "a program gone black during a way back lets go of 
 	AirSetup setup;
 	AirSettings air;
 	air.back = {"", 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	setup.putOnAir();
 	CHECK(playing(*setup.sequence) == "a");
 	const uint64_t onAir = setup.sequence->player()->state().clip;
@@ -3059,7 +3454,9 @@ TEST_CASE_METHOD(ObsFixture, "a program gone black during an intro or an outro e
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
+	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a"));
+	const uint64_t before = setup.sequence->player()->state().clip;
 	setup.putOnAir();
 	REQUIRE(setup.phase() == AirPhase::Intro);
 	SECTION("in the intro") {}
@@ -3077,7 +3474,7 @@ TEST_CASE_METHOD(ObsFixture, "a program gone black during an intro or an outro e
 	};
 	setup.sequence->programWentBlack();
 	CHECK(isOff());
-	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a"));
+	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a", before));
 	const uint64_t cued = setup.sequence->player()->state().clip;
 	// Black again, with nothing on air to end, and the cue stays.
 	setup.sequence->programWentBlack();
@@ -3120,7 +3517,8 @@ TEST_CASE_METHOD(ObsFixture, "with nothing on air the current replay is cued on 
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	sequence->cueCurrent();
 	CHECK(sequence->cuedReplay() == 0);
@@ -3168,7 +3566,8 @@ TEST_CASE_METHOD(ObsFixture, "the replay cued goes on air from where its control
 	registerReplaySource({});
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->player());
 	tapeloop::obs::ReplayPlayer &player = *sequence->player();
 	const Captured captured(library, {"a", "b"}, 120);
@@ -3245,7 +3644,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay cued waits through its intro on the fra
 	AirSetup setup;
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
-	setup.sequence->setAir(air);
+	setAir(*setup.sequence, air);
 	REQUIRE(setup.sequence->air().hasIntro());
 	setup.sequence->cueCurrent();
 	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a"));

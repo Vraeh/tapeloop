@@ -144,6 +144,8 @@ public:
 	// Waits for the replays being written and takes in what became of them.
 	void finishWrites();
 	const ReplayLibrary &library() const noexcept { return library_; }
+	// Reads the library's replays for whoever plays them.
+	ReplayStore &store() noexcept { return store_; }
 	// The memory every buffer may hold together, from the settings and the computer's
 	// memory, which is zero when it cannot be read.
 	uint64_t memoryBudget() const;
