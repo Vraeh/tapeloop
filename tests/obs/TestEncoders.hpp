@@ -29,6 +29,9 @@ void registerTestEncoders();
 void enableTestNvenc();
 // Every frame fails to encode while set.
 void failTestNvenc(bool fail);
+// An encoder destroyed while set waits until it is no longer: libobs's thread that stops
+// the encoder stays in there with the encoder's lock held.
+void holdTestNvencDestroy(bool hold);
 // The next keyframe makes the first allocation after it on the encoder's thread fail,
 // which is the one that stores it in the buffer.
 void failTestNvencStore();
