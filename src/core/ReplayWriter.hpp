@@ -97,9 +97,10 @@ struct ReplayWriterConfig {
 // the folder holds yet are appended to the source's open segment, every segment written
 // to is flushed, and only then is the manifest written as `<stem>.tplp.part`, flushed and
 // renamed. A crash loses at most the capture being written. GOPs are known by their key,
-// so one shared by several replays is stored once. A writer appends only to segments it
-// created: one from before OBS restarted cannot hold a GOP of the buffers, which start
-// empty. Not thread-safe; one thread does all the writing.
+// so one shared by several replays is stored once; one too old for any buffer to hold is
+// forgotten. A writer appends only to segments it created: one from before OBS restarted
+// cannot hold a GOP of the buffers, which start empty. Not thread-safe; one thread does
+// all the writing.
 class ReplayWriter {
 public:
 	explicit ReplayWriter(ReplayWriterConfig config = {});
@@ -117,6 +118,11 @@ public:
 	// manifest cannot be written, std::invalid_argument when it is not an intact one, and
 	// std::length_error when the tags do not fit their slot.
 	void writeTags(const std::filesystem::path &manifest, std::span<const std::string> tags);
+
+#ifdef TAPELOOP_COUNT_LOOKUPS
+	// How many GOPs it knows the place of, so that a test can bound them.
+	size_t knownGops() const noexcept;
+#endif
 
 private:
 	struct Place {
@@ -155,6 +161,7 @@ private:
 	Segment &openSegment(SourceState &state, const CaptureSource &source);
 	void retire(SourceState &state);
 	void flushSegments();
+	void forgetGopsBefore(Nanoseconds time);
 	std::filesystem::path publishManifest(const std::string &stem, std::span<const uint8_t> bytes);
 
 	ReplayWriterConfig config_;

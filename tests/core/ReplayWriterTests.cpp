@@ -3,6 +3,7 @@
 
 #include "core/ReplayWriter.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayNames.hpp"
 
@@ -36,6 +37,7 @@ using tapeloop::Clip;
 using tapeloop::File;
 using tapeloop::FileStep;
 using tapeloop::GopBuilder;
+using tapeloop::kMaxBufferLength;
 using tapeloop::ReplayCapture;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
@@ -60,6 +62,7 @@ using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -235,6 +238,67 @@ TEST_CASE("a GOP captured while it was still growing is written again once compl
 	const std::optional<ReplayIndex> index = readManifest(second.manifest);
 	REQUIRE(index);
 	requireReadsBack(second.manifest, index->sources[0], complete);
+}
+
+namespace {
+
+// GOPs of the synthetic encoder from a time on, in whole seconds of its clock.
+Gops gopsAt(std::chrono::seconds time, size_t count)
+{
+	constexpr int64_t kFramesPerSecond = 60;
+	return makeGops(count, time.count() * kFramesPerSecond);
+}
+
+} // namespace
+
+TEST_CASE("a writer forgets the GOPs no buffer can hold any more")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	// b is captured only once, so nothing but the captures of a can let go of its GOPs.
+	writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(0s, 10)), sourceOf("b", gopsAt(0s, 10))}));
+	CHECK(writer.knownGops() == 20);
+
+	// Four captures lie within the longest buffer of the newest one, itself included.
+	for (int capture = 1; capture <= 20; ++capture) {
+		CAPTURE(capture);
+		writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(capture * 100s, 10))}));
+		CHECK(writer.knownGops() <= 50);
+	}
+	CHECK(writer.knownGops() == 40);
+}
+
+TEST_CASE("a GOP a buffer can still hold is shared whatever was captured since")
+{
+	TempDirectory dir;
+	const Gops first = gopsAt(1000s, 3);
+	ReplayWriter writer;
+	writer.write(captureOf(dir.path(), {sourceOf("a", first)}));
+
+	SECTION("another source was captured a whole buffer later")
+	{
+		const Gops later =
+			gopsAt(1000s + std::chrono::duration_cast<std::chrono::seconds>(kMaxBufferLength), 3);
+		writer.write(captureOf(dir.path(), {sourceOf("b", later)}));
+	}
+
+	SECTION("the clock went back, or a capture from before was written after")
+	{
+		writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(0s, 3))}));
+	}
+
+	SECTION("the sources of a capture start at different times")
+	{
+		const Gops newer = gopsAt(1200s, 3);
+		writer.write(captureOf(dir.path(), {sourceOf("b", newer), sourceOf("c", gopsAt(1500s, 3))}));
+	}
+
+	const WrittenReplay again = writer.write(captureOf(dir.path(), {sourceOf("a", first)}));
+	CHECK(again.gopsShared == 3);
+	CHECK(again.gopsAppended == 0);
+	const std::optional<ReplayIndex> index = readManifest(again.manifest);
+	REQUIRE(index);
+	requireReadsBack(again.manifest, index->sources[0], first);
 }
 
 TEST_CASE("segments roll over at their bound and each decodes on its own")

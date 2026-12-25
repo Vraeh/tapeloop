@@ -3,6 +3,7 @@
 
 #include "core/ReplayWriter.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayNames.hpp"
 
@@ -298,6 +299,11 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 		batchGops_.clear();
 		throw;
 	}
+	// A later capture reaches back at most the longest buffer from its own moment, which
+	// is after this one's start. Measuring from the start rather than the end keeps GOPs a
+	// little longer than that: one kept too long costs a few bytes, one forgotten too early
+	// a second copy on the disk.
+	forgetGopsBefore(saturatingSub(capture.start, kMaxBufferLength));
 	return written;
 }
 
@@ -491,6 +497,16 @@ void ReplayWriter::flushSegments()
 	}
 }
 
+// Of every source, since one that is no longer captured never comes back here by itself.
+// GOPs from after the time stay, however far ahead: a capture written out of order can
+// still hold them, and after a clock that went back they go once it has caught up.
+void ReplayWriter::forgetGopsBefore(Nanoseconds time)
+{
+	for (auto &[key, state] : sources_) {
+		std::erase_if(state.written, [time](const auto &gop) { return gop.first.firstTime < time; });
+	}
+}
+
 std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std::span<const uint8_t> bytes)
 {
 	for (int number = 1; number <= kMaxNameTries; ++number) {
@@ -629,6 +645,15 @@ std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index)
 }
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
+size_t ReplayWriter::knownGops() const noexcept
+{
+	size_t count = 0;
+	for (const auto &[key, state] : sources_) {
+		count += state.written.size();
+	}
+	return count;
+}
+
 size_t segmentLookups() noexcept
 {
 	return lookupCount().load(std::memory_order_relaxed);
