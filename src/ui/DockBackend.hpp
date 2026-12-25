@@ -19,8 +19,9 @@
 namespace tapeloop::ui {
 
 // Waiting: the source has no picture yet, as display, window and game captures do until
-// something shows them.
-enum class SourceState { Stopped, Waiting, Running, Failed };
+// something shows them. WaitingForVideoMemory is tried again on its own; NoVideoMemory was,
+// and now needs the user. TooLarge starts once the source is smaller.
+enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory, TooLarge, Running, Failed };
 
 // A video source of the current scene collection as the dock lists it.
 struct DockSource {
@@ -48,6 +49,8 @@ struct DockSource {
 	// It holds less than its length, as the buffers together need more memory than they
 	// may use.
 	bool budgetLimited = false;
+	// It runs with so little video memory left that OBS may stutter.
+	bool lowVideoMemory = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
 };
@@ -194,8 +197,9 @@ public:
 	// player.
 	virtual std::unique_ptr<PictureSurface> pictureSurface() = 0;
 	virtual DockPlayer player() const = 0;
-	// Acts as the hotkey of the control does: a scrub runs from its press to its
-	// release, every other control acts on the press.
+	// Acts as the hotkey of the control does, every control on its press but a scrub,
+	// which the dock holds from its press to its release. The release lets go of the
+	// dock's hold only: a scrub the keys hold goes on.
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
 	// From the clip's first frame.
 	virtual void seekPlayer(Nanoseconds position) = 0;

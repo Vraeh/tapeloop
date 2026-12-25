@@ -4,6 +4,7 @@
 #include "FakeBackend.hpp"
 #include "LocaleText.hpp"
 
+#include "core/ReplayLibrary.hpp"
 #include "ui/AirSettingsDialog.hpp"
 #include "ui/SourceSettingsDialog.hpp"
 #include "ui/TapeloopDock.hpp"
@@ -28,6 +29,7 @@
 #include <QFileDialog>
 #include <QFocusEvent>
 #include <QPointer>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QListWidget>
 #include <QMimeData>
@@ -35,6 +37,7 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyleOptionComboBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -761,6 +764,256 @@ TEST_CASE("the dock captures replays and picks the one that goes on air")
 	CHECK(backend.toggles == 0);
 }
 
+TEST_CASE("the tag field takes as many characters as a tag may have, in any script")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	auto *name = child<QLineEdit>(dock, "tagName");
+	const QString latin(static_cast<qsizetype>(tapeloop::kMaxTagLength), QChar('a'));
+
+	name->insert(latin);
+	CHECK(name->text() == latin);
+	name->insert("b");
+	CHECK(name->text() == latin);
+	// Counted in characters, as the library counts them, not in UTF-16 units.
+	const QString face = QString::fromUcs4(U"\U0001F600", 1);
+	REQUIRE(face.size() == 2);
+	QString faces;
+	for (size_t i = 0; i < tapeloop::kMaxTagLength; ++i) {
+		faces += face;
+	}
+	name->clear();
+	name->insert(faces);
+	CHECK(name->text() == faces);
+	name->insert(face);
+	CHECK(name->text() == faces);
+	// A paste past the limit loses its end; the text around it stays.
+	name->setText("Gol local");
+	name->setCursorPosition(4);
+	name->insert(faces);
+	CHECK(name->text() == "Gol " + faces.left(2 * (latin.size() - 9)) + "local");
+	CHECK(name->cursorPosition() == name->text().size() - 5);
+
+	name->setText(latin);
+	child<QPushButton>(dock, "addTag")->click();
+	CHECK(name->text().isEmpty());
+	CHECK(backend.captured[0].tags == std::vector<std::string>{latin.toStdString()});
+}
+
+TEST_CASE("a tag the library refuses stays typed, as one with a control character does")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *name = child<QLineEdit>(dock, "tagName");
+	auto *add = child<QPushButton>(dock, "addTag");
+	auto *filter = child<QComboBox>(dock, "tagFilter");
+	auto *list = child<QListWidget>(dock, "replays");
+	REQUIRE(add->isEnabled());
+	const QString row = list->item(0)->text();
+
+	QStringList refused = {QString::fromUtf16(u"x\x01y"), QString::fromUtf16(u"x\u2028 12:34:56, 2 sources")};
+	for (const char16_t mark : {u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C', u'\u202D',
+				    u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'}) {
+		refused << QStringLiteral("x") + QChar(mark) + QStringLiteral("y");
+	}
+	for (const QString &tag : refused) {
+		CAPTURE(tag.toStdString());
+		name->setText(tag);
+		add->click();
+		CHECK(name->text() == tag);
+		name->setFocus();
+		QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+		QApplication::sendEvent(name, &enter);
+		CHECK(name->text() == tag);
+		CHECK(backend.tags.empty());
+		CHECK(backend.captured[0].tags.empty());
+		CHECK(filter->count() == 1);
+		CHECK(list->item(0)->text() == row);
+		CHECK(dock.findChildren<QMessageBox *>().isEmpty());
+	}
+}
+
+TEST_CASE("a folder or file name shows a character that would change its layout as a mark")
+{
+	using tapeloop::ui::DockExport;
+	using tapeloop::ui::DockReplay;
+	FakeBackend backend;
+	addSources(backend);
+	const auto at = std::chrono::system_clock::now();
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
+	const auto withMark = [](char16_t code) {
+		return QStringLiteral("Liga") + QChar(code) + QStringLiteral("12:00:00, 3 sources");
+	};
+	std::vector<char16_t> codes = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
+				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+	// The control characters, among them the newline a folder name can hold outside Windows.
+	for (char16_t code = 0; code <= 0x9F; ++code) {
+		if (code < 0x20 || code >= 0x7F) {
+			codes.push_back(code);
+		}
+	}
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *list = child<QListWidget>(dock, "replays");
+	for (const char16_t code : codes) {
+		CAPTURE(static_cast<int>(code));
+		backend.captured = {
+			{2,
+			 at,
+			 1,
+			 {},
+			 withMark(code).toStdString(),
+			 ReplayState::Damaged,
+			 (QStringLiteral("2026-10-09 21-01-40") + QChar(code) + QStringLiteral("nwod")).toStdString()},
+			{1, at, 1, {}, "Copa 2026-10-10 18-30", ReplayState::Stored, ""},
+		};
+		dock.refresh();
+		REQUIRE(list->count() == 4);
+		CHECK(list->item(0)->text() == QStringLiteral("Liga") + mark + QStringLiteral("12:00:00, 3 sources"));
+		CHECK(list->item(1)->text() ==
+		      localeText()("Dock.Replay.Damaged").arg(QStringLiteral("2026-10-09 21-01-40") + mark + "nwod"));
+		// One line high, as the heading of another broadcast.
+		CHECK(list->visualItemRect(list->item(0)).height() == list->visualItemRect(list->item(2)).height());
+	}
+
+	// The names an export or the on-air settings show.
+	auto *exportStatus = child<QLabel>(dock, "exportStatus");
+	DockExport running;
+	running.replay = 1;
+	running.name = "2026-10-10 21-05-42\xE2\x80\xAE";
+	running.state = DockExport::State::Running;
+	backend.exportList = {running};
+	dock.refresh();
+	CHECK(exportStatus->text() == localeText()("Dock.Export.Running").arg("2026-10-10 21-05-42" + mark).arg(0));
+	DockExport done = running;
+	done.state = DockExport::State::Done;
+	done.folder = "/media/Liga\xE2\x80\xA8"
+		      " 2026-10-10 21-00/Export";
+	backend.exportList = {done};
+	dock.refresh();
+	CHECK(exportStatus->text() == localeText()("Dock.Export.Done")
+					      .arg("2026-10-10 21-05-42" + mark)
+					      .arg("/media/Liga" + mark + " 2026-10-10 21-00/Export"));
+	DockExport failed = running;
+	failed.state = DockExport::State::Failed;
+	failed.error = "no space in Liga\xE2\x80\xAE";
+	backend.exportList = {failed};
+	dock.refresh();
+	CHECK(exportStatus->text() ==
+	      localeText()("Dock.Export.Failed").arg("2026-10-10 21-05-42" + mark).arg("no space in Liga" + mark));
+	backend.introMissing = "/videos/intro\xE2\x81\xA6"
+			       ".mp4";
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() ==
+	      localeText()("Dock.Air.IntroMissing").arg("intro" + mark + ".mp4"));
+}
+
+namespace {
+
+// Records the label a combo box draws.
+class LabelRecorder : public QProxyStyle {
+public:
+	QString label;
+
+	void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
+			 const QWidget *widget) const override
+	{
+		if (element == CE_ComboBoxLabel) {
+			if (const auto *combo = qstyleoption_cast<const QStyleOptionComboBox *>(option)) {
+				const_cast<LabelRecorder *>(this)->label = combo->currentText;
+			}
+		}
+		QProxyStyle::drawControl(element, option, painter, widget);
+	}
+};
+
+} // namespace
+
+TEST_CASE("a long tag neither widens the dock nor is cut short unmarked")
+{
+	// As wide as a tag gets in most fonts.
+	const std::string longest(tapeloop::kMaxTagLength, 'W');
+	LabelRecorder recorder;
+	// The tags arrive after the dock is made, as a scan's do, and the dock is first shown
+	// after them, as OBS adds docks hidden; a theme change then restyles it.
+	const auto widths = [&](const std::string &tag) {
+		FakeBackend backend;
+		addSources(backend);
+		TapeloopDock dock(backend, localeText());
+		backend.captureReplay();
+		backend.tagReplay(1, tag);
+		dock.refresh();
+		dock.show();
+		const std::pair shown{dock.minimumSizeHint().width(), dock.sizeHint().width()};
+		dock.setStyleSheet("QComboBox { }");
+		const std::pair restyled{dock.minimumSizeHint().width(), dock.sizeHint().width()};
+		auto *filter = child<QComboBox>(dock, "tagFilter");
+		filter->setStyle(&recorder);
+		filter->setCurrentIndex(filter->findData(QString::fromStdString(tag)));
+		filter->grab();
+		filter->setStyle(nullptr);
+		return std::pair{shown, restyled};
+	};
+	const auto [shortShown, shortRestyled] = widths("Gol");
+	CHECK(recorder.label == "Gol");
+	const auto [longShown, longRestyled] = widths(longest);
+	CHECK(longShown == shortShown);
+	CHECK(longRestyled == shortRestyled);
+	// The filter ends the tag with an ellipsis where it would be cut.
+	CHECK(recorder.label.size() > 1);
+	CHECK(recorder.label.endsWith(QChar(0x2026)));
+	CHECK(QString::fromStdString(longest).startsWith(recorder.label.chopped(1)));
+}
+
+TEST_CASE("a long folder or file name does not widen the dock")
+{
+	using tapeloop::ui::DockExport;
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	const std::string longName(200, 'W');
+
+	DockExport job;
+	job.replay = 1;
+	job.name = longName;
+	job.folder = "/" + longName;
+	job.error = "cannot write " + longName;
+	for (const auto state : {DockExport::State::Running, DockExport::State::Done, DockExport::State::Failed}) {
+		CAPTURE(static_cast<int>(state));
+		job.state = state;
+		backend.exportList = {job};
+		dock.refresh();
+		REQUIRE(child<QLabel>(dock, "exportStatus")->isVisible());
+		CHECK(dock.minimumSizeHint().width() == width);
+	}
+	backend.exportList.clear();
+	backend.introMissing = "/videos/" + longName + ".mp4";
+	dock.refresh();
+	REQUIRE(child<QLabel>(dock, "airStatus")->isVisible());
+	CHECK(dock.minimumSizeHint().width() == width);
+}
+
+TEST_CASE("long words break between whole characters")
+{
+	using tapeloop::ui::breakLongWords;
+	const QString gap(QChar(0x200B));
+	const QString word(tapeloop::ui::kLongestWord, QChar('a'));
+	CHECK(breakLongWords("") == "");
+	CHECK(breakLongWords(word + " " + word + "\n" + word) == word + " " + word + "\n" + word);
+	CHECK(breakLongWords(word + word + "b") == word + gap + word + gap + "b");
+	// Neither an emoji's two units nor a letter and its accent come apart.
+	const QString face = QString::fromUcs4(U"\U0001F600", 1);
+	const QString accented = QString::fromUtf16(u"e\u0301");
+	CHECK(breakLongWords(word.chopped(1) + face + accented) == word.chopped(1) + face + gap + accented);
+}
+
 TEST_CASE("the dock groups replays by broadcast and says what became of each")
 {
 	using tapeloop::ReplayState;
@@ -1035,6 +1288,33 @@ TEST_CASE("a source whose HEVC encoder failed says it goes on in H.264")
 	CHECK(child<QTableWidget>(dock, "sources")->item(0, 2)->toolTip().isEmpty());
 }
 
+TEST_CASE("a source on its way to H.264 is not said to need a start")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].hevcFailed = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString fallback = localeText()("Dock.Status.HevcFallback.Tooltip");
+	const std::pair<SourceState, const char *> notes[] = {
+		{SourceState::Waiting, "Dock.Status.Waiting.Tooltip"},
+		{SourceState::WaitingForVideoMemory, "Dock.Status.WaitingForVideoMemory.Tooltip"},
+		{SourceState::NoVideoMemory, "Dock.Status.NoVideoMemory.Tooltip"},
+		{SourceState::TooLarge, "Dock.Status.TooLarge.Tooltip"},
+	};
+	for (const auto &[state, note] : notes) {
+		CAPTURE(note);
+		backend.shown[0].state = state;
+		dock.refresh();
+		CHECK(status->toolTip() == localeText()(note) + "\n\n" + fallback);
+	}
+
+	backend.shown[0].state = SourceState::Stopped;
+	dock.refresh();
+	CHECK(status->toolTip() == localeText()("Dock.Status.HevcFailed.Tooltip"));
+}
+
 TEST_CASE("the activation checkbox follows the settings")
 {
 	FakeBackend backend;
@@ -1067,6 +1347,123 @@ TEST_CASE("a source waiting for a picture says so with an icon and a tooltip")
 	dock.refresh();
 	CHECK(table->item(0, 2)->icon().isNull());
 	CHECK(table->item(0, 2)->toolTip().isEmpty());
+}
+
+TEST_CASE("a source short of video memory says whether it is tried again or what to do")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.isRunning = true;
+	backend.shown[0].state = SourceState::Waiting;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const auto turnsTo = [&](SourceState state) {
+		backend.shown[0].state = state;
+		dock.refresh();
+	};
+
+	turnsTo(SourceState::WaitingForVideoMemory);
+	CHECK(status->text() == "Waiting for video memory");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == localeText()("Dock.Status.WaitingForVideoMemory.Tooltip"));
+	CHECK(status->toolTip().contains("tries again on its own"));
+
+	turnsTo(SourceState::NoVideoMemory);
+	CHECK(status->text() == "Not enough video memory");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == localeText()("Dock.Status.NoVideoMemory.Tooltip"));
+	CHECK(status->toolTip().contains("no longer tries on its own"));
+	CHECK(status->toolTip().endsWith("untick this source and tick it again."));
+
+	turnsTo(SourceState::Running);
+	CHECK(status->text() == "0.0 s, 0.0 MB");
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+
+	turnsTo(SourceState::NoVideoMemory);
+	backend.current.sources["uuid-camera-1"].selected = false;
+	dock.refresh();
+	CHECK(status->text().isEmpty());
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+}
+
+TEST_CASE("a source too large to capture says so")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::TooLarge;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	CHECK(status->text() == "Too large to capture");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip().contains("over 8192 pixels on a side"));
+	CHECK(status->toolTip().contains("open its Properties for a moment while it is smaller"));
+
+	backend.shown[0].state = SourceState::Running;
+	dock.refresh();
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+}
+
+TEST_CASE("what keeps a buffer from starting is not put down to activation")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].activationLeftOut = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString activation = localeText()("Dock.Status.NotActivated.Tooltip");
+	for (const SourceState state :
+	     {SourceState::WaitingForVideoMemory, SourceState::NoVideoMemory, SourceState::TooLarge}) {
+		backend.shown[0].state = state;
+		dock.refresh();
+		CHECK_FALSE(status->toolTip().isEmpty());
+		CHECK_FALSE(status->toolTip().contains(activation));
+	}
+	backend.shown[0].state = SourceState::Running;
+	dock.refresh();
+	CHECK(status->toolTip() == activation);
+}
+
+TEST_CASE("a source running on little video memory says so beside its other notes")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::Running;
+	backend.shown[0].lowVideoMemory = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	const QTableWidgetItem *status = child<QTableWidget>(dock, "sources")->item(0, 2);
+	const QString low = localeText()("Dock.Status.LowVideoMemory.Tooltip");
+	CHECK(low.contains("OBS may stutter: it is not the optimal path"));
+	CHECK(status->text() == "0.0 s, 0.0 MB");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == low);
+
+	backend.shown[0].encoderPath = tapeloop::EncoderPath::Software;
+	backend.shown[0].budgetLimited = true;
+	backend.shown[0].hevcFailed = true;
+	dock.refresh();
+	CHECK(status->toolTip() == localeText()("Dock.Status.Software.Tooltip") + "\n\n" +
+					   localeText()("Dock.Status.BudgetLimited.Tooltip") + "\n\n" +
+					   localeText()("Dock.Status.HevcFallback.Tooltip") + "\n\n" + low);
+	backend.shown[0].hevcFailed = false;
+
+	// A capture that fails keeps what it was short of, which no longer matters.
+	backend.shown[0].state = SourceState::Failed;
+	dock.refresh();
+	CHECK(status->text() == "Encoder failed");
+	CHECK(status->toolTip().isEmpty());
+
+	backend.shown[0].state = SourceState::Running;
+	backend.shown[0].lowVideoMemory = false;
+	dock.refresh();
+	CHECK(status->toolTip().contains("x264"));
+	CHECK_FALSE(status->toolTip().contains(low));
 }
 
 TEST_CASE("the dock picks up sources that come and go")
@@ -1204,7 +1601,7 @@ TEST_CASE("the source settings dialog sets and clears a source's own settings")
 	CHECK(activate->isEnabled());
 	activate->setChecked(true);
 
-	SourceSettings result = dialog.result();
+	SourceSettings result = dialog.chosen();
 	CHECK(result.length == 30s);
 	CHECK(result.resolution == ReplayResolution{ResolutionMode::Fixed, 2160});
 	CHECK(result.activateOffAir == true);
@@ -1212,7 +1609,7 @@ TEST_CASE("the source settings dialog sets and clears a source's own settings")
 	child<QCheckBox>(dialog, "ownLength")->setChecked(false);
 	child<QCheckBox>(dialog, "ownResolution")->setChecked(false);
 	child<QCheckBox>(dialog, "ownActivation")->setChecked(false);
-	result = dialog.result();
+	result = dialog.chosen();
 	CHECK_FALSE(result.length);
 	CHECK_FALSE(result.resolution);
 	CHECK_FALSE(result.activateOffAir);
@@ -1565,6 +1962,12 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	std::set<std::string> missing;
 	TapeloopDock dock(backend, tapeloop::test::recordingLocaleText(missing));
 	dock.show();
+	backend.shown[0].lowVideoMemory = true;
+	for (const SourceState state :
+	     {SourceState::WaitingForVideoMemory, SourceState::NoVideoMemory, SourceState::TooLarge}) {
+		backend.shown[2].state = state;
+		dock.refresh();
+	}
 	auto *table = child<QTableWidget>(dock, "sources");
 	table->setCurrentCell(0, 0);
 	child<QPushButton>(dock, "sourceSettings")->click();
@@ -2377,6 +2780,32 @@ TEST_CASE("a scrub button of the mini player scrubs for as long as it is held")
 		      std::vector<std::pair<PlayerControl, bool>>{{PlayerControl::ScrubBackward, true},
 								  {PlayerControl::ScrubBackward, false}});
 	}
+}
+
+TEST_CASE("the mini player lets go only of a scrub it holds")
+{
+	// The scrub keys may hold a scrub of their own, which the dock must not end.
+	FakeBackend backend;
+	loadPlayer(backend);
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.show();
+		auto *forward = child<QPushButton>(dock, "scrubForward");
+		auto *backward = child<QPushButton>(dock, "scrubBackward");
+		sendKey(forward, QEvent::KeyPress, Qt::Key_Space);
+		sendKey(forward, QEvent::KeyRelease, Qt::Key_Space);
+		backend.controls.clear();
+
+		sendKey(backward, QEvent::KeyRelease, Qt::Key_Space);
+		QFocusEvent focusOut(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+		QApplication::sendEvent(forward, &focusOut);
+		dock.hide();
+		dock.show();
+		backend.playerState = {};
+		dock.refresh();
+		CHECK(backend.controls.empty());
+	}
+	CHECK(backend.controls.empty());
 }
 
 TEST_CASE("the mini player's slider seeks and follows the player")
