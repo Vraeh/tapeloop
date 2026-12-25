@@ -20,7 +20,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <utility>
 #include <vector>
 
 namespace tapeloop {
@@ -82,18 +81,17 @@ public:
 	// Jobs asked for that have not finished.
 	size_t pending() const;
 
-	// What the captures not written yet keep in memory beyond the buffers: the bytes of
-	// their GOPs that the buffer of their source does not hold, each GOP counted once. A
-	// source without a buffer among those given counts every GOP it has. It locks the
-	// buffers while it holds the store's own lock, so nothing holding a buffer's lock may
-	// call the store.
-	size_t heldBytes(std::span<const KeyedBuffer> buffers);
-	// Drops the oldest captures waiting to be written, until what the captures not
-	// written keep, as heldBytes() counts it, is no more than bound. The capture being
-	// written and the newest one are never dropped, so what they keep alone can stay
-	// above it. A dropped capture lets go of its GOPs at once and fails with kDropped,
-	// its files never set. Returns how many it dropped.
-	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers);
+	// Drops captures waiting to be written until dropping the rest of them would free no
+	// more than bound. The capture being written, the newest one and those whose ticket is
+	// in keep are never dropped. What the others would free is the bytes of the GOPs that
+	// neither these nor the buffer of the source hold, each GOP counted once; a source
+	// without a buffer among those given has none. So the captures that stay can hold far
+	// more than bound, up to every GOP they have, and that costs no replay. The oldest goes
+	// first, passing over one that frees nothing by itself unless none does. A capture
+	// dropped lets go of its GOPs at once and fails with kDropped, its files never set.
+	// Returns how many it dropped. It locks the buffers while it holds the store's own
+	// lock, so nothing holding a buffer's lock may call the store.
+	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {});
 	// Whether the thread could lower its I/O priority; nothing until it has tried.
 	std::optional<bool> lowPriority() const noexcept;
 
@@ -112,10 +110,23 @@ private:
 		bool dropped = false;
 	};
 
+	// A GOP as one capture holds it: with the buffer of its source, if it has one, and
+	// the place of the capture in jobs_, or 0 when the capture may not be dropped.
+	struct HeldGop {
+		const Gop *gop = nullptr;
+		const SourceBuffer *buffer = nullptr;
+		size_t job = 0;
+	};
+	struct Droppable {
+		size_t bytes = 0;
+		size_t job = 0;
+	};
+
 	uint64_t enqueue(Job job);
 	void run() noexcept;
 	StoreResult execute(const Job &job, bool stopping) noexcept;
-	size_t heldBytesLocked(std::span<const KeyedBuffer> buffers);
+	// What dropping captures would free, and the one to drop first.
+	Droppable countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep);
 
 	// Touched only by the store's thread.
 	ReplayWriter writer_;
@@ -127,9 +138,8 @@ private:
 	std::deque<Job> jobs_;
 	size_t dropped_ = 0;
 	std::list<StoreResult> results_;
-	// Each GOP of the captures not written with the buffer of its source, kept from one
-	// count to the next.
-	std::vector<std::pair<const Gop *, const SourceBuffer *>> counted_;
+	// The GOPs of the captures not written, kept from one count to the next.
+	std::vector<HeldGop> counted_;
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;
 	// 0 until the thread has tried, then 1 when lowered and 2 when not.

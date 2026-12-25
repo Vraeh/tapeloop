@@ -235,6 +235,7 @@ void SequencePlayer::close()
 	follow();
 	uncue();
 	// The last frame a way back under way kept loaded goes too.
+	fading_ = 0;
 	if (player_) {
 		player_->load(nullptr);
 	}
@@ -286,9 +287,11 @@ void SequencePlayer::follow()
 			carriedSource_.clear();
 			// The way back fades out the last frame of the replay, which stays loaded until
 			// wentOffAir().
-			if (!air_.leave() && player_) {
+			const bool leaving = air_.leave();
+			if (!leaving && player_) {
 				player_->load(nullptr);
 			}
+			fading_ = leaving ? replay_ : 0;
 			replay_ = 0;
 			files_.reset();
 			index_.reset();
@@ -476,6 +479,7 @@ void SequencePlayer::wentOffAir()
 	if (state_.phase() == AirPhase::Live) {
 		// The way back is over, or the program went black with nothing on air and the cue
 		// stays.
+		fading_ = 0;
 		if (cued_ == 0 && player_) {
 			player_->load(nullptr);
 		}

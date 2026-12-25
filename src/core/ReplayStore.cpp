@@ -68,7 +68,7 @@ std::vector<StoreResult> ReplayStore::poll()
 void ReplayStore::waitUntilIdle()
 {
 	std::unique_lock lock(mutex_);
-	idle_.wait(lock, [this] { return jobs_.size() == dropped_; });
+	idle_.wait(lock, [this] { return jobs_.empty(); });
 }
 
 size_t ReplayStore::pending() const
@@ -77,38 +77,18 @@ size_t ReplayStore::pending() const
 	return jobs_.size() - dropped_;
 }
 
-size_t ReplayStore::heldBytes(std::span<const KeyedBuffer> buffers)
-{
-	const std::lock_guard lock(mutex_);
-	return heldBytesLocked(buffers);
-}
-
-size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers)
+size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
 {
 	size_t dropped = 0;
 	while (true) {
 		// Before the lock, so that the GOPs of a capture dropped go once it is released.
 		std::vector<CaptureSource> released;
 		const std::lock_guard lock(mutex_);
-		if (heldBytesLocked(buffers) <= bound) {
+		const Droppable droppable = countDroppable(buffers, keep);
+		if (droppable.bytes <= bound) {
 			return dropped;
 		}
-		size_t newest = jobs_.size();
-		for (size_t i = jobs_.size(); i-- > 1;) {
-			if (jobs_[i].kind == StoreResult::Kind::Capture && !jobs_[i].dropped) {
-				newest = i;
-				break;
-			}
-		}
-		// The first job is the one running, or the next to.
-		size_t oldest = 1;
-		while (oldest < newest && (jobs_[oldest].kind != StoreResult::Kind::Capture || jobs_[oldest].dropped)) {
-			++oldest;
-		}
-		if (oldest >= newest) {
-			return dropped;
-		}
-		Job &job = jobs_[oldest];
+		Job &job = jobs_[droppable.job];
 		StoreResult &result = job.slot.front();
 		result.ticket = job.ticket;
 		result.kind = job.kind;
@@ -166,7 +146,7 @@ void ReplayStore::run() noexcept
 		lock.unlock();
 		job.slot.front() = execute(job, stopping);
 		// The capture's GOPs go after execute() has set its files, and before its result
-		// is seen. They leave the job under the lock, where heldBytes() reads them, and
+		// is seen. They leave the job under the lock, where dropWaiting() reads them, and
 		// are let go of outside it.
 		{
 			std::vector<CaptureSource> written;
@@ -181,32 +161,50 @@ void ReplayStore::run() noexcept
 	}
 }
 
-size_t ReplayStore::heldBytesLocked(std::span<const KeyedBuffer> buffers)
+ReplayStore::Droppable ReplayStore::countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
 {
+	// The first job is the one running, or the next to.
+	size_t newest = 0;
+	for (size_t i = 1; i < jobs_.size(); ++i) {
+		if (jobs_[i].kind == StoreResult::Kind::Capture && !jobs_[i].dropped) {
+			newest = i;
+		}
+	}
 	counted_.clear();
-	for (const Job &job : jobs_) {
+	for (size_t i = 0; i < jobs_.size(); ++i) {
+		const Job &job = jobs_[i];
+		const bool stays = i == newest || std::find(keep.begin(), keep.end(), job.ticket) != keep.end();
 		for (const CaptureSource &source : job.capture.sources) {
 			const auto found =
 				std::find_if(buffers.begin(), buffers.end(),
 					     [&source](const KeyedBuffer &held) { return held.key == source.key; });
 			const SourceBuffer *buffer = found != buffers.end() ? found->buffer : nullptr;
 			for (const std::shared_ptr<const Gop> &gop : source.clip.gops()) {
-				counted_.emplace_back(gop.get(), buffer);
+				counted_.push_back({gop.get(), buffer, stays ? 0 : i});
 			}
 		}
 	}
-	// Captures after one another share most of their GOPs.
-	std::sort(counted_.begin(), counted_.end(),
-		  [](const auto &a, const auto &b) { return std::less<const Gop *>()(a.first, b.first); });
+	// Captures after one another share most of their GOPs. Those of one GOP end up together,
+	// the oldest first, after any that stays.
+	std::sort(counted_.begin(), counted_.end(), [](const HeldGop &a, const HeldGop &b) {
+		return a.gop != b.gop ? std::less<>()(a.gop, b.gop) : a.job < b.job;
+	});
 	size_t bytes = 0;
-	const Gop *previous = nullptr;
-	for (const auto &[gop, buffer] : counted_) {
-		if (gop != previous && (!buffer || !buffer->holds(*gop))) {
-			bytes += gop->byteSize();
+	// The oldest capture that frees something by itself, and the oldest that frees it only
+	// with others that may be dropped too.
+	size_t alone = jobs_.size();
+	size_t shared = jobs_.size();
+	for (auto first = counted_.begin(); first != counted_.end();) {
+		const auto next = std::find_if(first, counted_.end(),
+					       [&first](const HeldGop &held) { return held.gop != first->gop; });
+		if (first->job != 0 && (!first->buffer || !first->buffer->holds(*first->gop))) {
+			bytes += first->gop->byteSize();
+			size_t &oldest = std::prev(next)->job == first->job ? alone : shared;
+			oldest = std::min(oldest, first->job);
 		}
-		previous = gop;
+		first = next;
 	}
-	return bytes;
+	return {bytes, alone < jobs_.size() ? alone : shared};
 }
 
 StoreResult ReplayStore::execute(const Job &job, bool stopping) noexcept

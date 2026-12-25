@@ -51,6 +51,7 @@ public:
 	std::string recordingFolder() const override { return tapeloop::utf8FromPath(dir.path()); }
 	std::string sceneCollectionName() const override { return "Liga"; }
 	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 
 	int saves = 0;
 	tapeloop::test::TempDirectory dir;

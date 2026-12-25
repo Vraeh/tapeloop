@@ -46,6 +46,10 @@ public:
 	// The buffers stopped, as the outputs ended or the user stopped them. Not for a scene
 	// collection cleanup or OBS's exit, which the host hears of from the frontend.
 	virtual void buffersStopped() = 0;
+	// The library's replay on air, cued or fading out, whose footage may be only in memory
+	// while it is not written yet; zero when there is none. It must also name a replay
+	// whose Put on air is under way, or a poll meanwhile could drop its write.
+	virtual uint64_t replayPlaying() const = 0;
 };
 
 struct SourceStatus {
@@ -147,8 +151,10 @@ public:
 	// Waits for the replays being written and takes in what became of them.
 	void finishWrites();
 	// Whether the disk fell so far behind since OBS started that captures waiting to be
-	// written were dropped: past a quarter of the memory budget, what they keep beyond
-	// the buffers costs the oldest of them, the one being written and the newest aside.
+	// written were dropped, the oldest first, as they kept more than a quarter of the
+	// memory budget beyond the buffers. The one being written, the newest and the one of
+	// the replay that plays are neither dropped nor counted, so together they can keep far
+	// more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// The memory every buffer may hold together, from the settings and the computer's
@@ -224,16 +230,14 @@ private:
 	enum class StartOutcome { Started, Failed, SourceRemoved };
 
 	void reconcile();
-	// Shares the memory budget among the buffers that run, by what each needs, less what
-	// the captures waiting to be written keep beyond the buffers, up to their part.
+	// Shares the memory budget among the buffers that run, by what each needs.
 	void applyBudget();
 	// Each source's buffer, for the store to tell what a capture keeps beyond it.
 	std::vector<KeyedBuffer> keyedBuffers() const;
-	// The part of the memory budget the captures waiting to be written may keep beyond
-	// the buffers.
-	size_t writesBound() const;
-	// Drops the oldest captures waiting to be written while they keep more than that.
-	void boundWrites();
+	// Drops captures waiting to be written that keep too much beyond the buffers, as
+	// writesDropped() says. Without the memory to look at them it leaves them to the next
+	// poll, so that neither a capture nor a poll fails for it.
+	void boundWrites() noexcept;
 	// candidates is filled on first use, so a batch of starts reads the encoders and the
 	// render adapter once. A quiet start does not try a source without a size: it only
 	// shows it on the capture's view, without logging.

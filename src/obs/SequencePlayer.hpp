@@ -107,6 +107,9 @@ public:
 	// Zero and empty while nothing is cued.
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
+	// The replay whose footage the player may still read: the one on air, or the one the
+	// way back fades out, or else the one cued. Zero when there is none.
+	uint64_t replayPlaying() const noexcept { return replay_ != 0 ? replay_ : fading_; }
 
 private:
 	void refuseChannel(uint64_t replay);
@@ -149,6 +152,8 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	// The replay whose clip stays loaded while the way back fades it out.
+	uint64_t fading_ = 0;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
 	// The cued clip, which the replay put on air keeps for its first source through the

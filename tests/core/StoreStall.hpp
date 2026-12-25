@@ -3,17 +3,16 @@
 
 #pragma once
 
-#include "core/Gop.hpp"
-
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 namespace tapeloop::test {
 
-// Stands for a disk that falls behind: the thread that lets go of a GOP held through the
-// stall stops there until release(), so the store's thread, once it has written a capture
-// with that GOP, leaves the captures asked for after it waiting.
+// Stands for a disk that falls behind: the thread that lets go of an object held through the
+// stall stops there until release(). So the store's thread, once it has written a capture
+// with a GOP held through it, leaves the captures asked for after it waiting.
 class StoreStall {
 public:
 	StoreStall() : state_(std::make_shared<State>()) {}
@@ -24,12 +23,12 @@ public:
 	StoreStall(StoreStall &&) = delete;
 	StoreStall &operator=(StoreStall &&) = delete;
 
-	// The same GOP, through an owner that stops whoever lets go of it last. The thread
+	// The same object, through an owner that stops whoever lets go of it last. The thread
 	// that does must not be the one that calls release().
-	std::shared_ptr<const Gop> hold(std::shared_ptr<const Gop> gop) const
+	template<typename T> std::shared_ptr<const T> hold(std::shared_ptr<const T> object) const
 	{
-		const Gop *held = gop.get();
-		return std::shared_ptr<const Gop>(held, [state = state_, gop = std::move(gop)](const Gop *) {
+		const T *held = object.get();
+		return std::shared_ptr<const T>(held, [state = state_, object = std::move(object)](const T *) {
 			std::unique_lock lock(state->mutex);
 			state->reached = true;
 			state->changed.notify_all();

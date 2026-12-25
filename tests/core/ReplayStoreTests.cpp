@@ -54,6 +54,15 @@ size_t bytesOf(const Gops &gops)
 	return bytes;
 }
 
+std::vector<uint64_t> ticketsOf(const std::vector<StoreResult> &results)
+{
+	std::vector<uint64_t> tickets;
+	for (const StoreResult &result : results) {
+		tickets.push_back(result.ticket);
+	}
+	return tickets;
+}
+
 // Asks for a capture that holds the store's thread once it is written, and returns when
 // it does: what is asked for next waits.
 void stallStore(ReplayStore &store, const StoreStall &stall, const fs::path &folder)
@@ -199,11 +208,11 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	stallStore(store, stall, dir.path());
 
 	std::vector<std::weak_ptr<const Gop>> held;
-	size_t newest = 0;
+	size_t each = 0;
 	const auto capture = [&](int64_t firstFrame, const std::string &stem) {
 		const Gops gops = makeGops(3, firstFrame);
 		held.push_back(gops.front());
-		newest = bytesOf(gops);
+		each = bytesOf(gops);
 		return store.write(captureOf(dir.path(), {sourceOf("a", gops)}, stem));
 	};
 	const uint64_t one = capture(100, "one");
@@ -211,13 +220,20 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	const uint64_t two = capture(200, "two");
 	const uint64_t three = capture(300, "three");
 	CHECK(store.pending() == 5);
-	CHECK(store.heldBytes({}) == 3 * newest);
 
-	// Room for one capture: the two oldest go, and the tag edit between them stays.
-	CHECK(store.dropWaiting(newest, {}) == 2);
-	CHECK(store.pending() == 3);
-	CHECK(store.heldBytes({}) == newest);
+	// What the newest holds counts for nothing, as it stays.
+	CHECK(store.dropWaiting(2 * each, {}) == 0);
+	CHECK(store.pending() == 5);
+
+	CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
+	CHECK(store.pending() == 4);
 	CHECK(held[0].expired());
+	CHECK_FALSE(held[1].expired());
+	CHECK(store.dropWaiting(each, {}) == 0);
+
+	// The tag edit between them stays.
+	CHECK(store.dropWaiting(each - 1, {}) == 1);
+	CHECK(store.pending() == 3);
 	CHECK(held[1].expired());
 	CHECK_FALSE(held[2].expired());
 	const std::vector<StoreResult> dropped = store.poll();
@@ -252,7 +268,7 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	CHECK(fs::exists(dir.path() / "three.tplp"));
 }
 
-TEST_CASE("captures waiting to be written count what their buffers no longer hold")
+TEST_CASE("a capture waiting to be written counts for what its buffer no longer holds")
 {
 	TempDirectory dir;
 	SyntheticEncoder encoder({});
@@ -272,16 +288,127 @@ TEST_CASE("captures waiting to be written count what their buffers no longer hol
 	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
 	REQUIRE(clip.gops().size() == 3);
 	const Gops gops(clip.gops().begin(), clip.gops().end());
-	store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "one"));
-	store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "two"));
+	const uint64_t one = store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "one"));
+	const uint64_t two = store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "two"));
+	store.write(captureOf(dir.path(), {sourceOf("c", makeGops(2, 5000))}, "newest"));
 
-	const std::vector<KeyedBuffer> buffers{{"a", &buffer}};
-	const std::vector<KeyedBuffer> others{{"b", &buffer}};
-	CHECK(store.heldBytes(buffers) == gops.back()->byteSize());
-	CHECK(store.heldBytes(others) == bytesOf(gops));
-	CHECK(store.heldBytes({}) == bytesOf(gops));
-	buffer.clear();
-	CHECK(store.heldBytes(buffers) == bytesOf(gops));
+	std::vector<KeyedBuffer> buffers{{"a", &buffer}};
+	size_t counted = bytesOf(gops);
+	SECTION("with its buffer")
+	{
+		counted = gops.back()->byteSize();
+	}
+	SECTION("with its buffer cleared")
+	{
+		buffer.clear();
+	}
+	SECTION("with the buffer of another source")
+	{
+		buffers.front().key = "b";
+	}
+	SECTION("with no buffer")
+	{
+		buffers.clear();
+	}
+	CHECK(store.dropWaiting(counted, buffers) == 0);
+	// Neither of the two frees anything without the other, so both go.
+	CHECK(store.dropWaiting(counted - 1, buffers) == 2);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{one, two});
+}
+
+TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(10);
+	const size_t each = gops[1]->byteSize();
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	SECTION("the newest")
+	{
+		// Captures a moment apart whose buffer is gone: nine GOPs in memory, of which
+		// the older one holds a single one by itself.
+		const uint64_t older = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 8))}, "older"));
+		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 9))}, "newest"));
+		CHECK(store.dropWaiting(gops[0]->byteSize(), {}) == 0);
+		CHECK(store.dropWaiting(gops[0]->byteSize() - 1, {}) == 1);
+		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{older});
+	}
+	SECTION("the newest, all of them")
+	{
+		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 8))}, "older"));
+		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 9))}, "newest"));
+		CHECK(store.dropWaiting(0, {}) == 0);
+		CHECK(store.poll().empty());
+	}
+	SECTION("one after it that may be dropped too")
+	{
+		const uint64_t older = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 3))}, "older"));
+		const uint64_t longer =
+			store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 4))}, "longer"));
+		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 5, 7))}, "newest"));
+		CHECK(store.dropWaiting(3 * each, {}) == 0);
+		// Only the longer one frees anything, and with it gone the older one is what
+		// keeps the rest.
+		CHECK(store.dropWaiting(3 * each - 1, {}) == 1);
+		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{longer});
+		CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
+		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{older});
+	}
+}
+
+TEST_CASE("a capture asked to be kept is never dropped")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(8);
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	const uint64_t kept = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 3))}, "kept"));
+	const uint64_t other = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 2, 5))}, "other"));
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 6, 8))}, "newest"));
+
+	// What it holds counts for nothing, the GOP it shares included.
+	const std::vector<uint64_t> keep{kept};
+	const size_t counted = bytesOf(slice(gops, 3, 5));
+	CHECK(store.dropWaiting(counted, {}, keep) == 0);
+	CHECK(store.dropWaiting(counted - 1, {}, keep) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{other});
+	CHECK(store.dropWaiting(0, {}, keep) == 0);
+	CHECK(store.dropWaiting(0, {}) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{kept});
+}
+
+TEST_CASE("the capture being written keeps its GOPs in memory")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(8);
+	ReplayStore store;
+	StoreStall stall;
+	// The store lets go of the index these files had when it sets them, which stops it in
+	// the middle of the write.
+	const auto files = std::make_shared<tapeloop::ReplayFiles>();
+	files->set({}, stall.hold(std::make_shared<const tapeloop::ReplayIndex>()));
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "written"), files);
+	stall.waitReached();
+
+	const uint64_t waiting = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 5))}, "waiting"));
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 6, 8))}, "newest"));
+	CHECK(store.pending() == 3);
+	CHECK(store.dropWaiting(gops[4]->byteSize(), {}) == 0);
+	CHECK(store.dropWaiting(gops[4]->byteSize() - 1, {}) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{waiting});
+	CHECK(store.dropWaiting(0, {}) == 0);
+
+	stall.release();
+	store.waitUntilIdle();
+	CHECK(store.pending() == 0);
+	const std::vector<StoreResult> results = store.poll();
+	REQUIRE(results.size() == 2);
+	CHECK(results[0].written);
+	CHECK(results[1].written);
 }
 
 TEST_CASE("closing the store finishes the captures still asked for")
