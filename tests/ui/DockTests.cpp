@@ -12,6 +12,7 @@
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
@@ -43,6 +44,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace std::chrono_literals;
 using tapeloop::AirMediaKind;
@@ -297,37 +299,55 @@ TEST_CASE("the memory for buffers steps in large amounts and never to almost not
 	CHECK(backend.current.bufferMemoryMiB == 0);
 }
 
-TEST_CASE("a wheel over the memory for buffers changes it only once it has the focus")
+TEST_CASE("a wheel over a setting of the dock changes it only once it has the focus")
 {
 	FakeBackend backend;
 	addSources(backend);
 	backend.current.showAdvanced = true;
 	TapeloopDock dock(backend, localeText());
 	dock.show();
-	dock.activateWindow();
-	auto *memory = child<QSpinBox>(dock, "bufferMemory");
-	// A real wheel reaches the spin box through its line edit, which does not take it;
-	// one sent from a test goes only where it is sent.
-	const auto turnWheel = [&] {
-		const QPointF at(memory->rect().center());
-		QWheelEvent wheel(at, memory->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
-				  Qt::NoScrollPhase, false);
-		QApplication::sendEvent(memory, &wheel);
+	// Every one the dock has, so that a setting added later is covered too. The filter of
+	// the replay list is not a setting.
+	std::vector<QWidget *> settings;
+	for (auto *box : dock.findChildren<QAbstractSpinBox *>()) {
+		settings.push_back(box);
+	}
+	for (auto *box : dock.findChildren<QComboBox *>()) {
+		if (box->objectName() != "tagFilter") {
+			settings.push_back(box);
+		}
+	}
+	REQUIRE(settings.size() >= 6);
+	// A real wheel reaches a spin box through its line edit, which does not take it; one
+	// sent from a test goes only where it is sent.
+	const auto turnWheel = [](QWidget *setting, int delta) {
+		const QPointF at(setting->rect().center());
+		QWheelEvent wheel(at, setting->mapToGlobal(at), QPoint(), QPoint(0, delta), Qt::NoButton,
+				  Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(setting, &wheel);
 		QApplication::processEvents();
 	};
-	CHECK((memory->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
-	child<QSpinBox>(dock, "length")->setFocus();
-	QApplication::processEvents();
-	turnWheel();
-	CHECK_FALSE(memory->hasFocus());
-	CHECK(memory->value() == 0);
-	CHECK(backend.current.bufferMemoryMiB == 0);
+	for (QWidget *setting : settings) {
+		INFO(setting->objectName().toStdString());
+		CHECK((setting->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
+		// The player's window, once its setting opens it, takes the activation.
+		dock.activateWindow();
+		child<QPushButton>(dock, "captureReplay")->setFocus();
+		QApplication::processEvents();
+		backend.settingsChanges = 0;
+		// Both ways: at an end of its range a setting takes only one.
+		turnWheel(setting, 120);
+		turnWheel(setting, -120);
+		CHECK_FALSE(setting->hasFocus());
+		CHECK(backend.settingsChanges == 0);
 
-	memory->setFocus();
-	QApplication::processEvents();
-	REQUIRE(memory->hasFocus());
-	turnWheel();
-	CHECK(backend.current.bufferMemoryMiB == 256);
+		setting->setFocus();
+		QApplication::processEvents();
+		REQUIRE(setting->hasFocus());
+		turnWheel(setting, 120);
+		turnWheel(setting, -120);
+		CHECK(backend.settingsChanges > 0);
+	}
 }
 
 TEST_CASE("a memory for buffers being typed in the dock is not overwritten")
