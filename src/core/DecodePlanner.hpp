@@ -19,7 +19,10 @@ namespace tapeloop {
 
 enum class PlayDirection { Forward, Backward };
 
-inline constexpr size_t kDefaultDecodedCacheBytes = size_t{512} << 20;
+// The least memory a user may give the decoded frames kept, and what they get unless set.
+inline constexpr int64_t kLeastDecodedCacheMiB = 128;
+inline constexpr int64_t kDefaultDecodedCacheMiB = 512;
+inline constexpr size_t kDefaultDecodedCacheBytes = static_cast<size_t>(kDefaultDecodedCacheMiB) << 20;
 
 struct DecodePlannerConfig {
 	// GOPs whose decoded frames are kept, for stepping back and playing in reverse; at
@@ -99,6 +102,11 @@ public:
 	// decoder. Null, like an empty clip, leaves nothing to show.
 	void load(std::unique_ptr<GopSource> gops);
 	void load(Clip clip) { load(std::make_unique<ClipGops>(std::move(clip))); }
+
+	// The most memory the kept frames may hold from now on. A smaller cap gives nothing back
+	// until the next frame comes out.
+	void setMaxBytes(size_t bytes) noexcept { config_.maxBytes = bytes; }
+	size_t maxBytes() const noexcept { return config_.maxBytes; }
 
 	// The frame on screen at time t, as Clip::locate picks it, decoding what is missing.
 	DecodeResult frameAt(Nanoseconds t);

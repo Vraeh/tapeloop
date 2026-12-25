@@ -47,6 +47,7 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		manager.onSceneCollectionCleanup();
 		// A collection with no file yet loads nothing, so it starts from what the
 		// cleanup left.
+		sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 		sequence.setAir(manager.settings().air);
 		break;
 	case AirEvent::CollectionChanged:
@@ -78,6 +79,7 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager)
 {
 	manager.load(collection);
+	sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 	sequence.setAir(manager.settings().air);
 	sequence.setEntries(manager.settings().sequence);
 }

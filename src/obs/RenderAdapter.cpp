@@ -89,6 +89,23 @@ std::optional<uint64_t> renderAdapterLuid() noexcept
 #endif
 }
 
+std::optional<AdapterMemory> renderAdapterMemory() noexcept
+{
+#ifdef _WIN32
+	ID3D11Device *const device = renderDevice();
+	const Microsoft::WRL::ComPtr<IDXGIAdapter> adapter = renderAdapter();
+	DXGI_ADAPTER_DESC desc = {};
+	D3D11_FEATURE_DATA_D3D11_OPTIONS2 options = {};
+	if (!adapter || FAILED(adapter->GetDesc(&desc)) ||
+	    FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options)))) {
+		return std::nullopt;
+	}
+	return AdapterMemory{desc.DedicatedVideoMemory, options.UnifiedMemoryArchitecture != FALSE};
+#else
+	return std::nullopt;
+#endif
+}
+
 std::optional<uint64_t> videoMemoryRoom() noexcept
 {
 #ifdef _WIN32
