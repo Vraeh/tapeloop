@@ -57,8 +57,7 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short. The same note shows below the list for the
-  selected row.
+  or video memory is short. The same note shows below the list for the selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -125,9 +124,10 @@ nothing. Once a buffer starts again, it starts empty.
 ## The replay list
 
 The list shows the replays of every broadcast, newest first, under a heading row for
-each broadcast. The one selected is the one that goes on air next. A replay that
-cannot play is listed as damaged and cannot be selected. While one is being written
-the list says "saving".
+each broadcast. The one selected is the one that goes on air next. A replay whose file
+is damaged, or whose footage files are missing when the list is read from disk, is
+listed as damaged and cannot be selected. While one is being written the list says
+"saving".
 
 The hotkeys "Tapeloop: Newer replay" and "Tapeloop: Older replay" move through
 every replay, newest to oldest, whatever the filter shows, and skip damaged replays.
@@ -177,7 +177,7 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
   quarter of a second and reaches 4x after a second and a half, and stops when
   released. With more than one scrub button or hotkey held, it goes the way of the last
   one pressed that is still held, and stops when none is. It also stops when the player
-  goes on to another source or replay.
+  goes on to another source or replay, or when the replay goes off air.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -349,14 +349,15 @@ buffers may use, so each buffer holds less time than its length." Shorter length
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
 
-The current replay takes part of this memory while it is cued or on air: a moment of
-its video at first and, as the video leaves the buffers and has to be read from disk, up
-to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
-says that the current replay takes part of it. The buffers always keep at least half of
-the memory you set. A replay that needs more than the other half still plays, and then
-the total goes over it. It can also go over it when the disk cannot keep up: the replays
-waiting to be saved can keep up to a quarter of the memory you set on top of it, and more
-while the disk stalls.
+The current replay takes part of the memory for buffers while it is cued or on air: a
+moment of its video at first and, as the video leaves the buffers and has to be read
+from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. The
+buffers share the rest, so the dock can show less than you set, and says that the
+current replay takes part of it. The buffers always keep at least half of the memory you
+set. A replay that needs more than the other half still plays, and then the total goes
+over it. It can also go over it when the disk cannot keep up: the replays waiting to be
+saved can keep up to a quarter of the memory you set on top of it, and more while the
+disk stalls.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.
