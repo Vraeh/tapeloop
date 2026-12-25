@@ -145,8 +145,11 @@ public:
 	void finishWrites();
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// The memory every buffer may hold together, from the settings and the computer's
-	// memory, which is zero when it cannot be read.
+	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;
+	// What playing a replay may hold besides the buffers, which share what it leaves of the
+	// budget, never less than half.
+	void setPlaybackBytes(uint64_t bytes);
 	// What the selected sources need for their lengths at their target bitrates, without
 	// the margin each buffer has for a bitrate that runs over: the need of each buffer
 	// running, and for the others what a start now would give.
@@ -253,6 +256,7 @@ private:
 	std::map<uint64_t, ExportStatus> exports_;
 	BufferSettings settings_;
 	uint64_t physicalMemory_ = 0;
+	uint64_t playbackBytes_ = 0;
 	mutable std::optional<Vendor> renderVendor_;
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;

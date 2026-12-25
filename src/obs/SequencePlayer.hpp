@@ -108,7 +108,21 @@ public:
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
 
+	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
+	// tapeloop::playbackBytes() counts it; zero with none loaded.
+	uint64_t playbackBytes();
+
 private:
+	// What tells the memory of the clip the player holds, which on the way back outlasts
+	// files_, index_ and live_.
+	struct LoadedClip {
+		std::string source;
+		// Set while the store has not written the replay, whose GOPs have no sizes yet.
+		std::shared_ptr<const ReplayFiles> unwritten;
+		std::vector<uint64_t> sizes;
+		std::vector<std::weak_ptr<const Gop>> live;
+	};
+
 	void refuseChannel(uint64_t replay);
 	// What follows the state's part on air, if it changed: the clip of a source, or else
 	// nothing loaded, and the cue once the replay is live.
@@ -120,6 +134,7 @@ private:
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
 	uint64_t load(std::string_view sourceKey);
+	void unloadClip() noexcept;
 	// Loads the source's clip and plays it; zero when it cannot be loaded.
 	uint64_t play(std::string_view sourceKey);
 	// Keeps the speed of the source on air for the next one, before anything that may
@@ -149,6 +164,7 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	LoadedClip loaded_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
 	// The cued clip, which the replay put on air keeps for its first source through the

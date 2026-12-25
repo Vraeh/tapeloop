@@ -289,14 +289,19 @@ replays are listed when the buffers next start.
 | Replay encoder | "Automatic (recommended)" tries the encoders of the graphics card OBS renders on first, then those of other cards, then x264. Choosing one uses it even if it is not the fastest path, and falls back to the automatic order if it cannot start. |
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
-| Memory for buffers | How much memory all buffers may hold together. Automatic is a quarter of the computer's memory. |
+| Memory for buffers | How much memory all buffers and the current replay may hold together. Automatic is a quarter of the computer's memory. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
 selected sources need about %1 MiB for their buffer lengths, more than the %2 MiB the
-buffers may use, so each buffer holds less time than its length." Shorter lengths,
-fewer sources or more memory fix it. A budget above half the computer's memory shows a
-warning, since OBS and other programs may run short.
+buffers may use after the current replay takes its part, so each buffer holds less time
+than its length." Shorter lengths, fewer sources or more memory fix it. A budget above
+half the computer's memory shows a warning, since OBS and other programs may run short.
+
+The current replay takes part of this memory while it is cued or on air: a moment of
+its video at first and, as the video leaves the buffers and has to be read from disk, up
+to about 64 MiB, but never more than half of the memory you set. The buffers share the
+rest, so the dock can show less than you set.
 
 Buffer settings and on-air settings are saved with the scene collection. Replays are
 saved in the recording folder.

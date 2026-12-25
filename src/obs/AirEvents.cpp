@@ -67,6 +67,14 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 	}
 }
 
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager)
+{
+	manager.poll();
+	// What the poll changed may change the current replay.
+	sequence.cueCurrent();
+	manager.setPlaybackBytes(sequence.playbackBytes());
+}
+
 void exitInOrder(const std::function<void()> &letGoOfAir, const std::function<void()> &endManager)
 {
 	try {

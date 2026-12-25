@@ -270,6 +270,15 @@ TEST_CASE("the advanced settings set the memory the buffers may use")
 	backend.needed = uint64_t{4} << 30;
 	dock.refresh();
 	CHECK_FALSE(short_->isVisible());
+	// A replay cued leaves the buffers less than the memory set, and the text says why.
+	backend.budget = (uint64_t{4} << 30) - (uint64_t{64} << 20);
+	dock.refresh();
+	CHECK(short_->isVisible());
+	CHECK(short_->text() == localeText()("Dock.MemoryShort").arg(4096).arg(4032));
+	CHECK(short_->text().contains("current replay"));
+	backend.budget = uint64_t{4} << 30;
+	dock.refresh();
+	CHECK_FALSE(short_->isVisible());
 
 	// With the computer's memory unknown, automatic sets no limit.
 	backend.memory = 0;
@@ -471,6 +480,7 @@ TEST_CASE("a source on an encoder path that is not the optimal one says so")
 	backend.shown[2].budgetLimited = true;
 	dock.refresh();
 	CHECK(table->item(2, 2)->toolTip() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	CHECK(table->item(2, 2)->toolTip().contains("current replay"));
 	backend.shown[2].budgetLimited = false;
 
 	// A choice that could not start, whatever path the encoder after it takes.

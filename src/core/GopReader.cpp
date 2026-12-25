@@ -6,10 +6,12 @@
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <exception>
 #include <span>
+#include <system_error>
 #include <utility>
 
 namespace tapeloop {
@@ -31,6 +33,11 @@ bool matchesIndex(const Gop &gop, const StoredSource &source, size_t index) noex
 		}
 	}
 	return true;
+}
+
+bool liesInside(const StoredGop &gop, uint64_t fileSize) noexcept
+{
+	return gop.offset <= fileSize && gop.size <= fileSize - gop.offset;
 }
 
 } // namespace
@@ -92,11 +99,16 @@ std::shared_ptr<const Gop> GopReader::readSegment(const std::filesystem::path &s
 		    gopChunkSizeFromHeader(header, stored.headerCrc) != stored.size) {
 			return nullptr;
 		}
-		const uint64_t fileSize = file.size();
-		if (stored.offset > fileSize || stored.size > fileSize - stored.offset) {
+		if (!liesInside(stored, file.size())) {
 			return nullptr;
 		}
-		chunk_.resize(static_cast<size_t>(stored.size));
+		const auto chunkSize = static_cast<size_t>(stored.size);
+		if (chunkSize > chunk_.capacity()) {
+			// Growing by itself it could take twice what the largest chunk needs.
+			chunk_.clear();
+			chunk_.reserve(chunkSize);
+		}
+		chunk_.resize(chunkSize);
 		if (file.readAt(stored.offset, chunk_) != chunk_.size()) {
 			return nullptr;
 		}
@@ -186,6 +198,44 @@ void StoredGops::takeFiles()
 			return;
 		}
 	}
+}
+
+std::vector<uint64_t> readableSizes(const std::filesystem::path &manifest, const StoredSource &source)
+{
+	std::unordered_map<uint32_t, uint64_t> segments;
+	std::vector<uint64_t> sizes;
+	sizes.reserve(source.gops.size());
+	for (const StoredGop &gop : source.gops) {
+		const auto [segment, added] = segments.try_emplace(gop.segment, 0);
+		if (added) {
+			std::error_code error;
+			const uint64_t size =
+				std::filesystem::file_size(segmentPath(manifest, source, gop.segment), error);
+			segment->second = error ? 0 : size;
+		}
+		sizes.push_back(liesInside(gop, segment->second) ? gop.size : 0);
+	}
+	return sizes;
+}
+
+uint64_t playbackBytes(std::span<const uint64_t> sizes, std::span<const std::weak_ptr<const Gop>> live,
+		       size_t cacheBytes) noexcept
+{
+	uint64_t cached = 0;
+	uint64_t largestRead = 0;
+	uint64_t largestLive = 0;
+	for (size_t i = 0; i < std::max(sizes.size(), live.size()); ++i) {
+		if (const std::shared_ptr<const Gop> gop = i < live.size() ? live[i].lock() : nullptr) {
+			largestLive = std::max<uint64_t>(largestLive, gop->byteSize());
+			continue;
+		}
+		const uint64_t size = i < sizes.size() ? sizes[i] : 0;
+		cached += std::min<uint64_t>(size, cacheBytes - cached);
+		largestRead = std::max(largestRead, size);
+	}
+	// The cache keeps the GOP read last even when it alone is over the limit, and the chunk
+	// of the largest one stays.
+	return std::max(cached, largestRead) + largestRead + largestLive;
 }
 
 } // namespace tapeloop

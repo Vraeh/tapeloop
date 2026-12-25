@@ -76,12 +76,13 @@ Dock texts:
   Lower it. See "Settings and the RAM budget" in the
   [user guide](user-guide.md#settings-and-the-ram-budget).
 - "The selected sources need about %1 MiB for their buffer lengths, more than the %2
-  MiB the buffers may use, so each buffer holds less time than its length. Shorter
-  lengths, fewer sources or more memory for buffers in the advanced settings make
-  room." The dock itself gives the remedy. The tooltip "This buffer holds less than
-  its length: the buffers together need more memory than they may use, which the
-  advanced settings set. The seconds it shows are the ones it holds." marks the
-  buffers that hold less.
+  MiB the buffers may use after the current replay takes its part, so each buffer
+  holds less time than its length. Shorter lengths, fewer sources or more memory for
+  buffers in the advanced settings make room." The dock itself gives the remedy. The
+  tooltip "This buffer holds less than its length: the buffers together need more
+  memory than they may use, which is what the advanced settings set less what the
+  current replay takes. The seconds it shows are the ones it holds." marks the buffers
+  that hold less.
 
 ## Buffers and encoders
 

@@ -3,6 +3,7 @@
 
 #include "core/GopReader.hpp"
 
+#include "core/BufferBudget.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
 
@@ -15,22 +16,28 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <vector>
 
 using tapeloop::File;
 using tapeloop::Gop;
 using tapeloop::GopReader;
+using tapeloop::playbackBytes;
+using tapeloop::readableSizes;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
 using tapeloop::StoredSource;
 using tapeloop::WrittenReplay;
 using tapeloop::test::captureOf;
 using tapeloop::test::Gops;
+using tapeloop::test::kGopLength;
 using tapeloop::test::makeGops;
 using tapeloop::test::sameGop;
 using tapeloop::test::sourceOf;
+using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
@@ -305,6 +312,117 @@ TEST_CASE("a stored source gives a planner its GOPs from the buffer while it hol
 	CHECK(sameGop(*fromDisk, *gops[2]));
 	CHECK(stored.stats().live == 1);
 	CHECK(stored.stats().read == 1);
+}
+
+TEST_CASE("playing a source holds the GOPs the buffer let go of, their chunk and one more")
+{
+	TempDirectory dir;
+	Gops gops = makeGops(6);
+	const Stored stored = store(dir.path(), gops);
+	const std::vector<std::weak_ptr<const Gop>> live(gops.begin(), gops.end());
+	const std::vector<uint64_t> sizes = readableSizes(stored.manifest(), stored.source());
+	REQUIRE(sizes.size() == gops.size());
+	const uint64_t one = gops.back()->byteSize();
+	const uint64_t chunk = *std::max_element(sizes.begin(), sizes.end());
+
+	// The buffer holds them all; the player may outlive it with the one it is paused on.
+	CHECK(playbackBytes(sizes, live) == one);
+	// Before the store has written it, the replay has no sizes.
+	CHECK(playbackBytes({}, live) == one);
+	// What the buffer let go of is read into the cache, whether it was read yet or not.
+	gops.erase(gops.begin(), gops.begin() + 2);
+	CHECK(playbackBytes(sizes, live) == sizes[0] + sizes[1] + std::max(sizes[0], sizes[1]) + one);
+	// The GOP the player is paused on, which only it holds by now, is not counted twice.
+	const std::shared_ptr<const Gop> paused = gops[1];
+	gops.clear();
+	const uint64_t all = std::accumulate(sizes.begin(), sizes.end(), uint64_t{0});
+	CHECK(playbackBytes(sizes, live) == all - sizes[3] + chunk + paused->byteSize());
+	// A replay read back from disk has no live GOPs.
+	CHECK(playbackBytes(sizes, {}) == all + chunk);
+}
+
+TEST_CASE("reading a source never holds more than playing it is counted for")
+{
+	TempDirectory dir;
+	// Each GOP is larger than the one before, so the chunk they are read through grows.
+	Gops gops;
+	for (size_t frameSize = 500; frameSize <= 1500; frameSize += 200) {
+		SyntheticEncoder::Config settings;
+		settings.gopLength = kGopLength;
+		settings.keyframeSize = 3 * frameSize;
+		settings.frameSize = frameSize;
+		settings.firstFrame = static_cast<int64_t>(gops.size()) * kGopLength;
+		SyntheticEncoder encoder(settings);
+		tapeloop::GopBuilder builder(encoder.frameDuration());
+		builder.setCodecConfig(tapeloop::VideoCodec::H264, tapeloop::test::h264Config());
+		for (int64_t frame = 0; frame < kGopLength; ++frame) {
+			builder.append(encoder.next());
+		}
+		gops.push_back(builder.seal());
+	}
+	const Stored stored = store(dir.path(), gops);
+	const std::vector<uint64_t> sizes = readableSizes(stored.manifest(), stored.source());
+	const size_t largest = static_cast<size_t>(sizes.back());
+	REQUIRE(sizes.front() < largest);
+	for (const size_t limit : {size_t{1}, largest, 2 * largest + 1, 20 * largest}) {
+		GopReader reader(limit);
+		size_t most = 0;
+		for (size_t i = 0; i < sizes.size(); ++i) {
+			REQUIRE(reader.read(stored.manifest(), stored.source(), i));
+			most = std::max(most, reader.cachedBytes() + reader.scratchBytes());
+		}
+		CHECK(reader.scratchBytes() == largest);
+		CHECK(most <= playbackBytes(sizes, {}, limit));
+		CHECK(playbackBytes(sizes, {}, limit) <= std::max(limit, largest) + largest);
+	}
+}
+
+TEST_CASE("a GOP that does not lie inside its segment takes no memory from the buffers")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), makeGops(4));
+	const std::vector<uint64_t> right = readableSizes(stored.manifest(), stored.source());
+	const fs::path manifest = dir.path() / "from elsewhere.tplp";
+	const auto readWith = [&](uint64_t lastSize) {
+		ReplayIndex index = stored.written.index;
+		index.sources.front().gops.back().size = lastSize;
+		fs::remove(manifest);
+		File(manifest, File::Mode::CreateNew).writeAt(0, tapeloop::encodeManifest(index, {}));
+		return tapeloop::readReplayIndex(manifest);
+	};
+	const uint64_t last = stored.source().gops.back().size;
+	const uint64_t segment = fs::file_size(segmentOf(stored, 0));
+	for (const uint64_t lastSize : {segment, uint64_t{1} << 40, std::numeric_limits<uint64_t>::max()}) {
+		const std::optional<ReplayIndex> index = readWith(lastSize);
+		REQUIRE(index);
+		const StoredSource &source = index->sources.front();
+		const std::vector<uint64_t> sizes = readableSizes(manifest, source);
+		REQUIRE(sizes.size() == 4);
+		CHECK(std::equal(sizes.begin(), sizes.end() - 1, right.begin()));
+		CHECK(sizes.back() == 0);
+
+		GopReader reader;
+		for (size_t i = 0; i < 3; ++i) {
+			REQUIRE(reader.read(manifest, source, i));
+		}
+		CHECK_FALSE(reader.read(manifest, source, 3));
+		const uint64_t held = playbackBytes(sizes, {});
+		CHECK(held >= reader.cachedBytes() + reader.scratchBytes());
+		CHECK(held == right[0] + right[1] + right[2] + *std::max_element(right.begin(), right.end() - 1));
+		constexpr uint64_t kBudget = uint64_t{256} << 20;
+		const std::vector<size_t> needs(2, size_t{200} << 20);
+		for (const size_t share : tapeloop::shareBudget(needs, tapeloop::budgetBesidePlayback(kBudget, held))) {
+			CHECK(share >= (kBudget - held) / 2 - 1);
+		}
+	}
+
+	// Nor does one of a segment that is gone.
+	const std::optional<ReplayIndex> index = readWith(last);
+	REQUIRE(index);
+	CHECK(readableSizes(manifest, index->sources.front()) == right);
+	fs::remove(segmentOf(stored, 0));
+	CHECK(readableSizes(manifest, index->sources.front()) == std::vector<uint64_t>(4, 0));
+	CHECK(playbackBytes(std::vector<uint64_t>(4, 0), {}) == 0);
 }
 
 TEST_CASE("a source played while its replay is written reads its files once they are set")
