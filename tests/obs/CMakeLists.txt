@@ -151,6 +151,8 @@ target_sources(
     TestPattern.hpp
     UiTasks.cpp
     UiTasks.hpp
+    ViewComputer.hpp
+    ViewMemoryTests.cpp
 )
 target_compile_definitions(
   tapeloop-obs-tests
@@ -202,9 +204,9 @@ if(WIN32)
   )
 else()
   catch_discover_tests(tapeloop-obs-tests TEST_SPEC "~[texture-memory]")
-  # The view whose textures do not fit. Under ASan its allocator refuses the largest one,
-  # and libobs loses what it had already allocated for the view. Both only for this test,
-  # so that a view lost by any other is still a leak.
+  # The cases that make a texture fail. Under ASan its allocator refuses the largest one,
+  # and if that was a view's, libobs loses what it had already allocated for the view.
+  # Both only for these cases, so that a view lost by any other is still a leak.
   configure_file(lsan.supp lsan-lost-view.supp COPYONLY)
   file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp" "leak:^obs_create_video_mix$\n")
   catch_discover_tests(

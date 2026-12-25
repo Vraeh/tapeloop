@@ -4,7 +4,9 @@
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
+#include "ViewComputer.hpp"
 
+#include "obs/CaptureManager.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,16 +27,24 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
 
 using namespace std::chrono_literals;
+using tapeloop::ViewMemoryGate;
+using tapeloop::obs::CaptureManager;
+using tapeloop::obs::CaptureState;
 using tapeloop::obs::SourceCapture;
 using tapeloop::obs::StartResult;
+using tapeloop::obs::ViewTrouble;
+using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::IdleHost;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
 
 namespace {
@@ -271,6 +281,23 @@ bool capturesAgain(SourceCapture &capture, obs_source_t *source)
 	       waitFor([&] { return capture.buffer()->stats().gopCount >= 1; }, 60s);
 }
 
+bool runs(const CaptureManager &manager, const std::string &uuid)
+{
+	return manager.status(uuid).stats.state == CaptureState::Running;
+}
+
+int threadCount()
+{
+	std::ifstream status("/proc/self/status");
+	for (std::string word; status >> word;) {
+		int count = 0;
+		if (word == "Threads:" && status >> count) {
+			return count;
+		}
+	}
+	throw std::runtime_error("cannot count the threads");
+}
+
 } // namespace
 
 TEST_CASE_METHOD(ObsFixture, "a view without memory for its textures leaves the graphics running",
@@ -383,4 +410,135 @@ TEST_CASE_METHOD(ObsFixture, "a source that enters the graphics while its captur
 	CHECK(result == StartResult::InsideGraphics);
 	CHECK(ticks.advance());
 	CHECK(capturesAgain(capture, source));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source whose view fails does not hold back another", "[obs][capture][view-memory]")
+{
+	OBSSourceAutoRelease failing = createTestPattern(640, 360, "failing");
+	OBSSourceAutoRelease other = createTestPattern(640, 360, "other");
+	const std::string uuid = obs_source_get_uuid(failing);
+	const std::string otherUuid = obs_source_get_uuid(other);
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	{
+		const NoNewThreads none;
+		REQUIRE(manager.manualStart());
+	}
+	REQUIRE(releaseContext() == 0);
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	CHECK(obs_source_showing(failing));
+
+	manager.setSettings(capturing({uuid, otherUuid}));
+	CHECK(runs(manager, otherUuid));
+	CHECK_FALSE(runs(manager, uuid));
+
+	computer.now += ViewMemoryGate::kFirstRetry;
+	manager.poll();
+	CHECK(runs(manager, uuid));
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a view that keeps failing waits for the user", "[obs][capture][view-memory]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	const LogCounter failedViews("Could not open video output");
+	const LogCounter waiting("trying again on its own");
+	const LogCounter givenUp("untick it in the dock and tick it again");
+	{
+		const NoNewThreads none;
+		REQUIRE(manager.manualStart());
+		// Every try after the first is rehearsed, and the rehearsals pass.
+		for (int failures = 1; failures <= ViewMemoryGate::kRehearsedViews; ++failures) {
+			CHECK(failedViews.lines == failures);
+			CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+			computer.now += ViewMemoryGate::kLongestRetry;
+			manager.poll();
+		}
+		CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForUser);
+		CHECK_FALSE(obs_source_showing(pattern));
+
+		const int looks = computer.looks;
+		computer.now += 1h;
+		manager.poll();
+		manager.setSettings(manager.settings());
+		CHECK(computer.looks == looks);
+		CHECK(failedViews.lines == 1 + ViewMemoryGate::kRehearsedViews);
+	}
+	CHECK(releaseContext() == 0);
+	manager.poll();
+	CHECK_FALSE(runs(manager, uuid));
+	CHECK(waiting.lines == 1);
+	CHECK(givenUp.lines == 1);
+
+	SECTION("who starts the buffers again")
+	{
+		REQUIRE(manager.manualStop());
+		REQUIRE(manager.manualStart());
+	}
+	SECTION("who selects the source again")
+	{
+		manager.setSettings(capturing({}));
+		manager.setSettings(capturing({uuid}));
+	}
+	CHECK(runs(manager, uuid));
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a failed rehearsal creates no view and leaves the graphics running",
+		 "[obs][capture][view-memory][texture-memory]")
+{
+	OBSSourceAutoRelease failing = createTestPattern(640, 360, "failing");
+	OBSSourceAutoRelease large = createTestPattern(kLargestSide, kLargestSide, "large");
+	const std::string uuid = obs_source_get_uuid(failing);
+	const std::string largeUuid = obs_source_get_uuid(large);
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	{
+		// Any failure has every source rehearsed for a while.
+		const NoNewThreads none;
+		REQUIRE(manager.manualStart());
+	}
+	REQUIRE(releaseContext() == 0);
+	Ticks ticks;
+	REQUIRE(ticks.advance());
+
+	const LogCounter failedTextures("device_texture_create (GL) failed");
+	const LogCounter failedViews("Could not create a view");
+	const int threads = threadCount();
+	int entered = 0;
+	{
+		const DeadlockWatchdog watchdog;
+		const ContextGap gap;
+		std::optional<AddressSpaceCap> cap;
+		if (kCanCapAddressSpace) {
+			cap.emplace(kRoomLeft);
+		}
+		manager.setSettings(capturing({largeUuid}));
+		entered = releaseContext();
+	}
+	CHECK(entered == 0);
+	CHECK(failedTextures.lines > 0);
+	CHECK(failedViews.lines == 0);
+	// The kernel may count the watchdog for a moment after it was joined.
+	CHECK(waitFor([&] { return threadCount() == threads; }, 5s));
+	CHECK(manager.status(largeUuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	CHECK(ticks.advance());
+
+	OBSDataAutoRelease smaller = obs_data_create();
+	obs_data_set_int(smaller, "width", 640);
+	obs_data_set_int(smaller, "height", 360);
+	obs_source_update(large, smaller);
+	REQUIRE(waitFor([&] { return obs_source_get_width(large) == 640; }, 5s));
+	computer.now += ViewMemoryGate::kFirstRetry;
+	manager.poll();
+	CHECK(runs(manager, largeUuid));
 }

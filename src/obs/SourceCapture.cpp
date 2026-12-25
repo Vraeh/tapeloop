@@ -135,7 +135,7 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		hold(source);
 		return StartResult::NoSourceSize;
 	}
-	if (sourceSize.width > kMaxViewSize || sourceSize.height > kMaxViewSize) {
+	if (tooLarge(sourceSize)) {
 		blog(LOG_WARNING, "[tapeloop] '%s' is %ux%u, larger than the %u pixels a capture allows", name,
 		     sourceSize.width, sourceSize.height, kMaxViewSize);
 		tearDown();
@@ -188,6 +188,11 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		if (insideGraphics(name)) {
 			target_.buffer = buffer_.get();
 			return StartResult::InsideGraphics;
+		}
+		if (settings.admitView &&
+		    !settings.admitView({sourceSize, *outputSize, candidates.front().passTexture})) {
+			target_.buffer = buffer_.get();
+			return StartResult::ViewRefused;
 		}
 		video.base_width = sourceSize.width;
 		video.base_height = sourceSize.height;
@@ -302,6 +307,11 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 	}
 }
 
+bool SourceCapture::tooLarge(FrameSize size) noexcept
+{
+	return size.width > kMaxViewSize || size.height > kMaxViewSize;
+}
+
 void SourceCapture::hold(obs_source_t *source)
 {
 	if (output_) {
@@ -386,8 +396,7 @@ size_t SourceCapture::estimateByteNeed(obs_source_t *source, const CaptureSettin
 	if (sourceSize.width == 0 || sourceSize.height == 0) {
 		sourceSize = {video.base_width, video.base_height};
 	}
-	if (sourceSize.width == 0 || sourceSize.height == 0 || sourceSize.width > kMaxViewSize ||
-	    sourceSize.height > kMaxViewSize) {
+	if (sourceSize.width == 0 || sourceSize.height == 0 || tooLarge(sourceSize)) {
 		return 0;
 	}
 	const uint32_t height = targetHeight(settings.resolution, {video.base_width, video.base_height},

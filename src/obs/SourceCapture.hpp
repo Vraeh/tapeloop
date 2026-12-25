@@ -7,9 +7,11 @@
 #include "core/ReplaySize.hpp"
 #include "core/SourceBuffer.hpp"
 #include "obs/CaptureOutput.hpp"
+#include "obs/ViewRehearsal.hpp"
 
 #include <obs.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +25,9 @@ struct CaptureSettings {
 	// The encoder candidates to try, best first. Empty means the ones the encoder policy
 	// picks from every registered encoder.
 	std::vector<EncoderInfo> candidates;
+	// Asked right before the view is created, outside the graphics context; false refuses
+	// the start. It does not throw. Empty has every view tried.
+	std::function<bool(const ViewPlan &)> admitView;
 };
 
 // Waiting: the capture's view shows a source that has no size yet.
@@ -36,6 +41,7 @@ enum class StartResult {
 	InsideGraphics,
 	SourceTooLarge,
 	NoOutputSize,
+	ViewRefused,
 	ViewFailed,
 	NoEncoder,
 	Error,
@@ -79,11 +85,15 @@ public:
 	// the new byte budget and sees the restart as a discontinuity. A new length or frame
 	// rate needs a new buffer, kept or not. Logs why when it does not start. A source
 	// without a size stays shown on the capture's view (see hold), waiting, and gives
-	// NoSourceSize; a later start uses that view. Any other failure leaves the capture
-	// stopped, and one before an encoder has initialized leaves the buffer as it was. With
-	// the graphics context entered nothing starts and nothing is let go of, and it gives
-	// InsideGraphics; a later start outside them works.
+	// NoSourceSize; a later start uses that view. So does one that admitView refused,
+	// which gives ViewRefused. Any other failure leaves the capture stopped, and one before
+	// an encoder has initialized leaves the buffer as it was. With the graphics context
+	// entered nothing starts and nothing is let go of, and it gives InsideGraphics; a later
+	// start outside them works.
 	StartResult start(obs_source_t *source, const CaptureSettings &settings, bool keepBuffer = false);
+
+	// Whether a source of this size gives SourceTooLarge.
+	static bool tooLarge(FrameSize size) noexcept;
 
 	// Shows the source on the capture's view, without encoding. Display, window and game
 	// captures have no size until something shows them, so this is what lets them get
