@@ -12,7 +12,7 @@ void logFFmpegLine(const char *line, uint64_t unsaid) noexcept
 	if (unsaid == 0) {
 		blog(LOG_WARNING, "[tapeloop] FFmpeg: %s", line);
 	} else {
-		blog(LOG_WARNING, "[tapeloop] FFmpeg: %s (%llu more since this was last said)", line,
+		blog(LOG_WARNING, "[tapeloop] FFmpeg: %s (%llu more lines from FFmpeg not said)", line,
 		     static_cast<unsigned long long>(unsaid));
 	}
 }

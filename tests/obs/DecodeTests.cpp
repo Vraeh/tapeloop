@@ -34,13 +34,6 @@ extern "C" {
 #include <libavutil/mathematics.h>
 }
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <dxgi.h>
-#include <wrl/client.h>
-#endif
-
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -76,9 +69,6 @@ using tapeloop::PlayDirection;
 using tapeloop::SourceBuffer;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
-#ifdef _WIN32
-using tapeloop::decode::GpuRefusal;
-#endif
 using tapeloop::decode::Mp4Writer;
 using tapeloop::decode::ColorMatrix;
 using tapeloop::decode::Picture;
@@ -690,49 +680,6 @@ std::vector<uint8_t> sliceWithoutParameters()
 
 } // namespace
 
-#ifdef _WIN32
-TEST_CASE("the FFmpeg decoder says why its pictures are not on the GPU", "[decode]")
-{
-	const H264Picture source = flatH264Picture(20, 15);
-	// The adapters of this machine, and one it does not have.
-	std::vector<uint64_t> adapters{0x7fffffff7fffffff};
-	Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-	REQUIRE(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-	for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())); ++i) {
-		DXGI_ADAPTER_DESC1 desc = {};
-		REQUIRE(SUCCEEDED(adapter->GetDesc1(&desc)));
-		adapters.push_back((uint64_t{static_cast<uint32_t>(desc.AdapterLuid.HighPart)} << 32) |
-				   desc.AdapterLuid.LowPart);
-	}
-	for (const uint64_t luid : adapters) {
-		CAPTURE(luid);
-		FFmpegDecoder decoder({.adapterLuid = luid});
-		DecodedFrame frame;
-		REQUIRE(decoder.open(VideoCodec::H264, source.config) == DecodeStatus::Ok);
-		REQUIRE(decoder.send(source.keyframe, 0, 0) == DecodeStatus::Ok);
-		REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
-		const std::optional<Picture> picture = decoder.picture(frame);
-		REQUIRE(picture);
-		const GpuRefusal refusal = decoder.gpuRefusal();
-		CAPTURE(refusal.call, refusal.error);
-		if (luid == adapters.front()) {
-			CHECK(refusal.kind == GpuRefusal::Kind::NoDevice);
-			CHECK(std::string(refusal.call) == "EnumAdapterByLuid");
-			CHECK(refusal.error == DXGI_ERROR_NOT_FOUND);
-			CHECK(picture->texture == nullptr);
-		} else if (!decoder.hasDevice()) {
-			CHECK(refusal.kind == GpuRefusal::Kind::NoDevice);
-			CHECK(FAILED(refusal.error));
-			CHECK(picture->texture == nullptr);
-		} else {
-			CHECK(refusal.kind == (picture->texture ? GpuRefusal::Kind::None : GpuRefusal::Kind::Stream));
-		}
-		decoder.release(frame);
-	}
-}
-#endif
-
 TEST_CASE("FFmpeg's errors reach OBS's log once per interval", "[decode]")
 {
 	const std::vector<uint8_t> damaged = sliceWithoutParameters();
@@ -753,8 +700,8 @@ TEST_CASE("FFmpeg's errors reach OBS's log once per interval", "[decode]")
 		const FFmpegLogInObs log(1h);
 		sendDamaged(100);
 		CHECK(said.lines == 1);
-		CHECK(said.last.find("[h264 @ ") != std::string::npos);
-		CHECK(said.last.find("non-existing PPS 9 referenced") != std::string::npos);
+		CHECK(said.lastLine().find("[h264 @ ") != std::string::npos);
+		CHECK(said.lastLine().find("non-existing PPS 9 referenced") != std::string::npos);
 	}
 	{
 		const FFmpegLogInObs log(0ns);
@@ -779,7 +726,7 @@ TEST_CASE("FFmpeg's lines in OBS's log are paced by severity and hold only text"
 		CHECK(said.lines == 0);
 		// A warning does not keep an error out, from whichever thread it comes.
 		av_log(nullptr, AV_LOG_WARNING, "a warning\n");
-		CHECK(said.last == "[tapeloop] FFmpeg: a warning");
+		CHECK(said.lastLine() == "[tapeloop] FFmpeg: a warning");
 		std::vector<std::thread> threads;
 		for (int i = 0; i < 4; ++i) {
 			threads.emplace_back([] {
@@ -792,17 +739,20 @@ TEST_CASE("FFmpeg's lines in OBS's log are paced by severity and hold only text"
 			thread.join();
 		}
 		CHECK(said.lines == 2);
-		CHECK(said.last == "[tapeloop] FFmpeg: an error");
+		CHECK(said.lastLine() == "[tapeloop] FFmpeg: an error");
 	}
 	{
 		const FFmpegLogInObs log(0ns);
 		av_log(nullptr, AV_LOG_ERROR, "%s", "of a file: %s%n \x1b[31m\r\n12:00 a line of its own\xc3\xb1\n");
-		CHECK(said.last == "[tapeloop] FFmpeg: of a file: %s%n ?[31m??12:00 a line of its own??");
+		CHECK(said.lastLine() == "[tapeloop] FFmpeg: of a file: %s%n ?[31m??12:00 a line of its own??");
+		// Its level comes with a colour in the bits above.
+		av_log(nullptr, AV_LOG_ERROR | AV_LOG_C(134), "in colour\n");
+		CHECK(said.lastLine() == "[tapeloop] FFmpeg: in colour");
 		av_log(nullptr, AV_LOG_ERROR, "%s\n", std::string(100'000, 'x').c_str());
-		CHECK(said.last == "[tapeloop] FFmpeg: " + std::string(511, 'x'));
+		CHECK(said.lastLine() == "[tapeloop] FFmpeg: " + std::string(511, 'x'));
 	}
 	tapeloop::obs::logFFmpegLine("an error", 3);
-	CHECK(said.last == "[tapeloop] FFmpeg: an error (3 more since this was last said)");
+	CHECK(said.lastLine() == "[tapeloop] FFmpeg: an error (3 more lines from FFmpeg not said)");
 }
 
 TEST_CASE("the FFmpeg decoder takes pictures up to 8K and refuses larger ones", "[decode]")

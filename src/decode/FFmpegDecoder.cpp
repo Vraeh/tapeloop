@@ -265,7 +265,6 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 		device_ = createDevice(*config_.adapterLuid, refusal_);
 	}
 	if (device_) {
-		refusal_ = {};
 		context->hw_device_ctx = av_buffer_ref(device_->hwDevice.get());
 		if (!context->hw_device_ctx) {
 			return DecodeStatus::OutOfMemory;
@@ -558,17 +557,14 @@ DecodeStatus FFmpegDecoder::keepPicture(Slot &slot) noexcept
 		hw.unlock(hw.lock_ctx);
 		av_frame_unref(received_.get());
 
-		refusal_ = {};
 		picture.layout = PixelLayout::Nv12;
 		picture.texture = slot.texture.Get();
 		slot.picture = picture;
 		slot.bytes = size_t{width} * height * 3 / 2;
 		return DecodeStatus::Ok;
 	}
-	if (device_) {
-		refusal_ = {.kind = GpuRefusal::Kind::Stream};
-	}
 #endif
+	picture.refusal = device_ ? GpuRefusal{.kind = GpuRefusal::Kind::Stream} : refusal_;
 
 	int planes = 0;
 	switch (frame.format) {

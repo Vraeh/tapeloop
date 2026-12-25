@@ -574,12 +574,11 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	}
 	DecodeFallback fallback = DecodeFallback::None;
 	if (decoderOnGpu_) {
-		const decode::GpuRefusal refusal = decoder_->gpuRefusal();
-		fallback = refusal.kind == decode::GpuRefusal::Kind::Stream ? DecodeFallback::NotDecodedOnGpu
-									    : DecodeFallback::NoGpuDevice;
+		fallback = picture.refusal.kind == decode::GpuRefusal::Kind::Stream ? DecodeFallback::NotDecodedOnGpu
+										    : DecodeFallback::NoGpuDevice;
 		if (saidNotOnGpu_ != wanted.clip) {
 			saidNotOnGpu_ = wanted.clip;
-			logNotOnGpu(refusal);
+			logNotOnGpu(picture.refusal);
 		}
 	}
 	const bool nv12 = picture.layout == decode::PixelLayout::Nv12;

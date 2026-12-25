@@ -177,6 +177,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp StatCounter.cpp StatCounter.hpp)
   target_link_libraries(tapeloop-obs-tests PRIVATE X11::X11)
 endif()
+if(WIN32)
+  target_sources(tapeloop-obs-tests PRIVATE GpuRefusalTests.cpp)
+endif()
 # On Windows obs-deps, which libobs brings in for SIMDe, also holds the headers of OBS's
 # own FFmpeg, and they must not shadow the headers of ours.
 get_target_property(_ffmpeg_include_dirs FFmpeg::avcodec INTERFACE_INCLUDE_DIRECTORIES)

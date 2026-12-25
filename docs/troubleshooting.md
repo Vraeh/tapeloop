@@ -265,9 +265,11 @@ but it costs CPU time: it is not the optimal path."
 - "Replays are decoded on the CPU, because the textures that would keep their pictures
   on the graphics card could not be made. ..." Restart OBS to try again.
 - "The replay shown last was decoded on the CPU, because the graphics card refused
-  to decode its video. ..." The card does not decode that codec, or not at that size.
+  to decode its video. ..." The card does not decode that codec, or not at that size, or
+  it was out of video memory. A `[tapeloop] FFmpeg:` line near that one in the log may say
+  which.
 - "The replay shown last was decoded on the CPU, because the decoder could not use the
-  graphics card. ..." The log says which call failed.
+  graphics card. ..." The log says why.
 
 For the last two the log says, once for each replay loaded: `The graphics card did not
 decode a replay, so the CPU does: <reason>. Replays work, but this costs CPU time: it is
@@ -293,10 +295,11 @@ In the log:
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
-- `[tapeloop] FFmpeg: %s`, and the same with `(%llu more since this was last said)`: a
+- `[tapeloop] FFmpeg: %s`, and the same with `(%llu more lines from FFmpeg not said)`: a
   warning or an error of the FFmpeg inside Tapeloop, which decodes the replays and
-  writes the MP4 files, one of each a minute at most. If the picture was right, there is
-  nothing to do. Otherwise the replay may be damaged: send the log with it.
+  writes the MP4 files, one of each a minute at most. The lines not said may have said
+  something else. If the picture was right, there is nothing to do. Otherwise the replay
+  may be damaged: send the log with it.
 - `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
   next frame`, and the same with `, as they were %llu more times since this was last
   said`: OBS drew no frame for a while, and so many controls came meanwhile that the

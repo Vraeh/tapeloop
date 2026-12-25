@@ -23,7 +23,7 @@ struct ExpectedFrame {
 };
 
 // The test pattern as a capture keeps it, once it holds at least gops GOPs.
-Clip captureClip(size_t gops);
+Clip captureClip(size_t gops, uint32_t width = kClipWidth, uint32_t height = kClipHeight);
 
 // What an independent decode of every GOP reads in each frame, in time order, which is
 // the order of a player's frame indexes.

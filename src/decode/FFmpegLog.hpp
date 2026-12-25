@@ -10,8 +10,9 @@
 
 namespace tapeloop::decode {
 
-// Takes a line of FFmpeg's log, printable ASCII without its line break, and how many like
-// it were left out since the last one given. Called from any thread, FFmpeg's own too,
+// Takes a line of FFmpeg's log, printable ASCII without its line break, and how many
+// others, whatever they said, were left out since the last one given: errors when it is an
+// error, warnings when it is a warning. Called from any thread, FFmpeg's own too,
 // and from several at once.
 using FFmpegLogSink = void (*)(const char *line, uint64_t unsaid) noexcept;
 

@@ -56,6 +56,7 @@ void forward(void *object, int level, const char *format, va_list args) noexcept
 		return;
 	}
 
+	// FFmpeg logs a few messages in pieces, and each piece counts as a line.
 	std::array<char, 512> line{};
 	int prefix = 1;
 	if (av_log_format_line2(object, severity, format, args, line.data(), static_cast<int>(line.size()), &prefix) <

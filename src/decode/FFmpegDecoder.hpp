@@ -70,7 +70,6 @@ public:
 	void close() noexcept override;
 
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override;
-	GpuRefusal gpuRefusal() const noexcept override { return refusal_; }
 	// Whether a D3D11 device was created for the adapter of the configuration.
 	bool hasDevice() const noexcept;
 	size_t heldFrames() const noexcept;
@@ -112,6 +111,7 @@ private:
 
 	FFmpegDecoderConfig config_;
 	std::unique_ptr<Device> device_;
+	// Why there is no device.
 	GpuRefusal refusal_;
 	std::unique_ptr<AVCodecContext, ContextDeleter> context_;
 	std::unique_ptr<AVPacket, PacketDeleter> packet_;

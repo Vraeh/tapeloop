@@ -46,6 +46,7 @@ using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeFallback;
 using tapeloop::DecodeStatus;
+using tapeloop::Gop;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::VideoCodec;
@@ -492,10 +493,12 @@ private:
 int gpuTexture = 0;
 
 // What the decoders of a test's player share with the test: whether their pictures are
-// on the GPU, why not when they are not, how much smaller than the clip they say they are,
-// how many were asked for, and how many decoders were made for each kind of picture.
+// on the GPU, or only those of one width, why not when they are not, how much smaller than
+// the clip they say they are, how many were asked for, and how many decoders were made for
+// each kind of picture.
 struct GpuMeter {
 	std::atomic<bool> onGpu{true};
+	std::atomic<uint32_t> onlyWidth{0};
 	GpuRefusal refusal{.kind = GpuRefusal::Kind::Stream};
 	std::atomic<uint32_t> crop{0};
 	std::atomic<size_t> pictures{0};
@@ -530,15 +533,18 @@ public:
 	{
 		++meter_.pictures;
 		std::optional<Picture> picture = decoder_.picture(frame);
-		if (picture && onGpu_ && meter_.onGpu) {
+		if (!picture) {
+			return picture;
+		}
+		if (onGpu_ && meter_.onGpu && (meter_.onlyWidth == 0 || meter_.onlyWidth == picture->width)) {
 			picture->texture = &gpuTexture;
 			picture->width -= meter_.crop;
 			picture->height -= meter_.crop;
+		} else {
+			picture->refusal = meter_.refusal;
 		}
 		return picture;
 	}
-
-	GpuRefusal gpuRefusal() const noexcept override { return meter_.refusal; }
 
 	static ReplayPlayer::DecoderFactory factory(GpuMeter &meter)
 	{
@@ -1560,7 +1566,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says why its pictures are decoded 
 			checkTick(screen, player, expected);
 			CHECK(player.state().fallback == reason.fallback);
 			CHECK(said.lines == ++clips);
-			CHECK(said.last.find(reason.words) != std::string::npos);
+			CHECK(said.lastLine().find(reason.words) != std::string::npos);
 		}
 	}
 
@@ -1572,6 +1578,49 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says why its pictures are decoded 
 	showFirst(screen, player, expected, false);
 	CHECK(player.state().fallback == DecodeFallback::None);
 	CHECK(said.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player keeps the reason of each picture in reverse across a change of size",
+		 "[obs][player]")
+{
+	// The card takes the larger pictures and refuses the others. In reverse the decoder
+	// has already opened the GOPs before while those of the refused one are shown.
+	const Clip large = captureClip(2, 640, 360);
+	const Clip refused = captureClip(2);
+	std::vector<std::shared_ptr<const Gop>> gops(large.gops().begin(), large.gops().end());
+	gops.insert(gops.end(), refused.gops().begin(), refused.gops().end());
+	const Clip clip(std::move(gops), Nanoseconds::min(), Nanoseconds::max());
+	const size_t split = large.frameTimes().size();
+	const size_t from = split + refused.gops().front()->packets().size() / 2;
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	meter.onlyWidth = 640;
+	const LogCounter said("The graphics card did not decode a replay");
+	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+	REQUIRE(player.load(gopsOf(clip)));
+	player.setRate(-1000);
+	player.seek(clip.frameTimes()[from]);
+	REQUIRE(screen.frame(player, 0ns).drawn);
+	for (size_t frame = from; frame > split; --frame) {
+		const PlayerState state = player.state();
+		CAPTURE(frame);
+		REQUIRE(state.drawn == frame);
+		CHECK(state.fallback == DecodeFallback::NotDecodedOnGpu);
+		player.step(-1);
+		REQUIRE(screen.frame(player).drawn);
+	}
+	CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
+	CHECK(said.lines == 1);
+	CHECK(said.lastLine().find("the card refused its video") != std::string::npos);
+
+	// The first render of the larger pictures prepares their textures.
+	player.step(-1);
+	screen.frame(player);
+	screen.frame(player);
+	CHECK(player.state().drawn == split - 1);
+	CHECK(player.state().fallback == DecodeFallback::None);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player shows no picture on the GPU of the clip before", "[obs][player]")

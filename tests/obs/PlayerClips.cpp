@@ -19,9 +19,9 @@ using namespace std::chrono_literals;
 
 namespace tapeloop::test {
 
-Clip captureClip(size_t gops)
+Clip captureClip(size_t gops, uint32_t width, uint32_t height)
 {
-	OBSSourceAutoRelease pattern = createTestPattern(kClipWidth, kClipHeight);
+	OBSSourceAutoRelease pattern = createTestPattern(width, height);
 	tapeloop::obs::SourceCapture capture;
 	REQUIRE(capture.start(pattern, {}) == tapeloop::obs::StartResult::Started);
 	REQUIRE(waitFor([&] { return capture.buffer() && capture.buffer()->stats().gopCount >= gops; }, 60s));

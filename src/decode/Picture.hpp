@@ -13,6 +13,23 @@ enum class PixelLayout { I420, Nv12 };
 
 enum class ColorMatrix { Unspecified, Bt601, Bt709 };
 
+// Why a decoder that was to keep its pictures on the GPU gives them in memory.
+struct GpuRefusal {
+	enum class Kind {
+		// It does not, or was given no adapter to decode on.
+		None,
+		// It got no device of the adapter.
+		NoDevice,
+		// It has a device, but the adapter refused the stream.
+		Stream,
+	};
+	Kind kind = Kind::None;
+	// With NoDevice, the call that failed and the error it gave: an HRESULT, or FFmpeg's
+	// own from a function of FFmpeg.
+	const char *call = "";
+	int32_t error = 0;
+};
+
 // Where a decoded picture is and how to read it, without the decoder's own types. A
 // picture is either in memory, with its planes, or on the GPU, as an NV12 texture.
 struct Picture {
@@ -30,6 +47,10 @@ struct Picture {
 	// subresource that holds the picture. Null for a picture in memory.
 	void *texture = nullptr;
 	uint32_t subresource = 0;
+
+	// Why this picture is in memory. The decoder may have opened another stream since it
+	// decoded this one, so its state now does not tell.
+	GpuRefusal refusal;
 };
 
 } // namespace tapeloop::decode
