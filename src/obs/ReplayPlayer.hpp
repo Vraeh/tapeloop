@@ -28,6 +28,14 @@ namespace tapeloop::obs {
 // The speeds faster() and slower() move between, in thousandths of real time.
 inline constexpr std::array<int32_t, 5> kSpeedPresets{250, 500, 750, 1000, 2000};
 
+// What render() draws from the tick that takes a clip in until the first picture of that
+// clip is ready.
+enum class UntilReady {
+	DrawNothing,
+	// The picture that was on screen, of whatever clip before.
+	HoldPicture
+};
+
 // What a player shows, for the source, the dock and tests.
 struct PlayerState {
 	bool loaded = false;
@@ -41,7 +49,7 @@ struct PlayerState {
 	Nanoseconds end{0};
 	// The frame the playhead is on, and the frame the last render() drew, as indexes into
 	// the clip's frames in time order. Nothing is drawn of a clip before its first frame
-	// is decoded.
+	// is decoded, and a picture held from another clip is none of its frames.
 	size_t frame = 0;
 	std::optional<size_t> drawn;
 	size_t frames = 0;
@@ -72,6 +80,11 @@ struct PlayerState {
 // one that was drawing then reports no frame drawn in state(). Once warm, playing,
 // stepping and scrubbing allocate nothing on any of these threads, except what the
 // planner needs for a GOP longer than any before it.
+//
+// A clip loaded with HoldPicture is the exception: the picture on screen stays there until
+// the same render() that draws the first one of the new clip, or for good when none of
+// them can be decoded. Meanwhile state() reports no frame drawn, and the size of the
+// picture held. It goes with the next clip loaded without holding, and does not come back.
 //
 // Pictures in memory are copied into buffers of the player's own, which render() uploads
 // into the caller's renderer. Pictures on the GPU are published into the GpuPictures the
@@ -111,10 +124,10 @@ public:
 	void stop() noexcept;
 
 	// Starts over with another clip, paused on its first frame at the speed the
-	// previous one had. Null leaves nothing to show. Returns the clip's number, which
-	// state() reports once a tick took the clip in, or zero, with nothing changed, when
-	// memory for the clip's frame times runs out.
-	uint64_t load(std::unique_ptr<GopSource> gops) noexcept;
+	// previous one had. Null, or a clip with no frames, leaves nothing to show and holds
+	// nothing. Returns the clip's number, which state() reports once a tick took the clip
+	// in, or zero, with nothing changed, when memory for the clip's frame times runs out.
+	uint64_t load(std::unique_ptr<GopSource> gops, UntilReady untilReady = UntilReady::DrawNothing) noexcept;
 
 	void play() noexcept;
 	void pause() noexcept;
@@ -237,6 +250,10 @@ private:
 	// How many of the commands came before the load.
 	size_t loadAt_ = 0;
 	std::vector<Nanoseconds> pendingTimes_;
+	// The last clip loaded without holding, before which no picture is drawn again: the
+	// one among all the loads, and among those a tick took in.
+	uint64_t pendingOldest_ = 0;
+	uint64_t oldest_ = 0;
 	bool gopsPending_ = false;
 	std::unique_ptr<GopSource> pendingGops_;
 	std::optional<Wanted> wanted_;

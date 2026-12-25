@@ -92,7 +92,7 @@ void ReplayPlayer::stop() noexcept
 	}
 }
 
-uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
+uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops, UntilReady untilReady) noexcept
 {
 	std::vector<Nanoseconds> times;
 	try {
@@ -105,6 +105,7 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 	// In the playhead's order, so that the frame count is the playhead's.
 	std::sort(times.begin(), times.end());
 	times.erase(std::unique(times.begin(), times.end()), times.end());
+	const bool holds = untilReady == UntilReady::HoldPicture && !times.empty();
 
 	// A clip no tick or decoder took yet goes once the lock is released.
 	std::unique_ptr<GopSource> superseded;
@@ -115,6 +116,9 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 		timesPending_ = true;
 		loadAt_ = commandCount_;
 		pendingTimes_.swap(times);
+		if (!holds) {
+			pendingOldest_ = clip;
+		}
 		gopsPending_ = true;
 		superseded = std::exchange(pendingGops_, std::move(gops));
 		++requests_;
@@ -248,6 +252,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 	size_t count = 0;
 	std::optional<size_t> loadAt;
 	uint64_t loaded = 0;
+	uint64_t oldest = 0;
 	{
 		const std::lock_guard lock(mutex_);
 		count = commandCount_;
@@ -258,6 +263,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 			loadAt = loadAt_;
 			loadingTimes_.swap(pendingTimes_);
 			loaded = loads_;
+			oldest = pendingOldest_;
 		}
 	}
 
@@ -314,6 +320,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		state_.clip = clip_;
 		state_.ended = ended_;
 		if (loadAt) {
+			oldest_ = oldest;
 			state_.drawn.reset();
 		}
 	}
@@ -342,11 +349,13 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	// this render() draws. Taken after the copy, so that the copy is never of a later
 	// clip, which would be dropped.
 	uint64_t clip = 0;
+	uint64_t oldest = 0;
 	{
 		const std::lock_guard lock(mutex_);
 		clip = state_.clip;
+		oldest = oldest_;
 	}
-	if (onScreen_ && onScreen_->clip != clip) {
+	if (onScreen_ && onScreen_->clip < oldest) {
 		onScreen_.reset();
 	}
 	if (gpu_) {
@@ -368,21 +377,25 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 		}
 	}
 
+	// Whatever is on screen of a clip before is held until a picture of this one is taken,
+	// so until a copy says there is one the GpuPictures is not asked to switch.
+	const bool held = onScreen_ && onScreen_->clip != clip;
 	const Copy &copy = copies_[front_];
-	const bool current = took && copy.clip == clip;
-	if (current && !copy.onGpu) {
+	const bool ofClip = copy.clip == clip;
+	if (took && ofClip && !copy.onGpu) {
 		if (renderer.upload(copy.picture)) {
 			onScreen_ = Shown{clip, copy.frame, copy.picture.width, copy.picture.height, false};
 		} else {
 			onScreen_.reset();
 		}
-	} else if (gpu_ && (current || (onScreen_ && onScreen_->onGpu))) {
-		// The picture published last may be newer than the copy that said one was, but
-		// it is of the same clip or of one after it, never of one before.
+	} else if (gpu_ && ofClip && copy.onGpu) {
+		// The picture published last may be newer than the copy that said one was, even of
+		// a later clip. When it cannot be taken yet the one on screen may be of a clip
+		// before, or of the size the GpuPictures had room for before.
 		const std::optional<GpuPictures::Tag> tag = gpu_->latch();
-		if (tag && tag->clip == clip) {
-			onScreen_ = Shown{clip, tag->frame, tag->width, tag->height, true};
-		} else {
+		if (tag && tag->clip >= clip && tag->width == preparedWidth_ && tag->height == preparedHeight_) {
+			onScreen_ = Shown{tag->clip, tag->frame, tag->width, tag->height, true};
+		} else if (!held) {
 			onScreen_.reset();
 		}
 	}
@@ -396,7 +409,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 		state_.width = onScreen_->width;
 		state_.height = onScreen_->height;
 	}
-	if (drawn && clip == state_.clip) {
+	if (drawn && onScreen_->clip == state_.clip) {
 		state_.drawn = onScreen_->frame;
 	} else {
 		state_.drawn.reset();

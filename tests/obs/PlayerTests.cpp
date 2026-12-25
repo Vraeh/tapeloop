@@ -55,6 +55,7 @@ using tapeloop::obs::GpuPictures;
 using tapeloop::obs::PictureRenderer;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayPlayer;
+using tapeloop::obs::UntilReady;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::captureClip;
@@ -252,7 +253,8 @@ void showFirst(Screen &screen, ReplayPlayer &player, const std::vector<ExpectedF
 
 // Stands in for SharedPictures where there is no Direct3D 11: the decoding side writes
 // two NV12 pictures in memory, and latch() uploads the newest one into a pair of
-// textures. rebuild() does to it what a device rebuild does to SharedPictures.
+// textures, which prepare() sets aside while it is on screen. rebuild() does to it what a
+// device rebuild does to SharedPictures.
 class FakeGpuPictures final : public GpuPictures {
 public:
 	FakeGpuPictures() = default;
@@ -260,7 +262,8 @@ public:
 	~FakeGpuPictures() override
 	{
 		obs_enter_graphics();
-		destroyTextures();
+		destroyTextures(false);
+		destroySetAside();
 		obs_leave_graphics();
 	}
 
@@ -278,11 +281,11 @@ public:
 		if (luma_ && width == width_ && height == height_) {
 			return true;
 		}
-		destroyTextures();
+		destroyTextures(true);
 		luma_ = gs_texture_create(width, height, GS_R8, 1, nullptr, GS_DYNAMIC);
 		chroma_ = gs_texture_create(width / 2, height / 2, GS_R8G8, 1, nullptr, GS_DYNAMIC);
 		if (!luma_ || !chroma_) {
-			destroyTextures();
+			destroyTextures(false);
 			return false;
 		}
 		const std::lock_guard lock(mutex_);
@@ -338,15 +341,16 @@ public:
 	std::optional<Tag> latch() noexcept override
 	{
 		const std::lock_guard lock(mutex_);
-		if (ready_ >= 0) {
+		if (ready_ >= 0 && !busy) {
 			drawing_ = std::exchange(ready_, -1);
 			const Slot &slot = slots_[static_cast<size_t>(drawing_)];
 			// Rows of interleaved chroma are as long as rows of luma.
 			gs_texture_set_image(luma_, slot.luma.data(), width_, false);
 			gs_texture_set_image(chroma_, slot.chroma.data(), width_, false);
+			destroySetAside();
 		}
 		if (drawing_ < 0) {
-			return std::nullopt;
+			return setAside_.luma ? std::optional(setAside_.tag) : std::nullopt;
 		}
 		return slots_[static_cast<size_t>(drawing_)].tag;
 	}
@@ -357,7 +361,8 @@ public:
 		{
 			const std::lock_guard lock(mutex_);
 			if (drawing_ < 0) {
-				return false;
+				return setAside_.luma && renderer.drawNv12(setAside_.luma, setAside_.chroma,
+									   setAside_.colors, width, height);
 			}
 			colors = slots_[static_cast<size_t>(drawing_)].colors;
 		}
@@ -370,18 +375,23 @@ public:
 		return generation_;
 	}
 
-	// The textures are still there, with nothing in them. SharedPictures counts the
-	// release and the rebuild.
+	// The textures are still there, with nothing in them, but for the ones set aside.
+	// SharedPictures counts the release and the rebuild.
 	void rebuild() noexcept
 	{
+		obs_enter_graphics();
+		destroySetAside();
+		obs_leave_graphics();
 		const std::lock_guard lock(mutex_);
 		ready_ = -1;
 		drawing_ = -1;
 		generation_ += 2;
 	}
 
-	// The graphics thread's.
+	// The graphics thread's. Busy, latch() cannot take the picture published last, as when
+	// the decoder's device still holds the texture it is in.
 	bool refuse = false;
+	bool busy = false;
 	int prepares = 0;
 	// The decoding thread's.
 	std::atomic<size_t> publishes{0};
@@ -393,11 +403,22 @@ private:
 		Picture colors;
 		Tag tag;
 	};
+	struct SetAside {
+		gs_texture_t *luma = nullptr;
+		gs_texture_t *chroma = nullptr;
+		Picture colors;
+		Tag tag;
+	};
 
-	void destroyTextures() noexcept
+	void destroyTextures(bool keepDrawing) noexcept
 	{
 		{
 			const std::lock_guard lock(mutex_);
+			if (keepDrawing && drawing_ >= 0) {
+				const Slot &slot = slots_[static_cast<size_t>(drawing_)];
+				setAside_ = {std::exchange(luma_, nullptr), std::exchange(chroma_, nullptr),
+					     slot.colors, slot.tag};
+			}
 			width_ = 0;
 			height_ = 0;
 			ready_ = -1;
@@ -410,8 +431,17 @@ private:
 		chroma_ = nullptr;
 	}
 
+	void destroySetAside() noexcept
+	{
+		gs_texture_destroy(setAside_.luma);
+		gs_texture_destroy(setAside_.chroma);
+		setAside_ = {};
+	}
+
+	// The graphics thread's.
 	gs_texture_t *luma_ = nullptr;
 	gs_texture_t *chroma_ = nullptr;
+	SetAside setAside_;
 	mutable std::mutex mutex_;
 	std::array<Slot, 2> slots_;
 	uint32_t width_ = 0;
@@ -521,10 +551,12 @@ public:
 	{
 		++meter_.pictures;
 		std::optional<Picture> picture = decoder_.picture(frame);
-		if (picture && onGpu_ && meter_.onGpu) {
-			picture->texture = &gpuTexture;
+		if (picture) {
 			picture->width -= meter_.crop;
 			picture->height -= meter_.crop;
+			if (onGpu_ && meter_.onGpu) {
+				picture->texture = &gpuTexture;
+			}
 		}
 		return picture;
 	}
@@ -1221,6 +1253,24 @@ TEST_CASE_METHOD(ObsFixture, "a replay player decodes on its own thread once sta
 		}
 		CHECK(state.frame < starts[1]);
 
+		// A clip loaded with the picture held leaves no render() empty, whenever the
+		// decoder gets to it.
+		for (int load = 0; load < 10; ++load) {
+			const uint64_t number = player.load(gopsOf(clip), UntilReady::HoldPicture);
+			REQUIRE(number != 0);
+			player.play();
+			int empty = 0;
+			REQUIRE(waitFor(
+				[&] {
+					player.tick(kTick);
+					empty += screen.draw(player, false).drawn ? 0 : 1;
+					state = player.state();
+					return state.clip == number && state.drawn.has_value();
+				},
+				10s));
+			CHECK(empty == 0);
+		}
+
 		// Ticks that do not wait leave the decoder behind; the player keeps up with the
 		// latest frame and stops cleanly in the middle of it.
 		player.setRate(4000);
@@ -1454,6 +1504,183 @@ TEST_CASE_METHOD(ObsFixture, "a replay player drawn from another thread reports 
 	CHECK(player.state().drawn == size_t{0});
 	player.step(2);
 	CHECK(checkTick(screen, player, laterExpected).frame == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player asked to hold draws the picture on screen until the next clip's first",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	REQUIRE(clip.gops().size() >= 4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const Clip later({clip.gops().begin() + 2, clip.gops().end()}, Nanoseconds::min(), Nanoseconds::max());
+	const std::vector<ExpectedFrame> laterExpected = expectedFrames(later);
+	REQUIRE(laterExpected.front().number != expected[3].number);
+
+	struct Case {
+		bool fromGpu;
+		bool toGpu;
+		uint32_t crop;
+		bool refused;
+	};
+	Screen screen;
+	for (const Case &next : {Case{false, false, 0, false}, Case{false, false, 2, false}, Case{true, true, 0, false},
+				 Case{true, true, 2, false}, Case{true, true, 2, true}, Case{true, false, 0, false},
+				 Case{false, true, 0, false}}) {
+		CAPTURE(next.fromGpu, next.toGpu, next.crop, next.refused);
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		meter.onGpu = next.fromGpu;
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, next.fromGpu);
+		player.step(3);
+		checkTick(screen, player, expected);
+
+		const auto checkHeld = [&] {
+			const Shown shown = screen.draw(player);
+			CHECK(shown.drawn);
+			CHECK(shown.number == expected[3].number);
+			const PlayerState state = player.state();
+			CHECK_FALSE(state.drawn);
+			CHECK(state.width == kClipWidth);
+			CHECK(state.height == kClipHeight);
+		};
+
+		// A newer picture of the clip before is ready when the next one loads, and that one
+		// gives way to a third before anything of it is decoded.
+		player.step(1);
+		player.tick(kTick);
+		Screen::decodeAll(player);
+		REQUIRE(player.load(gopsOf(clip), UntilReady::HoldPicture));
+		player.tick(kTick);
+		checkHeld();
+		const uint64_t number = player.load(gopsOf(later), UntilReady::HoldPicture);
+		REQUIRE(number != 0);
+		player.tick(kTick);
+		CHECK(player.state().clip == number);
+		CHECK(player.state().frames == laterExpected.size());
+		for (int pass = 0; pass < 3; ++pass) {
+			checkHeld();
+			player.tick(kTick);
+		}
+
+		meter.onGpu = next.toGpu;
+		meter.crop = next.crop;
+		gpu.refuse = next.refused;
+		Screen::decodeAll(player);
+		// Of a size there is no room for, it cannot be published before the render() that
+		// makes the room, or finds that there can be none.
+		const bool preparing = next.toGpu && (!next.fromGpu || next.crop != 0);
+		if (preparing) {
+			checkHeld();
+			checkHeld();
+			Screen::decodeAll(player);
+		}
+		if (next.toGpu && !next.refused) {
+			gpu.busy = true;
+			checkHeld();
+			checkHeld();
+			gpu.busy = false;
+		}
+
+		Shown shown = screen.draw(player);
+		CHECK(shown.drawn);
+		CHECK(shown.number == laterExpected.front().number);
+		const PlayerState state = player.state();
+		CHECK(state.drawn == size_t{0});
+		CHECK(state.width == kClipWidth - next.crop);
+		CHECK(state.height == kClipHeight - next.crop);
+
+		player.step(2);
+		shown = screen.frame(player);
+		CHECK(shown.drawn);
+		CHECK(shown.number == laterExpected[2].number);
+		CHECK(player.state().drawn == size_t{2});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player lets go of a picture held once a clip loads without holding",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	constexpr UntilReady kHold = UntilReady::HoldPicture;
+
+	Screen screen;
+	for (const bool onGpu : {false, true}) {
+		CAPTURE(onGpu);
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		meter.onGpu = onGpu;
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		// Shows the third frame, then holds it for a clip nothing is decoded of yet.
+		const auto hold = [&] {
+			REQUIRE(player.load(gopsOf(clip)));
+			player.step(3);
+			player.tick(0ns);
+			Screen::decodeAll(player);
+			if (!screen.draw(player).drawn) {
+				Screen::decodeAll(player);
+				REQUIRE(screen.draw(player).drawn);
+			}
+			REQUIRE(player.load(gopsOf(clip), kHold));
+			player.tick(0ns);
+			const Shown shown = screen.draw(player);
+			REQUIRE(shown.drawn);
+			REQUIRE(shown.number == expected[3].number);
+		};
+		const auto checkGone = [&] {
+			player.tick(0ns);
+			CHECK_FALSE(screen.draw(player).drawn);
+			CHECK_FALSE(player.state().drawn);
+			// Holding again brings nothing back.
+			REQUIRE(player.load(gopsOf(clip), kHold));
+			player.tick(0ns);
+			CHECK_FALSE(screen.draw(player).drawn);
+		};
+
+		hold();
+		REQUIRE(player.load(gopsOf(clip)));
+		checkGone();
+
+		// Nor does a clip that holds and comes before the tick or the render() that would
+		// have let go of it.
+		hold();
+		REQUIRE(player.load(gopsOf(clip)));
+		REQUIRE(player.load(gopsOf(clip), kHold));
+		checkGone();
+		hold();
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		REQUIRE(player.load(gopsOf(clip), kHold));
+		checkGone();
+
+		// There is nothing to wait for when nothing was loaded.
+		hold();
+		REQUIRE(player.load(nullptr));
+		checkGone();
+		hold();
+		REQUIRE(player.load(nullptr, kHold));
+		checkGone();
+	}
+
+	// A device rebuild takes a picture held on the GPU with it.
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+	REQUIRE(player.load(gopsOf(clip)));
+	showFirst(screen, player, expected, true);
+	meter.crop = 2;
+	REQUIRE(player.load(gopsOf(clip), kHold));
+	player.tick(0ns);
+	Screen::decodeAll(player);
+	REQUIRE(screen.draw(player).drawn);
+	gpu.rebuild();
+	CHECK_FALSE(screen.draw(player).drawn);
+	Screen::decodeAll(player);
+	CHECK(screen.draw(player).drawn);
+	CHECK(player.state().drawn == size_t{0});
+	CHECK(player.state().width == kClipWidth - 2);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player hands its picture over again after a device rebuild", "[obs][player]")
