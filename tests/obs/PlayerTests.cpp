@@ -46,6 +46,7 @@ using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
 using tapeloop::decode::Picture;
@@ -649,7 +650,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		player.seek(expected[starts[1] + 2].time);
 		player.play();
 		PlayerState state = checkTick(screen, player, expected);
-		player.beginScrub(ScrubDirection::Backward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 		size_t previous = state.frame;
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
@@ -659,7 +660,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame < starts[1]);
 
-		player.beginScrub(ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
 			CHECK(state.frame >= previous);
@@ -667,7 +668,8 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame > starts[1]);
 
-		player.endScrub();
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		state = checkTick(screen, player, expected);
 		CHECK_FALSE(state.scrubbing);
 		CHECK(state.playing);
@@ -677,6 +679,89 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 			CHECK(state.frame >= previous);
 			previous = state.frame;
 		}
+	}
+
+	SECTION("a scrub goes on while any input holds it, the way of the latest")
+	{
+		player.seek(expected[starts[1]].time);
+		PlayerState state = checkTick(screen, player, expected);
+		size_t previous = state.frame;
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		for (int tick = 0; tick < 10; ++tick) {
+			state = checkTick(screen, player, expected);
+			CHECK(state.frame <= previous);
+			previous = state.frame;
+		}
+		CHECK(state.frame < starts[1]);
+
+		// Letting go of the latest key goes on with the one still held.
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		const size_t turned = previous;
+		for (int tick = 0; tick < 30; ++tick) {
+			state = checkTick(screen, player, expected);
+			CHECK(state.scrubbing);
+			CHECK(state.frame >= previous);
+			previous = state.frame;
+		}
+		CHECK(state.frame > turned);
+
+		// Neither the dock nor the keys let go of a hold the other took.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		state = checkTick(screen, player, expected);
+		CHECK_FALSE(state.scrubbing);
+		CHECK_FALSE(state.playing);
+
+		// A new clip forgets every hold, so a release after it starts nothing.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.tick(kTick);
+		CHECK_FALSE(player.state().scrubbing);
+	}
+
+	SECTION("letting go of a scrub is never dropped, past all the controls a tick takes")
+	{
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		// A tick takes 64 controls; what comes after them is dropped but for a release.
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		// A key pressed again and again meanwhile leaves room for the others' releases.
+		for (int press = 0; press < 8; ++press) {
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		const PlayerState state = checkTick(screen, player, expected);
+		CHECK_FALSE(state.scrubbing);
+		CHECK(state.frame == starts[1]);
+
+		// A load given after such a release forgets the holds all the same, and the release
+		// does not linger for the next hold.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(kTick);
+		CHECK_FALSE(player.state().scrubbing);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.tick(kTick);
+		CHECK(player.state().scrubbing);
 	}
 
 	SECTION("reversing turns play around where it is")
@@ -1029,6 +1114,27 @@ TEST_CASE_METHOD(ObsFixture, "a replay player keeps the last of the seeks given 
 		}
 		CHECK(ignored.lines == 1);
 	}
+
+	SECTION("a drag that fills the queue leaves a hold and its release their places")
+	{
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		for (int i = 0; i < 62; ++i) {
+			player.play();
+		}
+		player.seekFromStart(fromStart(10));
+		player.seekFromStart(fromStart(30));
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		// Nothing is left to let go of, so nothing was ignored.
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(ignored.lines == 0);
+		player.seekFromStart(fromStart(20));
+		CHECK(ignored.lines == 1);
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK_FALSE(state.scrubbing);
+		CHECK(state.playing);
+		CHECK(state.frame == 30);
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward to the end", "[obs][player]")
@@ -1087,10 +1193,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	CHECK(state.frame == 0);
 	CHECK_FALSE(state.playing);
 	CHECK_FALSE(state.ended);
-	player.beginScrub(ScrubDirection::Forward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(0ns);
 	player.tick(kLong);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(kTick);
 	state = player.state();
 	CHECK(state.frame == state.frames - 1);
@@ -1099,10 +1205,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	// Scrubbing while it plays and letting go plays on to the end.
 	player.setRate(1000);
 	player.play();
-	player.beginScrub(ScrubDirection::Backward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	player.tick(kTick);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	CHECK_FALSE(player.state().ended);
 	player.tick(kLong);
@@ -1259,11 +1365,12 @@ TEST_CASE_METHOD(ObsFixture, "steady replay playback allocates nothing per frame
 			player.play();
 			run(static_cast<int>(expected.size()));
 			player.seek(expected[starts[2]].time);
-			player.beginScrub(ScrubDirection::Backward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 			run(60);
-			player.beginScrub(ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			run(60);
-			player.endScrub();
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			player.pause();
 			for (int step = 0; step < 10; ++step) {
 				player.step(step % 2 == 0 ? -3 : 1);

@@ -128,11 +128,12 @@ any thread. Controls go into a fixed array of commands under a mutex. Seeks meas
 from the start of the clip, as the dock's are, share one place when they come in a row:
 the last one replaces the one before, unless a load came between them. A control that
 finds the array full, as when OBS does not tick for a while, is dropped, and the log
-says so at most once a minute. A load waits beside the array, under the same mutex, with
-its place among the commands, and replaces a load still waiting. The next tick applies
-them all to the playhead in that order. Pictures in memory come back through three
-buffers (one being filled, one being drawn, one ready); pictures on the GPU go through
-GpuPictures.
+says so at most once a minute. Letting go of a scrub is never dropped: the array keeps
+room for one release of each hold. A load waits beside the array, under the same mutex,
+with its place among the commands, and replaces a load still waiting. The next tick
+applies them all to the playhead in that order. Pictures in memory come back through
+three buffers (one being filled, one being drawn, one ready); pictures on the GPU go
+through GpuPictures.
 
 ### The export thread
 
