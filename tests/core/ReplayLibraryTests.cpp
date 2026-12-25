@@ -146,7 +146,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 	}
 	const ReplayCapture capture = captureAt(20);
 	const FoundReplay found = foundAt(30, {"goals", "fouls"});
-	for (size_t skip = 0; skip < 40; ++skip) {
+	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		ReplayLibrary library;
 		const uint64_t kept = library.addCaptured(captureAt(10), "Liga");
@@ -155,6 +155,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 		uint64_t captured = 0;
 		uint64_t added = 0;
 		bool failed = false;
+		bool triggered = false;
 		{
 			tapeloop::test::AllocationFailure failure(skip);
 			try {
@@ -163,7 +164,9 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			} catch (const std::bad_alloc &) {
 				failed = true;
 			}
+			triggered = failure.triggered();
 		}
+		CHECK(failed == triggered);
 		if (failed && captured == 0) {
 			CHECK(library.list() == std::vector<uint64_t>{kept});
 			CHECK(library.current() == kept);
@@ -176,6 +179,10 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			CHECK(library.tags().size() == 1);
 			// The tag list and its index agree.
 			CHECK(library.createTag("GOALS"));
+			// Its manifest is not taken for one the library has.
+			FoundReplay unread = found;
+			unread.intact = false;
+			CHECK(library.addFound(unread) != 0);
 			CHECK(library.addFound(found) != 0);
 		} else {
 			REQUIRE(added != 0);
@@ -184,6 +191,9 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			CHECK_FALSE(library.createTag("GOALS"));
 		}
 		CHECK(library.find(kept)->capturedAt == wallClock(10));
+		if (!failed) {
+			break;
+		}
 	}
 }
 
