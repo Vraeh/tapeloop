@@ -1381,6 +1381,8 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 		// Its frames are numbered as those of the first source.
 		given = 1;
 		REQUIRE(gate.untilGiven(first, given));
+		// It is looked at slower, which is not for the one that goes on air.
+		sequence->player()->setRate(500);
 	}
 	SECTION("with another source first once the intro plays")
 	{
@@ -1396,6 +1398,7 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 	std::optional<PassWatch> passes(std::in_place, *sequence, 200);
 
 	REQUIRE(sequence->putOnAir(captured.id()));
+	CHECK(sequence->player()->rateAhead() == 1000);
 	REQUIRE(passes->untilDrawn('i'));
 	if (hidden) {
 		REQUIRE(sequence->setShown("a", false));

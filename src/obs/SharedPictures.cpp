@@ -174,8 +174,10 @@ bool SharedPictures::publish(const decode::Picture &picture, Tag tag) noexcept
 		if (handles_[0] == 0 || picture.width != width_ || picture.height != height_) {
 			return false;
 		}
-		target = drawing_ == 0 ? 1 : 0;
-		// A picture published but not shown yet is replaced by this one.
+		// The one not on screen. With neither there, the picture published last stays where
+		// latch() finds it until this one is copied.
+		target = drawing_ == 0 || (drawing_ < 0 && ready_ == 0) ? 1 : 0;
+		// Otherwise a picture published but not shown yet is replaced by this one.
 		if (ready_ == target) {
 			ready_ = -1;
 		}

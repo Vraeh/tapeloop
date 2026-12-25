@@ -1390,7 +1390,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player shows pictures decoded on the GPU 
 	CHECK(gpu.publishes >= expected.size());
 
 	// A picture of another size takes one render more, for the GpuPictures to be
-	// prepared for it; the one of the size before is gone with it.
+	// prepared for it; the one of the size before stays on screen meanwhile.
 	player.pause();
 	player.seek(expected[2].time);
 	checkTick(screen, player, expected);
@@ -1398,11 +1398,16 @@ TEST_CASE_METHOD(ObsFixture, "a replay player shows pictures decoded on the GPU 
 	player.step(1);
 	player.tick(kTick);
 	Screen::decodeAll(player);
-	CHECK_FALSE(screen.draw(player, false).drawn);
-	CHECK_FALSE(player.state().drawn);
+	const Shown before = screen.draw(player);
+	CHECK(before.drawn);
+	CHECK(before.number == expected[2].number);
+	PlayerState state = player.state();
+	CHECK(state.drawn == size_t{2});
+	CHECK(state.width == kClipWidth);
+	CHECK(state.height == kClipHeight);
 	Screen::decodeAll(player);
 	CHECK(screen.draw(player, false).drawn);
-	const PlayerState state = player.state();
+	state = player.state();
 	CHECK(state.drawn == size_t{3});
 	CHECK(state.width == kClipWidth - 2);
 	CHECK(state.height == kClipHeight - 2);
@@ -1511,8 +1516,15 @@ TEST_CASE_METHOD(ObsFixture, "a replay player shows no picture on the GPU of the
 	CHECK_FALSE(screen.draw(player).drawn);
 	CHECK_FALSE(player.state().drawn);
 
-	// The textures are of the right size already, so the new clip shows at once.
+	// The picture on screen is still of the clip before while the first one of the new
+	// clip cannot be taken.
 	Screen::decodeAll(player);
+	gpu.busy = true;
+	CHECK_FALSE(screen.draw(player).drawn);
+	CHECK_FALSE(player.state().drawn);
+	gpu.busy = false;
+
+	// The textures are of the right size already, so the new clip shows at once.
 	const Shown shown = screen.draw(player);
 	CHECK(shown.drawn);
 	CHECK(shown.number == laterExpected.front().number);
@@ -1722,6 +1734,74 @@ TEST_CASE_METHOD(ObsFixture, "a replay player has its first picture ready on the
 	ticking.join();
 	CHECK(status == std::future_status::ready);
 	CHECK(player.state().frame == 3);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a tick waiting to draw makes room for the size pictures have by then", "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+	REQUIRE(player.load(gopsOf(clip)));
+	player.tick(0ns);
+	Screen::decodeAll(player);
+	REQUIRE(gpu.prepares == 0);
+
+	// The tick finds pictures of one size and waits for whoever is drawing, who finds
+	// pictures of another. Nothing between the thread's start and its join throws.
+	player.step(1);
+	obs_enter_graphics();
+	std::thread ticking([&] { player.tick(0ns); });
+	const bool waits = waitFor([&] { return player.state().frame == 1; }, 10s);
+	meter.crop = 2;
+	while (player.decodeNext()) {
+	}
+	screen.drawUnchecked(player);
+	obs_leave_graphics();
+	ticking.join();
+	REQUIRE(waits);
+
+	CHECK(gpu.prepares == 1);
+	Screen::decodeAll(player);
+	CHECK(screen.draw(player, false).drawn);
+	CHECK(player.state().drawn == size_t{1});
+	CHECK(player.state().width == kClipWidth - 2);
+	CHECK(gpu.prepares == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player reports the size of its clip's picture once it is on screen or due",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	Screen screen;
+	GpuMeter meter;
+	ReplayPlayer player(GpuDecoder::factory(meter));
+	REQUIRE(player.load(gopsOf(clip)));
+	player.tick(0ns);
+	Screen::decodeAll(player);
+
+	// The picture that waits is of the clip before.
+	REQUIRE(player.load(gopsOf(clip)));
+	player.tick(0ns);
+	CHECK(player.state().width == 0);
+	Screen::decodeAll(player);
+	player.tick(0ns);
+	CHECK(player.state().width == kClipWidth);
+	CHECK(player.state().height == kClipHeight);
+	REQUIRE(screen.draw(player).drawn);
+
+	// One that waits while another is on screen changes the size when it is drawn.
+	meter.crop = 2;
+	player.step(1);
+	player.tick(0ns);
+	Screen::decodeAll(player);
+	player.tick(0ns);
+	CHECK(player.state().width == kClipWidth);
+	CHECK(player.state().height == kClipHeight);
+	REQUIRE(screen.draw(player, false).drawn);
+	CHECK(player.state().width == kClipWidth - 2);
+	CHECK(player.state().height == kClipHeight - 2);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player lets go of a picture held once a clip loads without holding",

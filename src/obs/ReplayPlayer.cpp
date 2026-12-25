@@ -302,15 +302,11 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 				rate < 0 ? PlayDirection::Backward : PlayDirection::Forward};
 	}
 	bool gpuSizeWaits = false;
-	uint32_t gpuWidth = 0;
-	uint32_t gpuHeight = 0;
 	uint32_t waitingWidth = 0;
 	uint32_t waitingHeight = 0;
 	{
 		const std::lock_guard lock(picturesMutex_);
-		gpuSizeWaits = std::exchange(gpuSizeWaits_, false);
-		gpuWidth = gpuWidth_;
-		gpuHeight = gpuHeight_;
+		gpuSizeWaits = gpuSizeWaits_;
 		const Copy &waiting = copies_[ready_];
 		if (fresh_ && waiting.clip == clip_) {
 			waitingWidth = waiting.onGpu ? gpuWidth_ : waiting.picture.width;
@@ -354,7 +350,17 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 	// ready when that ends, so making room for it is not left to render(). Any other tick
 	// does without the graphics context.
 	if (gpu_ && gpuSizeWaits) {
+		uint32_t gpuWidth = 0;
+		uint32_t gpuHeight = 0;
 		obs_enter_graphics();
+		{
+			// The size is read in here because a render() on another thread may have
+			// prepared a newer one while this waited to enter.
+			const std::lock_guard lock(picturesMutex_);
+			gpuSizeWaits_ = false;
+			gpuWidth = gpuWidth_;
+			gpuHeight = gpuHeight_;
+		}
 		prepareGpu(gpuWidth, gpuHeight);
 		obs_leave_graphics();
 	}
@@ -427,9 +433,10 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	} else if (gpu_ && ofClip && copy.onGpu) {
 		// The picture published last may be newer than the copy that said one was, even of
 		// a later clip. When it cannot be taken yet the one on screen may be of a clip
-		// before, or of the size the GpuPictures had room for before.
+		// before, which goes unless it is held. One of this clip stays, also at the size
+		// the GpuPictures had room for before.
 		const std::optional<GpuPictures::Tag> tag = gpu_->latch();
-		if (tag && tag->clip >= clip && tag->width == preparedWidth_ && tag->height == preparedHeight_) {
+		if (tag && tag->clip >= clip) {
 			onScreen_ = Shown{tag->clip, tag->frame, tag->width, tag->height, true};
 		} else if (!held) {
 			onScreen_.reset();
