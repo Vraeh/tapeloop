@@ -60,8 +60,19 @@ protected:
 private:
 	// What refresh() updates on its own, so that one part that fails leaves the others
 	// following the backend.
-	enum class Part { StartStop, AirStatus, Sources, Settings, Player, Memory, Encoders, Replays, Exports };
-	static constexpr size_t kPartCount = 9;
+	enum class Part {
+		StartStop,
+		AirStatus,
+		Sources,
+		Settings,
+		Player,
+		DecodedCache,
+		Memory,
+		Encoders,
+		Replays,
+		Exports
+	};
+	static constexpr size_t kPartCount = 10;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -70,11 +81,14 @@ private:
 	void updateStartStop();
 	void rebuildSources(const std::vector<DockSource> &sources);
 	void updateSources(const std::vector<DockSource> &sources);
+	// Shows the note of the current source under the list, where the keyboard reaches it too.
+	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
+	void updateDecodedCache(int64_t settingMiB);
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
@@ -99,6 +113,7 @@ private:
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
 	QTableWidget *sources_;
+	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;
 	QSpinBox *length_;
 	QComboBox *resolution_;
@@ -111,9 +126,11 @@ private:
 	QWidget *advancedSettings_;
 	QComboBox *replayEncoder_;
 	QCheckBox *otherAdapters_;
+	QSpinBox *decodedCache_;
 	QSpinBox *bufferMemory_;
 	QLabel *memoryWarning_;
 	QLabel *memoryShort_;
+	QLabel *writesDropped_;
 	QPushButton *airSettings_;
 	QLabel *note_;
 	QPushButton *startStop_;

@@ -26,6 +26,7 @@ public:
 	std::string recordingFolder() const override { return utf8FromPath(dir_.path()); }
 	std::string sceneCollectionName() const override { return "views"; }
 	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 
 private:
 	TempDirectory dir_;

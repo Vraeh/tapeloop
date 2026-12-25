@@ -57,7 +57,8 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short.
+  or video memory is short. The same note shows below the list for the
+  selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -319,7 +320,7 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows four more settings:
+"Advanced settings" shows five more settings:
 
 | Setting | What it does |
 |---|---|
@@ -327,6 +328,7 @@ replays are listed when the buffers next start.
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
+| Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The

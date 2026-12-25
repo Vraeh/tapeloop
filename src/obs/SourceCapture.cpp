@@ -180,18 +180,19 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		if (!reuse) {
 			replacement = std::make_unique<SourceBuffer>(bufferConfig);
 		}
-		target_.buffer = reuse ? buffer_.get() : replacement.get();
-		target_.clearOnStart = reuse && !keepBuffer;
+		target_ = std::make_shared<CaptureTarget>();
+		target_->buffer = reuse ? buffer_.get() : replacement.get();
+		target_->clearOnStart = reuse && !keepBuffer;
 
 		hold(source);
 		// Again: the source's own code has run since.
 		if (insideGraphics(name)) {
-			target_.buffer = buffer_.get();
+			target_.reset();
 			return StartResult::InsideGraphics;
 		}
 		if (settings.admitView &&
 		    !settings.admitView({sourceSize, *outputSize, candidates.front().passTexture})) {
-			target_.buffer = buffer_.get();
+			target_.reset();
 			return StartResult::ViewRefused;
 		}
 		video.base_width = sourceSize.width;
@@ -217,7 +218,6 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 				blog(LOG_WARNING, "[tapeloop] Could not create a view of '%s' at %ux%u", name,
 				     outputSize->width, outputSize->height);
 			}
-			target_.buffer = buffer_.get();
 			tearDown();
 			return StartResult::ViewFailed;
 		}
@@ -255,6 +255,7 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 				buffer_->setByteBudget(bufferConfig.maxBytes);
 				byteNeed_ = bufferConfig.maxBytes;
 				bufferConfig_ = bufferConfig;
+				encoderLeft_ = false;
 				source_ = obs_source_get_weak_source(source);
 				sourceSize_ = sourceSize;
 				outputSize_ = *outputSize;
@@ -296,13 +297,11 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 			obs_encoder_release(encoder);
 		}
 		blog(LOG_WARNING, "[tapeloop] No encoder could start for '%s'", name);
-		target_.buffer = buffer_.get();
 		tearDown();
 		return StartResult::NoEncoder;
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Out of memory while starting the capture of '%s'", name);
 		stop();
-		target_.buffer = buffer_.get();
 		return StartResult::Error;
 	}
 }
@@ -331,23 +330,38 @@ void SourceCapture::stop()
 {
 	if (output_) {
 		obs_output_stop(output_);
-		// Encoders stop on a libobs thread. Until they have, the view's mix must stay: a
-		// timeout here would free it under a running encoder, so this only keeps saying
-		// that it waits.
-		const auto started = std::chrono::steady_clock::now();
-		auto nextWarning = started + std::chrono::seconds(5);
+		// Encoders stop on a libobs thread. Until they have, the view's mix must stay.
+		const auto deadline = std::chrono::steady_clock::now() + stopTimeout_;
 		while (obs_output_active(output_)) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-			if (std::chrono::steady_clock::now() >= nextWarning) {
-				const auto waited = std::chrono::duration_cast<std::chrono::seconds>(
-					std::chrono::steady_clock::now() - started);
-				blog(LOG_WARNING, "[tapeloop] Still waiting for the encoder to stop after %lld s",
-				     static_cast<long long>(waited.count()));
-				nextWarning += std::chrono::seconds(5);
+			if (std::chrono::steady_clock::now() >= deadline) {
+				leaveEncoder();
+				break;
 			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
 	}
 	tearDown();
+}
+
+// After an encoder error libobs can wait on itself for good, on a thread that holds the
+// encoder's lock. Releasing the output would wait for that thread, and removing the view
+// would free the mix under it. The view's own lock is only held briefly, to draw and to mix
+// audio, and a reference to the source kept there would hold up the next scene collection.
+void SourceCapture::leaveEncoder()
+{
+	const OBSSourceAutoRelease source = obs_weak_source_get_source(source_);
+	const char *name = source ? obs_source_get_name(source) : obs_output_get_name(output_);
+	blog(LOG_WARNING,
+	     "[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured replays are not "
+	     "affected and the source can be buffered again, but only restarting OBS frees that encoder. If OBS does "
+	     "not close by itself, end it by hand",
+	     name, encoderId_.c_str());
+	obs_view_set_source(view_, 0, nullptr);
+	leaveCaptureOutput(output_, encoder_, view_);
+	output_ = nullptr;
+	encoder_ = nullptr;
+	view_ = nullptr;
+	encoderLeft_ = true;
 }
 
 void SourceCapture::tearDown()
@@ -365,6 +379,7 @@ void SourceCapture::tearDown()
 		obs_view_destroy(view_);
 		view_ = nullptr;
 	}
+	target_.reset();
 	source_ = nullptr;
 	encoderId_.clear();
 	encoderPath_ = EncoderPath::Texture;
@@ -448,11 +463,13 @@ CaptureStats SourceCapture::stats() const
 {
 	CaptureStats stats;
 	if (output_) {
-		stats.state = target_.failed || !obs_output_active(output_) ? CaptureState::Failed
-									    : CaptureState::Running;
-		stats.encoderFailed = target_.encoderFailed;
+		stats.state = target_->failed || !obs_output_active(output_) ? CaptureState::Failed
+									     : CaptureState::Running;
+		stats.encoderFailed = target_->encoderFailed;
 	} else if (view_) {
 		stats.state = CaptureState::Waiting;
+	} else if (encoderLeft_) {
+		stats.state = CaptureState::Failed;
 	}
 	stats.encoderId = encoderId_;
 	stats.encoderPath = encoderPath_;

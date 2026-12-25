@@ -239,8 +239,12 @@ Other reasons a buffer does not start:
   passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
   do not go up again, or the line comes back, pick another encoder, then stop and start the
   buffers, and send the log.
-- `[tapeloop] Still waiting for the encoder to stop after %lld s` repeats every five
-  seconds while a buffer stops. If it goes on, OBS may look stuck: send the log.
+- `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
+  replays are not affected and the source can be buffered again, but only restarting OBS
+  frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
+  not stopped five seconds after its buffer did, usually after an error of its own. The
+  source shows "Encoder failed" until its buffer starts again. Restart OBS when you can,
+  and send the log.
 
 A source that restarts when it becomes active:
 
@@ -271,11 +275,21 @@ A source that restarts when it becomes active:
   - `Replay %llu could not be saved: it could not be handed to the writer`. The code
     gives no remedy. Send the log.
   - `Replay %llu could not be saved: %s`. The reason follows; it often names the
-    folder or the disk. If it does not explain itself, send the log.
+    folder or the disk. `disk too slow` means the replay was dropped while it waited to
+    be written, as described below. If the reason does not explain itself, send the log.
 - `[tapeloop] The disk falls behind: the writer has %zu replays, tag edits or scans
   to do, and every replay among them keeps its footage in memory`: the disk
   is writing slower than replays are captured, and the unsaved ones stay in memory
-  meanwhile. The code gives no remedy; send the log if it persists.
+  meanwhile. When the ones waiting keep more than a quarter of the memory for buffers
+  beyond what the buffers hold, some older ones are dropped and not saved. The replay
+  being written, the newest one and the one on air or cued are never dropped, so while
+  the disk stalls each of them can still take as much memory as the buffers do. Set the
+  OBS recording folder on a faster disk.
+- "The disk fell behind. Some older replays waiting to be saved were not saved, so that
+  they would not fill the memory. They play only while the buffers still hold them. An
+  OBS recording folder on a faster disk avoids it." in the dock: at least one replay was
+  dropped that way since OBS started. Each has its own `disk too slow` line in the log,
+  and the message stays until OBS restarts.
 - `[tapeloop] Replays are written at normal I/O priority: the system refused a lower
   one`: replays still save, written at the normal priority.
 
@@ -384,6 +398,8 @@ Log lines:
   outro could not be made, or its file is missing.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
+- `[tapeloop] Waiting for the replays being written failed as OBS exits` (error): send
+  the log.
 
 ## Export
 

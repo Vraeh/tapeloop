@@ -25,6 +25,7 @@ std::atomic<bool> nvencKeyframesHeld{false};
 // How many frames later than the one before a frame comes while keyframes are held, about
 // a second at the 60 fps of the fixture.
 constexpr int64_t kHeldFrameSpan = 60;
+std::atomic<bool> nvencDestroyHeld{false};
 // Not a real HEVC frame; nothing decodes what the HEVC test encoder makes.
 const uint8_t kHevcFrame[] = {0, 0, 0, 1, 0x26, 0x01, 0xaf};
 
@@ -85,6 +86,7 @@ void *createNvenc(obs_data_t *, obs_encoder_t *) noexcept
 
 void destroyNvenc(void *data) noexcept
 {
+	nvencDestroyHeld.wait(true);
 	delete static_cast<NvencState *>(data);
 }
 
@@ -187,6 +189,7 @@ void registerTestEncoders()
 	nvencFails = false;
 	nvencStoreFails = false;
 	nvencKeyframesHeld = false;
+	nvencDestroyHeld = false;
 	for (const auto &[id, codec] : {std::pair{kNvencHevcId, "hevc"}, std::pair{kNvencH264Id, "h264"}}) {
 		obs_encoder_info nvenc = videoEncoder(id, codec);
 		nvenc.get_name = nvencName;
@@ -210,6 +213,12 @@ void failTestNvenc(bool fail)
 void holdTestNvencKeyframes(bool hold)
 {
 	nvencKeyframesHeld = hold;
+}
+
+void holdTestNvencDestroy(bool hold)
+{
+	nvencDestroyHeld = hold;
+	nvencDestroyHeld.notify_all();
 }
 
 void failTestNvencStore()
