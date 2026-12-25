@@ -28,8 +28,11 @@ enum class AirEvent {
 void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager);
 
 // Loads the settings of the scene collection into the manager, and into the sequence the
-// way a replay goes on air and the dock's list.
+// memory for decoded frames, the way a replay goes on air and the dock's list.
 void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager);
+
+// What the bridge does every second, on the UI thread.
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager);
 
 // The two steps of OBS's exit, in order. A failure letting go of the replay is logged and
 // the manager still ends, as the frontend goes away whatever happens here.

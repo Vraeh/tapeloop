@@ -29,6 +29,7 @@ public:
 	bool moveSource(const std::string &uuid, const std::string &target) override;
 	BufferSettings settings() const override { return manager_.settings(); }
 	void setSettings(const BufferSettings &settings) override;
+	uint64_t collectionsOpened() const override { return manager_.collectionsOpened(); }
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
 
@@ -42,6 +43,9 @@ public:
 	uint64_t physicalMemory() const override { return manager_.physicalMemory(); }
 	uint64_t memoryNeeded() const override { return manager_.memoryNeeded(); }
 	uint64_t memoryBudget() const override { return manager_.memoryBudget(); }
+	bool writesDropped() const override { return manager_.writesDropped(); }
+	bool replayTakesMemory() const override { return manager_.playbackBytes() > 0; }
+	DecodedCacheBounds decodedCacheBounds() const override;
 	bool tagReplay(uint64_t id, const std::string &tag) override { return manager_.tagReplay(id, tag); }
 	bool untagReplay(uint64_t id, const std::string &tag) override { return manager_.untagReplay(id, tag); }
 	bool deleteTag(const std::string &tag) override { return manager_.deleteReplayTag(tag); }
@@ -63,7 +67,8 @@ public:
 	std::unique_ptr<ui::PictureSurface> pictureSurface() override;
 	ui::DockPlayer player() const override;
 	void controlPlayer(ui::PlayerControl control, bool pressed) override;
-	void seekPlayer(Nanoseconds position) override;
+	void seekPlayer(Nanoseconds position, uint64_t clip) override;
+	void log(const std::string &message) override;
 
 private:
 	// Adds the listed sources the sequence does not have yet after its own, in the order

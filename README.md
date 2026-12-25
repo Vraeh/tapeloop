@@ -20,9 +20,9 @@ one version to the next.
   take the source and by x264 on the CPU otherwise. Buffers hold 10 to 300 seconds
   (60 by default), at the height of the canvas, of the output or a fixed height, never
   above the source's own and keeping its shape, with their own length and resolution
-  per source if you want. The buffers can follow streaming and recording, and a memory
-  limit (a quarter of the computer's memory by default) shortens them evenly if the
-  selected sources need more.
+  per source if you want. The buffers can follow streaming and recording. They share a
+  memory limit (a quarter of the computer's memory by default) with the current replay,
+  and are shortened evenly if the selected sources need more than it leaves them.
 - Encoder choice: automatic, which tries the encoders of the graphics card OBS renders
   on first, or one picked in the advanced settings. Tapeloop can use NVENC, Quick
   Sync, AMF, Apple VideoToolbox and x264. Replays are encoded in HEVC where the card
@@ -54,8 +54,6 @@ one version to the next.
 - Replay audio. Replays play without sound for now.
 - Overlays on replays.
 - Stream Deck and MIDI controls.
-- Keeping the order of the sources and which ones are shown when OBS closes or the
-  scene collection changes.
 
 ## Requirements
 
@@ -66,6 +64,20 @@ one version to the next.
 - A hardware encoder is recommended. NVIDIA NVENC is the one tried so far; Intel Quick
   Sync and AMD AMF can be used too, but have not been tried yet. Without any of them
   Tapeloop falls back to x264, which costs CPU time.
+
+## Documentation
+
+The [user guide](docs/user-guide.md) walks through installing the plugin, capturing
+replays, the sequence and its hotkeys, putting a replay on air and exporting.
+
+The [troubleshooting page](docs/troubleshooting.md) says where the logs are and what
+the warnings in the dock and in the log mean.
+
+The [file format page](docs/file-format.md) describes the replay files byte by byte
+and what a program that reads them must check.
+
+The [architecture page](docs/architecture.md) is for contributors: the modules, the
+threads, the buffers, decoding, the composition on air and the tests.
 
 ## Building
 
@@ -92,7 +104,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes.
 
 ## License
 
-GPL-2.0-or-later. See [LICENSE](LICENSE).
+GPL-2.0-or-later. See [LICENSE](LICENSE), installed with the plugin's data as
+`Tapeloop-LICENSE.txt`.
 
 The Windows and Linux builds include [FFmpeg](https://ffmpeg.org) 8.1, linked
 statically for decoding and for exporting replays to MP4, under the LGPL 2.1 or later.

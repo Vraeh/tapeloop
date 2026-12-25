@@ -25,6 +25,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -42,8 +44,10 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
 using tapeloop::decode::Picture;
@@ -51,6 +55,7 @@ using tapeloop::decode::PictureDecoder;
 using tapeloop::decode::PixelLayout;
 using tapeloop::obs::GpuPictures;
 using tapeloop::obs::PictureRenderer;
+using tapeloop::obs::PlayerMemory;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::test::AllocationCounter;
@@ -118,17 +123,8 @@ public:
 	{
 		Shown shown;
 		obs_enter_graphics();
-		gs_texrender_reset(target_);
-		const bool began = gs_texrender_begin(target_, kClipWidth, kClipHeight);
+		const bool began = begin();
 		if (began) {
-			vec4 clear;
-			vec4_zero(&clear);
-			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-			gs_ortho(0.0f, static_cast<float>(kClipWidth), 0.0f, static_cast<float>(kClipHeight), -100.0f,
-				 100.0f);
-			// The device culls back faces until OBS's video thread first renders.
-			gs_set_cull_mode(GS_NEITHER);
-			gs_enable_depth_test(false);
 			if (allocations) {
 				const AllocationCounter counter;
 				shown.drawn = player.render(*renderer_, kClipWidth, kClipHeight);
@@ -161,6 +157,20 @@ public:
 		return shown;
 	}
 
+	// What render() returns, without a read back or a check, so that a thread other
+	// than the test's can call it.
+	bool drawUnchecked(ReplayPlayer &player) noexcept
+	{
+		bool drawn = false;
+		obs_enter_graphics();
+		if (begin()) {
+			drawn = player.render(*renderer_, kClipWidth, kClipHeight);
+			gs_texrender_end(target_);
+		}
+		obs_leave_graphics();
+		return drawn;
+	}
+
 	// A tick of the source: the playhead moves, whatever it asked for is decoded, and
 	// the frame is drawn.
 	Shown frame(ReplayPlayer &player, Nanoseconds elapsed = kTick)
@@ -180,6 +190,23 @@ public:
 	}
 
 private:
+	// Inside the graphics context.
+	bool begin() noexcept
+	{
+		gs_texrender_reset(target_);
+		if (!gs_texrender_begin(target_, kClipWidth, kClipHeight)) {
+			return false;
+		}
+		vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, static_cast<float>(kClipWidth), 0.0f, static_cast<float>(kClipHeight), -100.0f, 100.0f);
+		// The device culls back faces until OBS's video thread first renders.
+		gs_set_cull_mode(GS_NEITHER);
+		gs_enable_depth_test(false);
+		return true;
+	}
+
 	std::optional<PictureRenderer> renderer_;
 	gs_texrender_t *target_ = nullptr;
 	gs_stagesurf_t *stage_ = nullptr;
@@ -397,6 +424,65 @@ private:
 	uint64_t generation_ = 0;
 };
 
+// Passes every call to the GpuPictures it wraps, and once asked holds the next draw()
+// on its way in until released: a render() caught halfway, as one on a thread other
+// than the source's is while the source ticks. Waits are bounded, so that a test gone
+// wrong fails instead of hanging.
+class HeldDraw final : public GpuPictures {
+public:
+	explicit HeldDraw(GpuPictures &pictures) : pictures_(pictures) {}
+
+	bool prepare(uint32_t width, uint32_t height) noexcept override { return pictures_.prepare(width, height); }
+	bool publish(const Picture &picture, Tag tag) noexcept override { return pictures_.publish(picture, tag); }
+	std::optional<Tag> latch() noexcept override { return pictures_.latch(); }
+	uint64_t generation() const noexcept override { return pictures_.generation(); }
+
+	bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept override
+	{
+		{
+			std::unique_lock lock(mutex_);
+			if (holding_) {
+				held_ = true;
+				changed_.notify_all();
+				changed_.wait_for(lock, kLimit, [this] { return !holding_; });
+			}
+		}
+		return pictures_.draw(renderer, width, height);
+	}
+
+	void hold() noexcept
+	{
+		const std::lock_guard lock(mutex_);
+		holding_ = true;
+		held_ = false;
+	}
+
+	// Whether a draw() came in and is held.
+	bool waitForDraw() noexcept
+	{
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, kLimit, [this] { return held_; });
+	}
+
+	void release() noexcept
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			holding_ = false;
+		}
+		changed_.notify_all();
+	}
+
+private:
+	static constexpr std::chrono::seconds kLimit{10};
+
+	GpuPictures &pictures_;
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	bool holding_ = false;
+	bool held_ = false;
+};
+
 // What a picture said to be on the GPU points at, for a decoder that has none.
 int gpuTexture = 0;
 
@@ -405,6 +491,7 @@ int gpuTexture = 0;
 // and how many decoders were made for each kind of picture.
 struct GpuMeter {
 	std::atomic<bool> onGpu{true};
+	std::atomic<bool> empty{false};
 	std::atomic<uint32_t> crop{0};
 	std::atomic<size_t> pictures{0};
 	std::atomic<size_t> gpuDecoders{0};
@@ -413,7 +500,8 @@ struct GpuMeter {
 
 // An FFmpegDecoder whose pictures say they are on the GPU while the meter says so, as a
 // hardware decoder's are, and keep their planes for FakeGpuPictures to read. One asked
-// for pictures in memory gives them in memory.
+// for pictures in memory gives them in memory. No frame has a picture while the meter
+// says it is empty.
 class GpuDecoder final : public PictureDecoder {
 public:
 	GpuDecoder(GpuMeter &meter, bool onGpu) : meter_(meter), onGpu_(onGpu) {}
@@ -437,6 +525,9 @@ public:
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
 	{
 		++meter_.pictures;
+		if (meter_.empty) {
+			return std::nullopt;
+		}
 		std::optional<Picture> picture = decoder_.picture(frame);
 		if (picture && onGpu_ && meter_.onGpu) {
 			picture->texture = &gpuTexture;
@@ -566,7 +657,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		player.seek(expected[starts[1] + 2].time);
 		player.play();
 		PlayerState state = checkTick(screen, player, expected);
-		player.beginScrub(ScrubDirection::Backward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 		size_t previous = state.frame;
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
@@ -576,7 +667,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame < starts[1]);
 
-		player.beginScrub(ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		for (int tick = 0; tick < 30; ++tick) {
 			state = checkTick(screen, player, expected);
 			CHECK(state.frame >= previous);
@@ -584,7 +675,8 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 		}
 		CHECK(state.frame > starts[1]);
 
-		player.endScrub();
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		state = checkTick(screen, player, expected);
 		CHECK_FALSE(state.scrubbing);
 		CHECK(state.playing);
@@ -594,6 +686,89 @@ TEST_CASE_METHOD(ObsFixture, "the replay player steps, seeks, scrubs, reverses a
 			CHECK(state.frame >= previous);
 			previous = state.frame;
 		}
+	}
+
+	SECTION("a scrub goes on while any input holds it, the way of the latest")
+	{
+		player.seek(expected[starts[1]].time);
+		PlayerState state = checkTick(screen, player, expected);
+		size_t previous = state.frame;
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		for (int tick = 0; tick < 10; ++tick) {
+			state = checkTick(screen, player, expected);
+			CHECK(state.frame <= previous);
+			previous = state.frame;
+		}
+		CHECK(state.frame < starts[1]);
+
+		// Letting go of the latest key goes on with the one still held.
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		const size_t turned = previous;
+		for (int tick = 0; tick < 30; ++tick) {
+			state = checkTick(screen, player, expected);
+			CHECK(state.scrubbing);
+			CHECK(state.frame >= previous);
+			previous = state.frame;
+		}
+		CHECK(state.frame > turned);
+
+		// Neither the dock nor the keys let go of a hold the other took.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		state = checkTick(screen, player, expected);
+		CHECK_FALSE(state.scrubbing);
+		CHECK_FALSE(state.playing);
+
+		// A new clip forgets every hold, so a release after it starts nothing.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.tick(kTick);
+		CHECK_FALSE(player.state().scrubbing);
+	}
+
+	SECTION("letting go of a scrub is never dropped, past all the controls a tick takes")
+	{
+		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		// A tick takes 64 controls; what comes after them is dropped but for a release.
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		// A key pressed again and again meanwhile leaves room for the others' releases.
+		for (int press = 0; press < 8; ++press) {
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		const PlayerState state = checkTick(screen, player, expected);
+		CHECK_FALSE(state.scrubbing);
+		CHECK(state.frame == starts[1]);
+
+		// A load given after such a release forgets the holds all the same, and the release
+		// does not linger for the next hold.
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(checkTick(screen, player, expected).scrubbing);
+		for (int seek = 0; seek < 64; ++seek) {
+			player.seek(expected[starts[1]].time);
+		}
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(kTick);
+		CHECK_FALSE(player.state().scrubbing);
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.tick(kTick);
+		CHECK(player.state().scrubbing);
 	}
 
 	SECTION("reversing turns play around where it is")
@@ -827,6 +1002,148 @@ TEST_CASE_METHOD(ObsFixture, "a seek from the start given with a load lands in t
 	CHECK(player.state().position.count() == 0);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a seek for one clip never moves another", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	REQUIRE(expected.size() > 30);
+	auto fromStart = [&](size_t frame) {
+		return expected[frame].time - expected.front().time;
+	};
+
+	ReplayPlayer player(makeDecoder);
+	const uint64_t first = player.load(gopsOf(clip));
+	player.tick(kTick);
+	player.seekFromStart(fromStart(10), first);
+	player.tick(0ns);
+	REQUIRE(player.state().frame == 10);
+
+	// state() goes on giving the first clip's number until the tick.
+	const uint64_t second = player.load(gopsOf(clip));
+	REQUIRE(player.state().clip == first);
+	player.seekFromStart(fromStart(20), first);
+	player.tick(0ns);
+	CHECK(player.state().clip == second);
+	CHECK(player.state().frame == 0);
+
+	// Nor does it take the place of a seek given for the clip loaded last.
+	player.seekFromStart(fromStart(30), second);
+	player.seekFromStart(fromStart(20), first);
+	player.tick(0ns);
+	CHECK(player.state().frame == 30);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player keeps the last of the seeks given between two ticks", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	REQUIRE(clip.gops().size() >= 4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	REQUIRE(expected.size() > 41);
+	auto fromStart = [&](size_t frame) {
+		return expected[frame].time - expected.front().time;
+	};
+
+	ReplayPlayer player(makeDecoder);
+	REQUIRE(player.load(gopsOf(clip)));
+	player.tick(kTick);
+	const LogCounter ignored("A replay player ignored a control");
+
+	SECTION("a drag longer than the queue leaves room for what follows it")
+	{
+		const AllocationCounter counter;
+		for (size_t i = 1; i <= 70; ++i) {
+			player.seekFromStart(fromStart(i / 2));
+		}
+		player.play();
+		CHECK(counter.count() == 0);
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.frame == 35);
+		CHECK(state.playing);
+		CHECK(ignored.lines == 0);
+	}
+
+	SECTION("a seek after another control keeps that control and the seek before it")
+	{
+		player.play();
+		player.tick(0ns);
+		player.seekFromStart(fromStart(10));
+		player.step(1);
+		player.seekFromStart(fromStart(30));
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.frame == 30);
+		// The step paused it.
+		CHECK_FALSE(state.playing);
+
+		player.seekFromStart(fromStart(10));
+		player.step(1);
+		player.tick(0ns);
+		CHECK(player.state().frame == 11);
+	}
+
+	SECTION("a seek after a load does not go to the clip before it")
+	{
+		player.seekFromStart(fromStart(10));
+		const uint64_t loaded = player.load(gopsOf(clip));
+		REQUIRE(loaded != 0);
+		player.seekFromStart(fromStart(30));
+		player.seekFromStart(fromStart(40));
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.clip == loaded);
+		CHECK(state.frame == 40);
+	}
+
+	SECTION("a full queue still takes a seek after a seek, and says once what it drops")
+	{
+		for (int i = 0; i < 63; ++i) {
+			player.play();
+		}
+		player.seekFromStart(fromStart(10));
+		player.seekFromStart(fromStart(30));
+		CHECK(ignored.lines == 0);
+		player.pause();
+		player.pause();
+		CHECK(ignored.lines == 1);
+		player.tick(0ns);
+		PlayerState state = player.state();
+		CHECK(state.frame == 30);
+		CHECK(state.playing);
+
+		// Once a tick took them there is room again, and a queue that fills again soon
+		// after is not said again.
+		player.pause();
+		player.tick(0ns);
+		CHECK_FALSE(player.state().playing);
+		for (int i = 0; i < 70; ++i) {
+			player.play();
+		}
+		CHECK(ignored.lines == 1);
+	}
+
+	SECTION("a drag that fills the queue leaves a hold and its release their places")
+	{
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		for (int i = 0; i < 62; ++i) {
+			player.play();
+		}
+		player.seekFromStart(fromStart(10));
+		player.seekFromStart(fromStart(30));
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		// Nothing is left to let go of, so nothing was ignored.
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(ignored.lines == 0);
+		player.seekFromStart(fromStart(20));
+		CHECK(ignored.lines == 1);
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK_FALSE(state.scrubbing);
+		CHECK(state.playing);
+		CHECK(state.frame == 30);
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward to the end", "[obs][player]")
 {
 	const Clip clip = captureClip(2);
@@ -883,10 +1200,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	CHECK(state.frame == 0);
 	CHECK_FALSE(state.playing);
 	CHECK_FALSE(state.ended);
-	player.beginScrub(ScrubDirection::Forward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(0ns);
 	player.tick(kLong);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	player.tick(kTick);
 	state = player.state();
 	CHECK(state.frame == state.frames - 1);
@@ -895,10 +1212,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward 
 	// Scrubbing while it plays and letting go plays on to the end.
 	player.setRate(1000);
 	player.play();
-	player.beginScrub(ScrubDirection::Backward);
+	player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	player.tick(kTick);
-	player.endScrub();
+	player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	player.tick(0ns);
 	CHECK_FALSE(player.state().ended);
 	player.tick(kLong);
@@ -1055,11 +1372,12 @@ TEST_CASE_METHOD(ObsFixture, "steady replay playback allocates nothing per frame
 			player.play();
 			run(static_cast<int>(expected.size()));
 			player.seek(expected[starts[2]].time);
-			player.beginScrub(ScrubDirection::Backward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 			run(60);
-			player.beginScrub(ScrubDirection::Forward);
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			run(60);
-			player.endScrub();
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+			player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 			player.pause();
 			for (int step = 0; step < 10; ++step) {
 				player.step(step % 2 == 0 ? -3 : 1);
@@ -1320,6 +1638,59 @@ TEST_CASE_METHOD(ObsFixture, "a replay player shows no picture on the GPU of the
 	CHECK(checkTick(screen, player, laterExpected).frame == 2);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay player drawn from another thread reports no frame of the clip before",
+		 "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	REQUIRE(clip.gops().size() >= 4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const Clip later({clip.gops().begin() + 2, clip.gops().end()}, Nanoseconds::min(), Nanoseconds::max());
+	const std::vector<ExpectedFrame> laterExpected = expectedFrames(later);
+	REQUIRE(laterExpected.front().number != expected.front().number);
+
+	Screen screen;
+	FakeGpuPictures pictures;
+	HeldDraw gpu(pictures);
+	GpuMeter meter;
+	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+	REQUIRE(player.load(gopsOf(clip)));
+	showFirst(screen, player, expected, true);
+	player.step(3);
+	checkTick(screen, player, expected);
+
+	// Something other than the source draws it, inside the graphics context on a thread
+	// of its own, while a tick takes the next clip in. Nothing between the thread's start
+	// and its join throws, since a thread left joinable ends the run.
+	std::unique_ptr<ClipGops> next = gopsOf(later);
+	gpu.hold();
+	bool drawnElsewhere = false;
+	std::thread drawer([&] { drawnElsewhere = screen.drawUnchecked(player); });
+	const bool held = gpu.waitForDraw();
+	const uint64_t number = player.load(std::move(next));
+	player.tick(kTick);
+	gpu.release();
+	drawer.join();
+	REQUIRE(held);
+	REQUIRE(number != 0);
+
+	// That render() drew the frame of the clip before, which is not a frame of this one.
+	CHECK(drawnElsewhere);
+	const PlayerState state = player.state();
+	CHECK(state.clip == number);
+	CHECK_FALSE(state.drawn);
+
+	// Nothing is drawn of either clip until the new one's first frame is decoded.
+	CHECK_FALSE(screen.draw(player).drawn);
+	CHECK_FALSE(player.state().drawn);
+	Screen::decodeAll(player);
+	const Shown shown = screen.draw(player);
+	CHECK(shown.drawn);
+	CHECK(shown.number == laterExpected.front().number);
+	CHECK(player.state().drawn == size_t{0});
+	player.step(2);
+	CHECK(checkTick(screen, player, laterExpected).frame == 2);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay player hands its picture over again after a device rebuild", "[obs][player]")
 {
 	const Clip clip = captureClip(2);
@@ -1422,4 +1793,160 @@ TEST_CASE_METHOD(ObsFixture, "a replay player whose GPU pictures cannot be prepa
 	CHECK(meter.gpuDecoders == 1);
 	CHECK(meter.memoryDecoders == 1);
 	CHECK(said.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player bounds its decoded cache by the memory its frames are in",
+		 "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// A discrete adapter of 1 GiB in a computer of 8 GiB.
+	const PlayerMemory discrete{{1024 * kMiB, 8192 * kMiB}, FrameMemory::Video};
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	{
+		// The default does not fit either, and no size set does better.
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &gpu);
+		CHECK(player.cacheBounds().leastMiB == 128);
+		CHECK(player.cacheBounds().mostMiB == 256);
+		CHECK(player.cacheBytes() == 0);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, true);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+	}
+	{
+		// An integrated adapter keeps them in system memory.
+		ReplayPlayer player(GpuDecoder::factory(meter), {discrete.sizes, FrameMemory::System}, &gpu);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(4096);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
+	CHECK(meter.memoryDecoders == 0);
+	{
+		// So does a decoder on the CPU, whatever the adapter has.
+		ReplayPlayer player(makeDecoder, discrete);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+	}
+	{
+		// And the decoder made in place of one whose pictures cannot be shown on the GPU,
+		// with the size the clip was loaded with.
+		FakeGpuPictures refusing;
+		refusing.refuse = true;
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &refusing);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.setCacheSize(2048);
+		CHECK_FALSE(screen.frame(player, 0ns).drawn);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		checkTick(screen, player, expected, 0ns);
+		CHECK(meter.memoryDecoders == 1);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a decoder asked for the GPU that answers in memory has system memory's bound",
+		 "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// A small card whose bound cuts the default short, and a large one in a computer with
+	// little memory of its own.
+	const PlayerMemory small{{1024 * kMiB, 16384 * kMiB}, FrameMemory::Video};
+	const PlayerMemory large{{24576 * kMiB, 4096 * kMiB}, FrameMemory::Video};
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	meter.onGpu = false;
+	{
+		ReplayPlayer player(GpuDecoder::factory(meter), small, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 512 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 4096);
+	}
+	{
+		ReplayPlayer player(GpuDecoder::factory(meter), large, &gpu);
+		CHECK(player.cacheBounds().mostMiB == 4096);
+		player.setCacheSize(4096);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 1024);
+	}
+	CHECK(gpu.prepares == 0);
+	CHECK(meter.memoryDecoders == 0);
+
+	// Until the first picture tells, the frames fit in either memory.
+	for (const PlayerMemory &memory : {small, large}) {
+		const size_t least = memory.sizes.dedicatedVideo < memory.sizes.system ? 256 : 1024;
+		CAPTURE(least);
+		ReplayPlayer player(GpuDecoder::factory(meter), memory, &gpu);
+		player.setCacheSize(4096);
+		meter.empty = true;
+		REQUIRE(player.load(gopsOf(clip)));
+		CHECK_FALSE(screen.frame(player, 0ns).drawn);
+		CHECK(player.cacheBytes() == least * kMiB);
+		meter.empty = false;
+	}
+
+	// One decoder may do one stream on the GPU and another in memory.
+	ReplayPlayer player(GpuDecoder::factory(meter), small, &gpu);
+	player.setCacheSize(1024);
+	for (const bool onGpu : {true, false, true}) {
+		CAPTURE(onGpu);
+		meter.onGpu = onGpu;
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		Screen::decodeAll(player);
+		CHECK(player.cacheBytes() == (onGpu ? 256 : 1024) * kMiB);
+		CHECK(player.cacheBounds().mostMiB == (onGpu ? 256 : 4096));
+	}
+	CHECK(meter.memoryDecoders == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a size set for the decoded cache waits for the next clip", "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+
+	Screen screen;
+	ReplayPlayer player(makeDecoder, PlayerMemory{{0, 16384 * kMiB}, FrameMemory::System});
+	REQUIRE(player.load(gopsOf(clip)));
+	// Given after the load, before any of the clip is decoded.
+	player.setCacheSize(1024);
+	checkTick(screen, player, expected, 0ns);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// While it is on screen, the clip goes on as it was.
+	player.setCacheSize(128);
+	player.step(1);
+	checkTick(screen, player, expected);
+	player.step(-1);
+	CHECK(checkTick(screen, player, expected).frame == 0);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// The last size set is the one the next clip gets, and the ones after it.
+	player.setCacheSize(2048);
+	for (int loads = 0; loads < 2; ++loads) {
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
 }

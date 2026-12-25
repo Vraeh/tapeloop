@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <list>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,8 @@ public:
 					const std::weak_ptr<const Gop> &live = {});
 
 	size_t cachedBytes() const noexcept { return bytes_; }
+	// What reading keeps besides the cache: as much as the largest chunk read.
+	size_t scratchBytes() const noexcept { return chunk_.capacity(); }
 	const Stats &stats() const noexcept { return stats_; }
 
 private:
@@ -74,8 +77,9 @@ public:
 		   size_t cacheBytes = kDefaultGopCacheBytes);
 	// For a replay that may not be stored yet. The store holds the capture's GOPs until it
 	// has set the files, so each is in the buffer or in the files; should it run out of
-	// memory setting them, the library sets them at its next poll. source may be the
-	// capture's, which lists the GOPs the files list.
+	// memory setting them, the library sets them at its next poll. A capture the store
+	// drops never gets its files, and plays only what the buffers still hold. source may
+	// be the capture's, which lists the GOPs the files list.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes);
 
@@ -101,5 +105,16 @@ private:
 	std::shared_ptr<const ReplayFiles::Files> written_;
 	const StoredSource *stored_ = nullptr;
 };
+
+// The most that playing a source through StoredGops may keep in memory besides what the
+// buffer holds: the GOPs no longer in memory, which are read into the cache, the chunk they
+// are read through, and one of the others, as the player keeps the GOP it is paused on when
+// the buffer drops it. It depends on what the buffer still holds and not on what was read,
+// so moving through the clip does not change it. The sizes are those the manifest gives,
+// taken without looking at the disk. A manifest may come from anywhere, so a GOP counts for
+// no more than the cache may hold, which is too little for a real one larger than that.
+// live is that of StoredGops, and either may be shorter than the other.
+uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
+		       size_t cacheBytes = kDefaultGopCacheBytes) noexcept;
 
 } // namespace tapeloop
