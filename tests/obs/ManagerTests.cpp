@@ -1140,6 +1140,43 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source OBS does not have is kept wi
 	CHECK(savedAudio(next) == ReplayAudioSource{uuid, "Commentary"});
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay audio source is not carried into another scene collection", "[obs][manager]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	REQUIRE(manager.settings().replayAudio == ReplayAudioSource{uuidOf(mic), "Mic"});
+
+	SECTION("the cleanup before the next one lets go of it")
+	{
+		manager.onSceneCollectionCleanup();
+		CHECK(savedAudio(manager) == ReplayAudioSource{});
+	}
+	SECTION("a load without a collection has none")
+	{
+		manager.load(nullptr);
+		CHECK(savedAudio(manager) == ReplayAudioSource{});
+	}
+	SECTION("a collection without settings has none")
+	{
+		OBSDataAutoRelease empty = obs_data_create();
+		manager.load(empty);
+		CHECK(savedAudio(manager) == ReplayAudioSource{});
+	}
+	SECTION("a collection with settings of an unknown version has none and keeps its own")
+	{
+		OBSDataAutoRelease future = obs_data_create();
+		obs_data_set_int(future, "version", 2);
+		obs_data_set_string(future, "replay_audio_source", "theirs");
+		OBSDataAutoRelease collection = obs_data_create();
+		obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, future);
+		manager.load(collection);
+		CHECK(savedAudio(manager) == ReplayAudioSource{"theirs", ""});
+	}
+	CHECK(manager.settings().replayAudio == ReplayAudioSource{});
+}
+
 TEST_CASE_METHOD(ObsFixture, "changing the replay audio source leaves running captures as they are", "[obs][manager]")
 {
 	OBSSourceAutoRelease first = createTestPattern(320, 180, "First");

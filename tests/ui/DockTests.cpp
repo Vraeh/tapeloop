@@ -1428,17 +1428,27 @@ TEST_CASE("on-air settings opened under another scene collection are dropped")
 TEST_CASE("the on-air settings write the rest of the settings as they are now")
 {
 	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
 	TapeloopDock dock(backend, localeText());
 	child<QPushButton>(dock, "airSettings")->click();
 	AirSettingsDialog *dialog = airDialog(dock);
 	REQUIRE(dialog);
-	child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
-
 	backend.current.length = 77s;
-	dialog->accept();
+
+	SECTION("with a transition changed")
+	{
+		child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+		dialog->accept();
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("with a replay audio source picked")
+	{
+		child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(1);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
+	}
 	CHECK(backend.settingsChanges == 1);
 	CHECK(backend.current.length == 77s);
-	CHECK(backend.current.air.into.duration == 2000ms);
 }
 
 TEST_CASE("the on-air settings dialog lists none and then the audio sources as they come")
@@ -1483,13 +1493,23 @@ TEST_CASE("the on-air settings dialog keeps a missing audio source with its name
 
 TEST_CASE("the on-air settings dialog tells audio sources of one name apart")
 {
+	const ReplayAudioSource first{"uuid-1", "Mic"};
 	const ReplayAudioSource second{"uuid-2", "Mic"};
-	const AirSettingsDialog dialog({}, {}, localeText(), {second, {{"uuid-1", "Mic"}, {"uuid-2", "Mic"}}});
-	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	const std::vector<AudioSourceChoice> sources{{"uuid-1", "Mic"}, {"uuid-2", "Mic"}};
+
+	const AirSettingsDialog onFirst({}, {}, localeText(), {first, sources});
+	auto *combo = child<QComboBox>(onFirst, "replayAudioSource");
+	CHECK(combo->currentIndex() == 1);
+	CHECK(onFirst.chosenAudio() == first);
+	combo->setCurrentIndex(2);
+	CHECK(onFirst.chosenAudio() == second);
+
+	const AirSettingsDialog onSecond({}, {}, localeText(), {second, sources});
+	combo = child<QComboBox>(onSecond, "replayAudioSource");
 	CHECK(combo->currentIndex() == 2);
-	CHECK(dialog.chosenAudio() == second);
+	CHECK(onSecond.chosenAudio() == second);
 	combo->setCurrentIndex(1);
-	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", "Mic"});
+	CHECK(onSecond.chosenAudio() == first);
 }
 
 TEST_CASE("the on-air settings dialog shows the names of audio sources as they are")
@@ -1587,7 +1607,8 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 	SECTION("a picked source that is gone is not taken, and the rest is")
 	{
 		combo->setCurrentIndex(2);
-		backend.audioChoices.pop_back();
+		// Another source took its name.
+		backend.audioChoices[1].uuid = "uuid-other";
 		dialog->accept();
 		CHECK(backend.settingsChanges == 1);
 		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
