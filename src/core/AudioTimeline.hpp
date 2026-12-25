@@ -19,7 +19,8 @@ inline constexpr size_t kMaxPcmChannels = 8;
 struct PcmFormat {
 	uint32_t sampleRate = 0;
 	uint32_t channels = 0;
-	// The number of OBS's speaker_layout, passed on as it is.
+	// The number of OBS's speaker_layout. The audio is not played unless it is the layout of
+	// that many channels.
 	uint32_t layout = 0;
 
 	bool operator==(const PcmFormat &) const = default;

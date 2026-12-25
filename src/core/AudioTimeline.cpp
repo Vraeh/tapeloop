@@ -85,10 +85,12 @@ uint32_t rateAt(uint32_t sampleRate, int32_t rate) noexcept
 	return static_cast<uint32_t>(rescale(sampleRate, {rate, kNormalRate}, {1, 1}));
 }
 
+// libobs takes the number of planes it reads from the layout, not from the channels. Its
+// layouts are numbered by their channels, and none has seven.
 bool playable(const PcmFormat &format) noexcept
 {
 	return format.sampleRate != 0 && format.sampleRate <= AudioTimeline::kMaxSampleRate && format.channels != 0 &&
-	       format.channels <= kMaxPcmChannels;
+	       format.channels <= kMaxPcmChannels && format.channels != 7 && format.layout == format.channels;
 }
 
 } // namespace

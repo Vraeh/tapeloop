@@ -533,11 +533,13 @@ TEST_CASE("AudioTimeline is silent unless the replay plays forward with audio")
 
 TEST_CASE("AudioTimeline is silent with a format it cannot play")
 {
-	const PcmFormat format =
-		GENERATE(PcmFormat{0, 2, 2}, PcmFormat{48'000, 0, 0}, PcmFormat{48'000, 9, 2},
-			 PcmFormat{AudioTimeline::kMaxSampleRate + 1, 2, 2},
-			 PcmFormat{std::numeric_limits<uint32_t>::max(), std::numeric_limits<uint32_t>::max(), 2});
-	CAPTURE(format.sampleRate, format.channels);
+	const PcmFormat format = GENERATE(
+		PcmFormat{0, 2, 2}, PcmFormat{48'000, 0, 0}, PcmFormat{48'000, 7, 7}, PcmFormat{48'000, 9, 9},
+		PcmFormat{48'000, 1, 2}, PcmFormat{48'000, 2, 1}, PcmFormat{48'000, 2, 0}, PcmFormat{48'000, 0, 2},
+		PcmFormat{48'000, 6, 8}, PcmFormat{48'000, 9, 2}, PcmFormat{AudioTimeline::kMaxSampleRate + 1, 2, 2},
+		PcmFormat{std::numeric_limits<uint32_t>::max(), std::numeric_limits<uint32_t>::max(),
+			  std::numeric_limits<uint32_t>::max()});
+	CAPTURE(format.sampleRate, format.channels, format.layout);
 	NumberedPcm pcm(format);
 	Recorder recorder;
 	AudioTimeline timeline;
@@ -545,6 +547,20 @@ TEST_CASE("AudioTimeline is silent with a format it cannot play")
 	timeline.tick(playingTick(pcm), recorder);
 	CHECK(recorder.chunks.empty());
 	CHECK(pcm.reads.empty());
+}
+
+TEST_CASE("AudioTimeline plays every layout of libobs")
+{
+	const uint32_t channels = GENERATE(1u, 2u, 3u, 4u, 5u, 6u, 8u);
+	CAPTURE(channels);
+	NumberedPcm pcm({48'000, channels, channels});
+	Recorder recorder;
+	AudioTimeline timeline;
+	timeline.tick(playingTick(pcm), recorder);
+	REQUIRE_FALSE(recorder.chunks.empty());
+	CHECK(recorder.chunks.front().channels == channels);
+	CHECK(recorder.chunks.front().layout == channels);
+	CHECK(recorder.intact);
 }
 
 TEST_CASE("AudioTimeline is silent when the playhead is not within a clip")

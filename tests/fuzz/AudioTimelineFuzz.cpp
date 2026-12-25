@@ -72,6 +72,13 @@ Int128 clampTime(Int128 time)
 	return std::clamp(time, kMinTime, kMaxTime);
 }
 
+// Whether OBS has a layout for the channels and it is the one given.
+bool hasLayout(const PcmFormat &format)
+{
+	return format.layout == format.channels &&
+	       ((format.channels >= 1 && format.channels <= 6) || format.channels == 8);
+}
+
 // Far enough from the ends of the clock that no sum in a tick reaches them.
 bool farFromEnds(Int128 time)
 {
@@ -185,7 +192,7 @@ public:
 		const bool audibleRate = tick.rate == 1000 || (tick.slowMotion && tick.rate >= 250 && tick.rate <= 999);
 		if (tick.withAudio && tick.pcm && tick.playing && !tick.scrubbing && audibleRate &&
 		    tick.position >= tick.clipStart && tick.clipEnd > tick.clipStart && format.sampleRate > 0 &&
-		    format.sampleRate <= 192'000 && format.channels > 0 && format.channels <= kMaxPcmChannels) {
+		    format.sampleRate <= 192'000 && hasLayout(format)) {
 			rate_ = divideRounded(Int128{format.sampleRate} * tick.rate, 1000);
 		}
 		const Int128 clipLength = Int128{tick.clipEnd.count()} - tick.clipStart.count();
@@ -550,8 +557,9 @@ PcmFormat readFormat(FuzzInput &input)
 	if (format.sampleRate == 0) {
 		format.sampleRate = static_cast<uint32_t>(input.below(200'000));
 	}
-	format.channels = input.byte() % 10;
-	format.layout = format.channels;
+	const uint8_t shape = input.byte();
+	format.channels = shape % 10;
+	format.layout = shape < 200 ? format.channels : (shape - 200u) / 6;
 	return format;
 }
 
