@@ -232,8 +232,10 @@ Playhead is deterministic and never reads a clock: it is moved by the elapsed ti
 is given. Speeds are in thousandths of real time, from 50 to 4000, negative for
 reverse. Stepping pauses and moves by whole frames. Scrubbing runs at half speed for
 the first 250 ms it is held, then speeds up to four times real time at 1500 ms. The
-speed presets that the faster and slower controls move between are 250, 500, 750, 1000
-and 2000.
+hotkeys and the dock's buttons can hold a scrub at the same time: it goes the way of the
+latest hold still there and ends with the last one, or when a clip is loaded. Each new
+hold and each change of direction begins the speeding up again. The speed presets that
+the faster and slower controls move between are 250, 500, 750, 1000 and 2000.
 
 ### The decode planner
 
