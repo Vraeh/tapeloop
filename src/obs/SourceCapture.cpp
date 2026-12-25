@@ -300,9 +300,9 @@ void SourceCapture::stop()
 }
 
 // After an encoder error libobs can wait on itself for good, on a thread that holds the
-// encoder's lock. Releasing the output or the encoder would wait for that thread, and
-// removing the view would free the mix under it. The view's own lock is only taken to draw,
-// and a reference to the source kept there would hold up the next scene collection.
+// encoder's lock. Releasing the output would wait for that thread, and removing the view
+// would free the mix under it. The view's own lock is only held briefly, to draw and to mix
+// audio, and a reference to the source kept there would hold up the next scene collection.
 void SourceCapture::leaveEncoder()
 {
 	const OBSSourceAutoRelease source = obs_weak_source_get_source(source_);
