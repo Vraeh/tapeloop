@@ -52,9 +52,12 @@ three columns, Source, Shown and Buffer.
   sequence").
 - Buffer says what the buffer is doing: "Stopped", "Waiting for a picture"
   (display, window and game captures have no picture until something shows them),
-  "Encoder failed", or the seconds and megabytes it holds, as "%1 s, %2 MB". A
-  tooltip on the status says more when a buffer is not on the best path, for
-  instance when it is encoded by x264.
+  "Waiting for video memory" (Tapeloop tries again on its own), "Not enough video
+  memory" (it no longer does; the tooltip says what to do), "Too large to capture"
+  (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
+  holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
+  cannot start or is not on the best path, for instance when it is encoded by x264
+  or video memory is short.
 
 Below the list are the settings every buffer shares:
 

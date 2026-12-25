@@ -55,6 +55,7 @@ public:
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
 	std::string introMissing;
 	std::string outroMissing;
+	std::vector<std::string> logged;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
 	{
@@ -224,6 +225,7 @@ public:
 		controls.emplace_back(control, pressed);
 	}
 	void seekPlayer(tapeloop::Nanoseconds position) override { seeks.push_back(position); }
+	void log(const std::string &message) override { logged.push_back(message); }
 	bool toggleRunning() override
 	{
 		if (!manualEnabled) {

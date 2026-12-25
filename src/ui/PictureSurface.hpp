@@ -25,6 +25,9 @@ public:
 	// size is in device pixels. False when it cannot.
 	virtual bool attach(uintptr_t window, uint32_t width, uint32_t height) = 0;
 	virtual void resize(uint32_t width, uint32_t height) = 0;
+	// The window may be on another screen, or its screen may have changed between SDR and
+	// HDR: takes the color space of the one it is on now.
+	virtual void updateColorSpace() = 0;
 	// Disabled, it draws nothing and costs nothing.
 	virtual void setEnabled(bool enabled) = 0;
 	// Stops drawing into the window, which may then go.
