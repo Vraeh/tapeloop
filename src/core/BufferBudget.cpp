@@ -14,6 +14,14 @@ uint64_t automaticBufferBudget(uint64_t physicalMemory) noexcept
 	return physicalMemory == 0 ? std::numeric_limits<uint64_t>::max() : physicalMemory / 4;
 }
 
+uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept
+{
+	if (budget == std::numeric_limits<uint64_t>::max()) {
+		return budget;
+	}
+	return budget - std::min(budget / 2, playback);
+}
+
 uint64_t bufferBudget(int64_t settingMiB, uint64_t physicalMemory) noexcept
 {
 	if (settingMiB <= 0) {

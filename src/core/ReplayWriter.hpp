@@ -64,6 +64,9 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
+	// Why the folder that the capture made its own in could not be opened to flush it, so
+	// that they may not outlive a power loss. Empty when nothing was left unflushed.
+	std::string warning;
 };
 
 // Where the files of a replay are, for one played while they are being written: set once
@@ -146,7 +149,8 @@ private:
 		std::unordered_map<GopKey, Place, GopKeyHash> written;
 	};
 
-	void prepareFolder();
+	// Returns the warning of WrittenReplay.
+	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
 	// Fills in where the GOPs of the source landed.
 	void writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written);
