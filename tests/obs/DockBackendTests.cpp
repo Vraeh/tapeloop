@@ -56,8 +56,8 @@ public:
 	tapeloop::test::TempDirectory dir;
 };
 
-// Runs the UI thread's tasks until the condition holds, as what the store's thread read is
-// taken in one.
+// Runs the UI thread's tasks until the condition holds, as what the store read is taken
+// in one.
 bool runUntil(const std::function<bool()> &condition)
 {
 	return tapeloop::test::waitFor(

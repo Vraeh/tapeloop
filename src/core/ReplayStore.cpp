@@ -5,7 +5,6 @@
 
 #include "core/FileIo.hpp"
 
-#include <algorithm>
 #include <exception>
 #include <iterator>
 #include <memory>
@@ -31,17 +30,34 @@ void StoreRead::make() noexcept
 	done_.store(true, std::memory_order_release);
 }
 
-ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); }) {}
+ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); })
+{
+	try {
+		reader_ = std::thread([this] { runReads(); });
+	} catch (...) {
+		// The first thread runs already, and destroying it unjoined would end the process.
+		stop();
+		throw;
+	}
+}
 
 ReplayStore::~ReplayStore()
+{
+	stop();
+}
+
+void ReplayStore::stop()
 {
 	{
 		const std::lock_guard lock(mutex_);
 		stopping_ = true;
-		reads_.clear();
 	}
 	wake_.notify_all();
+	readWake_.notify_all();
 	worker_.join();
+	if (reader_.joinable()) {
+		reader_.join();
+	}
 }
 
 uint64_t ReplayStore::write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files)
@@ -85,9 +101,9 @@ std::shared_ptr<const StoreRead> ReplayStore::ask(StoreRead::Kind kind, std::fil
 	auto read = std::make_shared<StoreRead>(kind, std::move(path));
 	{
 		const std::lock_guard lock(mutex_);
-		reads_.push_back(read);
+		(kind == StoreRead::Kind::Index ? indexReads_ : looks_).push_back(read);
 	}
-	wake_.notify_one();
+	readWake_.notify_one();
 	return read;
 }
 
@@ -136,31 +152,12 @@ uint64_t ReplayStore::enqueue(Job job)
 	return ticket;
 }
 
-bool ReplayStore::readNext() const noexcept
-{
-	return !reads_.empty() && std::all_of(jobs_.begin(), jobs_.end(),
-					      [](const Job &job) { return job.kind == StoreResult::Kind::Scan; });
-}
-
 void ReplayStore::run() noexcept
 {
 	lowPriority_ = lowerThreadIoPriority() ? 1 : 2;
 	std::unique_lock lock(mutex_);
 	while (true) {
-		wake_.wait(lock, [this] { return stopping_ || !jobs_.empty() || !reads_.empty(); });
-		if (readNext()) {
-			std::shared_ptr<StoreRead> read = reads_.front().lock();
-			reads_.pop_front();
-			lock.unlock();
-			if (read) {
-				read->make();
-				// What nobody waits for any more goes here, outside the lock.
-				read.reset();
-				readsDone_.fetch_add(1, std::memory_order_release);
-			}
-			lock.lock();
-			continue;
-		}
+		wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
 		if (jobs_.empty()) {
 			return;
 		}
@@ -178,6 +175,28 @@ void ReplayStore::run() noexcept
 		results_.splice(results_.end(), job.slot);
 		jobs_.pop_front();
 		idle_.notify_all();
+	}
+}
+
+void ReplayStore::runReads() noexcept
+{
+	std::unique_lock lock(mutex_);
+	while (true) {
+		readWake_.wait(lock, [this] { return stopping_ || !indexReads_.empty() || !looks_.empty(); });
+		if (stopping_) {
+			return;
+		}
+		std::deque<std::weak_ptr<StoreRead>> &next = indexReads_.empty() ? looks_ : indexReads_;
+		std::shared_ptr<StoreRead> read = next.front().lock();
+		next.pop_front();
+		lock.unlock();
+		if (read) {
+			read->make();
+			// What nobody waits for any more goes here, outside the lock.
+			read.reset();
+			readsDone_.fetch_add(1, std::memory_order_release);
+		}
+		lock.lock();
 	}
 }
 

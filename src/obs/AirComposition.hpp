@@ -72,8 +72,8 @@ public:
 // are private copies of the user's picked ones, made ahead of the first use because they
 // read their settings on a later tick and open their own video on a thread, and the intro
 // and outro private media or image sources, all made and released here. Whether the file
-// of an intro or outro is there is for the store's thread to look, and its source is made
-// once it was found. Everything runs on the UI thread except the signals and the tick,
+// of an intro or outro is there is for the store to look, and its source is made once it
+// was found. Everything runs on the UI thread except the signals and the tick,
 // which only note what they saw for the UI thread to act on.
 class AirComposition {
 public:
@@ -108,7 +108,7 @@ public:
 	// The file of an intro or outro the settings ask for and that could not be made, empty
 	// when there is none or the store has not looked yet. As of its last look, asked for
 	// when the settings change, when a replay is about to go on air and when one has gone
-	// off.
+	// off, unless that was by closing.
 	std::string missingIntro() const;
 	std::string missingOutro() const;
 	// Whether the channel is empty or holds the composition.
@@ -123,8 +123,9 @@ public:
 	// nothing is on air, and when there is no transition to go back with or another source
 	// took the channel, in which case the composition is taken off at once.
 	bool leave();
-	// Takes the composition off air at once. The listener hears nothing.
-	void cut();
+	// Takes the composition off air at once. The listener hears nothing. A missing intro or
+	// outro is looked for again for the next replay, which none is when closing.
+	void cut(bool closing = false);
 	// Takes the composition off air and releases everything it made, for good. Before
 	// libobs shuts down, as the sources it made belong to other modules.
 	void destroy();
@@ -188,7 +189,7 @@ private:
 	void watch(obs_source_t *media, obs_source_t *transition, uint64_t deadline);
 	// Empties the channel too when asked and it still holds what the composition put
 	// there.
-	void offAir(bool emptyChannel);
+	void offAir(bool emptyChannel, bool closing = false);
 
 	void onTask(const Task &task);
 	void probeDuration();

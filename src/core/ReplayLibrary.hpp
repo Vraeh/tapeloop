@@ -36,7 +36,8 @@ struct Replay {
 	std::filesystem::path manifest;
 	std::vector<ReplaySource> sources;
 	// For a replay captured since OBS started, its frames, and once stored where its GOPs
-	// are. Null for one found on disk: readReplayIndex reads it when it is played.
+	// are, until the buffers let go of it. Null then and for one found on disk: the store
+	// reads it to play it.
 	std::shared_ptr<const ReplayIndex> index;
 	// Per source of the index and per GOP, the buffer's own GOP until the buffer lets go of
 	// it. Empty for a replay found on disk.

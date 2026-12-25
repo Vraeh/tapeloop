@@ -4,7 +4,7 @@
 #include "../core/AllocationCounter.hpp"
 #include "../core/FakeDecoder.hpp"
 #include "../core/FifoWatchdog.hpp"
-#include "../core/LeaseHolder.hpp"
+#include "../core/HeldFiles.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "LogCounter.hpp"
@@ -82,6 +82,8 @@ using tapeloop::obs::TransitionTemplate;
 using tapeloop::test::captureOf;
 using tapeloop::test::FakeDecoder;
 using tapeloop::test::Gops;
+using tapeloop::test::HeldRead;
+using tapeloop::test::HeldWrites;
 using tapeloop::test::kMediaStandInId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
@@ -721,34 +723,23 @@ struct EventSetup : AirSetup {
 	CaptureManager manager{host};
 };
 
-#ifdef __linux__
-
 // A sequence, and a replay found on disk as a server that does not answer leaves it: whoever
-// opens its manifest waits until the test lets the lease go, or gives up after 2 s.
+// opens its manifest waits until the test lets it go.
 struct SlowSetup : AirSetup {
-	SlowSetup()
-	{
-		if (!slow.held()) {
-			SKIP("no lease can be taken here");
-		}
-	}
-
-	// Picks the replay, as the dock does, and returns once the store's thread is reading it.
+	// Picks the replay, as the dock does, and returns once the store is reading it.
 	void pickFound()
 	{
 		REQUIRE(library.pick(found));
 		sequence->cueCurrent();
-		REQUIRE(slow.waitAsked(10s));
+		REQUIRE(HeldRead::waitAsked());
 		CHECK(store.readsDone() == 0);
 	}
 
 	const std::filesystem::path manifest =
 		tapeloop::ReplayWriter().write(captureOf(folder.path(), {sourceOf("a", makeGops(120))})).manifest;
 	const uint64_t found = addFound(library, manifest);
-	tapeloop::test::LeaseHolder slow{manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s};
+	const HeldRead slow{manifest};
 };
-
-#endif
 
 // OBS's program: its transition on channel 0, showing a scene.
 struct ProgramSetup : EventSetup {
@@ -1184,10 +1175,10 @@ TEST_CASE_METHOD(ObsFixture, "a replay that did not go on air says why until the
 		CHECK(refusalOf(unreadable) == AirRefusal::NotReady);
 		CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
 		CHECK(logged.lines == 1);
-		// Asked again, it is read again.
-		CHECK(refusalOf(unreadable) == AirRefusal::NotReady);
-		CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::Unreadable; }));
-		CHECK(logged.lines == 2);
+		// Asked again, it is read again, and says what it was last time meanwhile.
+		CHECK(refusalOf(unreadable) == AirRefusal::Unreadable);
+		CHECK(runUntil([&] { return logged.lines == 2; }));
+		CHECK(setup.sequence->airRefusal() == AirRefusal::Unreadable);
 	}
 	setup.library.unpick();
 
@@ -1313,26 +1304,22 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose manifest is a named pipe is refused
 
 #endif
 
-#ifdef __linux__
-
 TEST_CASE_METHOD(ObsFixture, "a replay still being read neither holds the UI thread nor goes on air by itself",
 		 "[obs][sequence][air]")
 {
 	SlowSetup setup;
 	const tapeloop::test::LogCounter logged("is still being read, so it does not go on air");
-	const auto start = std::chrono::steady_clock::now();
 	REQUIRE(setup.library.pick(setup.found));
 	setup.sequence->cueCurrent();
+	// Reading the manifest here would wait until HeldRead gives up, and go on air.
 	CHECK_FALSE(setup.sequence->putOnAir(setup.found));
 	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
-	// Opening the manifest here would have waited for the 2 s.
-	CHECK(std::chrono::steady_clock::now() - start < 1s);
 	CHECK(setup.store.readsDone() == 0);
 	CHECK(setup.sequence->cuedReplay() == 0);
 	CHECK(logged.lines == 1);
 
-	REQUIRE(setup.slow.waitAsked(10s));
-	setup.slow.letGo();
+	REQUIRE(HeldRead::waitAsked());
+	HeldRead::letGo();
 	CHECK(runUntil([&] { return setup.sequence->airRefusal() == AirRefusal::None; }));
 	CHECK(cuedOn(*setup.sequence, setup.found, "a"));
 	CHECK(holdsFor(200ms, [&] { return channelName().empty() && !setup.sequence->air().onAir(); }));
@@ -1384,8 +1371,8 @@ TEST_CASE_METHOD(ObsFixture, "a read that ends too late for its replay is droppe
 	};
 	CHECK(asExpected());
 
-	setup.slow.letGo();
-	// The store reads in order, so once this one is done so is the one dropped.
+	HeldRead::letGo();
+	// The store reads indexes in order, so once this one is done so is the one dropped.
 	const auto after = setup.store.readIndex(setup.manifest);
 	REQUIRE(runUntil([&] { return after->done(); }));
 	CHECK(after->index());
@@ -1414,7 +1401,7 @@ TEST_CASE_METHOD(ObsFixture, "a read that ends too late leaves the next replay f
 	CHECK_FALSE(setup.sequence->putOnAir(next));
 	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
 
-	setup.slow.letGo();
+	HeldRead::letGo();
 	CHECK(cuedOn(*setup.sequence, next, "b"));
 	CHECK(setup.store.readsDone() == 2);
 	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
@@ -1436,7 +1423,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay captured goes on air while another one is
 	REQUIRE(setup.library.pick(setup.found));
 	setup.sequence->cueCurrent();
 	const uint64_t token = setup.sequence->state().token();
-	setup.slow.letGo();
+	HeldRead::letGo();
 	REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
 	CHECK(holdsFor(100ms,
 		       [&] { return setup.sequence->state().token() == token && setup.sequence->cuedReplay() == 0; }));
@@ -1446,7 +1433,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay captured goes on air while another one is
 	CHECK(setup.store.readsDone() == 2);
 }
 
-TEST_CASE_METHOD(ObsFixture, "closing with a read under way takes no longer than the read", "[obs][sequence][air]")
+TEST_CASE_METHOD(ObsFixture, "closing with a read under way leaves the read to the store", "[obs][sequence][air]")
 {
 	registerReplaySource({});
 	const UiTasks ui;
@@ -1457,19 +1444,15 @@ TEST_CASE_METHOD(ObsFixture, "closing with a read under way takes no longer than
 		tapeloop::ReplayWriter().write(captureOf(folder.path(), {sourceOf("a", makeGops(2))})).manifest);
 	std::optional<ReplayStore> store(std::in_place);
 	std::optional<SequencePlayer> sequence(std::in_place, library, *store);
-	tapeloop::test::LeaseHolder slow(library.find(found)->manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s);
-	if (!slow.held()) {
-		SKIP("no lease can be taken here");
-	}
+	const HeldRead slow(library.find(found)->manifest);
 	sequence->cueCurrent();
-	REQUIRE(slow.waitAsked(10s));
+	REQUIRE(HeldRead::waitAsked());
 
-	// In the order the plugin goes in. Only the store waits, for the open under way.
-	const auto start = std::chrono::steady_clock::now();
+	// In the order the plugin goes in. Only the store waits for the read under way.
 	sequence.reset();
-	CHECK(std::chrono::steady_clock::now() - start < 1s);
+	CHECK(store->readsDone() == 0);
+	HeldRead::letGo();
 	store.reset();
-	CHECK(std::chrono::steady_clock::now() - start < 10s);
 	UiTasks::run();
 	obs_wait_for_destroy_queue();
 }
@@ -1495,7 +1478,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air without an intro still being 
 
 	SECTION("found with the replay on air, it is there for the next one")
 	{
-		setup.slow.letGo();
+		HeldRead::letGo();
 		REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
 		CHECK(holdsFor(100ms,
 			       [&] { return setup.phase() == AirPhase::Source && !setup.sequence->air().hasIntro(); }));
@@ -1509,13 +1492,11 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air without an intro still being 
 		setup.sequence->takeOffAir();
 		settings.intro.path = (media.path() / "gone.png").string();
 		setup.sequence->setAir(settings);
-		setup.slow.letGo();
+		HeldRead::letGo();
 		CHECK(runUntil([&] { return setup.sequence->air().missingIntro() == settings.intro.path; }));
 		CHECK_FALSE(setup.sequence->air().hasIntro());
 	}
 }
-
-#endif
 
 TEST_CASE_METHOD(ObsFixture, "a replay whose footage is gone from disk cannot be read", "[obs][sequence][air]")
 {
@@ -1544,15 +1525,22 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose footage is gone from disk cannot be
 	CHECK(channelName().empty());
 	CHECK(logged.lines == 1);
 
-	// Back in its place, the next press reads it again.
+	// Each press reads it again, and says at once what is known of it.
+	CHECK_FALSE(setup.sequence->putOnAir(found));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::Unreadable);
+	CHECK(runUntil([&] { return logged.lines == 2; }));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::Unreadable);
+
+	// Back in its place.
 	std::filesystem::rename(moved, segments.front());
 	CHECK_FALSE(setup.sequence->putOnAir(found));
-	CHECK(setup.sequence->airRefusal() == AirRefusal::NotReady);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::Unreadable);
 	CHECK(cuedOn(*setup.sequence, found, "a"));
 	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
 	CHECK(setup.sequence->putOnAir(found));
 	CHECK(playing(*setup.sequence) == "a");
-	CHECK(logged.lines == 1);
+	CHECK(logged.lines == 2);
+	CHECK(setup.store.readsDone() == 3);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay saved this session goes on air with nothing to read first",
@@ -1578,6 +1566,34 @@ TEST_CASE_METHOD(ObsFixture, "a replay saved this session goes on air with nothi
 	CHECK(cuedOn(*setup.sequence, id, "a"));
 	CHECK(setup.sequence->putOnAir(id));
 	CHECK(setup.store.readsDone() == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay saved a while ago goes on air while another one is being saved",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	Gops gops = makeGops(120);
+	std::optional<tapeloop::ReplayCapture> capture(captureOf(setup.folder.path(), {sourceOf("b", gops)}));
+	const uint64_t id = setup.library.addCaptured(*capture, "Broadcast");
+	tapeloop::WrittenReplay written = tapeloop::ReplayWriter().write(*capture);
+	REQUIRE(setup.library.stored(id, written.manifest, std::move(written.index)));
+	capture.reset();
+	gops.clear();
+	setup.library.releaseExpired();
+	REQUIRE(setup.library.pick(setup.captured.id()));
+	setup.sequence->cueCurrent();
+	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a"));
+	CHECK(setup.store.readsDone() == 0);
+
+	const HeldWrites writes;
+	setup.store.write(captureOf(setup.folder.path() / "next", {sourceOf("c", makeGops(2))}));
+	REQUIRE(setup.library.pick(id));
+	setup.sequence->cueCurrent();
+	REQUIRE(cuedOn(*setup.sequence, id, "b"));
+	CHECK(setup.store.readsDone() == 1);
+	REQUIRE(setup.sequence->putOnAir(id));
+	CHECK(playing(*setup.sequence) == "b");
+	CHECK(setup.store.pending() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay that finds the channel taken on its way on air says so and leaves it",
@@ -2756,6 +2772,31 @@ TEST_CASE_METHOD(ObsFixture, "an intro whose file is missing is looked for again
 
 	sequence.reset();
 	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "closing does not look for a missing intro and outro again", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, (setup.folder.path() / "intro.png").string(), 500ms};
+	air.outro = {AirMediaKind::Video, (setup.folder.path() / "outro.mp4").string()};
+	setAir(*setup.sequence, air);
+	SECTION("off air")
+	{
+		CHECK(setup.store.readsDone() == 2);
+	}
+	SECTION("on air")
+	{
+		setup.putOnAir();
+		REQUIRE(runUntil([&] { return setup.store.readsDone() == 4; }));
+	}
+	const uint64_t looks = setup.store.readsDone();
+	setup.sequence->close();
+	CHECK(setup.phase() == AirPhase::Live);
+	// The store looks in order, so any look closing asked for is counted before this one.
+	const auto after = setup.store.lookFor(setup.folder.path() / "any.png");
+	REQUIRE(runUntil([&] { return after->done() && setup.store.readsDone() > looks; }));
+	CHECK(setup.store.readsDone() == looks + 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "without OBS's fade, a replay cuts on air and off", "[obs][sequence][air]")

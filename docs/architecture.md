@@ -106,15 +106,23 @@ Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure 
 with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
 the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
 
-### The store's thread
+### The store's two threads
 
 ReplayStore runs every write of a replay or its tags and every folder scan on one
 thread of its own at low I/O priority, one job at a time in the order they were asked
 for. The UI thread asks for jobs and collects their results with `poll()`. ReplayWriter
-is used only on this thread. The same thread reads what the UI thread must not wait for:
-the index of a replay found on disk, and whether the file of an intro or outro is there.
-These reads go behind the writes and ahead of the scans, and one that nobody holds any
-more when its turn comes is skipped.
+is used only on this thread.
+
+A second thread reads what the UI thread must not wait for: the index of a replay whose
+footage is not in the buffers, and whether the file of an intro or outro is there. It
+runs at normal priority, because someone is about to press "Put on air". Jobs and reads
+do not wait for each other, so a replay can be picked and put on air while another one
+is being saved or a folder is being scanned. No lock is needed between them: a finished
+replay's files are not replaced, and a tag edit only writes the manifest's tag slots,
+which reading the index does not use. Reads run one at a time, the indexes ahead of the
+intros and outros, and one that nobody holds any more when its turn comes is skipped.
+If the folder of an intro or outro does not answer, an index still waits for the one
+look already under way.
 
 ### Each player's decoding thread
 
@@ -274,12 +282,14 @@ forward at the speed it has. With nothing on air, the current replay is cued: th
 replay source holds its first clip paused on its first frame, for the dock's player and
 the controls, and nothing goes on the channel.
 
-A replay captured this session has its index in memory. One found on disk does not, so
-the sequence has the store read it once the replay is the current one, and looks for its
-footage files then too. Until that ends the replay is neither cued nor goes on air: a
-press is refused as not ready, and does not put the replay on air later by itself. The
-graphics thread's tick sees that a read ended and queues a UI task, which takes the
-result only if the replay is still the current one.
+A replay whose footage is still in the buffers has its index in memory. Any other, saved
+a while ago or found on disk, does not, so the sequence has the store read it once the
+replay is the current one, and look for its footage files then too. Until that ends the
+replay is neither cued nor goes on air: a press is refused as not ready, and does not
+put the replay on air later by itself. A press on a replay whose read failed is refused
+as unreadable, and has it read again. The graphics thread's tick sees that a read ended
+and queues a UI task, which takes the result only if the replay is still the current
+one.
 
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one

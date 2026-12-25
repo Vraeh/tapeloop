@@ -138,8 +138,14 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		}
 		if (ahead_.failed) {
 			// Whoever asks again may have brought the file back.
-			ahead_.failed = false;
-			lookAhead();
+			if (!ahead_.read) {
+				ahead_.read = store_.readIndex(replay->manifest);
+			}
+			refusal_ = AirRefusal::Unreadable;
+			blog(LOG_WARNING,
+			     "[tapeloop] Replay %llu could not be read, so it does not go on air; reading it again",
+			     static_cast<unsigned long long>(id));
+			return false;
 		}
 		refusal_ = AirRefusal::NotReady;
 		blog(LOG_INFO, "[tapeloop] Replay %llu is still being read, so it does not go on air",
@@ -251,7 +257,7 @@ void SequencePlayer::close()
 	closed_ = true;
 	refusal_ = AirRefusal::None;
 	// Off air first, so that nothing below shows the outro or starts the way back.
-	air_.cut();
+	air_.cut(true);
 	// cutShort() goes to the outro when there is one; cut short again, the replay is live.
 	while (state_.phase() != AirPhase::Live) {
 		state_.cutShort();
@@ -358,7 +364,7 @@ void SequencePlayer::lookAhead()
 		}
 		ahead_.replay = id;
 	}
-	if (ahead_.index || ahead_.failed) {
+	if (ahead_.index || (ahead_.failed && !ahead_.read)) {
 		return;
 	}
 	std::shared_ptr<const ReplayIndex> index = replay->index;
@@ -376,6 +382,7 @@ void SequencePlayer::lookAhead()
 		ahead_.files = filesOf(*replay, index);
 		ahead_.live = replay->live;
 	}
+	const bool refused = refusal_ == AirRefusal::NotReady || (ahead_.failed && refusal_ == AirRefusal::Unreadable);
 	ahead_.read.reset();
 	ahead_.index = std::move(index);
 	ahead_.failed = !ahead_.index;
@@ -383,7 +390,7 @@ void SequencePlayer::lookAhead()
 		blog(LOG_WARNING, "[tapeloop] Replay %llu cannot be read, so it cannot go on air",
 		     static_cast<unsigned long long>(id));
 	}
-	if (refusal_ == AirRefusal::NotReady) {
+	if (refused) {
 		refusal_ = ahead_.failed ? AirRefusal::Unreadable : AirRefusal::None;
 	}
 }

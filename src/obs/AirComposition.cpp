@@ -208,9 +208,9 @@ bool AirComposition::leave()
 	return true;
 }
 
-void AirComposition::cut()
+void AirComposition::cut(bool closing)
 {
-	offAir(true);
+	offAir(true, closing);
 }
 
 void AirComposition::destroy()
@@ -499,7 +499,7 @@ void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64
 	reprobe_ = false;
 }
 
-void AirComposition::offAir(bool emptyChannel)
+void AirComposition::offAir(bool emptyChannel, bool closing)
 {
 	const bool wasOnAir = onChannel_ != nullptr;
 	watch(nullptr, nullptr, 0);
@@ -527,7 +527,7 @@ void AirComposition::offAir(bool emptyChannel)
 	}
 	shown_ = AirPhase::Live;
 	leaving_ = false;
-	applyMedia(true);
+	applyMedia(!closing);
 }
 
 void AirComposition::onTask(const Task &task)

@@ -276,12 +276,14 @@ Dock messages:
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
   read, so it cannot go on air`. Check the replay in the list; its files, or some of the
-  footage in its `data` folder, may be gone. Putting it on air again reads it again.
+  footage in its `data` folder, may be gone. Putting it on air again reads it again, and
+  the message goes if that works: then ask once more. Log at that press: `Replay %llu
+  could not be read, so it does not go on air; reading it again`.
 - "That replay is still being read from disk, so it did not go on air. Try again in a
-  moment." A replay from an earlier session is read from disk when you select it. The
-  message goes once it is read, and the replay goes on air only when you ask again. If
-  it stays long, the disk or network folder is slow or does not answer. Log: `Replay
-  %llu is still being read, so it does not go on air`.
+  moment." A replay older than the buffer length, or from an earlier session, is read
+  from disk when you select it. The message goes once it is read, and the replay goes on
+  air only when you ask again. If it stays long, the disk or network folder is slow or
+  does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." See "Replay list and files".
 - "That replay has no shown source that can play, so it did not go on air." Usually
   every source the replay has is unticked under "Shown" in the dock, or has fewer than

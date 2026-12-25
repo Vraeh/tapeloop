@@ -5,6 +5,8 @@
 
 #include "core/FileIo.hpp"
 
+#include "AllocationCounter.hpp"
+#include "HeldFiles.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
@@ -15,13 +17,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 using tapeloop::Clip;
+using tapeloop::File;
 using tapeloop::Gop;
 using tapeloop::ReplayStore;
 using tapeloop::StoreRead;
@@ -29,6 +34,8 @@ using tapeloop::StoreResult;
 using tapeloop::test::captureOf;
 using tapeloop::test::fileBytes;
 using tapeloop::test::Gops;
+using tapeloop::test::HeldRead;
+using tapeloop::test::HeldWrites;
 using tapeloop::test::makeGops;
 using tapeloop::test::readManifest;
 using tapeloop::test::requireReadsBack;
@@ -40,46 +47,21 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Keeps whoever writes a replay file waiting at its first step until it is let go: with
-// it the store's thread is busy for as long as a test needs. Made after the store, so
-// that a test that fails lets go before the store closes.
-class HeldWrites {
-public:
-	HeldWrites()
-	{
-		held() = true;
-		tapeloop::setFileHook([](tapeloop::FileStep, uint64_t, size_t) {
-			while (held()) {
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
-		});
+bool waitUntil(const std::function<bool()> &condition)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!condition()) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	~HeldWrites()
-	{
-		letGo();
-		tapeloop::setFileHook(nullptr);
-	}
-
-	HeldWrites(const HeldWrites &) = delete;
-	HeldWrites &operator=(const HeldWrites &) = delete;
-
-	static void letGo() { held() = false; }
-
-private:
-	static std::atomic<bool> &held()
-	{
-		static std::atomic<bool> value{false};
-		return value;
-	}
-};
+	return true;
+}
 
 bool waitFor(const std::shared_ptr<const StoreRead> &read)
 {
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-	while (!read->done() && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	return read->done();
+	return waitUntil([&read] { return read->done(); });
 }
 
 } // namespace
@@ -308,46 +290,126 @@ TEST_CASE("the store gives no index for a replay whose GOPs are gone")
 	CHECK_FALSE(partial->index());
 }
 
-TEST_CASE("a read waits for the captures asked for and goes ahead of a scan")
+TEST_CASE("a read waits for no capture or tag edit")
 {
 	TempDirectory dir;
 	const Gops gops = makeGops(4);
 	ReplayStore store;
-	const HeldWrites writes;
 	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
-	store.scan(dir.path());
-	// Asked for before the replay is written: there is an index only if the capture went first.
-	const std::shared_ptr<const StoreRead> index = store.readIndex(dir.path() / "two.tplp");
+	store.waitUntilIdle();
+	const fs::path one = dir.path() / "one.tplp";
+
+	const HeldWrites writes;
 	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
-	const std::shared_ptr<const StoreRead> late = store.lookFor(dir.path() / "two.tplp");
-	CHECK(store.pending() == 3);
-	CHECK_FALSE(index->done());
-	CHECK_FALSE(index->index());
-	CHECK_FALSE(late->found());
-	HeldWrites::letGo();
+	store.writeTags(one, {"Goal"});
+	const std::shared_ptr<const StoreRead> index = store.readIndex(one);
+	const std::shared_ptr<const StoreRead> look = store.lookFor(one);
 	REQUIRE(waitFor(index));
 	CHECK(index->index());
-	REQUIRE(waitFor(late));
-	CHECK(late->found());
-	store.waitUntilIdle();
-	CHECK(store.poll().size() == 3);
+	REQUIRE(waitFor(look));
+	CHECK(look->found());
+	CHECK(store.pending() == 2);
+}
 
-	// A scan alone in the queue lets a read asked for after it by.
-	HeldWrites again;
-	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "three"));
+TEST_CASE("a capture and a tag edit wait for no read")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(4);
+	ReplayStore store;
+	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	store.waitUntilIdle();
+	const fs::path one = dir.path() / "one.tplp";
+
+	const HeldRead held(one);
+	const std::shared_ptr<const StoreRead> index = store.readIndex(one);
+	REQUIRE(HeldRead::waitAsked());
+	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	store.writeTags(one, {"Goal"});
+	CHECK(waitUntil([&store] { return store.pending() == 0; }));
+	CHECK_FALSE(index->done());
+	CHECK_FALSE(index->index());
+	HeldRead::letGo();
+	REQUIRE(waitFor(index));
+	CHECK(index->index());
+}
+
+TEST_CASE("a read does not wait for a scan under way")
+{
+	TempDirectory dir;
+	const fs::path broadcast = dir.path() / "Liga";
+	const Gops gops = makeGops(4);
+	ReplayStore store;
+	store.write(captureOf(broadcast, {sourceOf("a", gops)}, "one"));
+	store.write(captureOf(broadcast, {sourceOf("a", gops)}, "two"));
+	store.waitUntilIdle();
+	store.poll();
+
+	const HeldRead held(broadcast / "one.tplp");
 	store.scan(dir.path());
-	const std::shared_ptr<const StoreRead> before = store.lookFor(dir.path() / "three.tplp");
-	HeldWrites::letGo();
-	bool scanned = false;
-	while (!scanned) {
-		for (const StoreResult &result : store.poll()) {
-			if (result.kind == StoreResult::Kind::Scan) {
-				scanned = true;
-				CHECK(before->done());
-			}
-		}
+	REQUIRE(HeldRead::waitAsked());
+	const std::shared_ptr<const StoreRead> index = store.readIndex(broadcast / "two.tplp");
+	REQUIRE(waitFor(index));
+	CHECK(index->index());
+	CHECK(store.pending() == 1);
+	HeldRead::letGo();
+	store.waitUntilIdle();
+	const std::vector<StoreResult> results = store.poll();
+	REQUIRE(results.size() == 1);
+	REQUIRE(results.front().scan);
+	CHECK(results.front().scan->replays.size() == 2);
+}
+
+TEST_CASE("an index is read ahead of the looks waiting")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(4);
+	ReplayStore store;
+	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	store.waitUntilIdle();
+
+	const HeldRead held(dir.path() / "one.tplp");
+	const std::shared_ptr<const StoreRead> first = store.readIndex(dir.path() / "one.tplp");
+	REQUIRE(HeldRead::waitAsked());
+	const std::shared_ptr<const StoreRead> look = store.lookFor(dir.path() / "one.tplp");
+	const std::shared_ptr<const StoreRead> second = store.readIndex(dir.path() / "two.tplp");
+	HeldRead::holdInstead(dir.path() / "two.tplp");
+	REQUIRE(HeldRead::waitAsked());
+	CHECK(first->done());
+	CHECK_FALSE(look->done());
+	HeldRead::letGo();
+	REQUIRE(waitFor(look));
+	CHECK(second->index());
+	CHECK(look->found());
+}
+
+TEST_CASE("a replay being read keeps no job from its files")
+{
+	TempDirectory dir;
+	const fs::path broadcast = dir.path() / "Liga";
+	const Gops gops = makeGops(6);
+	ReplayStore store;
+	store.write(captureOf(broadcast, {sourceOf("a", slice(gops, 0, 4))}, "one"));
+	store.waitUntilIdle();
+	store.poll();
+	const fs::path manifest = broadcast / "one.tplp";
+
+	const File index(manifest, File::Mode::ReadOnly);
+	const File footage(broadcast / "data" / "a-000001.tpls", File::Mode::ReadOnly);
+	store.writeTags(manifest, {"Goal"});
+	// The same name again, and the segment open here takes its new GOPs.
+	store.write(captureOf(broadcast, {sourceOf("a", slice(gops, 2, 6))}, "one"));
+	store.scan(dir.path());
+	store.waitUntilIdle();
+	const std::vector<StoreResult> results = store.poll();
+	REQUIRE(results.size() == 3);
+	for (const StoreResult &result : results) {
+		CHECK(result.error.empty());
 	}
-	CHECK(before->found());
+	REQUIRE(results[1].written);
+	CHECK(results[1].written->gopsShared == 2);
+	REQUIRE(results[2].scan);
+	CHECK(results[2].scan->replays.size() == 2);
 }
 
 TEST_CASE("a read nobody waits for any more is not made")
@@ -355,41 +417,73 @@ TEST_CASE("a read nobody waits for any more is not made")
 	TempDirectory dir;
 	const Gops gops = makeGops(4);
 	ReplayStore store;
-	const HeldWrites writes;
 	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
-	store.readIndex(dir.path() / "one.tplp");
-	store.lookFor(dir.path() / "one.tplp");
-	const std::shared_ptr<const StoreRead> kept = store.readIndex(dir.path() / "one.tplp");
-	HeldWrites::letGo();
-	REQUIRE(waitFor(kept));
-	while (store.readsDone() == 0) {
-		std::this_thread::yield();
-	}
-	CHECK(store.readsDone() == 1);
+	store.waitUntilIdle();
+	const fs::path manifest = dir.path() / "one.tplp";
+	const HeldRead held(manifest);
+	const std::shared_ptr<const StoreRead> running = store.readIndex(manifest);
+	REQUIRE(HeldRead::waitAsked());
+	store.readIndex(manifest);
+	store.lookFor(manifest);
+	const std::shared_ptr<const StoreRead> last = store.lookFor(manifest);
+	HeldRead::letGo();
+	REQUIRE(waitFor(last));
+	REQUIRE(waitUntil([&store] { return store.readsDone() >= 2; }));
+	CHECK(store.readsDone() == 2);
 }
 
-TEST_CASE("closing the store writes the capture asked for and drops the reads")
+TEST_CASE("closing the store writes the capture asked for and drops the reads not started")
 {
 	TempDirectory dir;
 	const Gops gops = makeGops(4);
 	auto store = std::make_unique<ReplayStore>();
+	store->write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	store->waitUntilIdle();
+	const fs::path manifest = dir.path() / "one.tplp";
 	std::atomic<bool> closing{false};
 	const HeldWrites writes;
-	store->write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
-	const std::shared_ptr<const StoreRead> index = store->readIndex(dir.path() / "one.tplp");
+	const HeldRead held(manifest);
+	store->write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	const std::shared_ptr<const StoreRead> running = store->readIndex(manifest);
+	REQUIRE(HeldRead::waitAsked());
+	const std::shared_ptr<const StoreRead> index = store->readIndex(manifest);
+	const std::shared_ptr<const StoreRead> look = store->lookFor(manifest);
 	std::thread later([&closing] {
 		while (!closing) {
 			std::this_thread::yield();
 		}
 		// Long enough for the store to have begun to close, which nothing tells.
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		HeldRead::letGo();
 		HeldWrites::letGo();
 	});
 	closing = true;
 	store.reset();
 	later.join();
-	CHECK(fs::exists(dir.path() / "one.tplp"));
+	CHECK(fs::exists(dir.path() / "two.tplp"));
+	CHECK(running->index());
 	CHECK_FALSE(index->done());
+	CHECK_FALSE(look->done());
+}
+
+TEST_CASE("a store whose threads cannot be made says so and leaves none running")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	size_t failures = 0;
+	bool failed = true;
+	while (failed) {
+		const tapeloop::test::AllocationFailure failure(failures);
+		try {
+			const ReplayStore store;
+			failed = false;
+		} catch (const std::bad_alloc &) {
+			++failures;
+		}
+	}
+	// Each thread's start is one of them.
+	CHECK(failures >= 2);
 }
 
 TEST_CASE("the store takes reads from one thread while another captures")

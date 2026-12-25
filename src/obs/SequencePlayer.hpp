@@ -36,10 +36,10 @@ namespace tapeloop::obs {
 // first source it would show, paused on its first frame at real time, for a look at it
 // off air and for the controls, and nothing of it goes on the channel. Once the way back
 // is over the current replay is cued again, and with none nothing is loaded. What it needs
-// from disk, the index of a replay found there, the store's thread reads ahead once the
-// replay is the library's current one, on air or not. Everything here runs on the UI
-// thread, which never waits for a read, except the player's controls, which may come from
-// anywhere.
+// from disk, the index of a replay whose footage is not in the buffers any more, the store
+// reads ahead once the replay is the library's current one, on air or not. Everything here
+// runs on the UI thread, which never waits for a read, except the player's controls, which
+// may come from anywhere.
 // A clip's end is seen on the graphics thread and handed to the UI thread, which ignores
 // it once the source it was for is no longer on air or someone moved the playhead off
 // the end.
@@ -79,15 +79,17 @@ public:
 	// the channel the replay goes on air through or takes it during this call, for an
 	// unknown or damaged replay or one whose index is not read yet or cannot be, and when
 	// none of its shown sources has a clip or none can be loaded. Only the library's
-	// current replay is read ahead: another one plays while its index is in memory. An
-	// index that could not be read is read again. The replay cued goes on from where the
-	// playhead of its first source stands, forward at the speed it has.
+	// current replay is read ahead: another one plays while its index is in memory. One
+	// that could not be read is read again for the next time it is asked for. The replay
+	// cued goes on from where the playhead of its first source stands, forward at the speed
+	// it has.
 	bool putOnAir(uint64_t replay);
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
 	// One that throws leaves CannotPlay, and AlreadyOnAir goes once the replay is off air.
 	// NotReady goes once the replay is read, or is not the current one any more, and
-	// becomes Unreadable if it cannot be: the replay goes on air only when asked again.
+	// becomes Unreadable if it cannot be, which goes in turn once a later read works. The
+	// replay goes on air only when asked again.
 	AirRefusal airRefusal() const noexcept;
 	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
 	void takeOffAir();
@@ -130,6 +132,7 @@ private:
 		// While the store reads the index. Dropped with the rest once another replay is the
 		// current one, so what comes late goes nowhere.
 		std::shared_ptr<const StoreRead> read;
+		// The last read failed. Stands while the store reads it again.
 		bool failed = false;
 	};
 
