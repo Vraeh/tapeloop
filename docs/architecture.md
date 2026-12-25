@@ -222,6 +222,10 @@ keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. 
 GOPs keep about the same size, adding a packet to the builder allocates nothing; each
 finished GOP is copied into a new Gop of exactly its size.
 
+The buffer refuses the packets that the reader of replay files would refuse for their
+`pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
+the next keyframe. Otherwise a replay could play from the buffer and not from disk.
+
 ### The memory budget
 
 All buffers share one budget, by default a quarter of physical memory, which the user

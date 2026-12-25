@@ -51,7 +51,9 @@ struct SourceBufferStats {
 
 // The ring buffer of one replay source. The encoder thread pushes packets while any
 // other thread cuts clips; a clip shares the GOPs it covers, so eviction and clear()
-// never invalidate it.
+// never invalidate it. A packet that fails validPacketTiming breaks the run it comes in,
+// as any discontinuity does, and is dropped, a keyframe included: the next packet kept is
+// a keyframe that passes.
 class SourceBuffer {
 public:
 	explicit SourceBuffer(SourceBufferConfig config);
