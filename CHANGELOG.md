@@ -16,19 +16,20 @@ can still change from one version to the next.
 - A Tapeloop dock that lists the video sources of the scene collection. Each source you
   tick gets a buffer, a rolling compressed copy of its last seconds.
 - Buffers of 10 to 300 seconds, 60 by default, kept at the height of the canvas, of the
-  output or a fixed one from 360p to 2160p, and never above the source's own. Each
-  source can have its own length and resolution.
+  output or a fixed one (360p, 480p, 720p, 1080p or 2160p), and never above the source's
+  own. Each source can have its own length and resolution.
 - Buffers that start and stop with streaming and recording, or by hand with a button or
   a hotkey.
 - A limit on the memory all buffers may hold together, a quarter of the computer's
   memory by default. When the sources need more, every buffer is shortened by the same
   share and the dock says so.
-- An option to keep the selected sources active while they are off air, for sources
-  that only run while active.
+- An option, off by default, to keep the selected sources active while they are off air,
+  for sources that only run while active. Its tooltip lists the sources it leaves out.
 - Automatic choice of the replay encoder: the hardware encoders of the graphics card
-  OBS renders on first, then those of other cards, then x264 on the CPU. It can use
-  NVENC, Quick Sync, AMF, Apple VideoToolbox and x264, and any of them the computer has
-  can be picked by hand. The encoders you stream and record with are never touched.
+  OBS renders on first, then those of other cards, then x264 on the CPU. An option
+  leaves the other cards out. It can use NVENC, Quick Sync, AMF and x264, and any of
+  them the computer has can be picked by hand. The encoders you stream and record with
+  are never touched.
 - Replays in HEVC where the graphics card can encode it and in H.264 elsewhere, with an
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
@@ -38,8 +39,10 @@ can still change from one version to the next.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
   recording folder, with one folder per broadcast. They are listed again after a
   restart.
-- A list of the replays of every broadcast, newest first. Replay files are checked when
-  they are read, and one that is damaged is marked and cannot be selected.
+- A list of the replays of every broadcast, newest first. They are checked when the list
+  is read from disk, and one whose file is damaged, or whose footage files are missing,
+  is marked and cannot be selected. Damage inside the footage is only found when it is
+  played or exported.
 - Tags on replays, saved with them, and a filter that shows only the replays with a tag.
 - A mini player, in the dock or in its own window, to look at a replay and find the
   moment before it goes on air. It can show the controls, the picture or both.
@@ -59,23 +62,29 @@ can still change from one version to the next.
   its codec or picture size changed during the replay.
 - Export of a whole replay with its tags to a single `.tplp` file. Another computer
   lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
-- Settings saved with the scene collection.
+- Settings saved with the scene collection, and hotkeys with the OBS profile.
 - A [user guide](docs/user-guide.md), a [troubleshooting page](docs/troubleshooting.md)
   and a description of the [replay file format](docs/file-format.md).
 
 ### Known limitations
 
 - Replays have no audio: not in the player, on air or in the exported MP4 files. The
-  program audio goes on as it was.
+  program audio goes on as it was. The sound of an intro or outro video, or of a
+  stinger, is added to it, but this has not been tried yet.
 - There are no overlays on replays.
 - There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
-- Going on air and coming off air have no button in the dock, only hotkeys.
+- Going on air, coming off air and skipping to the next source have no button in the
+  dock, only hotkeys.
+- A replay on air also ends when the buffers stop, on Fade to Black, when the scene
+  collection changes or when another source takes output channel 32. It does not go on
+  air while another source is there.
 - The order of the sources and the ones left out of the sequence are forgotten when OBS
   closes or the scene collection changes.
-- Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. They
-  take up disk space until you delete their files.
+- Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. To free
+  the space, close OBS and delete the folder of a whole broadcast, with any exports in
+  it. Its replays share the files in `data`, so they cannot be deleted one by one.
 - There is no import button for `.tplp` files.
 - NVIDIA NVENC is the only hardware encoder tried so far. Intel Quick Sync and AMD AMF
   can be used but have not been tried.
-- The macOS build has not been run in OBS on a Mac, and it cannot play replays or export
-  them to MP4.
+- The macOS build, which can use Apple VideoToolbox, has not been run in OBS on a Mac,
+  and it cannot play replays or export them to MP4.
