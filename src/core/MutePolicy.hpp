@@ -5,8 +5,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tapeloop {
@@ -64,5 +68,81 @@ struct MuteSelection {
 // two meetings: found muted in any of them, it counts as already muted. A source without a
 // UUID could not be found again to give it back, so it is left out.
 MuteSelection selectMutes(std::span<const WalkedSource> walk);
+
+// The mutes of the sources in OBS, by UUID.
+class ProgramSources {
+public:
+	ProgramSources() = default;
+	virtual ~ProgramSources() = default;
+
+	ProgramSources(const ProgramSources &) = delete;
+	ProgramSources &operator=(const ProgramSources &) = delete;
+	ProgramSources(ProgramSources &&) = delete;
+	ProgramSources &operator=(ProgramSources &&) = delete;
+
+	// Empty when the source is gone.
+	virtual std::optional<bool> muted(const std::string &uuid) = 0;
+	// OBS signals the change before this returns, and whoever listens may call back into
+	// the ProgramMute that asked for it.
+	virtual void setMuted(const std::string &uuid, bool muted) = 0;
+};
+
+// A source muted by Tapeloop, as saved with the scene collection. The name finds it when
+// its UUID is gone.
+struct MuteJournalEntry {
+	std::string uuid;
+	std::string name;
+
+	bool operator==(const MuteJournalEntry &) const = default;
+};
+
+// Mutes the program of one scene collection while a replay plays its own sound, and gives
+// it back. Not thread safe: a change signaled on another thread has to be brought to the
+// thread that makes the other calls.
+class ProgramMute {
+public:
+	explicit ProgramMute(ProgramSources &sources) noexcept : sources_(sources) {}
+	~ProgramMute() = default;
+
+	ProgramMute(const ProgramMute &) = delete;
+	ProgramMute &operator=(const ProgramMute &) = delete;
+	ProgramMute(ProgramMute &&) = delete;
+	ProgramMute &operator=(ProgramMute &&) = delete;
+
+	// A replay goes on air over the program of this walk. If one is on air already, this is
+	// another walk of the same airing.
+	void start(std::span<const WalkedSource> walk);
+	// Something went live during the airing. Coming late, off air, it mutes nothing.
+	void walkAgain(std::span<const WalkedSource> walk);
+	// Someone else set the mute of a source, to whatever value: it is theirs until the
+	// airing ends. A change that a mute set here has overwritten since must not be told, or
+	// that mute would stay.
+	void changedOutside(const std::string &uuid);
+	// Ends the airing. Every way off air calls it, so it can come more than once. True
+	// while the collection's file has mutes of Tapeloop's in it, which takes a save to undo.
+	bool restore();
+
+	// What a save has to write: the public sources held muted now.
+	std::vector<MuteJournalEntry> journal() const;
+	// The collection was saved with the journal as it is now.
+	void saved();
+
+private:
+	struct HeldSource {
+		std::string name;
+		bool isPrivate = false;
+	};
+
+	void mute(std::span<const WalkedSource> walk);
+	bool holdsPublicNamed(std::string_view name) const;
+
+	ProgramSources &sources_;
+	bool airing_ = false;
+	// What Tapeloop muted and has not given back, by UUID.
+	std::map<std::string, HeldSource> held_;
+	// The sources that are the user's for the rest of the airing.
+	std::set<std::string> users_;
+	bool mutesInFile_ = false;
+};
 
 } // namespace tapeloop
