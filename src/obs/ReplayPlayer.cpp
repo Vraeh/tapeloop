@@ -6,6 +6,8 @@
 #include <util/base.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <span>
@@ -45,6 +47,28 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 		}
 	}
 	return rate < 0 ? -next : next;
+}
+
+void logNotOnGpu(const decode::GpuRefusal &refusal) noexcept
+{
+	std::array<char, 128> reason{};
+	switch (refusal.kind) {
+	case decode::GpuRefusal::Kind::None:
+		std::snprintf(reason.data(), reason.size(), "the card OBS renders with is not known");
+		break;
+	case decode::GpuRefusal::Kind::NoDevice:
+		std::snprintf(reason.data(), reason.size(),
+			      "the decoder has no device on the card, %s failed with 0x%08X", refusal.call,
+			      static_cast<unsigned int>(refusal.error));
+		break;
+	case decode::GpuRefusal::Kind::Stream:
+		std::snprintf(reason.data(), reason.size(), "the card refused its video");
+		break;
+	}
+	blog(LOG_WARNING,
+	     "[tapeloop] The graphics card did not decode a replay, so the CPU does: %s. Replays work, but this "
+	     "costs CPU time: it is not the optimal path",
+	     reason.data());
 }
 
 } // namespace
@@ -504,11 +528,15 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	if (picture.texture) {
 		return handOffGpu(picture, wanted);
 	}
-	if (decoderOnGpu_ && !saidNotOnGpu_) {
-		saidNotOnGpu_ = true;
-		blog(LOG_WARNING,
-		     "[tapeloop] The graphics card did not decode a replay, so the CPU does. Replays work, but this "
-		     "costs CPU time: it is not the optimal path");
+	DecodeFallback fallback = DecodeFallback::None;
+	if (decoderOnGpu_) {
+		const decode::GpuRefusal refusal = decoder_->gpuRefusal();
+		fallback = refusal.kind == decode::GpuRefusal::Kind::Stream ? DecodeFallback::NotDecodedOnGpu
+									    : DecodeFallback::NoGpuDevice;
+		if (saidNotOnGpu_ != wanted.clip) {
+			saidNotOnGpu_ = wanted.clip;
+			logNotOnGpu(refusal);
+		}
 	}
 	const bool nv12 = picture.layout == decode::PixelLayout::Nv12;
 	const uint32_t chromaWidth = (picture.width + 1) / 2;
@@ -548,7 +576,7 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	copy.clip = wanted.clip;
 	copy.frame = wanted.frame;
 	copy.onGpu = false;
-	copy.fallback = decoderOnGpu_ ? DecodeFallback::NotDecodedOnGpu : DecodeFallback::None;
+	copy.fallback = fallback;
 
 	const std::lock_guard lock(picturesMutex_);
 	std::swap(back_, ready_);

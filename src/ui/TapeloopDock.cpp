@@ -83,6 +83,8 @@ const char *fallbackNote(DecodeFallback fallback)
 		return "Dock.Player.Fallback.TexturesFailed";
 	case DecodeFallback::NotDecodedOnGpu:
 		return "Dock.Player.Fallback.NotDecodedOnGpu";
+	case DecodeFallback::NoGpuDevice:
+		return "Dock.Player.Fallback.NoGpuDevice";
 	case DecodeFallback::None:
 		break;
 	}

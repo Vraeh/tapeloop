@@ -86,29 +86,35 @@ struct FFmpegDecoder::Device {
 	bool lost() const noexcept { return device->GetDeviceRemovedReason() != S_OK; }
 };
 
-std::unique_ptr<FFmpegDecoder::Device> FFmpegDecoder::createDevice(uint64_t luid) noexcept
+std::unique_ptr<FFmpegDecoder::Device> FFmpegDecoder::createDevice(uint64_t luid, GpuRefusal &refusal) noexcept
 {
-	ComPtr<IDXGIFactory4> factory;
-	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+	const auto failed = [&refusal](const char *call, int32_t error) {
+		refusal = {GpuRefusal::Kind::NoDevice, call, error};
 		return nullptr;
+	};
+	ComPtr<IDXGIFactory4> factory;
+	HRESULT result = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+	if (FAILED(result)) {
+		return failed("CreateDXGIFactory1", result);
 	}
 	LUID id = {};
 	id.LowPart = static_cast<DWORD>(luid & 0xffffffffu);
 	id.HighPart = static_cast<LONG>(luid >> 32);
 	ComPtr<IDXGIAdapter> adapter;
-	if (FAILED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter)))) {
-		return nullptr;
+	result = factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter));
+	if (FAILED(result)) {
+		return failed("EnumAdapterByLuid", result);
 	}
 
 	std::unique_ptr<FFmpegDecoder::Device> device(new (std::nothrow) FFmpegDecoder::Device);
 	if (!device) {
-		return nullptr;
+		return failed("new", E_OUTOFMEMORY);
 	}
 	const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
-	if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-				     levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device->device, nullptr,
-				     nullptr))) {
-		return nullptr;
+	result = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+				   levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &device->device, nullptr, nullptr);
+	if (FAILED(result)) {
+		return failed("D3D11CreateDevice", result);
 	}
 	// Microsoft asks for it on a device that decodes video.
 	ComPtr<ID3D10Multithread> multithread;
@@ -118,15 +124,17 @@ std::unique_ptr<FFmpegDecoder::Device> FFmpegDecoder::createDevice(uint64_t luid
 
 	device->hwDevice.reset(av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA));
 	if (!device->hwDevice) {
-		return nullptr;
+		return failed("av_hwdevice_ctx_alloc", AVERROR(ENOMEM));
 	}
 	// FFmpeg releases the device with its context, and fills in the immediate and video
 	// contexts and a lock of its own.
 	device->hwContext().device = device->device.Get();
 	device->device->AddRef();
-	if (av_hwdevice_ctx_init(device->hwDevice.get()) < 0) {
-		return nullptr;
+	const int status = av_hwdevice_ctx_init(device->hwDevice.get());
+	if (status < 0) {
+		return failed("av_hwdevice_ctx_init", status);
 	}
+	refusal = {};
 	return device;
 }
 
@@ -198,7 +206,7 @@ FFmpegDecoder::FFmpegDecoder(FFmpegDecoderConfig config) : config_(config)
 {
 #ifdef _WIN32
 	if (config_.adapterLuid) {
-		device_ = createDevice(*config_.adapterLuid);
+		device_ = createDevice(*config_.adapterLuid, refusal_);
 	}
 #endif
 }
@@ -254,9 +262,10 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 
 #ifdef _WIN32
 	if (config_.adapterLuid && (!device_ || device_->lost())) {
-		device_ = createDevice(*config_.adapterLuid);
+		device_ = createDevice(*config_.adapterLuid, refusal_);
 	}
 	if (device_) {
+		refusal_ = {};
 		context->hw_device_ctx = av_buffer_ref(device_->hwDevice.get());
 		if (!context->hw_device_ctx) {
 			return DecodeStatus::OutOfMemory;
@@ -549,11 +558,15 @@ DecodeStatus FFmpegDecoder::keepPicture(Slot &slot) noexcept
 		hw.unlock(hw.lock_ctx);
 		av_frame_unref(received_.get());
 
+		refusal_ = {};
 		picture.layout = PixelLayout::Nv12;
 		picture.texture = slot.texture.Get();
 		slot.picture = picture;
 		slot.bytes = size_t{width} * height * 3 / 2;
 		return DecodeStatus::Ok;
+	}
+	if (device_) {
+		refusal_ = {.kind = GpuRefusal::Kind::Stream};
 	}
 #endif
 

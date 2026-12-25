@@ -70,6 +70,7 @@ public:
 	void close() noexcept override;
 
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override;
+	GpuRefusal gpuRefusal() const noexcept override { return refusal_; }
 	// Whether a D3D11 device was created for the adapter of the configuration.
 	bool hasDevice() const noexcept;
 	size_t heldFrames() const noexcept;
@@ -93,8 +94,9 @@ private:
 		void operator()(AVBufferPool *pool) const noexcept;
 	};
 
-	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
-	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
+	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure,
+	// with the reason in refusal, which is None otherwise.
+	static std::unique_ptr<Device> createDevice(uint64_t luid, GpuRefusal &refusal) noexcept;
 	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
 	// made; clears that for the next call.
 	bool refusedSize() noexcept;
@@ -110,6 +112,7 @@ private:
 
 	FFmpegDecoderConfig config_;
 	std::unique_ptr<Device> device_;
+	GpuRefusal refusal_;
 	std::unique_ptr<AVCodecContext, ContextDeleter> context_;
 	std::unique_ptr<AVPacket, PacketDeleter> packet_;
 	std::unique_ptr<AVFrame, FrameDeleter> received_;

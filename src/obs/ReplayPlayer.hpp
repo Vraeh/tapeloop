@@ -272,7 +272,8 @@ private:
 	std::shared_ptr<GopSource> gops_;
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
-	bool saidNotOnGpu_ = false;
+	// The clip last said not to be decoded on the GPU.
+	uint64_t saidNotOnGpu_ = 0;
 	std::unique_ptr<DecodePlanner> planner_;
 	uint64_t handled_ = 0;
 	uint64_t decodingClip_ = 0;

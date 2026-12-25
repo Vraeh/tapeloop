@@ -6,14 +6,18 @@
 #include <util/base.h>
 
 #include <cstdarg>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace tapeloop::test {
 
-// Counts the log lines whose format holds `text`, and passes every line on.
+// Counts the log lines whose format holds `text`, keeps the last of them, and passes every
+// line on.
 struct LogCounter {
 	const char *text;
 	int lines = 0;
+	std::string last;
 	log_handler_t previous = nullptr;
 	void *previousParam = nullptr;
 
@@ -31,6 +35,12 @@ struct LogCounter {
 		auto *counter = static_cast<LogCounter *>(param);
 		if (std::strstr(format, counter->text)) {
 			++counter->lines;
+			char line[1024];
+			va_list copy;
+			va_copy(copy, args);
+			std::vsnprintf(line, sizeof(line), format, copy);
+			va_end(copy);
+			counter->last = line;
 		}
 		counter->previous(level, format, args, counter->previousParam);
 	}

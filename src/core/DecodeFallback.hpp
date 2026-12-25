@@ -13,9 +13,11 @@ enum class DecodeFallback {
 	NoSharedTextures,
 	// It has them, but making those the pictures need failed.
 	TexturesFailed,
-	// The decoder was asked for pictures on the GPU and gave them in memory: it got no
-	// device there, or the adapter does not decode the stream.
+	// The decoder was asked for pictures on the GPU and had a device there, but the adapter
+	// refused the stream.
 	NotDecodedOnGpu,
+	// The decoder was asked for pictures on the GPU and got no device there.
+	NoGpuDevice,
 };
 
 } // namespace tapeloop

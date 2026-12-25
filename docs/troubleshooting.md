@@ -257,10 +257,19 @@ but it costs CPU time: it is not the optimal path."
   share their pictures with the decoder. ..."
 - "Replays are decoded on the CPU, because the textures that would keep their pictures
   on the graphics card could not be made. ..." Restart OBS to try again.
-- "The replay shown last was decoded on the CPU, because the graphics card did not
-  decode it. ..." Log, once until OBS restarts: `The graphics card did not decode a
-  replay, so the CPU does. Replays work, but this costs CPU time: it is not the optimal
-  path`. The card may not decode the codec of that source, or it gave no decoder.
+- "The replay shown last was decoded on the CPU, because the graphics card refused
+  to decode its video. ..." The card does not decode that codec, or not at that size.
+- "The replay shown last was decoded on the CPU, because the decoder could not use the
+  graphics card. ..." The log says which call failed.
+
+For the last two the log says, once for each replay loaded: `The graphics card did not
+decode a replay, so the CPU does: <reason>. Replays work, but this costs CPU time: it is
+not the optimal path`. The reason is one of:
+
+- `the card refused its video`.
+- `the decoder has no device on the card, <call> failed with 0x<code>`. Updating the
+  graphics driver may help.
+- `the card OBS renders with is not known`, as when OBS's renderer is OpenGL.
 
 In the log:
 

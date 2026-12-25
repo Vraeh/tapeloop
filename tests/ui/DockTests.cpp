@@ -2048,7 +2048,8 @@ TEST_CASE("the dock says why replays are decoded on the CPU")
 	const std::pair<DecodeFallback, const char *> reasons[] = {
 		{DecodeFallback::NoSharedTextures, "cannot share their pictures"},
 		{DecodeFallback::TexturesFailed, "could not be made"},
-		{DecodeFallback::NotDecodedOnGpu, "the graphics card did not decode it"},
+		{DecodeFallback::NotDecodedOnGpu, "the graphics card refused to decode its video"},
+		{DecodeFallback::NoGpuDevice, "the decoder could not use the graphics card"},
 	};
 	// With no replay loaded too, so that it does not come and go between replays.
 	for (const bool loaded : {true, false}) {

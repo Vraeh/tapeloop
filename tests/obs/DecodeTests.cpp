@@ -30,6 +30,13 @@ extern "C" {
 #include <libavutil/mathematics.h>
 }
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <dxgi.h>
+#include <wrl/client.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -64,6 +71,9 @@ using tapeloop::PlayDirection;
 using tapeloop::SourceBuffer;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
+#ifdef _WIN32
+using tapeloop::decode::GpuRefusal;
+#endif
 using tapeloop::decode::Mp4Writer;
 using tapeloop::decode::ColorMatrix;
 using tapeloop::decode::Picture;
@@ -649,6 +659,49 @@ struct FFmpegLogCounter {
 };
 
 } // namespace
+
+#ifdef _WIN32
+TEST_CASE("the FFmpeg decoder says why its pictures are not on the GPU", "[decode]")
+{
+	const H264Picture source = flatH264Picture(20, 15);
+	// The adapters of this machine, and one it does not have.
+	std::vector<uint64_t> adapters{0x7fffffff7fffffff};
+	Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+	REQUIRE(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+	for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())); ++i) {
+		DXGI_ADAPTER_DESC1 desc = {};
+		REQUIRE(SUCCEEDED(adapter->GetDesc1(&desc)));
+		adapters.push_back((uint64_t{static_cast<uint32_t>(desc.AdapterLuid.HighPart)} << 32) |
+				   desc.AdapterLuid.LowPart);
+	}
+	for (const uint64_t luid : adapters) {
+		CAPTURE(luid);
+		FFmpegDecoder decoder({.adapterLuid = luid});
+		DecodedFrame frame;
+		REQUIRE(decoder.open(VideoCodec::H264, source.config) == DecodeStatus::Ok);
+		REQUIRE(decoder.send(source.keyframe, 0, 0) == DecodeStatus::Ok);
+		REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+		const std::optional<Picture> picture = decoder.picture(frame);
+		REQUIRE(picture);
+		const GpuRefusal refusal = decoder.gpuRefusal();
+		CAPTURE(refusal.call, refusal.error);
+		if (luid == adapters.front()) {
+			CHECK(refusal.kind == GpuRefusal::Kind::NoDevice);
+			CHECK(std::string(refusal.call) == "EnumAdapterByLuid");
+			CHECK(refusal.error == DXGI_ERROR_NOT_FOUND);
+			CHECK(picture->texture == nullptr);
+		} else if (!decoder.hasDevice()) {
+			CHECK(refusal.kind == GpuRefusal::Kind::NoDevice);
+			CHECK(FAILED(refusal.error));
+			CHECK(picture->texture == nullptr);
+		} else {
+			CHECK(refusal.kind == (picture->texture ? GpuRefusal::Kind::None : GpuRefusal::Kind::Stream));
+		}
+		decoder.release(frame);
+	}
+}
+#endif
 
 TEST_CASE("the FFmpeg decoder takes pictures up to 8K and refuses larger ones", "[decode]")
 {

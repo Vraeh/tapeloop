@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@ using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
+using tapeloop::decode::GpuRefusal;
 using tapeloop::decode::Picture;
 using tapeloop::decode::PictureDecoder;
 using tapeloop::decode::PixelLayout;
@@ -406,10 +408,11 @@ private:
 int gpuTexture = 0;
 
 // What the decoders of a test's player share with the test: whether their pictures are
-// on the GPU, how much smaller than the clip they say they are, how many were asked for,
-// and how many decoders were made for each kind of picture.
+// on the GPU, why not when they are not, how much smaller than the clip they say they are,
+// how many were asked for, and how many decoders were made for each kind of picture.
 struct GpuMeter {
 	std::atomic<bool> onGpu{true};
+	GpuRefusal refusal{.kind = GpuRefusal::Kind::Stream};
 	std::atomic<uint32_t> crop{0};
 	std::atomic<size_t> pictures{0};
 	std::atomic<size_t> gpuDecoders{0};
@@ -450,6 +453,8 @@ public:
 		}
 		return picture;
 	}
+
+	GpuRefusal gpuRefusal() const noexcept override { return meter_.refusal; }
 
 	static ReplayPlayer::DecoderFactory factory(GpuMeter &meter)
 	{
@@ -1347,7 +1352,42 @@ TEST_CASE_METHOD(ObsFixture, "a replay player says why its pictures are decoded 
 		player.step(1);
 		checkTick(screen, player, expected);
 		CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
-		CHECK(said.lines == 1);
+		CHECK(said.lines == 2);
+	}
+
+	// What the decoder says of it, once for each clip.
+	{
+		struct {
+			GpuRefusal refusal;
+			DecodeFallback fallback;
+			const char *words;
+		} const reasons[] = {
+			{{.kind = GpuRefusal::Kind::Stream},
+			 DecodeFallback::NotDecodedOnGpu,
+			 "the CPU does: the card refused its video. "},
+			{{GpuRefusal::Kind::NoDevice, "D3D11CreateDevice", static_cast<int32_t>(0x887a0004)},
+			 DecodeFallback::NoGpuDevice,
+			 "the CPU does: the decoder has no device on the card, D3D11CreateDevice failed with "
+			 "0x887A0004. "},
+			{{}, DecodeFallback::NoGpuDevice, "the CPU does: the card OBS renders with is not known. "},
+		};
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		meter.onGpu = false;
+		const LogCounter said("The graphics card did not decode a replay");
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		int clips = 0;
+		for (const auto &reason : reasons) {
+			CAPTURE(reason.words);
+			meter.refusal = reason.refusal;
+			REQUIRE(player.load(gopsOf(clip)));
+			showFirst(screen, player, expected, false);
+			player.step(1);
+			checkTick(screen, player, expected);
+			CHECK(player.state().fallback == reason.fallback);
+			CHECK(said.lines == ++clips);
+			CHECK(said.last.find(reason.words) != std::string::npos);
+		}
 	}
 
 	// Without GpuPictures there is no better path to miss.

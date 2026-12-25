@@ -669,14 +669,14 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::ScrubForward, false);
 	REQUIRE(tapeloop::test::waitFor([&] { return !sequence.player()->state().scrubbing; },
 					std::chrono::seconds(10)));
-	REQUIRE(playerUntil([](const DockPlayer &state) { return state.fallback == DecodeFallback::NotDecodedOnGpu; }));
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.fallback == DecodeFallback::NoGpuDevice; }));
 	sequence.takeOffAir();
 
 	// Why it was decoded in memory stays with no replay loaded.
 	REQUIRE(sequence.setShown(obs_source_get_uuid(camera), false));
 	player = backend.player();
 	CHECK_FALSE(player.loaded);
-	CHECK(player.fallback == DecodeFallback::NotDecodedOnGpu);
+	CHECK(player.fallback == DecodeFallback::NoGpuDevice);
 	sequence.close();
 	CHECK(backend.player().fallback == DecodeFallback::None);
 
