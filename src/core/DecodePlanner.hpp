@@ -8,6 +8,7 @@
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -21,6 +22,12 @@ enum class PlayDirection { Forward, Backward };
 
 inline constexpr size_t kDefaultDecodedCacheBytes = size_t{512} << 20;
 
+// How long a GOP that was unavailable is left alone before it is read again.
+inline constexpr Nanoseconds kGopRetryInterval = std::chrono::milliseconds{250};
+
+// The time on a clock that only goes forward.
+Nanoseconds steadyTime() noexcept;
+
 struct DecodePlannerConfig {
 	// GOPs whose decoded frames are kept, for stepping back and playing in reverse; at
 	// least one. Two let reverse play decode the GOP before the one on screen ahead of
@@ -30,6 +37,8 @@ struct DecodePlannerConfig {
 	// stepping back or playing in reverse decode it again when they need it; the frame
 	// asked for is kept whatever its size.
 	size_t maxBytes = kDefaultDecodedCacheBytes;
+	// What paces the reads of GOPs that were unavailable. Read only after such a failure.
+	Nanoseconds (*clock)() noexcept = steadyTime;
 };
 
 // Where a replay's decoded frames live. A discrete adapter decodes them into its own
@@ -66,6 +75,9 @@ struct DecodeResult {
 	DecodeStatus status = DecodeStatus::Ok;
 	// Only meaningful when status is Ok. Owned by the planner, valid until its next call.
 	DecodedFrame frame;
+	// Set when the frame is missing only because its GOP was unavailable: from this time on
+	// the planner's clock, asking for it reads the GOP again.
+	std::optional<Nanoseconds> retryAt = std::nullopt;
 };
 
 // Decides what to feed a FrameDecoder so that the frame the playhead wants is ready:
@@ -77,9 +89,11 @@ struct DecodeResult {
 // buffer's GOPs and their copies read from disk share one open; two runs of one codec
 // without a configuration carry their parameter sets in the stream, so a reset is enough
 // between them. A frame the decoder never gives is reported as InvalidData, without
-// decoding its GOP again, and so is a frame of a GOP that cannot be read, without reading
-// it again while it is kept. A GOP is read from its source when a pass over it starts and
-// held until another starts. Once warm, deciding allocates nothing unless a GOP is longer
+// decoding its GOP again, and so is a frame of a damaged GOP, without reading it again
+// while it is kept. A frame of a GOP that was unavailable is InvalidData too, but that GOP
+// takes no kept slot and is read again when asked for after a while, so that a file that
+// stays gone is not opened on every frame. A GOP is read from its source when a pass over
+// it starts and held until another starts. Once warm, deciding allocates nothing unless a GOP is longer
 // than any kept before. Everything runs on the caller's thread.
 class DecodePlanner {
 public:
@@ -159,6 +173,8 @@ private:
 	// Decodes GOP gop until the frame of packet `packet` has come out or the pass has gone
 	// past it, or the whole GOP when packet is past its end.
 	DecodeStatus decode(size_t gop, size_t packet);
+	// Reads the GOP from its source, unless reads that failed hold it back.
+	GopRead readGop(size_t gop) noexcept;
 	DecodeStatus startAt(size_t gop, std::shared_ptr<const Gop> source);
 	DecodeStatus receiveAll(KeptGop &kept, size_t wanted);
 	// The packet of started_ a frame of that presentation time comes from.
@@ -193,6 +209,15 @@ private:
 	bool flushed_ = false;
 	bool fresh_ = true;
 	std::optional<size_t> lastGop_;
+	// The GOPs found unavailable since reads were last free, the last of them, and when
+	// they are free again. The first holds back only itself, so that the GOPs around it
+	// play on; a second one holds back every read, for twice as long, which leaves about
+	// four failed reads a second however many GOPs are asked for.
+	int unavailable_ = 0;
+	size_t unavailableGop_ = 0;
+	Nanoseconds readsFreeAt_{0};
+	// What the call under way found of the GOP asked for, for DecodeResult::retryAt.
+	std::optional<Nanoseconds> retryAt_;
 };
 
 } // namespace tapeloop

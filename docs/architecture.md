@@ -220,6 +220,11 @@ needed. The decoded frames of the last GOPs are kept, by default two GOPs within
 512 MiB, so stepping back costs nothing while they fit. Playing in reverse decodes the
 previous GOP ahead of time. A GOP is read from its source when a pass over it starts.
 
+A GOP that is damaged is remembered as such while it is one of the kept GOPs, so it is
+not read on every frame. A GOP that could not be read for a reason that may pass, such
+as a file that did not open or memory running out, takes no kept slot and is read again
+after 250 ms. Such reads are paced together, at about four a second.
+
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
 that it lost its device, the planner lets go of every frame and opens it again. Once

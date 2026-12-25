@@ -9,6 +9,7 @@
 #include "FuzzInput.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -34,8 +35,11 @@ using tapeloop::test::SyntheticEncoder;
 
 namespace {
 
+// The planner's clock, moved by the input.
+Nanoseconds fuzzTime{0};
+
 // A clip of whole GOPs in runs, for each frame number the codec and configuration of its
-// run, and the GOPs that cannot be read.
+// run, and the GOPs that are damaged.
 struct Model {
 	int64_t gopLength = 1;
 	int64_t frames = 0;
@@ -87,11 +91,22 @@ Model readClip(FuzzInput &input)
 }
 
 // Through copies, each with a configuration object of its own, as GOPs read from disk are.
-void load(DecodePlanner &planner, const Model &model)
+// The planner keeps the copies returned.
+CopiedGops *load(DecodePlanner &planner, const Model &model)
 {
-	auto gops = std::make_unique<CopiedGops>(model.clip);
-	gops->unreadable = model.unreadable;
-	planner.load(std::move(gops));
+	auto owned = std::make_unique<CopiedGops>(model.clip);
+	owned->unreadable = model.unreadable;
+	CopiedGops *gops = owned.get();
+	planner.load(std::move(owned));
+	return gops;
+}
+
+// A frame to ask for again later is missing, and never held back for longer than two
+// failures hold reads back.
+bool heldBack(const DecodeResult &result)
+{
+	return result.status == DecodeStatus::InvalidData && result.retryAt && *result.retryAt > fuzzTime &&
+	       *result.retryAt <= fuzzTime + 2 * tapeloop::kGopRetryInterval;
 }
 
 void checkAlways(const DecodePlanner &planner, const FakeDecoder &decoder, const DecodePlannerConfig &config,
@@ -117,6 +132,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (input.byte() % 4 != 0) {
 		config.maxBytes = input.byte() % 16 * 10;
 	}
+	fuzzTime = Nanoseconds{0};
+	config.clock = []() noexcept {
+		return fuzzTime;
+	};
 	auto gopLength = std::make_shared<int64_t>(1);
 	FakeDecoder decoder([gopLength](int64_t pts) { return pts % *gopLength == 0; }, input.byte() % 4);
 	decoder.frameBytes = 1 + input.byte() % 40;
@@ -128,13 +147,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		DecodePlanner planner(decoder, config);
 		Model model = readClip(input);
 		*gopLength = model.gopLength;
-		load(planner, model);
+		CopiedGops *gops = load(planner, model);
+		Nanoseconds loadedAt = fuzzTime;
 		int64_t last = 0;
 		// The GOP of the frame asked for last, which the planner decodes ahead from.
 		size_t lastGop = 0;
 
 		while (!input.empty()) {
-			switch (input.byte() % 6) {
+			switch (input.byte() % 8) {
 			case 0:
 			case 1:
 			case 2: {
@@ -148,6 +168,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				const int64_t shown = std::clamp<int64_t>(frame, 0, model.frames - 1);
 				last = shown;
 				lastGop = model.gopOf(shown);
+				if (result.retryAt) {
+					require(heldBack(result));
+					require(gops->unavailableReads > 0);
+					break;
+				}
 				if (model.unreadable.contains(lastGop) || decoder.dropped.contains(shown)) {
 					require(result.status == DecodeStatus::InvalidData);
 					break;
@@ -165,8 +190,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				const DecodeStatus status =
 					planner.prefetch(backward ? PlayDirection::Backward : PlayDirection::Forward);
 				// Only reverse play decodes ahead, and only the GOP before the last one asked for.
-				const bool unreadable = backward && lastGop > 0 &&
-							model.unreadable.contains(lastGop - 1);
+				const bool unreadable =
+					backward && lastGop > 0 &&
+					(model.unreadable.contains(lastGop - 1) || gops->unavailableReads > 0);
 				require(status == DecodeStatus::Ok ||
 					(unreadable && status == DecodeStatus::InvalidData));
 				break;
@@ -179,6 +205,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				const DecodeResult result = planner.frameAt(encoder.timeOf(frame));
 				const int64_t shown = std::min(frame, model.frames - 1);
 				lastGop = model.gopOf(shown);
+				if (result.retryAt) {
+					require(heldBack(result));
+					decoder.openStatus = DecodeStatus::Ok;
+					break;
+				}
 				const bool skipped = model.unreadable.contains(lastGop) ||
 						     decoder.dropped.contains(shown);
 				require(result.status == (skipped ? DecodeStatus::InvalidData : DecodeStatus::Ok) ||
@@ -186,16 +217,45 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				decoder.openStatus = DecodeStatus::Ok;
 				break;
 			}
-			default:
+			case 5:
 				model = readClip(input);
 				*gopLength = model.gopLength;
-				load(planner, model);
+				gops = load(planner, model);
+				loadedAt = fuzzTime;
 				require(decoder.outstanding.empty());
 				last = 0;
 				lastGop = 0;
 				break;
+			case 6: {
+				// A GOP is gone, or all are back.
+				const uint8_t which = input.byte();
+				if (which % 4 == 0) {
+					gops->unavailable.clear();
+				} else {
+					gops->unavailable.insert(which % gops->gopCount());
+				}
+				break;
+			}
+			default: {
+				fuzzTime += std::chrono::milliseconds{input.byte()};
+				// Once nothing is held back any more, a frame that can be read shows.
+				if (!gops->unavailable.empty() || !input.flag()) {
+					break;
+				}
+				fuzzTime += 2 * tapeloop::kGopRetryInterval;
+				const DecodeResult result =
+					planner.frameAt(SyntheticEncoder(encoderConfig(model.gopLength)).timeOf(last));
+				lastGop = model.gopOf(last);
+				const bool skipped = model.unreadable.contains(lastGop) ||
+						     decoder.dropped.contains(last);
+				require(!result.retryAt);
+				require(result.status == (skipped ? DecodeStatus::InvalidData : DecodeStatus::Ok));
+				break;
+			}
 			}
 			checkAlways(planner, decoder, config, model);
+			// However many frames are asked for, few reads of GOPs that are gone are tried.
+			require(gops->unavailableReads <= (fuzzTime - loadedAt) / tapeloop::kGopRetryInterval + 2);
 		}
 	}
 	require(decoder.outstanding.empty());

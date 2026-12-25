@@ -17,8 +17,8 @@
 namespace tapeloop::test {
 
 // The GOPs of a clip as a replay on disk gives them: every read makes a new copy, with a
-// configuration object of its own, and the reads of the GOPs marked unreadable fail.
-// Counts the reads of each GOP.
+// configuration object of its own. The GOPs marked unreadable are damaged, and those marked
+// unavailable fail to read until they no longer are. Counts the reads of each GOP.
 class CopiedGops final : public GopSource {
 public:
 	explicit CopiedGops(Clip clip) : clip_(std::move(clip)) {}
@@ -28,11 +28,15 @@ public:
 	FrameLocation locate(Nanoseconds t) const noexcept override { return clip_.locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return clip_.frameTimes(); }
 
-	std::shared_ptr<const Gop> read(size_t gop) override
+	GopRead read(size_t gop) noexcept override
 	{
 		++reads[gop];
 		if (unreadable.contains(gop)) {
-			return nullptr;
+			return {nullptr, GopFailure::Damaged};
+		}
+		if (unavailable.contains(gop)) {
+			++unavailableReads;
+			return {nullptr, GopFailure::Unavailable};
 		}
 		const Gop &held = *clip_.gops()[gop];
 		const CodecConfig *config = held.codecConfig();
@@ -42,11 +46,13 @@ public:
 			const PacketRecord &record = held.packets()[i];
 			builder.append({held.packetData(i), record.pts, record.dts, record.time, record.keyframe});
 		}
-		return builder.seal();
+		return {builder.seal()};
 	}
 
 	std::map<size_t, int> reads;
 	std::set<size_t> unreadable;
+	std::set<size_t> unavailable;
+	int unavailableReads = 0;
 
 private:
 	Clip clip_;

@@ -430,7 +430,7 @@ TEST_CASE("a self-contained export plays without the broadcast folder")
 	for (size_t s = 0; s < 2; ++s) {
 		REQUIRE(index->sources[s].gops.size() == gops[s]->size());
 		for (size_t g = 0; g < gops[s]->size(); ++g) {
-			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g);
+			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g).gop;
 			REQUIRE(read);
 			CHECK(sameGop(*read, *(*gops[s])[g]));
 		}

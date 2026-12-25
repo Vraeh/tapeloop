@@ -14,6 +14,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -37,10 +38,11 @@ public:
 	explicit GopReader(size_t cacheBytes = kDefaultGopCacheBytes);
 
 	// The GOP at index gop of the source in the replay whose manifest this is: live when
-	// it has not expired, else from the cache or the segment. Null when the segment
-	// cannot be read or does not hold that GOP intact.
-	std::shared_ptr<const Gop> read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
-					const std::weak_ptr<const Gop> &live = {});
+	// it has not expired, else from the cache or the segment. Damaged when the segment
+	// does not hold that GOP intact, Unavailable when it could not be opened or read, or
+	// memory ran out.
+	GopRead read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+		     const std::weak_ptr<const Gop> &live = {}) noexcept;
 
 	size_t cachedBytes() const noexcept { return bytes_; }
 	const Stats &stats() const noexcept { return stats_; }
@@ -51,8 +53,10 @@ private:
 		std::shared_ptr<const Gop> gop;
 	};
 
-	std::shared_ptr<const Gop> readSegment(const std::filesystem::path &segment, const StoredGop &stored,
-					       const StoredRun &run);
+	GopRead readStored(const std::filesystem::path &manifest, const StoredSource &source, size_t gop);
+	GopRead readSegment(const std::filesystem::path &segment, const StoredGop &stored, const StoredRun &run);
+	// Counts a failure and keeps its reason.
+	GopRead failed(GopFailure failure, std::string_view reason) noexcept;
 	void remember(std::string key, std::shared_ptr<const Gop> gop);
 
 	size_t limit_;
@@ -62,6 +66,8 @@ private:
 	std::unordered_map<std::string, std::list<Entry>::iterator> byKey_;
 	// Kept from one read to the next, so reading does not allocate for it.
 	std::vector<uint8_t> chunk_;
+	// Why the last read that failed did.
+	std::string reason_;
 	Stats stats_;
 };
 
@@ -83,7 +89,7 @@ public:
 	size_t packetCount(size_t gop) const noexcept override { return source_.gops[gop].packetCount; }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
-	std::shared_ptr<const Gop> read(size_t gop) override;
+	GopRead read(size_t gop) noexcept override;
 
 	const GopReader::Stats &stats() const noexcept { return reader_.stats(); }
 
@@ -100,6 +106,11 @@ private:
 	// Once taken: the files, and the source as their index lists it.
 	std::shared_ptr<const ReplayFiles::Files> written_;
 	const StoredSource *stored_ = nullptr;
+	// Reads of GOPs that are in neither the buffer nor any file yet. A planner paces them
+	// at about four a second, so the last one allowed comes seconds after the library's
+	// next poll, which is when files that come late are set.
+	static constexpr int kMaxMissesWithoutFiles = 16;
+	int missesWithoutFiles_ = 0;
 };
 
 } // namespace tapeloop

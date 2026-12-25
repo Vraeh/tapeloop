@@ -9,7 +9,11 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <new>
 #include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace tapeloop {
@@ -37,19 +41,33 @@ bool matchesIndex(const Gop &gop, const StoredSource &source, size_t index) noex
 
 GopReader::GopReader(size_t cacheBytes) : limit_(cacheBytes) {}
 
-std::shared_ptr<const Gop> GopReader::read(const std::filesystem::path &manifest, const StoredSource &source,
-					   size_t gop, const std::weak_ptr<const Gop> &live)
+GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+			const std::weak_ptr<const Gop> &live) noexcept
 {
 	if (std::shared_ptr<const Gop> held = live.lock()) {
 		++stats_.live;
-		return held;
+		return {std::move(held)};
 	}
 	// Without a manifest, the segments' paths would be taken as relative to the working
 	// folder.
-	if (manifest.empty() || gop >= source.gops.size() || source.gops[gop].run >= source.runs.size()) {
-		++stats_.failed;
-		return nullptr;
+	if (manifest.empty()) {
+		return failed(GopFailure::Damaged, "it has no files yet");
 	}
+	if (gop >= source.gops.size() || source.gops[gop].run >= source.runs.size()) {
+		return failed(GopFailure::Damaged, "its index does not say where they are");
+	}
+	try {
+		return readStored(manifest, source, gop);
+	} catch (const std::bad_alloc &) {
+		return failed(GopFailure::Unavailable, "out of memory");
+	} catch (const std::exception &e) {
+		return failed(GopFailure::Unavailable, e.what());
+	}
+}
+
+GopRead GopReader::readStored(const std::filesystem::path &manifest, const StoredSource &source, size_t gop)
+{
+	constexpr std::string_view kOtherTimes = "its files hold other times than its index";
 	const StoredGop &stored = source.gops[gop];
 	const std::filesystem::path segment = segmentPath(manifest, source, stored.segment);
 	// The header CRC tells apart chunks at one offset of segments that were written again.
@@ -63,52 +81,78 @@ std::shared_ptr<const Gop> GopReader::read(const std::filesystem::path &manifest
 		entries_.splice(entries_.begin(), entries_, found->second);
 		// Another replay's index may have listed the same chunk.
 		if (!matchesIndex(*found->second->gop, source, gop)) {
-			++stats_.failed;
-			return nullptr;
+			return failed(GopFailure::Damaged, kOtherTimes);
 		}
 		++stats_.cached;
-		return found->second->gop;
+		return {found->second->gop};
 	}
-	std::shared_ptr<const Gop> read = readSegment(segment, stored, source.runs[stored.run]);
-	if (!read || !matchesIndex(*read, source, gop)) {
-		++stats_.failed;
-		return nullptr;
+	GopRead read = readSegment(segment, stored, source.runs[stored.run]);
+	if (!read) {
+		return read;
+	}
+	if (!matchesIndex(*read.gop, source, gop)) {
+		return failed(GopFailure::Damaged, kOtherTimes);
 	}
 	++stats_.read;
-	remember(std::move(key), read);
+	try {
+		remember(std::move(key), read.gop);
+	} catch (const std::bad_alloc &) {
+		// It plays all the same; only another read of it goes to the disk again.
+		return read;
+	}
 	return read;
 }
 
-std::shared_ptr<const Gop> GopReader::readSegment(const std::filesystem::path &segment, const StoredGop &stored,
-						  const StoredRun &run)
+GopRead GopReader::readSegment(const std::filesystem::path &segment, const StoredGop &stored, const StoredRun &run)
 {
+	// The name alone: the folders above it can name the user.
+	const std::string name = utf8FromPath(segment.filename());
 	try {
 		File file(segment, File::Mode::ReadOnly);
+		const uint64_t fileSize = file.size();
+		const auto endsBefore = [&](uint64_t size) {
+			return stored.offset > fileSize || size > fileSize - stored.offset;
+		};
 		// The size comes from the manifest, and the buffer keeps what it grows to, so it
 		// is taken only when the chunk's own header, which the manifest's CRC names, has
 		// it too, and the chunk lies inside the segment.
 		std::array<uint8_t, kChunkHeaderSize> header{};
-		if (file.readAt(stored.offset, header) != header.size() ||
-		    gopChunkSizeFromHeader(header, stored.headerCrc) != stored.size) {
-			return nullptr;
+		if (endsBefore(header.size())) {
+			return failed(GopFailure::Damaged, name + " is cut short");
 		}
-		const uint64_t fileSize = file.size();
-		if (stored.offset > fileSize || stored.size > fileSize - stored.offset) {
-			return nullptr;
+		if (file.readAt(stored.offset, header) != header.size()) {
+			return failed(GopFailure::Unavailable, name + " gave less than it holds");
+		}
+		if (gopChunkSizeFromHeader(header, stored.headerCrc) != stored.size) {
+			return failed(GopFailure::Damaged, name + " is damaged");
+		}
+		if (endsBefore(stored.size)) {
+			return failed(GopFailure::Damaged, name + " is cut short");
 		}
 		chunk_.resize(static_cast<size_t>(stored.size));
 		if (file.readAt(stored.offset, chunk_) != chunk_.size()) {
-			return nullptr;
+			return failed(GopFailure::Unavailable, name + " gave less than it holds");
 		}
 		std::shared_ptr<const Gop> gop = decodeGopChunk(chunk_, stored.headerCrc, run);
 		if (!gop || gop->packets().size() != stored.packetCount) {
-			return nullptr;
+			return failed(GopFailure::Damaged, name + " is damaged");
 		}
-		return gop;
-	} catch (const std::exception &) {
-		// A segment that is gone or cannot be read holds no GOP to play.
-		return nullptr;
+		return {std::move(gop)};
+	} catch (const std::system_error &e) {
+		return failed(GopFailure::Unavailable, name + ": " + e.code().message());
 	}
+}
+
+GopRead GopReader::failed(GopFailure failure, std::string_view reason) noexcept
+{
+	++stats_.failed;
+	try {
+		reason_ = reason;
+	} catch (...) {
+		// Short enough for the string's own buffer, so it needs no memory.
+		reason_ = "out of memory";
+	}
+	return {nullptr, failure, reason_.c_str()};
 }
 
 void GopReader::remember(std::string key, std::shared_ptr<const Gop> gop)
@@ -159,7 +203,7 @@ std::vector<Nanoseconds> StoredGops::frameTimes() const
 	return times;
 }
 
-std::shared_ptr<const Gop> StoredGops::read(size_t gop)
+GopRead StoredGops::read(size_t gop) noexcept
 {
 	const std::weak_ptr<const Gop> live = gop < live_.size() ? live_[gop] : std::weak_ptr<const Gop>();
 	// Held until the reader has it, so the GOP cannot go between the look at the files and
@@ -169,7 +213,18 @@ std::shared_ptr<const Gop> StoredGops::read(size_t gop)
 	if (files_ && !held) {
 		takeFiles();
 	}
-	return reader_.read(written_ ? written_->manifest : manifest_, stored_ ? *stored_ : source_, gop, live);
+	GopRead read = reader_.read(written_ ? written_->manifest : manifest_, stored_ ? *stored_ : source_, gop, live);
+	// The library may still set the files, but a capture that could not be written never
+	// gets any.
+	if (!read && files_) {
+		if (missesWithoutFiles_ < kMaxMissesWithoutFiles) {
+			++missesWithoutFiles_;
+			read.failure = GopFailure::Unavailable;
+		} else {
+			read.reason = "it was never saved";
+		}
+	}
+	return read;
 }
 
 void StoredGops::takeFiles()

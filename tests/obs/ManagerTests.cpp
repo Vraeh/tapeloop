@@ -1840,11 +1840,11 @@ TEST_CASE_METHOD(ObsFixture, "a replay is saved in its broadcast folder and read
 	REQUIRE(source.gops.size() == replay->live[0].size());
 	size_t alive = 0;
 	for (size_t gop = 0; gop < source.gops.size(); ++gop) {
-		const std::shared_ptr<const tapeloop::Gop> read = reader.read(replay->manifest, source, gop);
+		const std::shared_ptr<const tapeloop::Gop> read = reader.read(replay->manifest, source, gop).gop;
 		REQUIRE(read);
 		if (const std::shared_ptr<const tapeloop::Gop> live = replay->live[0][gop].lock()) {
 			++alive;
-			CHECK(reader.read(replay->manifest, source, gop, live) == live);
+			CHECK(reader.read(replay->manifest, source, gop, live).gop == live);
 			CHECK(tapeloop::test::sameGop(*read, *live));
 		}
 	}

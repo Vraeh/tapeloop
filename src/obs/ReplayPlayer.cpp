@@ -23,7 +23,7 @@ public:
 	size_t packetCount(size_t gop) const noexcept override { return gops_->packetCount(gop); }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return gops_->locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return gops_->frameTimes(); }
-	std::shared_ptr<const Gop> read(size_t gop) override { return gops_->read(gop); }
+	GopRead read(size_t gop) noexcept override { return gops_->read(gop); }
 
 private:
 	std::shared_ptr<GopSource> gops_;
