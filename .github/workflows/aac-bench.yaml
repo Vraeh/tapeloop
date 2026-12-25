@@ -24,7 +24,6 @@ jobs:
           - preset: macos-bench
             runner: macos-15
             binary: build_tests/macos-bench/tapeloop-aac-bench
-            base-binary: build_tests/base/tapeloop-aac-bench
     env:
       # Where this branch left dev, before FFmpeg had AAC.
       BASE: ade837b75dd5c4306e9f3c663c1fc9ff8f4fba3e
@@ -68,13 +67,13 @@ jobs:
         working-directory: tests/bench
         run: cmake --build --preset ${{ matrix.preset }}
 
-      # With the notices of the FFmpeg that is linked into it.
+      # With the project's license and the notices of the FFmpeg that is linked into it.
       - name: Collect the Windows executable
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir aac-bench
-          cp "${{ matrix.binary }}" .deps/ffmpeg-*/FFmpeg-* cmake/ffmpeg/FFmpeg-IJG-README-*.txt aac-bench/
+          cp "${{ matrix.binary }}" LICENSE .deps/ffmpeg-*/FFmpeg-* cmake/ffmpeg/FFmpeg-IJG-README-*.txt aac-bench/
 
       - name: Upload the Windows executable
         if: runner.os == 'Windows'
@@ -95,20 +94,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The same benchmark against the FFmpeg of BASE, only to compare the sizes: without
-      # AAC it has nothing to measure.
+      # AAC it has nothing to measure. Not on macOS: the plugin does not link FFmpeg there,
+      # and BASE's script does not list the zlib file that ARM builds compile.
       - name: Take the FFmpeg build of the base
+        if: runner.os != 'macOS'
         shell: bash
         run: git show "${BASE}:cmake/ffmpeg/BuildFFmpeg.cmake" > cmake/ffmpeg/BuildFFmpeg.cmake
 
       - name: Configure against the base
+        if: runner.os != 'macOS'
         working-directory: tests/bench
         run: cmake --preset ${{ matrix.preset }} -B ../../build_tests/base
 
       - name: Build against the base
+        if: runner.os != 'macOS'
         run: cmake --build build_tests/base --config Release --target tapeloop-aac-bench
 
       # MSVC keeps symbols out of the executable, so there is nothing to strip there.
       - name: Compare the sizes
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           cp "${{ matrix.binary }}" with-aac.exe
