@@ -70,7 +70,8 @@ gpg --verify ffmpeg-8.1.3.tar.xz.asc ffmpeg-8.1.3.tar.xz
 # Primary key fingerprint: FCF9 86EA 15E6 E293 A564  4F10 B432 2F04 D676 58D8
 ```
 
-macOS decodes with VideoToolbox and does not build FFmpeg.
+The macOS build has no FFmpeg, so it has no decoder and no MP4 export: its replay
+sources draw nothing.
 
 ## Tests
 
