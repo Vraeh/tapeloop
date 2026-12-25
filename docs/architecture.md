@@ -233,6 +233,10 @@ half of the budget. Both bound what is set aside, not what the replay holds: one
 GOPs larger than the cache, or one that needs more than half of a small budget, can take
 the total over the budget. Decoded pictures are not counted.
 
+Captures waiting to be written can keep up to a quarter of the whole budget on top of what
+the buffers and the player share, and the ones that are never dropped can keep more, as
+the next section explains.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
@@ -244,9 +248,17 @@ stored yet to the source's open segment, flushes, writes the replay's manifest u
 temporary name and renames it. A GOP already stored by an earlier capture is not
 written again. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played meanwhile finds every GOP in the buffer or in a file. Once written, a
-replay holds no picture in memory. The file layout is in
+replay played while it is written finds every GOP in memory or in a file. Once written,
+a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
+
+When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
+the buffers have already let go of. After each capture and at each poll, the
+CaptureManager has the store check how much dropping them would free, and past a quarter
+of the budget the store drops some of the older ones. A dropped replay is never saved,
+and it plays only what the buffers still hold of it. The capture being written, the
+newest one and the one of the replay that plays are never dropped, and while the disk
+stalls each can keep as much as the buffers do.
 
 ### Reading back
 
@@ -332,14 +344,15 @@ has. With nothing on air, the current replay is cued: the replay source holds it
 clip paused on its first frame, for the dock's player and the controls, and nothing goes
 on the channel.
 
-A replay whose footage is still in the buffers has its index in memory. Any other, saved
-a while ago or found on disk, does not, so the sequence has the store read it once the
+A replay whose footage is still in the buffers has its index in memory. One saved a
+while ago or found on disk does not, so the sequence has the store read it once the
 replay is the current one, and look for its footage files then too. Until that ends the
 replay is neither cued nor goes on air: a press is refused as not ready, and does not
 put the replay on air later by itself. A press on a replay whose read failed is refused
-as unreadable, and has it read again. The graphics thread's tick sees that a read ended
-and queues a UI task, which takes the result only if the replay is still the current
-one.
+as unreadable, and has it read again. So is one on a replay that was not saved, once the
+buffers let go of it, but it has nothing to read. The graphics thread's tick sees that a
+read ended and queues a UI task, which takes the result only if the replay is still the
+current one.
 
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one

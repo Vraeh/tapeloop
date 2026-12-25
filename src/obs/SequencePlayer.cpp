@@ -515,6 +515,7 @@ uint64_t SequencePlayer::load(std::string_view sourceKey)
 		std::unique_ptr<GopSource> gops;
 		LoadedClip loading;
 		try {
+			loading.replay = replay_;
 			loading.files = files_;
 			loading.source = source.key;
 			if (i < live_.size()) {

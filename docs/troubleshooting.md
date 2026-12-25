@@ -263,11 +263,21 @@ A source that restarts when it becomes active:
   - `Replay %llu could not be saved: it could not be handed to the writer`. The code
     gives no remedy. Send the log.
   - `Replay %llu could not be saved: %s`. The reason follows; it often names the
-    folder or the disk. If it does not explain itself, send the log.
+    folder or the disk. `disk too slow` means the replay was dropped while it waited to
+    be written, as described below. If the reason does not explain itself, send the log.
 - `[tapeloop] The disk falls behind: the writer has %zu replays, tag edits or scans
   to do, and every replay among them keeps its footage in memory`: the disk
   is writing slower than replays are captured, and the unsaved ones stay in memory
-  meanwhile. The code gives no remedy; send the log if it persists.
+  meanwhile. When the ones waiting keep more than a quarter of the memory for buffers
+  beyond what the buffers hold, some older ones are dropped and not saved. The replay
+  being written, the newest one and the one on air or cued are never dropped, so while
+  the disk stalls each of them can still take as much memory as the buffers do. Set the
+  OBS recording folder on a faster disk.
+- "The disk fell behind. Some older replays waiting to be saved were not saved, so that
+  they would not fill the memory. They play only while the buffers still hold them. An
+  OBS recording folder on a faster disk avoids it." in the dock: at least one replay was
+  dropped that way since OBS started. Each has its own `disk too slow` line in the log,
+  and the message stays until OBS restarts.
 - `[tapeloop] Replays are written at normal I/O priority: the system refused a lower
   one`: replays still save, written at the normal priority.
 
@@ -347,10 +357,11 @@ Dock messages:
   read, so it cannot go on air`. Check the replay in the list; its files, or some of the
   footage in its `data` folder, may be gone. Putting it on air again reads it again, and
   the message goes if that works: then ask once more. Log at that press: `Replay %llu
-  could not be read, so it does not go on air; reading it again`.
+  could not be read, so it does not go on air; reading it again`. A replay listed as "not
+  saved" has no files: once the buffers no longer hold it, it cannot be brought back.
 - "That replay is still being read from disk, so it did not go on air. Try again in a
-  moment." A replay older than the buffer length, or from an earlier session, is read
-  from disk when you select it. The message goes once it is read, and the replay goes on
+  moment." A saved replay older than the buffer length, or from an earlier session, is
+  read from disk when you select it. The message goes once it is read, and it goes on
   air only when you ask again. If it stays long, the disk or network folder is slow or
   does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it

@@ -49,6 +49,10 @@ public:
 	// The buffers stopped, as the outputs ended or the user stopped them. Not for a scene
 	// collection cleanup or OBS's exit, which the host hears of from the frontend.
 	virtual void buffersStopped() = 0;
+	// The library's replay on air, cued or fading out, whose footage may be only in memory
+	// while it is not written yet; zero when there is none. It must also name a replay
+	// whose Put on air is under way, or a poll meanwhile could drop its write.
+	virtual uint64_t replayPlaying() const = 0;
 };
 
 // What a source's view is short of, whether its capture runs or not.
@@ -185,6 +189,12 @@ public:
 	void loadLibrary();
 	// Waits for the replays being written and takes in what became of them.
 	void finishWrites();
+	// Whether the disk fell so far behind since OBS started that captures waiting to be
+	// written were dropped, some of the older ones, as they kept more than a quarter of the
+	// whole memory budget beyond the buffers. The one being written, the newest and the one
+	// of the replay that plays are neither dropped nor counted, so together they can keep
+	// far more than that while a write stalls.
+	bool writesDropped() const noexcept { return writesDropped_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// Reads the library's replays for whoever plays them.
 	ReplayStore &store() noexcept { return store_; }
@@ -288,6 +298,12 @@ private:
 	void reconcile();
 	// Shares the memory budget among the buffers that run, by what each needs.
 	void applyBudget();
+	// Each source's buffer, for the store to tell what a capture keeps beyond it.
+	std::vector<KeyedBuffer> keyedBuffers() const;
+	// Drops captures waiting to be written that keep too much beyond the buffers, as
+	// writesDropped() says. Without the memory to look at them it leaves them to the next
+	// poll, so that neither a capture nor a poll fails for it.
+	void boundWrites() noexcept;
 	// candidates is filled on first use, so a batch of starts reads the encoders and the
 	// render adapter once. A quiet start does not try a source without a size: it only
 	// shows it on the capture's view, without logging.
@@ -364,6 +380,7 @@ private:
 	bool priorityLogged_ = false;
 	// Whether the log says the store falls behind, until a capture finds it caught up.
 	bool backlogLogged_ = false;
+	bool writesDropped_ = false;
 	ReplayStore store_;
 };
 

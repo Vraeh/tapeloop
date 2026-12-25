@@ -57,7 +57,8 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short.
+  or video memory is short. The same note shows below the list for the
+  selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -258,12 +259,12 @@ been tried yet.
 Only one replay can be on air at a time. A replay does not go on air if another source
 is already on the channel, if the replay cannot be read or is damaged, or if none of its
 shown sources can play. In each case the dock says why, for instance "Another source is
-on the replay's channel, so the replay did not go on air." A replay older than the
-buffer length, or from an earlier session, is read from disk when you select it, which a
-slow disk or network folder can delay: until it is read it does not go on air either,
-and you ask again once the dock stops saying so. When a replay is already on air, it
-goes on undisturbed and the dock says so until it goes back to live. With no replay to
-put on air, nothing happens.
+on the replay's channel, so the replay did not go on air." A saved replay older than
+the buffer length, or from an earlier session, is read from disk when you select it,
+which a slow disk or network folder can delay: until it is read it does not go on air
+either, and you ask again once the dock stops saying so. When a replay is already on
+air, it goes on undisturbed and the dock says so until it goes back to live. With no
+replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip

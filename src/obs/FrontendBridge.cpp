@@ -140,6 +140,11 @@ void FrontendBridge::buffersStopped()
 	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_);
 }
 
+uint64_t FrontendBridge::replayPlaying() const
+{
+	return sequence_ ? sequence_->replayPlaying() : 0;
+}
+
 std::optional<TransitionTemplate> FrontendBridge::find(const std::string &name) const
 {
 	const TransitionList transitions;
