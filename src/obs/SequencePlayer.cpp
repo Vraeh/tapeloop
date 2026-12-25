@@ -40,6 +40,13 @@ std::shared_ptr<const ReplayFiles> filesOf(const Replay &replay, const std::shar
 	return own;
 }
 
+const StoredSource *sourceIn(const ReplayIndex &index, std::string_view key) noexcept
+{
+	const auto found = std::find_if(index.sources.begin(), index.sources.end(),
+					[&](const StoredSource &source) { return source.key == key; });
+	return found == index.sources.end() ? nullptr : &*found;
+}
+
 size_t framesOf(const StoredSource &source)
 {
 	return static_cast<size_t>(
@@ -120,6 +127,8 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	}
 	if (replay->state == ReplayState::Damaged) {
 		refusal_ = AirRefusal::Damaged;
+		blog(LOG_WARNING, "[tapeloop] Replay %llu is damaged, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	if (!air_.channelFree()) {
@@ -153,6 +162,8 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		return false;
 	}
 	std::shared_ptr<const ReplayFiles> files = ahead ? ahead_.files : filesOf(*replay, index);
+	// Copied before the replay starts, since running out of memory after that would leave it
+	// partly on air.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live = ahead ? ahead_.live : replay->live;
 	// Read before anything changes the list, whose first source the cue follows.
 	const bool carry = cued_ == id && clip_ != 0;
@@ -201,6 +212,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	files_ = std::move(files);
 	index_ = std::move(index);
 	live_ = std::move(live);
+	anyLoaded_ = false;
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
 	// replay off air by the next tick at the latest, and only this press can say why.
@@ -209,8 +221,6 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		return false;
 	}
 	if (state_.phase() == AirPhase::Live) {
-		blog(LOG_WARNING, "[tapeloop] No shown source of replay %llu could be loaded, so it cannot go on air",
-		     static_cast<unsigned long long>(id));
 		return false;
 	}
 	refusal_ = AirRefusal::None;
@@ -267,9 +277,7 @@ void SequencePlayer::close()
 	uncue();
 	ahead_ = {};
 	// The last frame a way back under way kept loaded goes too.
-	if (player_) {
-		player_->load(nullptr);
-	}
+	unloadClip();
 }
 
 void SequencePlayer::destroyAir()
@@ -303,12 +311,21 @@ void SequencePlayer::follow()
 			carriedClip_ = 0;
 			carriedSource_.clear();
 			if (clip_ != 0) {
+				anyLoaded_ = true;
 				watching_.store(true, std::memory_order_relaxed);
 				air_.show(phase);
 				return;
 			}
 			// A source that cannot play ends at once, and the next one gets its turn.
 			state_.ended(token_);
+			if (!anyLoaded_ && state_.phase() != AirPhase::Source) {
+				// An outro would follow a replay that showed nothing.
+				state_.cutShort();
+				refusal_ = AirRefusal::CannotPlay;
+				blog(LOG_WARNING,
+				     "[tapeloop] No shown source of replay %llu could be loaded, so it cannot go on air",
+				     static_cast<unsigned long long>(replay_));
+			}
 			continue;
 		}
 		watching_.store(false, std::memory_order_relaxed);
@@ -318,8 +335,8 @@ void SequencePlayer::follow()
 			carriedSource_.clear();
 			// The way back fades out the last frame of the replay, which stays loaded until
 			// wentOffAir().
-			if (!air_.leave() && player_) {
-				player_->load(nullptr);
+			if (!air_.leave()) {
+				unloadClip();
 			}
 			replay_ = 0;
 			files_.reset();
@@ -338,9 +355,7 @@ void SequencePlayer::follow()
 		}
 		carriedClip_ = 0;
 		carriedSource_.clear();
-		if (player_) {
-			player_->load(nullptr);
-		}
+		unloadClip();
 	}
 	if (state_.phase() == AirPhase::Live) {
 		cueCurrent();
@@ -445,8 +460,8 @@ void SequencePlayer::cueCurrent()
 
 void SequencePlayer::unloadCue() noexcept
 {
-	if (cued_ != 0 && player_) {
-		player_->load(nullptr);
+	if (cued_ != 0) {
+		unloadClip();
 	}
 	cued_ = 0;
 	cuedSource_.clear();
@@ -498,15 +513,40 @@ uint64_t SequencePlayer::load(std::string_view sourceKey)
 			continue;
 		}
 		std::unique_ptr<GopSource> gops;
+		LoadedClip loading;
 		try {
-			gops = std::make_unique<StoredGops>(
-				files_, source, i < live_.size() ? live_[i] : std::vector<std::weak_ptr<const Gop>>());
+			loading.files = files_;
+			loading.source = source.key;
+			if (i < live_.size()) {
+				loading.live = live_[i];
+			}
+			gops = std::make_unique<StoredGops>(files_, source, loading.live);
 		} catch (const std::bad_alloc &) {
 			return 0;
 		}
-		return player_->load(std::move(gops));
+		const uint64_t clip = player_->load(std::move(gops));
+		if (clip != 0) {
+			loaded_ = std::move(loading);
+		}
+		return clip;
 	}
 	return 0;
+}
+
+void SequencePlayer::unloadClip() noexcept
+{
+	if (player_) {
+		player_->load(nullptr);
+	}
+	loaded_ = {};
+}
+
+uint64_t SequencePlayer::playbackBytes() const
+{
+	const std::shared_ptr<const ReplayFiles::Files> written = loaded_.files ? loaded_.files->get() : nullptr;
+	const StoredSource *stored = written ? sourceIn(*written->index, loaded_.source) : nullptr;
+	return tapeloop::playbackBytes(stored ? std::span<const StoredGop>(stored->gops) : std::span<const StoredGop>(),
+				       loaded_.live);
 }
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)
@@ -556,8 +596,8 @@ void SequencePlayer::wentOffAir()
 	if (state_.phase() == AirPhase::Live) {
 		// The way back is over, or the program went black with nothing on air and the cue
 		// stays.
-		if (cued_ == 0 && player_) {
-			player_->load(nullptr);
+		if (cued_ == 0) {
+			unloadClip();
 		}
 		cueCurrent();
 		return;

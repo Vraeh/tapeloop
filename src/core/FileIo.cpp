@@ -79,6 +79,19 @@ void beforeReading(const std::filesystem::path &path)
 	}
 }
 
+std::atomic<DirectorySyncHook> &directorySyncHook() noexcept
+{
+	static std::atomic<DirectorySyncHook> hook{nullptr};
+	return hook;
+}
+
+void afterDirectorySync(const std::filesystem::path &directory)
+{
+	if (const DirectorySyncHook hook = directorySyncHook().load()) {
+		hook(directory);
+	}
+}
+
 std::atomic<ClaimHook> &claimHook() noexcept
 {
 	static std::atomic<ClaimHook> hook{nullptr};
@@ -105,6 +118,8 @@ bool failedByHook(std::string_view call, const std::filesystem::path &path)
 #else
 
 void beforeReading(const std::filesystem::path &) noexcept {}
+
+void afterDirectorySync(const std::filesystem::path &) noexcept {}
 
 bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
@@ -203,6 +218,11 @@ void setFileHook(FileHook hook) noexcept
 void setOpenHook(OpenHook hook) noexcept
 {
 	openHook().store(hook);
+}
+
+void setDirectorySyncHook(DirectorySyncHook hook) noexcept
+{
+	directorySyncHook().store(hook);
 }
 #endif
 
@@ -410,7 +430,10 @@ void File::close() noexcept
 	}
 }
 
-void syncDirectory(const std::filesystem::path &) {}
+void syncDirectory(const std::filesystem::path &directory)
+{
+	afterDirectorySync(directory);
+}
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
 {
@@ -558,6 +581,7 @@ void syncDirectory(const std::filesystem::path &directory)
 		throw std::system_error(error, std::generic_category(),
 					describe("cannot flush the directory", directory));
 	}
+	afterDirectorySync(directory);
 }
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)

@@ -78,18 +78,20 @@ public:
 	// is left out. False while closed or a replay is on air, while another source holds
 	// the channel the replay goes on air through or takes it during this call, for an
 	// unknown or damaged replay or one whose index is not read yet or cannot be, and when
-	// none of its shown sources has a clip or none can be loaded. Only the library's
-	// current replay is read ahead: another one plays while its index is in memory. One
-	// that could not be read is read again for the next time it is asked for. The replay
-	// cued goes on from where the playhead of its first source stands, forward at the speed
-	// it has.
+	// none of its shown sources has a clip or none can be loaded. After an intro its sources
+	// load only once that ends: when none can, the replay goes back to live without its
+	// outro. Only the library's current replay is read ahead: another one plays while its
+	// index is in memory. One that could not be read is read again for the next time it is
+	// asked for. The replay cued goes on from where the playhead of its first source stands,
+	// forward at the speed it has.
 	bool putOnAir(uint64_t replay);
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
-	// One that throws leaves CannotPlay, and AlreadyOnAir goes once the replay is off air.
-	// NotReady goes once the replay is read, or is not the current one any more, and
-	// becomes Unreadable if it cannot be, which goes in turn once a later read works. The
-	// replay goes on air only when asked again.
+	// One that throws leaves the replay live with CannotPlay, as does a replay with nothing
+	// to show after its intro. AlreadyOnAir goes once the replay is off air. NotReady goes
+	// once the replay is read, or is not the current one any more, and becomes Unreadable if
+	// it cannot be, which goes in turn once a later read works. The replay goes on air only
+	// when asked again.
 	AirRefusal airRefusal() const noexcept;
 	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
 	void takeOffAir();
@@ -120,6 +122,10 @@ public:
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
 
+	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
+	// tapeloop::playbackBytes() counts it; zero with none loaded.
+	uint64_t playbackBytes() const;
+
 private:
 	// The library's current replay, read ahead of its cue and of going on air.
 	struct Ahead {
@@ -134,6 +140,15 @@ private:
 		std::shared_ptr<const StoreRead> read;
 		// The last read failed. Stands while the store reads it again.
 		bool failed = false;
+	};
+
+	// What tells the memory of the clip the player holds, which on the way back outlasts
+	// files_, index_ and live_.
+	struct LoadedClip {
+		// Its GOPs have no sizes until the store has written them.
+		std::shared_ptr<const ReplayFiles> files;
+		std::string source;
+		std::vector<std::weak_ptr<const Gop>> live;
 	};
 
 	struct Task {
@@ -156,6 +171,7 @@ private:
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
 	uint64_t load(std::string_view sourceKey);
+	void unloadClip() noexcept;
 	// Loads the source's clip and plays it; zero when it cannot be loaded.
 	uint64_t play(std::string_view sourceKey);
 	// Keeps the speed of the source on air for the next one, before anything that may
@@ -190,12 +206,15 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	LoadedClip loaded_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
 	// The cued clip, which the replay put on air keeps for its first source through the
 	// intro.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
+	// Whether a source of the replay on air has had its clip.
+	bool anyLoaded_ = false;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
 	// end only then; an end off air is seen and ignored, so that it is not taken for a new
 	// one once the clip goes on air. Relaxed is enough: the flag only gates a look at the
