@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/LeaseHolder.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
+#include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "Mp4Reader.hpp"
 #include "ObsFixture.hpp"
@@ -59,6 +61,7 @@ using tapeloop::SavedSettings;
 using tapeloop::SavedSource;
 using tapeloop::SequenceEntry;
 using tapeloop::SourceSettings;
+using tapeloop::obs::AirEvent;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
 using tapeloop::obs::ExportStatus;
@@ -67,6 +70,7 @@ using tapeloop::obs::kAirChannel;
 using tapeloop::obs::readSettingsData;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -84,6 +88,7 @@ public:
 	tapeloop::test::TempDirectory dir;
 	std::string folder = tapeloop::utf8FromPath(dir.path());
 	std::string collection = "F\xC3\xBAtbol: Liga/2026";
+	uint64_t playing = 0;
 
 	bool streamingActive() const override { return streaming; }
 	bool recordingActive() const override { return recording; }
@@ -97,6 +102,8 @@ public:
 			onStop();
 		}
 	}
+
+	uint64_t replayPlaying() const override { return playing; }
 
 	int saves = 0;
 	int stops = 0;
@@ -899,6 +906,203 @@ TEST_CASE_METHOD(ObsFixture, "a source whose H.264 encoder fails or that cannot 
 		CHECK(capture.restartedWith() == tapeloop::test::kNvencHevcId);
 		capture.manager.manualStop();
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never stops", "[obs][manager]")
+{
+	HeldStops stops;
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	SECTION("unticked and ticked again")
+	{
+		capture.settings.sources[capture.uuid].selected = false;
+		manager.setSettings(capture.settings);
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Stopped);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		manager.poll();
+
+		HeldStops::letGo();
+		capture.settings.sources[capture.uuid].selected = true;
+		manager.setSettings(capture.settings);
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Running);
+		CHECK(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
+		REQUIRE(manager.manualStop());
+	}
+	SECTION("stopped and started again")
+	{
+		REQUIRE(manager.manualStop());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Failed);
+		// What it held can still become a replay, and no poll starts it by itself.
+		CHECK(hasGops(manager, capture.uuid, 2));
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(id != 0);
+		manager.finishWrites();
+		CHECK(manager.library().find(id)->state == ReplayState::Stored);
+		manager.poll();
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Failed);
+		CHECK_FALSE(manager.status(capture.uuid).budgetLimited);
+		CHECK(manager.memoryNeeded() > 0);
+		CHECK(HeldStops::outputs().size() == 1);
+
+		HeldStops::letGo();
+		REQUIRE(manager.manualStart());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Running);
+		CHECK(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
+		REQUIRE(manager.manualStop());
+		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Stopped);
+	}
+	SECTION("the scene collection is cleared")
+	{
+		capture.settings.activateOffAir = true;
+		manager.setSettings(capture.settings);
+		REQUIRE(obs_source_active(capture.pattern));
+		manager.onSceneCollectionCleanup();
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(capture.pattern);
+		capture.pattern = nullptr;
+		CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
+	}
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS closing writes the replays before it stops the captures", "[obs][manager][replay]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	const CaptureManager *closing = nullptr;
+	uint64_t id = 0;
+	std::optional<ReplayState> atStop;
+	HeldStops stops([&] {
+		if (closing && !atStop) {
+			atStop = closing->library().find(id)->state;
+		}
+	});
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	id = manager.captureReplay();
+	REQUIRE(id != 0);
+	closing = &manager;
+	const auto answer = [&](AirEvent event) {
+		tapeloop::obs::handleAirEvent(event, *sequence, manager);
+	};
+	SECTION("in the order the frontend sends the events")
+	{
+		answer(AirEvent::ScriptingShutdown);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+		// Anything that still saved the collection would find the settings.
+		OBSDataAutoRelease collection = obs_data_create();
+		manager.save(collection);
+		OBSDataAutoRelease saved = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+		CHECK(tapeloop::loadSettings(readSettingsData(saved))->sources.at(capture.uuid).selected);
+		// Neither a poll nor an edit still under way starts a capture again.
+		manager.poll();
+		manager.setSettings(capture.settings);
+		CHECK(manager.buffer(capture.uuid) == nullptr);
+
+		answer(AirEvent::CollectionCleanup);
+		CHECK(manager.captureReplay() == 0);
+		CHECK(manager.tagReplay(id, "Goal"));
+		answer(AirEvent::Exit);
+		CHECK(tapeloop::decodeTags(tapeloop::test::fileBytes(manager.library().find(id)->manifest)) ==
+		      std::vector<std::string>{"Goal"});
+	}
+	SECTION("by the exit alone")
+	{
+		answer(AirEvent::Exit);
+	}
+	REQUIRE(atStop);
+	CHECK(*atStop == ReplayState::Stored);
+	CHECK(fs::exists(manager.library().find(id)->manifest));
+	CHECK(manager.buffer(capture.uuid) == nullptr);
+	CHECK(HeldStops::endOutputs() == 1);
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS closing stops the captures although the writes cannot be taken in",
+		 "[obs][manager][replay]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	capture.settings.activateOffAir = true;
+	capture.manager.setSettings(capture.settings);
+	REQUIRE(obs_source_active(capture.pattern));
+	REQUIRE(capture.manager.captureReplay() != 0);
+	const LogCounter failed("Waiting for the replays being written failed");
+	{
+		// The first allocation is for the results of the store.
+		const tapeloop::test::AllocationFailure failure;
+		capture.manager.onExit();
+		CHECK(failure.triggered());
+	}
+	CHECK(failed.lines == 1);
+	CHECK(capture.manager.buffer(capture.uuid) == nullptr);
+	CHECK_FALSE(obs_source_active(capture.pattern));
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(capture.pattern);
+	capture.pattern = nullptr;
+	CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
+}
+
+namespace {
+
+// An export slow enough to be under way until it is told to stop, which calls onEnd on the
+// exporter's thread when it ends.
+class SlowWriter final : public tapeloop::VideoFileWriter {
+public:
+	explicit SlowWriter(std::function<void()> onEnd) : onEnd_(std::move(onEnd)) {}
+	~SlowWriter() override { onEnd_(); }
+
+	void open(const fs::path &path, const tapeloop::Gop &) override
+	{
+		const uint8_t byte = 1;
+		tapeloop::File(path, tapeloop::File::Mode::CreateNew).writeAt(0, {&byte, 1});
+	}
+	bool fits(const tapeloop::Gop &) const override { return true; }
+	void write(const tapeloop::Gop &, size_t, tapeloop::Nanoseconds) override
+	{
+		std::this_thread::sleep_for(200ms);
+	}
+	void finish() override {}
+
+private:
+	std::function<void()> onEnd_;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "OBS closing stops the exports before it waits for the writes",
+		 "[obs][manager][replay][export]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	const CaptureManager *closing = nullptr;
+	uint64_t queued = 0;
+	std::optional<ReplayState> atEnd;
+	CaptureManager manager(host, [&] {
+		return std::make_unique<SlowWriter>([&] { atEnd = closing->library().find(queued)->state; });
+	});
+	closing = &manager;
+	BufferSettings settings = selecting(uuid);
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 3); }, 60s));
+	const uint64_t exported = manager.captureReplay();
+	manager.finishWrites();
+	REQUIRE(manager.exportReplay(exported, ExportFormat::Mp4));
+	REQUIRE(waitFor([&] { return manager.exports().front().state == ExportStatus::State::Running; }, 5s));
+	queued = manager.captureReplay();
+	REQUIRE(queued != 0);
+
+	manager.onExit();
+	// The manager takes in what was written only while it waits for the writes.
+	REQUIRE(atEnd);
+	CHECK(*atEnd == ReplayState::Writing);
+	CHECK(manager.library().find(queued)->state == ReplayState::Stored);
 }
 
 TEST_CASE_METHOD(ObsFixture, "settings are saved with the scene collection and loaded back", "[obs][manager]")
@@ -2448,16 +2652,30 @@ TEST_CASE_METHOD(ObsFixture, "captures the store keeps up with say nothing of th
 	CaptureManager manager(host);
 	BufferSettings settings = selecting(uuid);
 	settings.startWithOutputs = false;
+	settings.length = 60s;
+	// The smallest budget, so that a part of it kept for writes would show.
+	settings.bufferMemoryMiB = 1;
 	manager.setSettings(settings);
 	REQUIRE(manager.manualStart());
 	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+	REQUIRE(manager.buffer(uuid)->byteBudget() == manager.memoryBudget());
 
 	LogCounter behind("The disk falls behind");
+	LogCounter notSaved("[tapeloop] Replay %llu could not be saved: %s");
+	std::vector<uint64_t> ids;
 	for (int capture = 0; capture < 4; ++capture) {
-		CHECK(manager.captureReplay() != 0);
+		ids.push_back(manager.captureReplay());
+		CHECK(ids.back() != 0);
 		manager.finishWrites();
 	}
 	CHECK(behind.lines == 0);
+	CHECK(notSaved.lines == 0);
+	CHECK_FALSE(manager.writesDropped());
+	for (const uint64_t id : ids) {
+		CHECK(manager.library().find(id)->state == ReplayState::Stored);
+	}
+	manager.poll();
+	CHECK(manager.buffer(uuid)->byteBudget() == manager.memoryBudget());
 	manager.manualStop();
 }
 
@@ -2491,6 +2709,209 @@ TEST_CASE_METHOD(ObsFixture, "captures that pile up on a slow disk say so once",
 	manager.finishWrites();
 	manager.manualStop();
 }
+
+TEST_CASE_METHOD(ObsFixture, "a poll without memory to look at the writes takes in what is written",
+		 "[obs][manager][replay]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail here");
+	}
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuid);
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(id != 0);
+	// A poll looks at the writes first, so its first allocation is theirs.
+	CHECK(waitFor(
+		[&] {
+			const tapeloop::test::AllocationFailure failure;
+			manager.poll();
+			return failure.triggered() && manager.library().find(id)->state == ReplayState::Stored;
+		},
+		10s));
+	manager.manualStop();
+}
+
+#ifdef __linux__
+namespace {
+
+// Two sources buffered, the second with more in its buffer than the captures waiting to be
+// written may keep beyond the buffers, and a store held up as a slow disk would: a tag edit
+// on a stored replay whose manifest has a lease on it waits for the lease each time, and so
+// do the captures behind it.
+struct SlowDisk {
+	SlowDisk()
+	{
+		settings.sources[freedUuid].selected = true;
+		settings.startWithOutputs = false;
+		settings.length = 60s;
+		settings.bufferMemoryMiB = 1;
+		manager.setSettings(settings);
+		REQUIRE(manager.manualStart());
+		const uint64_t bound = manager.memoryBudget() / 4;
+		REQUIRE(waitFor([&] { return manager.buffer(freedUuid)->stats().bytes > bound + bound / 4; }, 60s));
+
+		const uint64_t stored = manager.captureReplay();
+		manager.finishWrites();
+		REQUIRE(state(stored) == ReplayState::Stored);
+		lease.emplace(manager.library().find(stored)->manifest, tapeloop::test::LeaseHolder::Kind::Write, 30s);
+		if (!lease->held()) {
+			SKIP("no lease can be taken here");
+		}
+		for (int edit = 0; edit < 4; ++edit) {
+			CHECK(manager.tagReplay(stored, "Edit " + std::to_string(edit)));
+		}
+	}
+
+	SlowDisk(const SlowDisk &) = delete;
+	SlowDisk &operator=(const SlowDisk &) = delete;
+	SlowDisk(SlowDisk &&) = delete;
+	SlowDisk &operator=(SlowDisk &&) = delete;
+
+	ReplayState state(uint64_t id) const { return manager.library().find(id)->state; }
+
+	// Leaves what the captures hold of the second source to them alone.
+	void deselectFreed()
+	{
+		settings.sources[freedUuid].selected = false;
+		manager.setSettings(settings);
+	}
+
+	void finish()
+	{
+		lease->letGo();
+		manager.finishWrites();
+	}
+
+	const OBSSourceAutoRelease kept = createTestPattern(320, 180, "Kept");
+	const OBSSourceAutoRelease freed = createTestPattern(320, 180, "Freed");
+	const std::string keptUuid = uuidOf(kept);
+	const std::string freedUuid = uuidOf(freed);
+	BufferSettings settings = selecting(keptUuid);
+	FakeHost host;
+	CaptureManager manager{host};
+	std::optional<tapeloop::test::LeaseHolder> lease;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "captures waiting on a slow disk drop the oldest past a quarter of the budget",
+		 "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const tapeloop::obs::ManagerDockBackend backend(manager);
+	LogCounter dropped("[tapeloop] Replay %llu could not be saved: %s");
+	const uint64_t oldest = manager.captureReplay();
+	REQUIRE(oldest != 0);
+	disk.deselectFreed();
+	manager.poll();
+	// It is the newest too, and what it keeps takes nothing from the buffers.
+	CHECK(disk.state(oldest) == ReplayState::Writing);
+	CHECK_FALSE(backend.writesDropped());
+	CHECK(manager.buffer(disk.keptUuid)->byteBudget() == manager.memoryBudget());
+
+	uint64_t newest = 0;
+	SECTION("as another is captured")
+	{
+		newest = manager.captureReplay();
+		CHECK(backend.writesDropped());
+	}
+	SECTION("once it no longer plays")
+	{
+		disk.host.playing = oldest;
+		newest = manager.captureReplay();
+		manager.poll();
+		CHECK(disk.state(oldest) == ReplayState::Writing);
+		CHECK_FALSE(backend.writesDropped());
+		disk.host.playing = 0;
+	}
+	REQUIRE(newest != 0);
+	manager.poll();
+	const Replay *lost = manager.library().find(oldest);
+	CHECK(lost->state == ReplayState::NotSaved);
+	CHECK(lost->error == tapeloop::ReplayStore::kDropped);
+	CHECK(dropped.lines == 1);
+	CHECK(backend.writesDropped());
+	CHECK(disk.state(newest) == ReplayState::Writing);
+
+	disk.finish();
+	CHECK(disk.state(newest) == ReplayState::Stored);
+	CHECK(dropped.lines == 1);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay in the player leaves the captures waiting their part of the budget",
+		 "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const uint64_t older = manager.captureReplay();
+	REQUIRE(older != 0);
+	// What it keeps beyond the buffers once the second source goes: that footage, and its
+	// own copy of the GOP the first one was building.
+	uint64_t beyond = 0;
+	const Replay *waiting = manager.library().find(older);
+	REQUIRE(waiting->sources.size() == waiting->live.size());
+	for (size_t i = 0; i < waiting->live.size(); ++i) {
+		const auto &gops = waiting->live[i];
+		REQUIRE_FALSE(gops.empty());
+		const bool freed = waiting->sources[i].key == disk.freedUuid;
+		for (size_t gop = freed ? 0 : gops.size() - 1; gop < gops.size(); ++gop) {
+			const std::shared_ptr<const tapeloop::Gop> held = gops[gop].lock();
+			REQUIRE(held);
+			beyond += held->byteSize();
+		}
+	}
+	// Within a quarter of this budget, but not of the half that playback leaves the buffers.
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	disk.settings.bufferMemoryMiB = static_cast<int64_t>((4 * beyond + kMiB - 1) / kMiB);
+	disk.deselectFreed();
+	const uint64_t budget = manager.memoryBudget();
+	manager.setPlaybackBytes(uint64_t{1} << 40);
+	REQUIRE(manager.memoryBudget() == budget / 2);
+	REQUIRE(beyond > manager.memoryBudget() / 4);
+	REQUIRE(beyond <= budget / 4);
+
+	const uint64_t newer = manager.captureReplay();
+	REQUIRE(newer != 0);
+	manager.poll();
+	CHECK(disk.state(older) == ReplayState::Writing);
+	CHECK_FALSE(manager.writesDropped());
+
+	disk.finish();
+	CHECK(disk.state(older) == ReplayState::Stored);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "captures a moment apart are not dropped as a buffer goes", "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const uint64_t older = manager.captureReplay();
+	const uint64_t newer = manager.captureReplay();
+	REQUIRE(older != 0);
+	REQUIRE(newer != 0);
+	// Both keep the same footage of the second source, which no drop would free.
+	disk.deselectFreed();
+	manager.poll();
+	CHECK(disk.state(older) == ReplayState::Writing);
+	CHECK_FALSE(manager.writesDropped());
+	CHECK(manager.buffer(disk.keptUuid)->byteBudget() == manager.memoryBudget());
+
+	disk.finish();
+	CHECK(disk.state(older) == ReplayState::Stored);
+	CHECK(disk.state(newer) == ReplayState::Stored);
+	manager.manualStop();
+}
+#endif
 
 TEST_CASE("the advanced switch is saved with the settings", "[obs][manager]")
 {
@@ -2664,6 +3085,9 @@ TEST_CASE_METHOD(ObsFixture, "every export asked for says what became of it when
 	for (int i = 0; i < kExports; ++i) {
 		REQUIRE(manager.exportReplay(id, i % 2 == 0 ? ExportFormat::Mp4 : ExportFormat::Replay));
 	}
+	manager.onExit();
+	CHECK(exported.lines + stopped.lines + dropped.lines == kExports);
+	// OBS closing ends the manager twice, and the second time there is nothing left to say.
 	manager.onExit();
 	CHECK(exported.lines + stopped.lines + dropped.lines == kExports);
 	CHECK_FALSE(manager.exportReplay(id, ExportFormat::Replay));

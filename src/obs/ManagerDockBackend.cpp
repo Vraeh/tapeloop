@@ -211,6 +211,7 @@ ui::DockPlayer ManagerDockBackend::player() const
 	shown.rate = state.rate;
 	shown.position = std::clamp(state.position, state.start, state.end) - state.start;
 	shown.length = state.end - state.start;
+	shown.clip = state.clip;
 	return shown;
 }
 
@@ -252,11 +253,11 @@ void ManagerDockBackend::controlPlayer(ui::PlayerControl control, bool pressed)
 	runHotkey(action, pressed, manager_, *sequence_);
 }
 
-void ManagerDockBackend::seekPlayer(Nanoseconds position)
+void ManagerDockBackend::seekPlayer(Nanoseconds position, uint64_t clip)
 {
 	ReplayPlayer *player = sequence_ ? controlledPlayer(*sequence_) : nullptr;
 	if (player) {
-		player->seekFromStart(position);
+		player->seekFromStart(position, clip);
 	}
 }
 

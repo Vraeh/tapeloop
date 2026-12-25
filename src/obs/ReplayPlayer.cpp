@@ -218,9 +218,9 @@ void ReplayPlayer::seek(Nanoseconds time) noexcept
 	command(Control::Seek, time.count());
 }
 
-void ReplayPlayer::seekFromStart(Nanoseconds offset) noexcept
+void ReplayPlayer::seekFromStart(Nanoseconds offset, std::optional<uint64_t> clip) noexcept
 {
-	command(Control::SeekFromStart, offset.count());
+	command(Control::SeekFromStart, offset.count(), clip);
 }
 
 void ReplayPlayer::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
@@ -233,11 +233,14 @@ void ReplayPlayer::releaseScrub(ScrubHolder holder, ScrubDirection direction) no
 	command(Control::ReleaseScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::command(Control control, int64_t value) noexcept
+void ReplayPlayer::command(Control control, int64_t value, std::optional<uint64_t> clip) noexcept
 {
 	std::optional<uint64_t> unsaid;
 	{
 		const std::lock_guard lock(mutex_);
+		if (clip && *clip != loads_) {
+			return;
+		}
 		// Of the seeks given one after another only the last one counts, so it takes the
 		// place of the one before: dragging a slider while OBS does not tick then leaves
 		// room for the controls that follow. One given before a load is of another clip.
