@@ -14,8 +14,8 @@ namespace tapeloop::obs {
 // replay that OBS does not have, in the order of the sequence and then, for those it does
 // not list yet, by name regardless of case. Every edit of the list is saved with the
 // settings, which leave out what OBS does not have: a missing source's place and Shown last
-// for the session. Without a sequence player every source is shown, they stay sorted by
-// name and neither changes, and no missing source is listed.
+// until OBS closes or the scene collection changes. Without a sequence player every source
+// is shown, they stay sorted by name and neither changes, and no missing source is listed.
 class ManagerDockBackend : public ui::DockBackend {
 public:
 	explicit ManagerDockBackend(CaptureManager &manager, SequencePlayer *sequence = nullptr)

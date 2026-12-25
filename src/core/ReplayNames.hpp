@@ -36,14 +36,6 @@ inline constexpr size_t kMaxFileNameBytes = 120;
 // boundary. Never empty.
 std::string safeFileName(std::string_view name, size_t maxBytes = kMaxFileNameBytes);
 
-inline constexpr size_t kMaxDisplayNameBytes = 200;
-
-// A name read from a file, made fit to show on one line: bytes that are not UTF-8, control
-// characters, line separators and the characters that turn the direction of the text
-// become '_'; spaces around it go; and it is cut to at most maxBytes, at a character
-// boundary. Empty when nothing is left to show.
-std::string displayName(std::string_view name, size_t maxBytes = kMaxDisplayNameBytes);
-
 // "<scene collection> YYYY-MM-DD HH-MM", the folder of one broadcast, with the
 // collection's name shortened when it is too long for the date to fit.
 std::string broadcastFolderName(std::string_view sceneCollection, LocalTime time);

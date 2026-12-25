@@ -5,6 +5,7 @@
 
 #include "core/ReplayExport.hpp"
 #include "core/ReplayNames.hpp"
+#include "core/Text.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -29,20 +30,6 @@ constexpr std::string_view kDataFolder = "data";
 constexpr int kMaxNameTries = 1000;
 // Larger indexes are not read: the index of eight sources over ten minutes is a few MiB.
 constexpr uint64_t kMaxIndexBytes = uint64_t{256} << 20;
-// Long enough for any name OBS shows, short enough that the segment header always fits.
-constexpr size_t kMaxSourceNameBytes = 1024;
-
-// The text cut to at most size bytes, at a UTF-8 character boundary.
-std::string shortened(const std::string &text, size_t size)
-{
-	if (text.size() <= size) {
-		return text;
-	}
-	while (size > 0 && (static_cast<unsigned char>(text[size]) & 0xC0) == 0x80) {
-		--size;
-	}
-	return text.substr(0, size);
-}
 
 std::string describe(std::string_view what, const std::filesystem::path &path, const std::error_code &error)
 {
@@ -162,7 +149,7 @@ StoredSource sourceIndexOf(const CaptureSource &source)
 {
 	StoredSource stored;
 	stored.key = source.key;
-	stored.name = shortened(source.name, kMaxSourceNameBytes);
+	stored.name = utf8Prefix(source.name, kMaxSourceNameBytes);
 	stored.in = source.clip.in();
 	stored.out = source.clip.out();
 	for (const std::shared_ptr<const Gop> &gop : source.clip.gops()) {
@@ -460,7 +447,7 @@ ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const Captu
 	}
 	newSegments_ = true;
 	const std::vector<uint8_t> header = encodeSegmentHeader(
-		{broadcast_, segment.sequence, source.key, shortened(source.name, kMaxSourceNameBytes)});
+		{broadcast_, segment.sequence, source.key, std::string(utf8Prefix(source.name, kMaxSourceNameBytes))});
 	segment.file.writeAt(0, header);
 	segment.end = header.size();
 	segment.unflushed = true;

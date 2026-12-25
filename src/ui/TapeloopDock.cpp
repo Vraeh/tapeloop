@@ -1063,9 +1063,7 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 	for (size_t i = 0; i < sources.size(); ++i) {
 		const int row = static_cast<int>(i);
 		const bool missing = sources[i].missing;
-		auto *name = new QTableWidgetItem(missing && sources[i].name.empty()
-							  ? text_("Dock.Source.Unnamed")
-							  : QString::fromStdString(sources[i].name));
+		auto *name = new QTableWidgetItem(shownSourceName(sources[i].name, text_));
 		// A missing source cannot be captured, so it has no checkbox for it.
 		name->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled |
 			       (missing ? Qt::NoItemFlags : Qt::ItemIsUserCheckable));

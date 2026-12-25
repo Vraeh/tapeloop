@@ -44,8 +44,9 @@ clip per source, so you can show the same moment from every angle.
 
 ## Choosing the sources to buffer
 
-The dock lists the video sources of the current scene collection. Each row has
-three columns, Source, Shown and Buffer.
+The dock lists the video sources of the current scene collection, and those that only
+the current replay has (see "The sequence"). Each row has three columns, Source, Shown
+and Buffer.
 
 - Tick a source's name to give it a buffer.
 - Shown decides whether the source plays when the replay goes on air (see "The
@@ -58,7 +59,8 @@ three columns, Source, Shown and Buffer.
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
   or video memory is short. The same note shows below the list for the
-  selected row.
+  selected row. "Missing" marks a source that only the replay has: it has no buffer
+  and no settings.
 
 Below the list are the settings every buffer shares:
 
@@ -204,15 +206,21 @@ to live. Changing the order or the Shown boxes while a replay plays affects what
 not played yet.
 
 When you drag a row or change a Shown box, the whole list is saved with the scene
-collection as it then stands. Sources that are not in the saved list, which is all of
-them until your first change, come after it, shown and in order of name (without regard
-to case for the letters A to Z; accented letters sort after Z). When a replay goes on
-air, those it plays join the end of the list, above the others. Unless you then change
-the list, they lose that place when OBS restarts or the scene collection changes.
+collection as it then stands, without the missing sources. Sources that are not in the
+saved list, which is all of them until your first change, come after it, shown and in
+order of name (without regard to case for the letters A to Z; accented letters sort
+after Z). When a replay goes on air, those it plays join the end of the list, above the
+others. Unless you then change the list, they lose that place when OBS restarts or the
+scene collection changes.
 
 A source you delete from the collection stays in the replays that hold it. Once OBS
 restarts or the scene collection changes, it counts as one that is not in the list, so
 those replays play it even if its Shown box was off.
+
+While such a replay is the current one, the dock lists that source as "Missing". It does
+the same with the sources of a replay captured in another scene collection. Untick Shown
+to leave one out, or drag it to change its place. Neither is saved: both last until OBS
+closes or the scene collection changes.
 
 ## Hotkeys
 

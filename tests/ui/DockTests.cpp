@@ -1205,7 +1205,7 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 		return QStringLiteral("Liga") + QChar(code) + QStringLiteral("12:00:00, 3 sources");
 	};
 	std::vector<char16_t> codes = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
-				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069', u'\u061C'};
 	// The control characters, among them the newline a folder name can hold outside Windows.
 	for (char16_t code = 0; code <= 0x9F; ++code) {
 		if (code < 0x20 || code >= 0x7F) {
@@ -2735,6 +2735,69 @@ TEST_CASE("a missing source is hidden from the keyboard")
 	QApplication::sendEvent(table, &space);
 	CHECK_FALSE(backend.shown[0].shown);
 	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("a source's name shows a character that would change its layout as a mark")
+{
+	FakeBackend backend;
+	addSources(backend);
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
+	// Spaces and the joiner that emoji are written with stay as they are.
+	const std::string runners = "\xF0\x9F\x8F\x83\xE2\x80\x8D\xE2\x99\x82";
+	backend.shown[0].name = "one\ntwo\x7F\xE2\x80\x8F\xE2\x80\xAE!";
+	backend.shown[1].name = "Goal\xFF \xD8\x9C(2)";
+	backend.shown[1].missing = true;
+	backend.shown[2].name = "  " + runners + " ";
+	backend.shown[2].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	CHECK(table->item(0, 0)->text() == "one" + mark + "two" + mark + mark + mark + "!");
+	CHECK(table->item(1, 0)->text() == "Goal" + mark + " " + mark + "(2)");
+	CHECK(table->item(2, 0)->text() == QString::fromStdString("  " + runners + " "));
+}
+
+TEST_CASE("a source whose name shows nothing reads as one without a name")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	// Spaces, a no-break space, a zero-width space, a byte order mark, a soft hyphen, a tag
+	// outside the Basic Multilingual Plane, a variation selector, the Hangul fillers and the
+	// blank Braille pattern.
+	const std::string blanks[] = {"",
+				      "  ",
+				      "\xC2\xA0",
+				      "\xE2\x80\x8B",
+				      "\xEF\xBB\xBF",
+				      "\xC2\xAD",
+				      "\xF3\xA0\x81\x81",
+				      "\xEF\xB8\x8F",
+				      "\xE1\x85\x9F\xE1\x85\xA0",
+				      "\xE3\x85\xA4",
+				      "\xEF\xBE\xA0",
+				      "\xE2\xA0\x80",
+				      " \xE2\x80\x8B\xC2\xA0 "};
+	for (const std::string &name : blanks) {
+		CAPTURE(name);
+		backend.shown[0].name = name;
+		backend.shown[1].name = name;
+		backend.shown[1].missing = true;
+		dock.refresh();
+		CHECK(table->item(0, 0)->text() == "Unnamed source");
+		CHECK(table->item(1, 0)->text() == "Unnamed source");
+	}
+	// Whatever is seen is enough, a mark in place of something else too.
+	for (const char *name : {" . ",
+				 "\xE2\x80\x8B"
+				 "1",
+				 "\xF0\x9F\x8E\xA5", "\n", "\xFF", "\xE2\x80\x8E"}) {
+		CAPTURE(name);
+		backend.shown[1].name = name;
+		dock.refresh();
+		CHECK(table->item(1, 0)->text() != "Unnamed source");
+	}
 }
 
 TEST_CASE("a missing source without a name or a readable key can be hidden and moved")

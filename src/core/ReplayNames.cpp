@@ -27,27 +27,6 @@ bool isContinuation(unsigned char byte)
 	return (byte & 0xC0) == 0x80;
 }
 
-// A valid UTF-8 sequence that breaks the line, reorders the text around it or shows nothing.
-bool isControl(std::string_view sequence)
-{
-	const auto byte = [sequence](size_t i) {
-		return static_cast<unsigned char>(sequence[i]);
-	};
-	switch (sequence.size()) {
-	case 1:
-		return byte(0) < 0x20 || byte(0) == 0x7F;
-	case 2:
-		// U+0080 to U+009F.
-		return byte(0) == 0xC2 && byte(1) < 0xA0;
-	case 3:
-		// U+2028 to U+202E, and U+2066 to U+2069.
-		return byte(0) == 0xE2 && ((byte(1) == 0x80 && byte(2) >= 0xA8 && byte(2) <= 0xAE) ||
-					   (byte(1) == 0x81 && byte(2) >= 0xA6 && byte(2) <= 0xA9));
-	default:
-		return false;
-	}
-}
-
 // Windows drops spaces and dots at the end of a name.
 void dropTrailing(std::string &name)
 {
@@ -187,34 +166,6 @@ std::string safeFileName(std::string_view name, size_t maxBytes)
 		}
 	}
 	return safe;
-}
-
-std::string displayName(std::string_view name, size_t maxBytes)
-{
-	const size_t first = name.find_first_not_of(' ');
-	if (first == std::string_view::npos) {
-		return {};
-	}
-	name.remove_prefix(first);
-	std::string shown;
-	shown.reserve(std::min(name.size(), maxBytes));
-	size_t at = 0;
-	while (at < name.size()) {
-		const size_t length = utf8SequenceLength(name, at);
-		const size_t taken = length == 0 ? 1 : length;
-		const bool refused = length == 0 || isControl(name.substr(at, length));
-		if (shown.size() + (refused ? 1 : taken) > maxBytes) {
-			break;
-		}
-		if (refused) {
-			shown += '_';
-		} else {
-			shown.append(name.substr(at, taken));
-		}
-		at += taken;
-	}
-	shown.erase(shown.find_last_not_of(' ') + 1);
-	return shown;
 }
 
 std::string broadcastFolderName(std::string_view sceneCollection, LocalTime time)

@@ -5,6 +5,7 @@
 
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/Text.hpp"
 #include "obs/ReplaySource.hpp"
 
 #include <util/base.h>
@@ -56,14 +57,16 @@ size_t framesOf(const StoredSource &source)
 }
 
 // The sources with at least two frames, by name. One without a key cannot be in the
-// sequence, and of several with one key load() plays the first.
+// sequence, and of several with one key load() plays the first. A damaged or crafted file
+// can have longer names than the writer stores, too long to compare on every refresh of
+// the dock.
 std::vector<ReplaySource> playableOf(const ReplayIndex &index)
 {
 	std::vector<ReplaySource> playable;
 	std::unordered_set<std::string_view> keys;
 	for (const StoredSource &source : index.sources) {
 		if (!source.key.empty() && keys.insert(source.key).second && framesOf(source) >= 2) {
-			playable.push_back({source.key, source.name});
+			playable.push_back({source.key, std::string(utf8Prefix(source.name, kMaxSourceNameBytes))});
 		}
 	}
 	std::stable_sort(playable.begin(), playable.end(),

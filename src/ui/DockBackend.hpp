@@ -26,7 +26,7 @@ enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory,
 // A video source of the current scene collection, or one that only the current replay
 // has, as the dock lists it.
 struct DockSource {
-	// For a missing source, the key and name in the replay's file: the key can be any bytes,
+	// For a missing source, the key and name in the replay's file: both can be any bytes,
 	// and the name is empty when it has none.
 	std::string uuid;
 	std::string name;

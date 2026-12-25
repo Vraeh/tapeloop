@@ -5,7 +5,6 @@
 
 #include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
-#include "core/ReplayNames.hpp"
 #include "obs/ObsEncoders.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
@@ -120,12 +119,6 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 							    return std::tolower(x) < std::tolower(y);
 						    });
 	});
-	// Only now, so that they sort by the name they join the sequence by.
-	for (ui::DockSource &source : sources) {
-		if (source.missing) {
-			source.name = displayName(source.name);
-		}
-	}
 	if (!sequence_) {
 		return sources;
 	}

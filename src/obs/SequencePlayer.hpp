@@ -133,8 +133,9 @@ public:
 	// The sources with a clip to play of the replay on air, its way back included, or else
 	// of the library's current one, by the name they had when it was captured. OBS may not
 	// have them any more. Empty until the current one is read, and while there is nothing of
-	// it to play. Names and keys are as the replay's file has them, which can be any bytes.
-	// Valid until the next call that may change the replay.
+	// it to play. Names and keys are as the replay's file has them, which can be any bytes,
+	// with the names cut to kMaxSourceNameBytes. Valid until the next call that may change
+	// the replay.
 	std::span<const ReplaySource> replaySources() const noexcept;
 
 	// The replay whose footage the player may still read: the one on air, or the one the

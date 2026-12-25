@@ -11,7 +11,6 @@
 #include <string>
 
 using tapeloop::LocalTime;
-using tapeloop::displayName;
 using tapeloop::safeFileName;
 
 TEST_CASE("a safe file name keeps what every file system accepts")
@@ -129,51 +128,6 @@ TEST_CASE("a safe file name stays within the limit asked for")
 	CHECK(safeFileName("nul.\xC3\xBA", 7) == "_nul.\xC3\xBA");
 	CHECK(safeFileName("", 1) == "_");
 	CHECK(safeFileName("abc", 0) == "_");
-}
-
-TEST_CASE("a name to show keeps ordinary text as it is")
-{
-	CHECK(displayName("Camera 1") == "Camera 1");
-	CHECK(displayName("<b>Final: A/B</b> & more.") == "<b>Final: A/B</b> & more.");
-	CHECK(displayName("C\xC3\xA1mara \xE2\x9A\xBD \xF0\x9F\x8E\xA5") ==
-	      "C\xC3\xA1mara \xE2\x9A\xBD \xF0\x9F\x8E\xA5");
-	// Next to the ranges replaced: a no-break space, U+2027, U+202F, U+2065 and U+206A.
-	CHECK(displayName("a\xC2\xA0z") == "a\xC2\xA0z");
-	CHECK(displayName("a\xE2\x80\xA7z\xE2\x80\xAFz") == "a\xE2\x80\xA7z\xE2\x80\xAFz");
-	CHECK(displayName("a\xE2\x81\xA5z\xE2\x81\xAAz") == "a\xE2\x81\xA5z\xE2\x81\xAAz");
-}
-
-TEST_CASE("a name to show has nothing that breaks or turns its line")
-{
-	CHECK(displayName(std::string("tab\there\nnull\0end\x7F", 18)) == "tab_here_null_end_");
-	// U+0080 and U+009F, U+2028 and U+202E, U+2066 and U+2069.
-	CHECK(displayName("a\xC2\x80z\xC2\x9Fz") == "a_z_z");
-	CHECK(displayName("a\xE2\x80\xA8z\xE2\x80\xAEz") == "a_z_z");
-	CHECK(displayName("a\xE2\x81\xA6z\xE2\x81\xA9z") == "a_z_z");
-}
-
-TEST_CASE("a name to show is always UTF-8")
-{
-	CHECK(displayName("a\x80z") == "a_z");
-	CHECK(displayName("a\xED\xA0\x80z") == "a___z");
-	CHECK(displayName("end\xE2\x9A") == "end__");
-}
-
-TEST_CASE("a name to show is empty when nothing is left of it")
-{
-	CHECK(displayName("").empty());
-	CHECK(displayName("   ").empty());
-	CHECK(displayName("  Camera 1 ") == "Camera 1");
-	CHECK(displayName("abc", 0).empty());
-}
-
-TEST_CASE("a name to show is cut at a character boundary")
-{
-	CHECK(displayName(std::string(100'000, 'a')) == std::string(200, 'a'));
-	CHECK(displayName(std::string(199, 'a') + "\xC3\xBA" + "b") == std::string(199, 'a'));
-	CHECK(displayName(std::string(198, 'a') + "\xC3\xBA" + "b") == std::string(198, 'a') + "\xC3\xBA");
-	CHECK(displayName(std::string(199, 'a') + "\x80z") == std::string(199, 'a') + "_");
-	CHECK(displayName("abc  d", 5) == "abc");
 }
 
 TEST_CASE("a replay is named after the second it was captured")

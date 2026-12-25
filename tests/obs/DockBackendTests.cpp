@@ -945,12 +945,14 @@ TEST_CASE_METHOD(ObsFixture, "whatever a replay names its sources, the dock list
 	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
 
 	auto sources = backend.sources();
-	CHECK(namesOf(sources) == std::vector<std::string>{"", "", "one_two", std::string(200, 'x'), "zz_"});
+	// Not made fit to show, which is the dock's part, but no longer than a replay keeps.
+	CHECK(namesOf(sources) == std::vector<std::string>{"", "  ", "one\ntwo",
+							   std::string(tapeloop::kMaxSourceNameBytes, 'x'), "zz\xFF"});
 	REQUIRE(missingOf(sources) == "mmmmm");
 	REQUIRE(sources[4].uuid == "key\xFF");
 	REQUIRE(backend.moveSource(sources[4].uuid, sources[0].uuid));
 	REQUIRE(backend.setShown("key\xFF", false));
-	CHECK(namesOf(backend.sources()).front() == "zz_-");
+	CHECK(namesOf(backend.sources()).front() == "zz\xFF-");
 
 	backend.pickReplay(replayNamed(backend, "many"));
 	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
