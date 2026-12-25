@@ -8,6 +8,7 @@
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
 
+#include "AllocationCounter.hpp"
 #include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
 #include "TempDirectory.hpp"
@@ -15,6 +16,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -103,6 +105,30 @@ bool readsBackWhole(const fs::path &manifest)
 	return true;
 }
 
+#ifndef _WIN32
+// Waits for the child to report one more capture. False once it is gone, however it ended.
+bool nextReport(int reports)
+{
+	unsigned char done = 0;
+	ssize_t got = 0;
+	do {
+		got = ::read(reports, &done, 1);
+	} while (got < 0 && errno == EINTR);
+	return got == 1;
+}
+
+// The last two GOPs of the replay's first source are in different segments.
+bool endsAcrossSegments(const fs::path &manifest)
+{
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	if (!index || index->sources.empty() || index->sources.front().gops.size() < 2) {
+		return false;
+	}
+	const auto &gops = index->sources.front().gops;
+	return gops[gops.size() - 2].segment != gops.back().segment;
+}
+#endif
+
 } // namespace
 
 #ifndef _WIN32
@@ -111,20 +137,47 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 	// Captures of three sources over a window of ten GOPs that moves two GOPs at a time,
 	// so each appends some GOPs and finds the others on disk. The parent kills the child
 	// at a random moment and reads back every replay the child had reported.
-	const Gops gops = encode(200, 40000, 9000);
+	//
+	// The parent waits for the child to report some captures and then for a share of the
+	// time a capture took, so that the moment of the kill follows the speed of the machine.
+	// The seed fixes both numbers of each round. It does not fix the instruction the kill
+	// lands on, which still depends on timing.
+	if (tapeloop::test::kThreadSanitizer) {
+		SKIP("a crash of the writer is no data race, and the thread sanitizer can fail after a fork");
+	}
+	// Small GOPs, since under ASan reading replays back takes most of the test's time. A
+	// segment takes thirteen, an odd number, so that the third capture ends one segment and
+	// starts the next.
+	const Gops gops = encode(200, 2500, 560);
 	constexpr size_t kCaptures = 95;
+	constexpr int kRounds = 40;
 	const uint32_t seed = std::random_device{}();
 	CAPTURE(seed);
 	std::mt19937 random(seed);
 	ReplayWriterConfig config;
-	config.segmentBytes = size_t{4} << 20;
-	config.writeBytes = size_t{1} << 20;
-	for (int round = 0; round < 20; ++round) {
-		CAPTURE(round);
+	config.segmentBytes = size_t{272} << 10;
+	config.writeBytes = size_t{64} << 10;
+	// The first capture creates the folder and writes all of its GOPs, so it takes longer.
+	std::chrono::steady_clock::duration firstTook{};
+	std::chrono::steady_clock::duration laterTook{};
+	int cutRounds = 0;
+	bool capturedAcrossSegments = false;
+	for (int round = 0; round < kRounds; ++round) {
+		// One round in ten is aimed at its first capture, and one round goes deeper than
+		// the others, past more changes of segment.
+		size_t waitFor = 1 + random() % 4;
+		if (round % 10 == 9) {
+			waitFor = 0;
+		} else if (round == kRounds / 2) {
+			waitFor = 16 + random() % 8;
+		}
+		const auto permille = static_cast<int>(random() % 1000);
+		CAPTURE(round, waitFor, permille);
 		TempDirectory dir;
 		const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
 		int finished[2] = {-1, -1};
 		REQUIRE(::pipe(finished) == 0);
+		auto last = std::chrono::steady_clock::now();
 		const pid_t child = ::fork();
 		REQUIRE(child >= 0);
 		if (child == 0) {
@@ -145,24 +198,46 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			::_exit(0);
 		}
 		::close(finished[1]);
-		std::this_thread::sleep_for(std::chrono::microseconds(random() % 150000));
+		size_t reported = 0;
+		while (reported < waitFor && nextReport(finished[0])) {
+			const auto now = std::chrono::steady_clock::now();
+			(reported == 0 ? firstTook : laterTook) = now - last;
+			last = now;
+			++reported;
+		}
+		std::this_thread::sleep_for((waitFor == 0 ? firstTook : laterTook) * permille / 1000);
 		::kill(child, SIGKILL);
 		int status = 0;
-		REQUIRE(::waitpid(child, &status, 0) == child);
-		REQUIRE((WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) == 0)));
-		size_t reported = 0;
-		unsigned char done = 0;
-		while (::read(finished[0], &done, 1) == 1) {
+		pid_t reaped = 0;
+		do {
+			reaped = ::waitpid(child, &status, 0);
+		} while (reaped < 0 && errno == EINTR);
+		REQUIRE(reaped == child);
+		// Any other signal is a crash of the writer itself.
+		const bool killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+		REQUIRE((killed || (WIFEXITED(status) && WEXITSTATUS(status) == 0)));
+		while (nextReport(finished[0])) {
 			++reported;
 		}
 		::close(finished[0]);
+		if (killed && reported > 0 && reported < kCaptures) {
+			++cutRounds;
+		}
 
 		for (size_t i = 0; i < reported; ++i) {
 			CAPTURE(i);
-			CHECK(readsBackWhole(folder / ("replay " + std::to_string(i) + ".tplp")));
+			const fs::path manifest = folder / ("replay " + std::to_string(i) + ".tplp");
+			CHECK(readsBackWhole(manifest));
+			// Every capture but the first appends two GOPs to each source.
+			capturedAcrossSegments = capturedAcrossSegments || (i > 0 && endsAcrossSegments(manifest));
 		}
 		// What the crash left is a half written manifest at most, and every manifest there
-		// is whole, the one the child had not reported yet included.
+		// is whole, the one the child had not reported yet included. The scan only looks
+		// for the segments, so that one is read back too.
+		const fs::path unreported = folder / ("replay " + std::to_string(reported) + ".tplp");
+		if (fs::exists(unreported)) {
+			CHECK(readsBackWhole(unreported));
+		}
 		const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir.path());
 		CHECK(scan.removed.size() <= 1);
 		CHECK(scan.errors.empty());
@@ -180,6 +255,9 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			CHECK(readsBackWhole(folder / ("replay " + std::to_string(i) + ".tplp")));
 		}
 	}
+	// A round that ends with nothing reported, or with everything, says little about a crash.
+	CHECK(cutRounds > kRounds / 2);
+	CHECK(capturedAcrossSegments);
 }
 #endif
 
