@@ -42,8 +42,17 @@ jobs:
               fi
               ;;
             push)
+              # A release is named after its tag, its files after buildspec.json.
+              if [[ "${GITHUB_REF_TYPE}" == 'tag' ]]; then
+                buildspec_version="$(jq -r '.version' buildspec.json)"
+                if [[ "${GITHUB_REF_NAME}" != "${buildspec_version}" ]]; then
+                  echo "::error::Tag ${GITHUB_REF_NAME} is not the version in buildspec.json, ${buildspec_version}"
+                  exit 1
+                fi
+              fi
+
               config_data=('codesign:true' 'notarize:false' 'package:true' 'config:RelWithDebInfo')
-              if [[ ${GITHUB_REF_NAME} =~ [0-9]+.[0-9]+.[0-9]+(-(rc|beta).+)? ]]; then
+              if [[ ${GITHUB_REF_NAME} =~ [0-9]+.[0-9]+.[0-9]+(-(alpha|beta|rc).+)? ]]; then
                 config_data[1]='notarize:true'
                 config_data[3]='config:Release'
               fi
@@ -233,10 +242,10 @@ jobs:
           target: x86_64
           config: ${{ needs.check-event.outputs.config }}
 
-      # The plugin links FFmpeg statically while OBS loads its own; none of ours may be
-      # visible outside the plugin.
+      # The plugin links FFmpeg statically while OBS loads its own; nothing but the
+      # functions OBS looks up may be visible outside the plugin.
       - name: Check exported symbols
-        run: .github/scripts/check-ffmpeg-exports "$(find build_x86_64 -name tapeloop.so -print -quit)"
+        run: .github/scripts/check-plugin-exports "$(find build_x86_64 -name tapeloop.so -print -quit)"
 
       # Kept even when the plugin fails to build, once FFmpeg itself was complete.
       - name: Save FFmpeg

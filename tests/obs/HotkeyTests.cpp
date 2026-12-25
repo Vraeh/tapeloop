@@ -12,6 +12,7 @@
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayWriter.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
@@ -37,10 +38,12 @@
 #include <vector>
 
 using tapeloop::AirPhase;
+using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::HotkeyAction;
 using tapeloop::obs::kHotkeyActions;
+using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayHotkeys;
 using tapeloop::obs::SequencePlayer;
@@ -376,6 +379,15 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 		return state.loaded && !state.playing && state.frame == 0 && state.rate == 1000;
 	}));
 
+	// With its only source hidden the replay cannot go on air, and the dock hears why.
+	const ManagerDockBackend backend(manager, &*sequence);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	REQUIRE(sequence->setShown(uuid, false));
+	press(HotkeyAction::PutOnAir);
+	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(backend.airRefusal() == AirRefusal::CannotPlay);
+	REQUIRE(sequence->setShown(uuid, true));
+
 	// Presses that reach the UI thread after the collection went away change nothing.
 	Keys::press(*hotkeys, HotkeyAction::PutOnAir);
 	Keys::press(*hotkeys, HotkeyAction::StartStopBuffers);
@@ -387,8 +399,13 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	sequence->open();
 	press(HotkeyAction::PutOnAir);
 	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	press(HotkeyAction::PutOnAir);
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(backend.airRefusal() == AirRefusal::AlreadyOnAir);
 	press(HotkeyAction::TakeOffAir);
 	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(backend.airRefusal() == AirRefusal::None);
 
 	press(HotkeyAction::StartStopBuffers);
 	CHECK_FALSE(manager.running());
