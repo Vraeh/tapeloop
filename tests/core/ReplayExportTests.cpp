@@ -9,6 +9,8 @@
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayWriter.hpp"
 
+#include "AllocationCounter.hpp"
+#include "ClaimHookScope.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
@@ -24,6 +26,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -184,6 +187,22 @@ ReplayExporter::WriterFactory recording(std::vector<WrittenFile> &files, int fai
 	return [&files, written, failAt, pause, splitAt] {
 		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt);
 	};
+}
+
+// Makes one allocation of the thread that creates a file fail, after skip others made once
+// it asks for the file.
+struct MemoryFailure {
+	size_t skip = 0;
+	std::optional<tapeloop::test::AllocationFailure> failure;
+};
+MemoryFailure memoryFailure;
+
+int failOnceCreated(std::string_view call, const fs::path &)
+{
+	if (call == "create") {
+		memoryFailure.failure.emplace(memoryFailure.skip);
+	}
+	return 0;
 }
 
 ExportResult exportOnce(ReplayExporter &exporter, ExportRequest request)
@@ -657,6 +676,45 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	CHECK(exporter.poll().empty());
 	CHECK(namesIn(dir.path() / "Export").empty());
 	exporter.stop();
+}
+
+TEST_CASE("an export that runs out of memory is reported and leaves no file")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		TempDirectory dir;
+		const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+		// Not before, since the replay's own files are made on this thread.
+		const tapeloop::test::ClaimHookScope hook(failOnceCreated);
+		// Fails in turn each allocation the export thread makes once its file exists,
+		// until an export gets by without reaching the one that would fail.
+		bool failed = true;
+		for (size_t skip = 0; failed; ++skip) {
+			CAPTURE(format, skip);
+			REQUIRE(skip < 5000);
+			memoryFailure.skip = skip;
+			std::vector<WrittenFile> files;
+			uint64_t ticket = 0;
+			std::vector<ExportResult> results;
+			{
+				ReplayExporter exporter(recording(files));
+				ticket = exporter.exportReplay(requestFor(written, format));
+				exporter.waitUntilIdle();
+				results = exporter.poll();
+			}
+			REQUIRE(memoryFailure.failure);
+			failed = memoryFailure.failure->triggered();
+			// Only now, since the thread it was made on uses it until it ends.
+			memoryFailure.failure.reset();
+			REQUIRE(results.size() == 1);
+			CHECK(results.front().ticket == ticket);
+			CHECK(results.front().error.empty() == !failed);
+			CHECK(results.front().files.size() == (failed ? 0 : 1));
+			CHECK(namesIn(dir.path() / "Export").size() == (failed ? 0 : 1));
+		}
+	}
 }
 
 TEST_CASE("an MP4 export without an MP4 writer fails, and so does one of a replay that is gone")

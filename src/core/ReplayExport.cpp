@@ -88,7 +88,8 @@ private:
 	std::vector<std::filesystem::path> names_;
 };
 
-// Files deleted when it goes, unless kept: what a failed export wrote.
+// Files deleted when it goes, unless kept: what a failed export wrote. Once a file exists,
+// nothing here needs memory to follow it to its final name.
 class Leftovers {
 public:
 	Leftovers() = default;
@@ -105,15 +106,24 @@ public:
 	Leftovers(Leftovers &&) = delete;
 	Leftovers &operator=(Leftovers &&) = delete;
 
-	void add(std::filesystem::path path) { paths_.push_back(std::move(path)); }
-	void forget(const std::filesystem::path &path)
+	// Makes room for a file about to be created at path, not deleted until created() says
+	// that it is there.
+	void expect(std::filesystem::path path)
 	{
-		paths_.erase(std::remove(paths_.begin(), paths_.end(), path), paths_.end());
+		paths_.reserve(paths_.size() + 1);
+		expected_ = std::move(path);
 	}
-	void keepAll() noexcept { paths_.clear(); }
+	void created() noexcept { paths_.push_back(std::move(expected_)); }
+	// The last file created has a new name.
+	void renamed(std::filesystem::path path) noexcept { paths_.back() = std::move(path); }
+
+	const std::vector<std::filesystem::path> &paths() const noexcept { return paths_; }
+	// Lets go of the files and returns them, in the order they were created.
+	std::vector<std::filesystem::path> keepAll() noexcept { return std::exchange(paths_, {}); }
 
 private:
 	std::vector<std::filesystem::path> paths_;
+	std::filesystem::path expected_;
 };
 
 // Where each GOP's frames start in frameTimes, and after the last GOP, the end.
@@ -227,6 +237,9 @@ bool ReplayExporter::canExport(ExportFormat format) const noexcept
 
 uint64_t ReplayExporter::exportReplay(ExportRequest request)
 {
+	Job job;
+	job.request = std::move(request);
+	job.slot.emplace_back();
 	uint64_t ticket = 0;
 	{
 		const std::lock_guard lock(mutex_);
@@ -235,7 +248,8 @@ uint64_t ReplayExporter::exportReplay(ExportRequest request)
 		if (stopping_) {
 			return ticket;
 		}
-		jobs_.push_back({ticket, std::move(request)});
+		job.ticket = ticket;
+		jobs_.push_back(std::move(job));
 	}
 	wake_.notify_one();
 	return ticket;
@@ -300,21 +314,13 @@ void ReplayExporter::run() noexcept
 			idle_.notify_all();
 			return;
 		}
-		const Job &job = jobs_.front();
+		Job &job = jobs_.front();
 		lock.unlock();
 		setProgress({job.ticket, 0, 0});
-		ExportResult result = execute(job);
+		job.slot.front() = execute(job);
 		setProgress({});
-		std::list<ExportResult> slot;
-		try {
-			slot.push_back(std::move(result));
-		} catch (...) {
-			// Without memory for its result the export is not reported, which a poll that
-			// waits on it notices from pending().
-			slot.clear();
-		}
 		lock.lock();
-		results_.splice(results_.end(), slot);
+		results_.splice(results_.end(), job.slot);
 		jobs_.pop_front();
 		idle_.notify_all();
 	}
@@ -381,7 +387,6 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 	std::filesystem::create_directories(folder);
 	WritingParts writing;
 	Leftovers leftovers;
-	std::vector<std::filesystem::path> files;
 	for (size_t s = 0; s < index.sources.size(); ++s) {
 		const StoredSource &source = index.sources[s];
 		const std::string stem = mp4Stem(request.manifest, source.name);
@@ -391,13 +396,15 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 			// A file from each GOP that does not fit the one before, such as one of
 			// another picture size.
 			while (read) {
-				const std::filesystem::path target = freeExportPath(folder, stem, ".mp4", files);
+				const std::filesystem::path target =
+					freeExportPath(folder, stem, ".mp4", leftovers.paths());
 				const std::filesystem::path partPath = partPathOf(target);
 				writing.add(partPath);
 				std::unique_ptr<VideoFileWriter> writer = mp4_();
-				// Not before: when open fails, a file at the path is not ours.
+				leftovers.expect(partPath);
 				writer->open(partPath, *read);
-				leftovers.add(partPath);
+				// Not before: when open fails, a file at the path is not ours.
+				leftovers.created();
 				// A later file starts at its own keyframe; the first, at the in point,
 				// after the frames before it that decoding needs.
 				const Nanoseconds origin = std::max(source.in, read->startTime());
@@ -419,15 +426,11 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 				writer->finish();
 				writer.reset();
 				File(partPath, File::Mode::ReadWrite).flush();
-				const std::filesystem::path path = publish(partPath, target, stem, ".mp4", files);
-				leftovers.forget(partPath);
-				leftovers.add(path);
-				files.push_back(path);
+				leftovers.renamed(publish(partPath, target, stem, ".mp4", leftovers.paths()));
 			}
 		}
 	}
-	leftovers.keepAll();
-	return files;
+	return leftovers.keepAll();
 }
 
 std::vector<std::filesystem::path> ReplayExporter::exportReplay(const ExportRequest &request, const ReplayIndex &index,
@@ -447,8 +450,9 @@ std::vector<std::filesystem::path> ReplayExporter::exportReplay(const ExportRequ
 	const std::filesystem::path target = freeExportPath(folder, stem, ".tplp", {});
 	const std::filesystem::path partPath = partPathOf(target);
 	writing.add(partPath);
+	leftovers.expect(partPath);
 	File file(partPath, File::Mode::CreateNew);
-	leftovers.add(partPath);
+	leftovers.created();
 
 	ReplayIndex copy = index;
 	// A replay of its own, which a library holding both lists next to the one it came from.
@@ -479,9 +483,8 @@ std::vector<std::filesystem::path> ReplayExporter::exportReplay(const ExportRequ
 	file.writeAt(0, encodeManifestHead(copy, request.tags));
 	file.flush();
 	file.close();
-	const std::filesystem::path path = publish(partPath, target, stem, ".tplp", {});
-	leftovers.keepAll();
-	return {path};
+	leftovers.renamed(publish(partPath, target, stem, ".tplp", {}));
+	return leftovers.keepAll();
 }
 
 std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request, const ReplayIndex &index,

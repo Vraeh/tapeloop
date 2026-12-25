@@ -536,10 +536,12 @@ void syncDirectory(const std::filesystem::path &directory)
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
 {
+	// Made before the rename, so that running out of memory never fails one that was made.
+	const std::filesystem::path folder = to.parent_path();
 	if (::rename(from.c_str(), to.c_str()) != 0) {
 		throwErrno("cannot rename", &from);
 	}
-	syncDirectory(to.parent_path());
+	syncDirectory(folder);
 }
 
 // Each way below claims the name, finds it taken, or fails otherwise, and then the next
@@ -548,10 +550,12 @@ void renameFile(const std::filesystem::path &from, const std::filesystem::path &
 // EEXIST goes on, down to the plain rename at the end, whose error is the one reported.
 bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
 {
+	// As in renameFile.
+	const std::filesystem::path folder = to.parent_path();
 #if defined(__linux__)
 	if (!failedByHook("exclusive rename", to) &&
 	    ::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
-		syncDirectory(to.parent_path());
+		syncDirectory(folder);
 		return true;
 	}
 	if (errno == EEXIST) {
@@ -564,7 +568,7 @@ bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path
 		if (::unlink(from.c_str()) != 0) {
 			throwErrno("cannot remove", &from);
 		}
-		syncDirectory(to.parent_path());
+		syncDirectory(folder);
 		return true;
 	}
 	if (errno == EEXIST) {

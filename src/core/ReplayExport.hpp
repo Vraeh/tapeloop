@@ -150,6 +150,8 @@ private:
 	struct Job {
 		uint64_t ticket = 0;
 		ExportRequest request;
+		// Its result, made by the thread that asks, so that finishing it never allocates.
+		std::list<ExportResult> slot;
 	};
 
 	void run() noexcept;
