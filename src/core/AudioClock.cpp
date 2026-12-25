@@ -33,6 +33,13 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 	}
 	const uint32_t rate = packet.format.sampleRate;
 	const auto arrival = static_cast<uint64_t>(packet.arrival.count());
+	if (started_ && packet.source != source_) {
+		// libobs keeps all of this per source, so nothing of the last one applies.
+		const uint64_t run = run_ + 1;
+		*this = AudioClock{};
+		run_ = run;
+	}
+	source_ = packet.source;
 	const bool first = !started_;
 	started_ = true;
 
@@ -88,7 +95,9 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 		expectedPlace_ = position + static_cast<uint64_t>(packet.syncOffset.count());
 	}
 
-	const Nanoseconds end = saturatingAdd(start_, framesToTime(frames_, rate));
+	// Where the audio so far ends, at the rate it had, and so where more of it is appended.
+	const Nanoseconds end = saturatingAdd(start_, framesToTime(frames_, format_.sampleRate));
+	Nanoseconds time = end;
 	bool contiguous = append && !restarted;
 	if (!contiguous) {
 		// After a restart the packet is appended to the empty buffer, so it plays without
@@ -100,16 +109,29 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 		const Nanoseconds sample = framesToTime(1, rate);
 		contiguous = !first && gap >= -sample && gap <= sample;
 		if (!contiguous) {
-			start_ = placed;
-			frames_ = 0;
+			time = placed;
 		}
 	}
 
+	// A new format changes nothing in where libobs puts the source's audio, so only the run
+	// is new.
+	const bool newFormat = !first && packet.format != format_;
+	format_ = packet.format;
+	if (newFormat || (!first && time < end)) {
+		++run_;
+		contiguous = false;
+	}
+	if (!contiguous) {
+		start_ = time;
+		frames_ = 0;
+	}
+
 	TimedAudio timed;
-	timed.time = saturatingAdd(start_, framesToTime(frames_, rate));
+	timed.time = time;
 	timed.frames = packet.frames;
 	timed.rawTime = packet.rawTime;
 	timed.syncOffset = placedOffset_;
+	timed.run = run_;
 	timed.discontinuity = !contiguous;
 	frames_ += packet.frames;
 	return timed;

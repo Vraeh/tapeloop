@@ -28,10 +28,20 @@ class AudioClock {
 public:
 	// Takes the packets in the order they were captured. Empty, with nothing changed, for a
 	// packet that is not valid().
+	//
+	// Another source is timed afresh, in a new run. Give the same source another number when
+	// packets of it were lost on the way here: less than 70 ms of them would otherwise pull
+	// the audio after them early, while the program has every sample.
+	//
+	// A run can start before the end of the last one. If the source is the same, libobs
+	// dropped what it had not played yet from that point on.
 	std::optional<TimedAudio> place(const CapturedAudio &packet) noexcept;
 
 private:
 	bool started_ = false;
+	uint64_t source_ = 0;
+	AudioFormat format_;
+	uint64_t run_ = 0;
 
 	// These follow libobs's arithmetic, which wraps around: a source can stamp its packets
 	// anywhere in 64 bits.

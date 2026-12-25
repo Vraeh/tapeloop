@@ -14,6 +14,7 @@
 
 using namespace std::chrono_literals;
 using tapeloop::AudioClock;
+using tapeloop::AudioFormat;
 using tapeloop::CapturedAudio;
 using tapeloop::framesToTime;
 using tapeloop::Nanoseconds;
@@ -27,7 +28,7 @@ constexpr Nanoseconds kLength = 10ms;
 // A source that counts from somewhere else, an hour ahead of the OBS clock.
 constexpr Nanoseconds kFarAhead = 3600s;
 
-// Sends packets of 480 frames at 48 kHz, 10 ms each, that arrive 15 ms after their time.
+// Sends packets of 10 ms, 480 frames at 48 kHz, that arrive 15 ms after their time.
 class Sender {
 public:
 	explicit Sender(Nanoseconds ahead = 0ns) : ahead_(ahead) {}
@@ -40,8 +41,9 @@ public:
 	TimedAudio send(Nanoseconds offset = 0ns)
 	{
 		CapturedAudio packet;
-		packet.format = {48000, 2, 2};
-		packet.frames = 480;
+		packet.format = format;
+		packet.frames = format.sampleRate / 100;
+		packet.source = source;
 		packet.rawTime = static_cast<uint64_t>((now_ + ahead_).count());
 		packet.arrival = now_ + delay;
 		packet.syncOffset = offset;
@@ -54,6 +56,8 @@ public:
 	}
 
 	Nanoseconds delay = kDelay;
+	AudioFormat format{48000, 2, 2};
+	uint64_t source = 0;
 
 private:
 	AudioClock clock_;
@@ -531,6 +535,270 @@ TEST_CASE("Times past the range of the OBS clock stay at its ends")
 	const auto changed = earliest.place(packetAt(raw(kLength), kLength, kMax));
 	REQUIRE(changed);
 	CHECK(changed->time == kMax);
+}
+
+TEST_CASE("Audio that goes on or comes back later stays in its run")
+{
+	const Nanoseconds ahead = GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead);
+	const Nanoseconds silence = GENERATE(as<Nanoseconds>{}, 0ns, 69ms, 70ms, 1500ms, 10s);
+	Sender sender(ahead);
+	CHECK(sender.send().run == 0);
+	const TimedAudio before = sender.send();
+	CHECK(before.run == 0);
+
+	sender.skip(silence);
+	const TimedAudio back = sender.send();
+	CHECK(back.run == 0);
+	CHECK(back.discontinuity == (silence >= 70ms));
+	CHECK(back.time >= before.time + kLength);
+	CHECK(sender.send().run == 0);
+}
+
+TEST_CASE("Audio placed before the end of what came before it starts a run")
+{
+	Sender sender(kFarAhead);
+	sender.send(200ms);
+	const TimedAudio before = sender.send(200ms);
+	REQUIRE(before.run == 0);
+
+	Nanoseconds offset = 200ms;
+	Nanoseconds back = 0ns;
+	SECTION("by the time of the source")
+	{
+		back = GENERATE(as<Nanoseconds>{}, 70ms, 1500ms);
+		sender.moveSourceClock(-back);
+	}
+	SECTION("by a smaller sync offset")
+	{
+		back = 30ms;
+		offset -= back;
+	}
+	SECTION("by starting again without the offset")
+	{
+		back = 200ms;
+		sender.moveSourceClock(3600s);
+	}
+	const TimedAudio earlier = sender.send(offset);
+	CHECK(earlier.time == before.time + kLength - back);
+	CHECK(earlier.run == 1);
+	CHECK(earlier.discontinuity);
+
+	const TimedAudio next = sender.send(offset);
+	CHECK(next.time == earlier.time + kLength);
+	CHECK(next.run == 1);
+	CHECK_FALSE(next.discontinuity);
+}
+
+TEST_CASE("Audio placed less than a sample early stays in its run")
+{
+	// A sample at 48 kHz lasts 20833.33 ns.
+	const int64_t early = GENERATE(20'833, 20'834);
+	Sender sender;
+	sender.send(200ms);
+	const TimedAudio second = sender.send(200ms - Nanoseconds{early});
+	CHECK(second.run == (early == 20'833 ? 0u : 1u));
+}
+
+TEST_CASE("A new format starts a run where the audio before it ended")
+{
+	const AudioFormat format = GENERATE(AudioFormat{44100, 2, 2}, AudioFormat{48000, 1, 1});
+	const Nanoseconds ahead = GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead);
+	const Nanoseconds base = ahead == 0ns ? kStart : kStart + kDelay;
+	Sender sender(ahead);
+	for (int packet = 0; packet < 5; ++packet) {
+		sender.send();
+	}
+
+	// The source is the same to libobs: it keeps the correction, goes on closing small gaps
+	// and still appends without looking at an offset set from zero.
+	sender.format = format;
+	sender.delay = 40ms;
+	sender.moveSourceClock(30ms);
+	const TimedAudio changed = sender.send(200ms);
+	CHECK(changed.time == base + 5 * kLength);
+	CHECK(changed.syncOffset == 0ns);
+	CHECK(changed.run == 1);
+	CHECK(changed.discontinuity);
+
+	const TimedAudio next = sender.send(200ms);
+	CHECK(next.time == changed.time + kLength);
+	CHECK(next.run == 1);
+	CHECK_FALSE(next.discontinuity);
+}
+
+TEST_CASE("A new format and an earlier place start one run")
+{
+	Sender sender;
+	sender.send();
+	const TimedAudio before = sender.send();
+	sender.format = {44100, 2, 2};
+	sender.moveSourceClock(-500ms);
+	const TimedAudio changed = sender.send();
+	CHECK(changed.time == before.time + kLength - 500ms);
+	CHECK(changed.run == 1);
+}
+
+TEST_CASE("Another source is timed afresh")
+{
+	SECTION("with its own correction")
+	{
+		Sender sender(kFarAhead);
+		sender.send();
+		sender.send();
+		sender.source = 7;
+		sender.delay = 40ms;
+		const TimedAudio other = sender.send();
+		CHECK(other.time == kStart + 2 * kLength + 40ms);
+		CHECK(other.run == 1);
+		CHECK(other.discontinuity);
+
+		sender.delay = kDelay;
+		const TimedAudio next = sender.send();
+		CHECK(next.time == other.time + kLength);
+		CHECK(next.run == 1);
+		CHECK_FALSE(next.discontinuity);
+
+		// Going back to a source is a change as well.
+		sender.source = 0;
+		CHECK(sender.send().run == 2);
+	}
+	SECTION("at its own time however close to the last source")
+	{
+		Sender sender;
+		sender.send();
+		sender.send();
+		sender.source = 7;
+		sender.moveSourceClock(1ns);
+		const TimedAudio other = sender.send();
+		CHECK(other.time == kStart + 2 * kLength + 1ns);
+		CHECK(other.run == 1);
+		CHECK(other.discontinuity);
+	}
+	SECTION("with its sync offset from the first packet")
+	{
+		Sender sender;
+		sender.send();
+		sender.send();
+		CHECK(sender.send(200ms).syncOffset == 0ns);
+		sender.source = 7;
+		const TimedAudio other = sender.send(200ms);
+		CHECK(other.time == kStart + 3 * kLength + 200ms);
+		CHECK(other.syncOffset == 200ms);
+		const TimedAudio next = sender.send(200ms);
+		CHECK(next.time == other.time + kLength);
+		CHECK_FALSE(next.discontinuity);
+	}
+	SECTION("in one run when its format is another")
+	{
+		Sender sender;
+		sender.send();
+		sender.source = 7;
+		sender.format = {44100, 2, 2};
+		CHECK(sender.send().run == 1);
+		CHECK(sender.send().run == 1);
+	}
+}
+
+TEST_CASE("Audio after lost packets keeps its time under another source number")
+{
+	const bool told = GENERATE(false, true);
+	Sender sender;
+	sender.send();
+	const TimedAudio before = sender.send();
+	sender.skip(2 * kLength);
+	if (told) {
+		sender.source = 1;
+	}
+	const TimedAudio after = sender.send();
+	CHECK(after.time == before.time + (told ? 3 : 1) * kLength);
+	CHECK(after.run == (told ? 1u : 0u));
+	CHECK(after.discontinuity == told);
+}
+
+TEST_CASE("A packet that cannot be read starts no run")
+{
+	AudioClock clock;
+	REQUIRE(clock.place(packetAt(raw(kStart), kStart)));
+	CapturedAudio broken = packetAt(raw(kStart + kLength), kStart + kLength);
+	broken.frames = 0;
+	broken.source = 7;
+	broken.format.sampleRate = 44100;
+	CHECK_FALSE(clock.place(broken));
+
+	const auto next = clock.place(packetAt(raw(kStart + kLength), kStart + kLength));
+	REQUIRE(next);
+	CHECK(next->run == 0);
+	CHECK_FALSE(next->discontinuity);
+}
+
+TEST_CASE("Audio past the last time there is stays there until it starts a run")
+{
+	constexpr Nanoseconds kMax = Nanoseconds::max();
+	AudioClock clock;
+	const uint64_t from = raw(kMax - 15ms);
+	for (int packet = 0; packet < 5; ++packet) {
+		const auto timed = clock.place(packetAt(from + raw(packet * kLength), kMax));
+		REQUIRE(timed);
+		CHECK(timed->time == (packet < 2 ? kMax - 15ms + packet * kLength : kMax));
+		CHECK(timed->run == 0);
+		CHECK(timed->discontinuity == (packet == 0));
+	}
+
+	const auto later = clock.place(packetAt(from + raw(1s), kMax));
+	REQUIRE(later);
+	CHECK(later->time == kMax);
+	CHECK(later->run == 0);
+
+	const auto earlier = clock.place(packetAt(from, kMax));
+	REQUIRE(earlier);
+	CHECK(earlier->time == kMax - 15ms);
+	CHECK(earlier->run == 1);
+	CHECK(earlier->discontinuity);
+}
+
+TEST_CASE("Audio before the first time there is counts on from there")
+{
+	constexpr Nanoseconds kMin = Nanoseconds::min();
+	AudioClock clock;
+	// Two packets that leave the source a second before the zero of the OBS clock.
+	REQUIRE(clock.place(packetAt(raw(kStart), 10ms, -1s)));
+	const Nanoseconds from = kStart - 1200ms;
+	const auto negative = clock.place(packetAt(raw(from), 20ms, -1s));
+	REQUIRE(negative);
+	REQUIRE(negative->run == 1);
+
+	const auto first = clock.place(packetAt(raw(from + kLength), 30ms, kMin));
+	REQUIRE(first);
+	CHECK(first->time == kMin);
+	CHECK(first->run == 2);
+	const auto next = clock.place(packetAt(raw(from + 2 * kLength), 40ms, kMin));
+	REQUIRE(next);
+	CHECK(next->time == kMin + kLength);
+	CHECK(next->run == 2);
+	CHECK_FALSE(next->discontinuity);
+
+	// Later than the packet before it, and still before the first time.
+	const auto later = clock.place(packetAt(raw(from + 500ms), 50ms, kMin));
+	REQUIRE(later);
+	CHECK(later->time == kMin);
+	CHECK(later->run == 3);
+}
+
+TEST_CASE("Audio can go from one end of the range to the other")
+{
+	AudioClock clock;
+	const auto last = clock.place(packetAt(raw(kStart), kStart, Nanoseconds::max()));
+	const auto first = clock.place(packetAt(0, 0ns, Nanoseconds::min()));
+	const auto again = clock.place(packetAt(raw(kStart), kStart, Nanoseconds::max()));
+	REQUIRE(last);
+	REQUIRE(first);
+	REQUIRE(again);
+	CHECK(last->time == Nanoseconds::max());
+	CHECK(first->time == Nanoseconds::min());
+	CHECK(first->run == 1);
+	CHECK(again->time == Nanoseconds::max());
+	CHECK(again->run == 1);
+	CHECK(again->discontinuity);
 }
 
 TEST_CASE("The audio clock is plain data, so placing a packet allocates nothing")
