@@ -33,6 +33,8 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyle>
+#include <QStyleFactory>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QWheelEvent>
@@ -1134,7 +1136,7 @@ TEST_CASE("the source settings dialog sets and clears a source's own settings")
 
 TEST_CASE("the on-air settings dialog starts from the defaults")
 {
-	const AirSettingsDialog dialog({}, {}, localeText());
+	const AirSettingsDialog dialog({}, {}, localeText(), {});
 	for (const char *part : {"intro", "outro"}) {
 		const std::string name(part);
 		CHECK(child<QComboBox>(dialog, (name + "Kind").c_str())->currentText() == "None");
@@ -1158,7 +1160,7 @@ TEST_CASE("the on-air settings dialog gives back what it was given")
 	current.outro.imageTime = 7500ms;
 	current.back.name = "Gone";
 	current.back.duration = 50ms;
-	const AirSettingsDialog dialog(current, {"Swipe", "Fade"}, localeText());
+	const AirSettingsDialog dialog(current, {"Swipe", "Fade"}, localeText(), {});
 	CHECK(dialog.chosen() == current);
 	CHECK(child<QComboBox>(dialog, "introTransition")->currentText() == "Swipe");
 	CHECK(child<QComboBox>(dialog, "outroTransition")->currentText() == "Gone (not found)");
@@ -1169,14 +1171,14 @@ TEST_CASE("the on-air settings dialog gives back what it was given")
 	unused.intro.imageTime = 4000ms;
 	unused.outro.kind = AirMediaKind::Video;
 	unused.outro.imageTime = 9000ms;
-	CHECK(AirSettingsDialog(unused, {}, localeText()).chosen() == unused);
+	CHECK(AirSettingsDialog(unused, {}, localeText(), {}).chosen() == unused);
 
 	// A saved file can hold an image time finer than the box's tenths, which stays until
 	// the box is changed.
 	AirSettings fine;
 	fine.intro.kind = AirMediaKind::Image;
 	fine.intro.imageTime = 1234ms;
-	const AirSettingsDialog fineDialog(fine, {}, localeText());
+	const AirSettingsDialog fineDialog(fine, {}, localeText(), {});
 	CHECK(child<QDoubleSpinBox>(fineDialog, "introImageTime")->value() == 1.2);
 	CHECK(fineDialog.chosen() == fine);
 	child<QDoubleSpinBox>(fineDialog, "introImageTime")->setValue(1.5);
@@ -1185,7 +1187,7 @@ TEST_CASE("the on-air settings dialog gives back what it was given")
 
 TEST_CASE("the on-air settings dialog changes every part of the settings")
 {
-	const AirSettingsDialog dialog({}, {"Swipe", "Ghost"}, localeText());
+	const AirSettingsDialog dialog({}, {"Swipe", "Ghost"}, localeText(), {});
 	child<QComboBox>(dialog, "introKind")->setCurrentIndex(1);
 	child<QLineEdit>(dialog, "introFile")->setText("/media/intro.mp4");
 	child<QComboBox>(dialog, "introTransition")->setCurrentText("Swipe");
@@ -1214,7 +1216,7 @@ TEST_CASE("the on-air settings dialog lists the transitions by name, whatever th
 {
 	AirSettings current;
 	current.into.name = "Gone";
-	const AirSettingsDialog dialog(current, {"swipe", "Ghost", "", "Fade", "cut"}, localeText());
+	const AirSettingsDialog dialog(current, {"swipe", "Ghost", "", "Fade", "cut"}, localeText(), {});
 
 	const auto items = [&](const char *name) {
 		QStringList texts;
@@ -1237,7 +1239,7 @@ TEST_CASE("the on-air settings dialog enables what the kind uses")
 {
 	AirSettings current;
 	current.outro.kind = AirMediaKind::Image;
-	const AirSettingsDialog dialog(current, {}, localeText());
+	const AirSettingsDialog dialog(current, {}, localeText(), {});
 	auto *kind = child<QComboBox>(dialog, "introKind");
 	auto *file = child<QLineEdit>(dialog, "introFile");
 	auto *browse = child<QPushButton>(dialog, "introBrowse");
@@ -1270,7 +1272,7 @@ TEST_CASE("the on-air settings dialog enables what the kind uses")
 
 TEST_CASE("the on-air settings dialog keeps its values in range")
 {
-	const AirSettingsDialog dialog({}, {}, localeText());
+	const AirSettingsDialog dialog({}, {}, localeText(), {});
 	auto *imageTime = child<QDoubleSpinBox>(dialog, "introImageTime");
 	CHECK(imageTime->minimum() == 0.5);
 	CHECK(imageTime->maximum() == 60.0);
@@ -1286,7 +1288,7 @@ TEST_CASE("every control of the on-air settings dialog is reached with the keybo
 	AirSettings current;
 	current.intro.kind = AirMediaKind::Image;
 	current.outro.kind = AirMediaKind::Image;
-	const AirSettingsDialog dialog(current, {}, localeText());
+	const AirSettingsDialog dialog(current, {}, localeText(), {});
 	QStringList order;
 	QWidget *widget = child<QComboBox>(dialog, "introKind");
 	const QWidget *first = widget;
@@ -1304,7 +1306,7 @@ TEST_CASE("every control of the on-air settings dialog is reached with the keybo
 
 TEST_CASE("every label of the on-air settings dialog names its control")
 {
-	const AirSettingsDialog dialog({}, {}, localeText());
+	const AirSettingsDialog dialog({}, {}, localeText(), {});
 	QStringList named;
 	for (const QLabel *label : dialog.findChildren<QLabel *>()) {
 		REQUIRE(label->buddy());
@@ -1331,7 +1333,7 @@ TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
 	AirSettings current;
 	current.intro.kind = AirMediaKind::Video;
 	current.intro.path = video.toStdString();
-	AirSettingsDialog dialog(current, {}, localeText());
+	AirSettingsDialog dialog(current, {}, localeText(), {});
 	child<QPushButton>(dialog, "introBrowse")->click();
 	auto *files = dialog.findChild<QFileDialog *>("airFile");
 	REQUIRE(files);
@@ -1510,6 +1512,56 @@ TEST_CASE("the on-air settings dialog tells audio sources of one name apart")
 	CHECK(onSecond.chosenAudio() == second);
 	combo->setCurrentIndex(1);
 	CHECK(onSecond.chosenAudio() == first);
+}
+
+TEST_CASE("a long name of an audio source does not widen the on-air settings dialog")
+{
+	const AirSettingsDialog plain({}, {}, localeText(), {});
+	// The longest OBS lets a user type, in the widest letter.
+	const std::string longest(170, 'W');
+	const ReplayAudioSource current{"uuid-1", longest};
+	AirSettingsDialog dialog({}, {}, localeText(), {current, {{"uuid-1", longest}, {"uuid-2", "Mic"}}});
+	CHECK(dialog.minimumSizeHint().width() == plain.minimumSizeHint().width());
+	CHECK(dialog.sizeHint().width() == plain.sizeHint().width());
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	CHECK(combo->itemText(1).toStdString() == longest);
+	CHECK(dialog.chosenAudio() == current);
+}
+
+TEST_CASE("the opened list of audio sources is wide enough for their names")
+{
+	// OBS sets this style on every system.
+	QStyle *fusion = QStyleFactory::create("Fusion");
+	REQUIRE(fusion);
+	const std::string name(60, 'x');
+	AirSettingsDialog dialog({}, {}, localeText(), {{}, {{"uuid-1", name}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	fusion->setParent(&dialog);
+	combo->setStyle(fusion);
+	dialog.resize(dialog.minimumSizeHint());
+	dialog.show();
+	const int needed = combo->fontMetrics().horizontalAdvance(QString::fromStdString(name));
+	REQUIRE(combo->width() < needed);
+	combo->showPopup();
+	CHECK(combo->view()->viewport()->width() > needed);
+	combo->hidePopup();
+}
+
+TEST_CASE("the on-air settings dialog cuts an audio source name no user could type")
+{
+	const ReplayAudioSource gone{"uuid-gone", std::string(1 << 20, 'W')};
+	const std::string other(200, 'x');
+	const AirSettingsDialog dialog({}, {}, localeText(),
+				       {gone, {{"uuid-1", other}, {"uuid-gone", gone.name, true}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	const QString ellipsis(QChar(0x2026));
+	CHECK(combo->itemText(1) == QString(170, 'x') + ellipsis);
+	CHECK(combo->itemText(2) == QString(170, 'W') + ellipsis + " (not found)");
+
+	// What is saved is the whole name.
+	CHECK(dialog.chosenAudio() == gone);
+	combo->setCurrentIndex(1);
+	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", other});
 }
 
 TEST_CASE("the on-air settings dialog shows the names of audio sources as they are")
@@ -2050,7 +2102,7 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 	air.intro.path = "/media/intro.png";
 	air.into.name = "Swipe";
 	air.back.name = "Gone";
-	AirSettingsDialog airSettings(air, {"Swipe", "Fade", "Cut"}, localeText());
+	AirSettingsDialog airSettings(air, {"Swipe", "Fade", "Cut"}, localeText(), {});
 	airSettings.adjustSize();
 	CHECK(airSettings.grab().save(out.filePath("dock-air-settings.png")));
 }

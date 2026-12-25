@@ -36,7 +36,7 @@ struct ReplayAudioOptions {
 class AirSettingsDialog : public QDialog {
 public:
 	AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,
-			  const TextLookup &text, const ReplayAudioOptions &audio = {}, QWidget *parent = nullptr);
+			  const TextLookup &text, const ReplayAudioOptions &audio, QWidget *parent = nullptr);
 
 	// What was not touched comes back as it came in, whatever the controls can show.
 	AirSettings chosen() const;
@@ -63,6 +63,7 @@ private:
 	static AirTransition transitionOf(const Part &part);
 
 	QComboBox *audioSource_ = nullptr;
+	std::vector<AudioSourceChoice> audioSources_;
 	ReplayAudioSource currentAudio_;
 	int currentAudioIndex_ = 0;
 	QStringList videoFilters_;

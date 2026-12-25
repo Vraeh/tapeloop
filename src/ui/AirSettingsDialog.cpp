@@ -32,6 +32,9 @@ constexpr auto kImagePatterns = "*.bmp *.tga *.png *.jpeg *.jpg *.gif *.psd *.we
 #endif
 // As OBS's own transition duration box.
 constexpr int kDurationStep = 50;
+// The longest name OBS lets a user type. Only a script or a damaged collection goes past it.
+constexpr int kLongestName = 170;
+constexpr int kAudioSourceWidth = 20;
 
 QString filter(const QString &label, const char *patterns)
 {
@@ -62,6 +65,13 @@ void addTransitions(QComboBox &combo, const std::string &picked, const std::vect
 		combo.addItem(text("AirSettings.MissingTransition").arg(name), name);
 	}
 	combo.setCurrentIndex(combo.findData(name));
+}
+
+// Laying out a name of a megabyte would hold OBS for a second or more.
+QString shownName(const std::string &name)
+{
+	const QString whole = QString::fromStdString(name);
+	return whole.size() <= kLongestName ? whole : whole.left(kLongestName) + QChar(0x2026);
 }
 
 } // namespace
@@ -169,14 +179,19 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	auto *box = new QGroupBox(text("AirSettings.ReplayAudio"), this);
 	audioSource_ = new QComboBox(box);
 	audioSource_->setObjectName("replayAudioSource");
+	// Any input can be here, so one long name must not widen the dialog past the screen.
+	// The opened list is still as wide as its names.
+	audioSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	audioSource_->setMinimumContentsLength(kAudioSourceWidth);
 	audioSource_->addItem(text("AirSettings.None"), QString());
 	for (const AudioSourceChoice &source : audio.sources) {
-		const QString name = QString::fromStdString(source.name);
+		const QString name = shownName(source.name);
 		audioSource_->addItem(source.missing ? text("AirSettings.MissingAudioSource").arg(name) : name,
 				      QString::fromStdString(source.uuid));
 	}
 	audioSource_->setCurrentIndex(audioSource_->findData(QString::fromStdString(audio.current.uuid)));
 	audioSource_->setEnabled(audio.supported);
+	audioSources_ = audio.sources;
 	currentAudio_ = audio.current;
 	currentAudioIndex_ = audioSource_->currentIndex();
 
@@ -239,14 +254,16 @@ AirSettings AirSettingsDialog::chosen() const
 
 ReplayAudioSource AirSettingsDialog::chosenAudio() const
 {
-	// The text of a missing source is not its name, and only the current one can be missing.
-	if (audioSource_->currentIndex() == currentAudioIndex_) {
+	const int index = audioSource_->currentIndex();
+	if (index == currentAudioIndex_) {
 		return currentAudio_;
 	}
-	if (audioSource_->currentIndex() == 0) {
+	if (index <= 0) {
 		return {};
 	}
-	return {audioSource_->currentData().toString().toStdString(), audioSource_->currentText().toStdString()};
+	// The text of an entry is not always the name of its source.
+	const AudioSourceChoice &source = audioSources_[static_cast<size_t>(index) - 1];
+	return {source.uuid, source.name};
 }
 
 } // namespace tapeloop::ui
