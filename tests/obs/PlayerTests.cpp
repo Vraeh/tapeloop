@@ -44,6 +44,7 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::ScrubHolder;
@@ -54,6 +55,7 @@ using tapeloop::decode::PictureDecoder;
 using tapeloop::decode::PixelLayout;
 using tapeloop::obs::GpuPictures;
 using tapeloop::obs::PictureRenderer;
+using tapeloop::obs::PlayerMemory;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::test::AllocationCounter;
@@ -489,6 +491,7 @@ int gpuTexture = 0;
 // and how many decoders were made for each kind of picture.
 struct GpuMeter {
 	std::atomic<bool> onGpu{true};
+	std::atomic<bool> empty{false};
 	std::atomic<uint32_t> crop{0};
 	std::atomic<size_t> pictures{0};
 	std::atomic<size_t> gpuDecoders{0};
@@ -497,7 +500,8 @@ struct GpuMeter {
 
 // An FFmpegDecoder whose pictures say they are on the GPU while the meter says so, as a
 // hardware decoder's are, and keep their planes for FakeGpuPictures to read. One asked
-// for pictures in memory gives them in memory.
+// for pictures in memory gives them in memory. No frame has a picture while the meter
+// says it is empty.
 class GpuDecoder final : public PictureDecoder {
 public:
 	GpuDecoder(GpuMeter &meter, bool onGpu) : meter_(meter), onGpu_(onGpu) {}
@@ -521,6 +525,9 @@ public:
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
 	{
 		++meter_.pictures;
+		if (meter_.empty) {
+			return std::nullopt;
+		}
 		std::optional<Picture> picture = decoder_.picture(frame);
 		if (picture && onGpu_ && meter_.onGpu) {
 			picture->texture = &gpuTexture;
@@ -1786,4 +1793,160 @@ TEST_CASE_METHOD(ObsFixture, "a replay player whose GPU pictures cannot be prepa
 	CHECK(meter.gpuDecoders == 1);
 	CHECK(meter.memoryDecoders == 1);
 	CHECK(said.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player bounds its decoded cache by the memory its frames are in",
+		 "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// A discrete adapter of 1 GiB in a computer of 8 GiB.
+	const PlayerMemory discrete{{1024 * kMiB, 8192 * kMiB}, FrameMemory::Video};
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	{
+		// The default does not fit either, and no size set does better.
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &gpu);
+		CHECK(player.cacheBounds().leastMiB == 128);
+		CHECK(player.cacheBounds().mostMiB == 256);
+		CHECK(player.cacheBytes() == 0);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, true);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+	}
+	{
+		// An integrated adapter keeps them in system memory.
+		ReplayPlayer player(GpuDecoder::factory(meter), {discrete.sizes, FrameMemory::System}, &gpu);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(4096);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
+	CHECK(meter.memoryDecoders == 0);
+	{
+		// So does a decoder on the CPU, whatever the adapter has.
+		ReplayPlayer player(makeDecoder, discrete);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+	}
+	{
+		// And the decoder made in place of one whose pictures cannot be shown on the GPU,
+		// with the size the clip was loaded with.
+		FakeGpuPictures refusing;
+		refusing.refuse = true;
+		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &refusing);
+		player.setCacheSize(1024);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.setCacheSize(2048);
+		CHECK_FALSE(screen.frame(player, 0ns).drawn);
+		CHECK(player.cacheBytes() == 256 * kMiB);
+		checkTick(screen, player, expected, 0ns);
+		CHECK(meter.memoryDecoders == 1);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 2048);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a decoder asked for the GPU that answers in memory has system memory's bound",
+		 "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// A small card whose bound cuts the default short, and a large one in a computer with
+	// little memory of its own.
+	const PlayerMemory small{{1024 * kMiB, 16384 * kMiB}, FrameMemory::Video};
+	const PlayerMemory large{{24576 * kMiB, 4096 * kMiB}, FrameMemory::Video};
+
+	Screen screen;
+	FakeGpuPictures gpu;
+	GpuMeter meter;
+	meter.onGpu = false;
+	{
+		ReplayPlayer player(GpuDecoder::factory(meter), small, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 512 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 4096);
+	}
+	{
+		ReplayPlayer player(GpuDecoder::factory(meter), large, &gpu);
+		CHECK(player.cacheBounds().mostMiB == 4096);
+		player.setCacheSize(4096);
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 1024 * kMiB);
+		CHECK(player.cacheBounds().mostMiB == 1024);
+	}
+	CHECK(gpu.prepares == 0);
+	CHECK(meter.memoryDecoders == 0);
+
+	// Until the first picture tells, the frames fit in either memory.
+	for (const PlayerMemory &memory : {small, large}) {
+		const size_t least = memory.sizes.dedicatedVideo < memory.sizes.system ? 256 : 1024;
+		CAPTURE(least);
+		ReplayPlayer player(GpuDecoder::factory(meter), memory, &gpu);
+		player.setCacheSize(4096);
+		meter.empty = true;
+		REQUIRE(player.load(gopsOf(clip)));
+		CHECK_FALSE(screen.frame(player, 0ns).drawn);
+		CHECK(player.cacheBytes() == least * kMiB);
+		meter.empty = false;
+	}
+
+	// One decoder may do one stream on the GPU and another in memory.
+	ReplayPlayer player(GpuDecoder::factory(meter), small, &gpu);
+	player.setCacheSize(1024);
+	for (const bool onGpu : {true, false, true}) {
+		CAPTURE(onGpu);
+		meter.onGpu = onGpu;
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		Screen::decodeAll(player);
+		CHECK(player.cacheBytes() == (onGpu ? 256 : 1024) * kMiB);
+		CHECK(player.cacheBounds().mostMiB == (onGpu ? 256 : 4096));
+	}
+	CHECK(meter.memoryDecoders == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a size set for the decoded cache waits for the next clip", "[obs][player]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+
+	Screen screen;
+	ReplayPlayer player(makeDecoder, PlayerMemory{{0, 16384 * kMiB}, FrameMemory::System});
+	REQUIRE(player.load(gopsOf(clip)));
+	// Given after the load, before any of the clip is decoded.
+	player.setCacheSize(1024);
+	checkTick(screen, player, expected, 0ns);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// While it is on screen, the clip goes on as it was.
+	player.setCacheSize(128);
+	player.step(1);
+	checkTick(screen, player, expected);
+	player.step(-1);
+	CHECK(checkTick(screen, player, expected).frame == 0);
+	CHECK(player.cacheBytes() == 512 * kMiB);
+
+	// The last size set is the one the next clip gets, and the ones after it.
+	player.setCacheSize(2048);
+	for (int loads = 0; loads < 2; ++loads) {
+		REQUIRE(player.load(gopsOf(clip)));
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.cacheBytes() == 2048 * kMiB);
+	}
 }

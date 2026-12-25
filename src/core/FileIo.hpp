@@ -62,15 +62,19 @@ private:
 };
 
 #ifdef TAPELOOP_FILE_HOOK
-// Built only into the core tests: every File calls the hook before each write and each
-// flush, so that a test can follow their order, or cut one short by throwing. Null
-// removes it.
+// Test builds only: every File calls the hook before each write and each flush, so that a
+// test can follow their order, or cut one short by throwing. Null removes it.
 enum class FileStep {
 	Write,
 	Flush,
 };
 using FileHook = void (*)(FileStep step, uint64_t offset, size_t size);
 void setFileHook(FileHook hook) noexcept;
+
+// Test builds only. Called right before a file is opened with ReadOnly, so that a test can
+// keep whoever reads it waiting. Null removes it.
+using OpenHook = void (*)(const std::filesystem::path &path);
+void setOpenHook(OpenHook hook) noexcept;
 #endif
 
 // Makes a new or renamed entry of the directory durable. Windows has nothing to do here:

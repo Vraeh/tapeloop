@@ -44,6 +44,7 @@ public:
 	uint64_t budget = uint64_t{4} << 30;
 	bool dropped = false;
 	bool replayTakes = false;
+	tapeloop::DecodedCacheBounds cacheBounds{128, 2048};
 	std::vector<tapeloop::ui::EncoderChoice> choices = {{"obs_nvenc_hevc_tex", "NVIDIA NVENC HEVC"},
 							    {"obs_x264", "x264"}};
 	bool mp4 = true;
@@ -155,6 +156,7 @@ public:
 	uint64_t memoryBudget() const override { return budget; }
 	bool writesDropped() const override { return dropped; }
 	bool replayTakesMemory() const override { return replayTakes; }
+	tapeloop::DecodedCacheBounds decodedCacheBounds() const override { return cacheBounds; }
 	bool tagReplay(uint64_t id, const std::string &tag) override
 	{
 		// A name the library refuses, as the real backend's library would.

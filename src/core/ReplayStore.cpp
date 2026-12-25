@@ -10,23 +10,59 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <system_error>
 #include <utility>
 
 namespace tapeloop {
 
+void StoreRead::make() noexcept
+{
+	try {
+		if (kind_ == Kind::Exists) {
+			std::error_code error;
+			found_ = std::filesystem::exists(path_, error);
+		} else if (std::optional<ReplayIndex> read = readReplayIndex(path_);
+			   read && segmentsExist(path_, *read)) {
+			index_ = std::make_shared<const ReplayIndex>(std::move(*read));
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): out of memory, it ends as a file that cannot be read.
+	} catch (...) {
+	}
+	done_.store(true, std::memory_order_release);
+}
+
 // Within a string's own buffer in every standard library.
 static_assert(ReplayStore::kDropped.size() <= 15);
 
-ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); }) {}
+ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); })
+{
+	try {
+		reader_ = std::thread([this] { runReads(); });
+	} catch (...) {
+		// The first thread runs already, and destroying it unjoined would end the process.
+		stop();
+		throw;
+	}
+}
 
 ReplayStore::~ReplayStore()
+{
+	stop();
+}
+
+void ReplayStore::stop()
 {
 	{
 		const std::lock_guard lock(mutex_);
 		stopping_ = true;
 	}
 	wake_.notify_all();
+	readWake_.notify_all();
 	worker_.join();
+	if (reader_.joinable()) {
+		reader_.join();
+	}
 }
 
 uint64_t ReplayStore::write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files)
@@ -53,6 +89,27 @@ uint64_t ReplayStore::scan(std::filesystem::path base)
 	job.kind = StoreResult::Kind::Scan;
 	job.path = std::move(base);
 	return enqueue(std::move(job));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::readIndex(std::filesystem::path manifest)
+{
+	return ask(StoreRead::Kind::Index, std::move(manifest));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::lookFor(std::filesystem::path file)
+{
+	return ask(StoreRead::Kind::Exists, std::move(file));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::ask(StoreRead::Kind kind, std::filesystem::path path)
+{
+	auto read = std::make_shared<StoreRead>(kind, std::move(path));
+	{
+		const std::lock_guard lock(mutex_);
+		(kind == StoreRead::Kind::Index ? indexReads_ : looks_).push_back(read);
+	}
+	readWake_.notify_one();
+	return read;
 }
 
 std::vector<StoreResult> ReplayStore::poll()
@@ -182,6 +239,28 @@ void ReplayStore::run() noexcept
 		results_.splice(results_.end(), job.slot);
 		jobs_.pop_front();
 		idle_.notify_all();
+	}
+}
+
+void ReplayStore::runReads() noexcept
+{
+	std::unique_lock lock(mutex_);
+	while (true) {
+		readWake_.wait(lock, [this] { return stopping_ || !indexReads_.empty() || !looks_.empty(); });
+		if (stopping_) {
+			return;
+		}
+		std::deque<std::weak_ptr<StoreRead>> &next = indexReads_.empty() ? looks_ : indexReads_;
+		std::shared_ptr<StoreRead> read = next.front().lock();
+		next.pop_front();
+		lock.unlock();
+		if (read) {
+			read->make();
+			// What nobody waits for any more goes here, outside the lock.
+			read.reset();
+			readsDone_.fetch_add(1, std::memory_order_release);
+		}
+		lock.lock();
 	}
 }
 
