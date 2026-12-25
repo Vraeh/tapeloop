@@ -16,6 +16,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using tapeloop::Clip;
@@ -145,7 +146,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 	}
 	const ReplayCapture capture = captureAt(20);
 	const FoundReplay found = foundAt(30, {"goals", "fouls"});
-	for (size_t skip = 0; skip < 40; ++skip) {
+	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		ReplayLibrary library;
 		const uint64_t kept = library.addCaptured(captureAt(10), "Liga");
@@ -154,6 +155,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 		uint64_t captured = 0;
 		uint64_t added = 0;
 		bool failed = false;
+		bool triggered = false;
 		{
 			tapeloop::test::AllocationFailure failure(skip);
 			try {
@@ -162,15 +164,26 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			} catch (const std::bad_alloc &) {
 				failed = true;
 			}
+			triggered = failure.triggered();
 		}
+		CHECK(failed == triggered);
 		if (failed && captured == 0) {
 			CHECK(library.list() == std::vector<uint64_t>{kept});
 			CHECK(library.current() == kept);
+			// Its id is not taken for one the library has.
+			FoundReplay again = foundAt(20);
+			again.id = capture.id;
+			CHECK(library.addFound(again) != 0);
 		} else if (failed) {
 			CHECK(library.list() == std::vector<uint64_t>{captured, kept});
 			CHECK(library.tags().size() == 1);
 			// The tag list and its index agree.
 			CHECK(library.createTag("GOALS"));
+			// Its manifest is not taken for one the library has.
+			FoundReplay unread = found;
+			unread.intact = false;
+			CHECK(library.addFound(unread) != 0);
+			CHECK(library.addFound(found) != 0);
 		} else {
 			REQUIRE(added != 0);
 			CHECK(library.find(added)->capturedAt == wallClock(30));
@@ -178,6 +191,9 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			CHECK_FALSE(library.createTag("GOALS"));
 		}
 		CHECK(library.find(kept)->capturedAt == wallClock(10));
+		if (!failed) {
+			break;
+		}
 	}
 }
 
@@ -811,6 +827,161 @@ TEST_CASE("ReplayLibrary does not take a replay twice")
 	CHECK(library.addFound(damaged("other.tplp")) != 0);
 	CHECK(library.size() == 3);
 	CHECK(library.current() == captured);
+}
+
+TEST_CASE("ReplayLibrary knows a replay by its id or its file until it lets go of it")
+{
+	ReplayLibrary library;
+	const FoundReplay intact = foundAt(10);
+	const FoundReplay broken = damaged("broken.tplp");
+	const uint64_t intactId = library.addFound(intact);
+	const uint64_t brokenId = library.addFound(broken);
+	REQUIRE(intactId != 0);
+	REQUIRE(brokenId != 0);
+	FoundReplay moved = intact;
+	moved.manifest = fs::path("Copa") / "moved.tplp";
+	CHECK(library.addFound(intact) == 0);
+	CHECK(library.addFound(moved) == 0);
+	CHECK(library.addFound(broken) == 0);
+	// Damaged since it was listed.
+	CHECK(library.addFound(damaged("10.tplp")) == 0);
+	CHECK(library.size() == 2);
+
+	SECTION("After removing them")
+	{
+		REQUIRE(library.remove(intactId));
+		REQUIRE(library.remove(brokenId));
+	}
+	SECTION("After clearing the library")
+	{
+		library.clear();
+	}
+	CHECK(library.addFound(damaged("10.tplp")) != 0);
+	CHECK(library.addFound(intact) != 0);
+	CHECK(library.addFound(broken) != 0);
+	CHECK(library.addFound(intact) == 0);
+	CHECK(library.addFound(broken) == 0);
+	CHECK(library.size() == 3);
+}
+
+TEST_CASE("ReplayLibrary knows a captured replay when a scan finds it")
+{
+	ReplayLibrary library;
+	const ReplayCapture capture = captureAt(10);
+	const uint64_t id = library.addCaptured(capture, "Copa");
+	FoundReplay found = foundAt(10);
+	found.id = capture.id;
+	const FoundReplay broken = damaged("10.tplp");
+
+	SECTION("While it is being written")
+	{
+		CHECK(library.addFound(found) == 0);
+		// Its file is not known yet.
+		CHECK(library.addFound(broken) != 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(found) != 0);
+	}
+	SECTION("Once it could not be saved")
+	{
+		REQUIRE(library.notSaved(id, "disk full"));
+		CHECK(library.addFound(found) == 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(found) != 0);
+	}
+	SECTION("Once it is stored")
+	{
+		// No scan finds a replay without a manifest, but one shows whether the library
+		// still goes by the manifest its own replay had, none, before it was stored.
+		FoundReplay unnamed = broken;
+		unnamed.manifest.clear();
+		CHECK(library.addFound(unnamed) == 0);
+		REQUIRE(library.stored(id, found.manifest, tapeloop::indexOf(capture)));
+		CHECK(library.addFound(unnamed) != 0);
+		CHECK(library.addFound(found) == 0);
+		CHECK(library.addFound(broken) == 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(broken) != 0);
+		CHECK(library.addFound(found) != 0);
+	}
+}
+
+TEST_CASE("ReplayLibrary knows a file two replays share until both are gone")
+{
+	ReplayLibrary library;
+	const FoundReplay intact = foundAt(10);
+	// Its footage was missing in the first scan and is back in the next one.
+	FoundReplay broken = intact;
+	broken.intact = false;
+	const uint64_t first = library.addFound(broken);
+	const uint64_t second = library.addFound(intact);
+	REQUIRE(first != 0);
+	REQUIRE(second != 0);
+	SECTION("The damaged one first")
+	{
+		REQUIRE(library.remove(first));
+		CHECK(library.addFound(broken) == 0);
+		CHECK(library.addFound(intact) == 0);
+		REQUIRE(library.remove(second));
+	}
+	SECTION("The intact one first")
+	{
+		REQUIRE(library.remove(second));
+		CHECK(library.addFound(broken) == 0);
+		REQUIRE(library.remove(first));
+	}
+	CHECK(library.addFound(broken) != 0);
+}
+
+TEST_CASE("ReplayLibrary is unchanged when noting that a replay is stored fails")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	const ReplayCapture capture = captureAt(10);
+	const FoundReplay broken = damaged("a name too long to be kept without an allocation.tplp");
+	bool stored = false;
+	for (size_t skip = 0; !stored; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 40);
+		ReplayLibrary library;
+		const uint64_t id = library.addCaptured(capture, "Copa");
+		fs::path manifest = broken.manifest;
+		tapeloop::ReplayIndex index = tapeloop::indexOf(capture);
+		{
+			tapeloop::test::AllocationFailure failure(skip);
+			try {
+				stored = library.stored(id, std::move(manifest), std::move(index));
+			} catch (const std::bad_alloc &) {
+			}
+		}
+		if (!stored) {
+			CHECK(library.find(id)->state == ReplayState::Writing);
+			CHECK(library.find(id)->manifest.empty());
+		}
+		CHECK((library.addFound(broken) == 0) == stored);
+	}
+}
+
+TEST_CASE("ReplayLibrary takes in what a scan finds without going through the replays it has")
+{
+	constexpr size_t kReplays = 50'000;
+	ReplayLibrary library;
+	const size_t before = ReplayLibrary::keyComparisons();
+	size_t added = 0;
+	for (size_t i = 0; i < kReplays; ++i) {
+		const FoundReplay found = i % 2 == 0 ? damaged("empty-" + std::to_string(i) + ".tplp")
+						     : foundAt(static_cast<int64_t>(i));
+		if (library.addFound(found) != 0) {
+			++added;
+		}
+	}
+	const size_t compared = ReplayLibrary::keyComparisons() - before;
+	CHECK(added == kReplays);
+	// Each is looked up once and goes into at most two maps of up to 50,000 keys, no
+	// deeper than 32: fewer than 100 comparisons, where going through the replays takes
+	// 25,000 on average.
+	CHECK(compared >= kReplays);
+	CHECK(compared <= kReplays * 100);
 }
 
 TEST_CASE("ReplayLibrary knows the replay captured last")

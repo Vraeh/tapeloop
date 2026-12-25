@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -29,6 +30,7 @@ using tapeloop::obs::videoMemoryRoom;
 using tapeloop::obs::ViewTrouble;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HeldStops;
 using tapeloop::test::IdleHost;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
@@ -221,6 +223,28 @@ TEST_CASE_METHOD(ObsFixture, "a running source that grows needs room only for wh
 	manager.poll();
 	CHECK(runs(manager, uuid));
 	CHECK(manager.status(uuid).stats.outputSize == kLarger);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a view whose encoder never stopped makes no room for the next", "[obs][view-memory]")
+{
+	HeldStops stops;
+	OBSSourceAutoRelease pattern = createPattern(kLarge);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	computer.room = kPlenty;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	REQUIRE(manager.manualStart());
+	REQUIRE(runs(manager, uuid));
+
+	constexpr FrameSize kLarger{5760, 1440};
+	computer.room = viewMemoryCost(kLarger, kLarger, false) - kLargeCost + ViewMemoryGate::kReserve;
+	resize(pattern, kLarger);
+	manager.poll();
+	REQUIRE_FALSE(runs(manager, uuid));
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	CHECK(HeldStops::endOutputs() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a source that grew past the room comes back at its old size", "[obs][view-memory]")
