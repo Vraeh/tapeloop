@@ -244,20 +244,28 @@ void CaptureManager::onSceneCollectionCleanup()
 
 void CaptureManager::onExit()
 {
-	exiting_ = true;
-	releaseAll();
+	const bool again = std::exchange(exiting_, true);
 	// An export running stops rather than hold OBS's exit, and the others do not start.
 	exporter_.stop();
+	// Before the captures stop: libobs may never stop an encoder that failed, and then OBS
+	// does not close by itself, and ending it would lose what is still to be written.
+	try {
+		finishWrites();
+	} catch (...) {
+		// The captures hold sources, which must go whatever happens here.
+		blog(LOG_ERROR, "[tapeloop] Waiting for the replays being written failed as OBS exits");
+	}
+	releaseAll();
 	takeExportResults();
+	if (again) {
+		return;
+	}
 	for (const auto &[ticket, export_] : exports_) {
 		if (export_.state == ExportStatus::State::Waiting) {
 			blog(LOG_WARNING, "[tapeloop] The export of '%s' was not started, OBS is closing",
 			     export_.name.c_str());
 		}
 	}
-	// The store would finish them anyway when it goes; waiting here logs what became of
-	// them.
-	finishWrites();
 }
 
 void CaptureManager::poll()
@@ -318,7 +326,9 @@ void CaptureManager::poll()
 			// source's new size; the buffer sees the restart as a discontinuity.
 			blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
 			stop(uuid, entry);
-			entry.replacedCost = entry.viewCost;
+			// A view left with an encoder that never stopped gives nothing back.
+			const bool viewLeft = entry.capture.stats().state == CaptureState::Failed;
+			entry.replacedCost = viewLeft ? 0 : entry.viewCost;
 			outcome = start(uuid, entry, true, false, candidates);
 			entry.replacedCost = 0;
 		} else {

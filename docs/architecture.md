@@ -72,7 +72,10 @@ object is gone.
 
 Capture calls are never made from inside a render callback or with the graphics
 context entered. SourceCapture's `stop()` waits, polling, until libobs has stopped its
-output.
+output, for five seconds at most. After an encoder error libobs can wait on itself
+forever, so an output still running by then is left: the capture takes its source off
+the view and its buffer away from the output, gives the output the view and the encoder,
+and never touches the three again. The next start makes new ones.
 
 ### Graphics thread
 
@@ -108,9 +111,11 @@ packet's data belongs to the encoder and is only valid during the call. On an en
 error, or a packet that cannot be stored, it sets an atomic flag and stops the output;
 the UI thread's poll sees the flag and restarts or reports.
 
-Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure shared
-with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
-the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
+Two structures are shared with the encoder thread. A CaptureTarget, which the capture and
+its output both own, has the atomic flags and the pointer to the buffer; its mutex lets
+the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
+the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
+eviction never invalidates a clip.
 
 ### The store's two threads
 
@@ -287,15 +292,26 @@ the faster and slower controls move between are 250, 500, 750, 1000 and 2000.
 
 DecodePlanner decides what to feed a FrameDecoder so that the frame the playhead is on
 is ready. Decoding starts at the keyframe of that frame's GOP and goes no further than
-needed. The decoded frames of the last GOPs are kept, by default two GOPs within
-512 MiB, so stepping back costs nothing while they fit. Playing in reverse decodes the
-previous GOP ahead of time. A GOP is read from its source when a pass over it starts.
+needed. The decoded frames of the last two GOPs are kept, within a cap in bytes, so
+stepping back costs nothing while they fit. Playing in reverse decodes the previous GOP
+ahead of time. A GOP is read from its source when a pass over it starts.
+
+The cap is 512 MiB unless the settings say otherwise, and never more than a quarter of
+the memory the frames live in or 4 GiB, nor less than 128 MiB. A discrete adapter keeps
+the frames it decodes in its own video memory; an integrated one, and the CPU path, keep
+them in system memory. So does a decoder asked for the GPU when the adapter cannot decode
+the stream, which only the pictures tell: a clip starts within the smaller of the two caps
+and takes its own with its first picture. The size set is taken when a clip is loaded, so
+a changed setting leaves the one on screen alone.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
-that it lost its device, the planner lets go of every frame and opens it again. Once
-warm, the planner allocates nothing unless a GOP is longer than any before it. It runs
-on the caller's thread, which in the plugin is the player's decoding thread.
+that it lost its device, the planner lets go of every frame and opens it again. A GOP
+the decoder refuses something in is tried until two passes in a row fail at the same
+place, or four in all. Each time the playhead turns round it is tried again: once if it
+fails where it last did, and four times at most. Once warm, the planner allocates
+nothing unless a GOP is longer than any before it. It runs on the caller's thread, which
+in the plugin is the player's decoding thread.
 
 ### Decoders
 
@@ -367,12 +383,13 @@ What the sequence answers, all on the UI thread:
 
 | Event | What happens |
 |---|---|
-| Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
 | Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
+| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's

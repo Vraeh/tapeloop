@@ -18,12 +18,14 @@
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/Picture.hpp"
 #include "decode/PictureDecoder.hpp"
+#include "obs/RenderAdapter.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +47,7 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
 using tapeloop::ScrubDirection;
 using tapeloop::ScrubHolder;
@@ -55,6 +58,8 @@ using tapeloop::decode::PictureDecoder;
 using tapeloop::obs::createReplaySource;
 using tapeloop::obs::kReplaySourceId;
 using tapeloop::obs::kSpeedPresets;
+using tapeloop::obs::PlayerMemory;
+using tapeloop::obs::playerMemory;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::ReplayPlayer;
@@ -804,4 +809,47 @@ TEST_CASE_METHOD(ObsFixture, "a sequence shows the replay it cued off air, and a
 	}
 	sequence.reset();
 	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE("what a machine tells of its memory says where a replay's frames are", "[obs][player][source]")
+{
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	const auto defaultCache = [](const PlayerMemory &memory) {
+		return tapeloop::decodedCacheBytes(tapeloop::kDefaultDecodedCacheMiB, memory.onGpu, memory.sizes) /
+		       kMiB;
+	};
+
+	const PlayerMemory discrete = playerMemory(tapeloop::obs::AdapterMemory{8192 * kMiB, false}, 16384 * kMiB);
+	CHECK(discrete.onGpu == FrameMemory::Video);
+	CHECK(discrete.sizes.dedicatedVideo == 8192 * kMiB);
+	CHECK(discrete.sizes.system == 16384 * kMiB);
+
+	// The little an integrated adapter has set aside does not count.
+	const PlayerMemory integrated = playerMemory(tapeloop::obs::AdapterMemory{128 * kMiB, true}, 8192 * kMiB);
+	CHECK(integrated.onGpu == FrameMemory::System);
+	CHECK(defaultCache(integrated) == 512);
+
+	// What cannot be read never cuts the default short.
+	CHECK(playerMemory(std::nullopt, 8192 * kMiB).onGpu == FrameMemory::System);
+	CHECK(playerMemory(tapeloop::obs::AdapterMemory{0, false}, 8192 * kMiB).onGpu == FrameMemory::System);
+	// Nor does an integrated adapter whose driver does not say it is one.
+	CHECK(defaultCache(playerMemory(tapeloop::obs::AdapterMemory{128 * kMiB, false}, 8192 * kMiB)) == 512);
+	CHECK(playerMemory(tapeloop::obs::AdapterMemory{512 * kMiB, false}, 8192 * kMiB).onGpu == FrameMemory::Video);
+	CHECK(defaultCache(playerMemory(std::nullopt, 8192 * kMiB)) == 512);
+	CHECK(defaultCache(playerMemory(std::nullopt, 0)) == 512);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay source bounds its decoded cache by this machine's memory",
+		 "[obs][player][source]")
+{
+	registerReplaySource({});
+	const std::unique_ptr<obs_source_t, ReleaseAndWait> source(createReplaySource("replay"));
+	REQUIRE(source);
+	// System memory's, except on Windows with a discrete card, which has its own.
+	obs_enter_graphics();
+	const PlayerMemory memory = playerMemory(tapeloop::obs::renderAdapterMemory(), os_get_sys_total_size());
+	obs_leave_graphics();
+	const tapeloop::DecodedCacheBounds bounds = replayPlayer(source.get())->cacheBounds();
+	CHECK(bounds.leastMiB == 128);
+	CHECK(bounds.mostMiB == tapeloop::decodedCacheBounds(memory.onGpu, memory.sizes).mostMiB);
 }
