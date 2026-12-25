@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/DecodePlanner.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
 #include "core/Playhead.hpp"
@@ -227,7 +228,8 @@ private:
 		bool onGpu = false;
 	};
 
-	// The controls of a tick are far fewer than this; one past them is dropped.
+	// The controls of a tick are far fewer than this. One past them, as when OBS does not
+	// tick for a while, is dropped, and the log says so at most once a minute.
 	static constexpr size_t kMaxCommands = 64;
 
 	void command(Control control, int64_t value) noexcept;
@@ -249,12 +251,14 @@ private:
 	PlayerMemory memory_;
 	GpuPictures *gpu_;
 
-	// Under mutex_: the controls given since the last tick, the clip loaded last, what
-	// the decoding side is asked for, and the state.
+	// Under mutex_: the controls given since the last tick and the pace of the log line
+	// for those dropped, the clip loaded last, what the decoding side is asked for, and
+	// the state.
 	mutable std::mutex mutex_;
 	std::condition_variable wake_;
 	std::array<Command, kMaxCommands> commands_{};
 	size_t commandCount_ = 0;
+	FailurePacer drops_;
 	uint64_t loads_ = 0;
 	bool timesPending_ = false;
 	// How many of the commands came before the load.

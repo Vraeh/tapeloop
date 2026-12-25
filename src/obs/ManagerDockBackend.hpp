@@ -11,8 +11,9 @@ namespace tapeloop::obs {
 
 // The dock's view of the capture manager and the sequence player: the video inputs of the
 // scene collection with their selection and capture state, in the order of the sequence
-// and then, for those it does not list yet, by name regardless of case. Without a
-// sequence player every source is shown, they stay sorted by name and neither changes.
+// and then, for those it does not list yet, by name regardless of case. Every edit of the
+// list is saved with the settings. Without a sequence player every source is shown, they
+// stay sorted by name and neither changes.
 class ManagerDockBackend : public ui::DockBackend {
 public:
 	explicit ManagerDockBackend(CaptureManager &manager, SequencePlayer *sequence = nullptr)
@@ -26,6 +27,7 @@ public:
 	bool moveSource(const std::string &uuid, const std::string &target) override;
 	BufferSettings settings() const override { return manager_.settings(); }
 	void setSettings(const BufferSettings &settings) override;
+	uint64_t collectionsOpened() const override { return manager_.collectionsOpened(); }
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
 
@@ -39,6 +41,7 @@ public:
 	uint64_t physicalMemory() const override { return manager_.physicalMemory(); }
 	uint64_t memoryNeeded() const override { return manager_.memoryNeeded(); }
 	uint64_t memoryBudget() const override { return manager_.memoryBudget(); }
+	bool replayTakesMemory() const override { return manager_.playbackBytes() > 0; }
 	DecodedCacheBounds decodedCacheBounds() const override;
 	bool tagReplay(uint64_t id, const std::string &tag) override { return manager_.tagReplay(id, tag); }
 	bool untagReplay(uint64_t id, const std::string &tag) override { return manager_.untagReplay(id, tag); }
@@ -67,6 +70,8 @@ private:
 	// Adds the listed sources the sequence does not have yet after its own, in the order
 	// listed, which is where sources() puts them.
 	void enlist(const std::vector<ui::DockSource> &listed);
+	// Hands the sequence's list to the manager, which saves it with the settings.
+	void keepSequence();
 
 	CaptureManager &manager_;
 	SequencePlayer *sequence_;

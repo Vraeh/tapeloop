@@ -13,10 +13,17 @@ that is the default of this version.
 Tapeloop needs OBS Studio 32.0 or newer on Windows 10 or 11, x64.
 
 The Windows package is a zip with one folder, `tapeloop`. It holds `bin\64bit` (the
-plugin) and `data` (texts and license notices). To install it, close OBS and copy the
-`tapeloop` folder into `C:\ProgramData\obs-studio\plugins`, creating the `plugins`
-folder if it is not there. Start OBS, open the Docks menu and tick Tapeloop. OBS adds
-a new dock hidden and as a floating window, so tick it once and drag it into place.
+plugin) and `data` (texts and license notices).
+
+Before installing, you can check that the zip downloaded whole. In PowerShell,
+`(Get-FileHash "<zip>").Hash`, with the path of the zip between the quotes, must give
+the hash on the zip's line in the release's `SHA256SUMS` file. Upper or lower case does
+not matter. The release notes give other ways to check a download.
+
+To install Tapeloop, close OBS and copy the `tapeloop` folder into
+`C:\ProgramData\obs-studio\plugins`, creating the `plugins` folder if it is not there.
+Start OBS, open the Docks menu and tick Tapeloop. OBS adds a new dock hidden and as a
+floating window, so tick it once and drag it into place.
 
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable
@@ -152,7 +159,8 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
 goes on air from where the player stands, playing forward at the speed it has, even
-when the player was paused or in reverse.
+when the player was paused or in reverse. With the player on the last frame, as after
+playing to the end, it starts from the first frame.
 
 "Mini player" puts the player "In the dock" or "In its own window" (shown with "Show
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
@@ -172,10 +180,16 @@ follows when a clip plays forward to its end, and after the last the replay goes
 to live. Changing the order or the Shown boxes while a replay plays affects what has
 not played yet.
 
-The order and the Shown boxes are not kept when OBS closes or the scene collection
-changes. They start again from the dock list, in order of source name, without regard
-to case for the letters A to Z (accented letters sort after Z), with every source
-shown.
+When you drag a row or change a Shown box, the whole list is saved with the scene
+collection as it then stands. Sources that are not in the saved list, which is all of
+them until your first change, come after it, shown and in order of name (without regard
+to case for the letters A to Z; accented letters sort after Z). When a replay goes on
+air, those it plays join the end of the list, above the others. Unless you then change
+the list, they lose that place when OBS restarts or the scene collection changes.
+
+A source you delete from the collection stays in the replays that hold it. Once OBS
+restarts or the scene collection changes, it counts as one that is not in the list, so
+those replays play it even if its Shown box was off.
 
 ## Hotkeys
 
@@ -215,15 +229,16 @@ replay. What you stream and record shows it. The replay is scaled to the canvas 
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
 for an intro or outro. Replays play without audio for now, and the program audio goes
-on as it was. The sound of an intro or outro video, or of a stinger transition that is
-not set to "Monitor Only", is added to it, but this has not been tried yet.
+on as it was. The sound of an intro or outro video, or of a stinger transition whose
+"Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
+been tried yet.
 
 Only one replay can be on air at a time. A replay does not go on air if another
 source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources has anything to play. When another source holds the channel,
-or the replay cannot be read or is damaged, the dock says why, for instance "Another
-source is on the replay's channel, so the replay did not go on air." When no shown
-source has anything to play, or a replay is already on air, nothing happens.
+none of its shown sources can play. In each case the dock says why, for instance
+"Another source is on the replay's channel, so the replay did not go on air." When a
+replay is already on air, it goes on undisturbed and the dock says so until it goes back
+to live. With no replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -235,7 +250,7 @@ Take replay off air", through the outro when there is one.
 The replay is taken off air at once, without an outro or a way back, in these cases:
 
 - The program goes to black with Fade to Black, so the whole output is black.
-- The scene collection changes. The sequence list is forgotten as well.
+- The scene collection changes.
 - Another source takes channel 32.
 - OBS closes.
 
@@ -289,7 +304,7 @@ replays are listed when the buffers next start.
 | Replay encoder | "Automatic (recommended)" tries the encoders of the graphics card OBS renders on first, then those of other cards, then x264. Choosing one uses it even if it is not the fastest path, and falls back to the automatic order if it cannot start. |
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
-| Memory for buffers | How much memory all buffers may hold together. Automatic is a quarter of the computer's memory. |
+| Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 | Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
@@ -299,8 +314,15 @@ buffers may use, so each buffer holds less time than its length." Shorter length
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
 
-Buffer settings and on-air settings are saved with the scene collection. Replays are
-saved in the recording folder.
+The current replay takes part of this memory while it is cued or on air: a moment of
+its video at first and, as the video leaves the buffers and has to be read from disk, up
+to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
+says that the current replay takes part of it. The buffers always keep at least half of
+the memory you set. A replay that needs more than the other half still plays, and then
+the total goes over it.
+
+Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
+with the scene collection. Replays are saved in the recording folder.
 
 ## Limits of this alpha
 
@@ -308,7 +330,6 @@ saved in the recording folder.
   the MP4 files.
 - No overlays on replays yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
-- The order of the sources and the Shown boxes are not kept (see "The sequence").
 - Putting on air and taking off air have no dock button.
 - Replays cannot be deleted from the dock, and old ones are never deleted (see
   "Capturing a replay").

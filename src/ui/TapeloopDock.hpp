@@ -33,7 +33,8 @@ class MiniPlayer;
 // stop. While shown it reads the backend again every second. Everything follows the OBS
 // theme. In the source list, Space toggles the current source and Enter opens its
 // settings. The replay player is in the dock or in a tool window of mainWindow, as the
-// settings choose; that window opens with mainWindow, also while the dock is closed.
+// settings choose; that window opens with mainWindow and with each scene collection that
+// has the player there, also while the dock is closed.
 class TapeloopDock : public QWidget {
 public:
 	TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainWindow = nullptr, QWidget *parent = nullptr);
@@ -46,7 +47,8 @@ public:
 
 	// Reads the backend again.
 	void refresh();
-	// The player's own window, null until the settings first put the player there.
+	// The player's own window, null until the settings of the scene collection put the
+	// player there.
 	QWidget *playerWindow() const { return playerWindow_; }
 
 protected:
@@ -73,6 +75,7 @@ private:
 	// either changed, and moves its window where they keep it.
 	void updatePlayer(const BufferSettings &settings);
 	void showPlayerWindow();
+	void deletePlayerWindow();
 	bool restorePlayerGeometry(const std::string &geometry);
 	// Keeps where the player's window is, when it moved since it was last kept, in the
 	// settings it was placed from.
@@ -122,8 +125,11 @@ private:
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;
 	QPointer<QWidget> playerWindow_;
+	// The backend's collectionsOpened() that the player's window belongs to.
+	uint64_t collectionsSeen_ = 0;
 	// The place of the window as last taken from the settings or kept in them. Another
-	// one in the settings came with another scene collection.
+	// one in the settings came with a scene collection that is still loading, which
+	// collectionsOpened() does not count yet.
 	std::string playerGeometry_;
 	// Waits for the window to stop moving before its place is kept.
 	QTimer *playerMoved_;

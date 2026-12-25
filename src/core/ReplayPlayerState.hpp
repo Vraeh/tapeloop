@@ -18,7 +18,16 @@ namespace tapeloop {
 enum class AirPhase { Live, Intro, Source, Outro };
 
 // Why a replay did not go on air, for what the user can act on.
-enum class AirRefusal { None, ChannelBusy, Unreadable, Damaged };
+enum class AirRefusal {
+	None,
+	ChannelBusy,
+	Unreadable,
+	Damaged,
+	// None of its shown sources has anything to play, or none could be loaded.
+	CannotPlay,
+	// Another press while a replay is on air.
+	AlreadyOnAir,
+};
 
 struct AirConfig {
 	bool intro = false;

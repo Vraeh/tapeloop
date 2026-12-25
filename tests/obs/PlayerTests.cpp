@@ -917,6 +917,96 @@ TEST_CASE_METHOD(ObsFixture, "a seek from the start given with a load lands in t
 	CHECK(player.state().position.count() == 0);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay player keeps the last of the seeks given between two ticks", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	REQUIRE(clip.gops().size() >= 4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	REQUIRE(expected.size() > 41);
+	auto fromStart = [&](size_t frame) {
+		return expected[frame].time - expected.front().time;
+	};
+
+	ReplayPlayer player(makeDecoder);
+	REQUIRE(player.load(gopsOf(clip)));
+	player.tick(kTick);
+	const LogCounter ignored("A replay player ignored a control");
+
+	SECTION("a drag longer than the queue leaves room for what follows it")
+	{
+		const AllocationCounter counter;
+		for (size_t i = 1; i <= 70; ++i) {
+			player.seekFromStart(fromStart(i / 2));
+		}
+		player.play();
+		CHECK(counter.count() == 0);
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.frame == 35);
+		CHECK(state.playing);
+		CHECK(ignored.lines == 0);
+	}
+
+	SECTION("a seek after another control keeps that control and the seek before it")
+	{
+		player.play();
+		player.tick(0ns);
+		player.seekFromStart(fromStart(10));
+		player.step(1);
+		player.seekFromStart(fromStart(30));
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.frame == 30);
+		// The step paused it.
+		CHECK_FALSE(state.playing);
+
+		player.seekFromStart(fromStart(10));
+		player.step(1);
+		player.tick(0ns);
+		CHECK(player.state().frame == 11);
+	}
+
+	SECTION("a seek after a load does not go to the clip before it")
+	{
+		player.seekFromStart(fromStart(10));
+		const uint64_t loaded = player.load(gopsOf(clip));
+		REQUIRE(loaded != 0);
+		player.seekFromStart(fromStart(30));
+		player.seekFromStart(fromStart(40));
+		player.tick(0ns);
+		const PlayerState state = player.state();
+		CHECK(state.clip == loaded);
+		CHECK(state.frame == 40);
+	}
+
+	SECTION("a full queue still takes a seek after a seek, and says once what it drops")
+	{
+		for (int i = 0; i < 63; ++i) {
+			player.play();
+		}
+		player.seekFromStart(fromStart(10));
+		player.seekFromStart(fromStart(30));
+		CHECK(ignored.lines == 0);
+		player.pause();
+		player.pause();
+		CHECK(ignored.lines == 1);
+		player.tick(0ns);
+		PlayerState state = player.state();
+		CHECK(state.frame == 30);
+		CHECK(state.playing);
+
+		// Once a tick took them there is room again, and a queue that fills again soon
+		// after is not said again.
+		player.pause();
+		player.tick(0ns);
+		CHECK_FALSE(player.state().playing);
+		for (int i = 0; i < 70; ++i) {
+			player.play();
+		}
+		CHECK(ignored.lines == 1);
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay player says when its clip played forward to the end", "[obs][player]")
 {
 	const Clip clip = captureClip(2);
