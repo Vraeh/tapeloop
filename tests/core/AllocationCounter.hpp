@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace tapeloop::test {
 
@@ -48,6 +49,24 @@ public:
 private:
 	size_t count_ = 0;
 	size_t *previous_ = nullptr;
+};
+
+// Follows the bytes the current thread has on the heap: those of the blocks it allocated
+// while this is alive, less those it freed, as the C runtime sizes them.
+class LiveBytes {
+public:
+	LiveBytes();
+	~LiveBytes();
+
+	LiveBytes(const LiveBytes &) = delete;
+	LiveBytes &operator=(const LiveBytes &) = delete;
+
+	// Negative when more was freed than allocated.
+	int64_t bytes() const noexcept { return bytes_; }
+
+private:
+	int64_t bytes_ = 0;
+	int64_t *previous_ = nullptr;
 };
 
 // While alive, lets `skip` allocations of the current thread through and makes the

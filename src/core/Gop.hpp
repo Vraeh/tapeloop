@@ -5,6 +5,7 @@
 
 #include "core/MediaTime.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -14,6 +15,10 @@
 #include <vector>
 
 namespace tapeloop {
+
+// The longest GOP an encoder is asked for: the longest keyframe interval the OBS encoder
+// properties offer anywhere.
+inline constexpr Nanoseconds kLongestGop = std::chrono::seconds(10);
 
 // One packet as the encoder hands it over. The data is only borrowed for the duration
 // of the call that receives it.
@@ -86,6 +91,12 @@ private:
 	std::shared_ptr<const CodecConfig> codecConfig_;
 };
 
+// The memory a GopBuilder lets go of, so that its owner can free it outside a lock.
+struct GopBuffers {
+	std::vector<uint8_t> bytes;
+	std::vector<PacketRecord> packets;
+};
+
 // Collects the packets of the GOP being encoded. Its buffers keep their capacity from
 // one GOP to the next and reserve headroom at the start of each GOP, so in steady
 // state appending does not allocate; sealing copies the packets into a Gop of exactly
@@ -113,6 +124,13 @@ public:
 	// Drops the packets and starts a new GOP, keeping the buffers.
 	void clear() noexcept;
 
+	// Drops the packets and starts a new GOP without the buffers, which the caller gets.
+	GopBuffers release() noexcept;
+
+	// The buffers, when one GOP far larger than the last left them that way; otherwise the
+	// builder keeps them and this is empty. The builder must be empty.
+	std::optional<GopBuffers> takeExcess() noexcept;
+
 	// The codec and the configuration of the GOPs built from now on, H.264 and none until
 	// set. The builder must be empty.
 	void setCodecConfig(VideoCodec codec, std::shared_ptr<const CodecConfig> codecConfig) noexcept;
@@ -127,7 +145,7 @@ private:
 	std::shared_ptr<const CodecConfig> codecConfig_;
 	std::vector<uint8_t> bytes_;
 	std::vector<PacketRecord> packets_;
-	// Size of the last GOP, to reserve room for the next one.
+	// Size of the last GOP not released, to reserve room for the next one.
 	size_t lastByteCount_ = 0;
 	size_t lastPacketCount_ = 0;
 };

@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -29,6 +30,7 @@ using tapeloop::SourceBufferConfig;
 using tapeloop::SourceBufferStats;
 using tapeloop::VideoCodec;
 using tapeloop::test::AllocationCounter;
+using tapeloop::test::LiveBytes;
 using tapeloop::test::SyntheticEncoder;
 
 namespace {
@@ -62,6 +64,44 @@ std::vector<std::shared_ptr<const Gop>> heldGops(const SourceBuffer &buffer)
 EncodedPacket packetAt(Nanoseconds time, int64_t dts, bool keyframe)
 {
 	return {{}, dts, dts, time, keyframe};
+}
+
+// 60 fps at 30 Mbps: every packet has the same 62,500 bytes, which would take most of the
+// time of a test this long if they were made for each.
+class LargePackets {
+public:
+	static constexpr size_t kPacketBytes = 62'500;
+
+	explicit LargePackets(SourceBuffer &buffer) : buffer_(buffer) {}
+
+	static Nanoseconds timeOf(int64_t frame) { return Nanoseconds{frame * 1'000'000'000 / 60}; }
+	Nanoseconds nextTime() const { return timeOf(frame_); }
+
+	void push(bool keyframe)
+	{
+		buffer_.push({data_, frame_, frame_, timeOf(frame_), keyframe});
+		++frame_;
+	}
+	void pushGops(int count, int gopLength)
+	{
+		for (int i = 0; i < count * gopLength; ++i) {
+			push(i % gopLength == 0);
+		}
+	}
+
+private:
+	SourceBuffer &buffer_;
+	const std::vector<uint8_t> data_ = std::vector<uint8_t>(kPacketBytes, 0x5a);
+	int64_t frame_ = 0;
+};
+
+SourceBufferConfig largePacketConfig(size_t maxBytes)
+{
+	SourceBufferConfig config;
+	config.window = 30s;
+	config.maxBytes = maxBytes;
+	config.frameDuration = LargePackets::timeOf(1);
+	return config;
 }
 
 bool strictlyIncreasing(const std::vector<Nanoseconds> &times)
@@ -317,6 +357,126 @@ TEST_CASE("SourceBuffer takes a new byte budget at the next keyframe")
 	pushFrames(buffer, encoder, 89);
 	CHECK(buffer.stats().gopCount == 5);
 	CHECK(consistent(buffer));
+}
+
+TEST_CASE("SourceBuffer drops a GOP that goes on without a keyframe")
+{
+	constexpr size_t kBudget = size_t{64} << 20;
+	SourceBuffer buffer(largePacketConfig(kBudget));
+	LargePackets encoder(buffer);
+	// Twenty seconds of half-second GOPs, enough to fill the budget.
+	encoder.pushGops(40, 30);
+	REQUIRE(buffer.stats().bytes > kBudget * 9 / 10);
+
+	const Nanoseconds keyframeTime = encoder.nextTime();
+	encoder.push(true);
+	const size_t sealedGops = buffer.stats().gopCount - 1;
+	Nanoseconds longest{0};
+	size_t mostBytes = 0;
+	for (int frame = 1; frame <= 60 * 60; ++frame) {
+		encoder.push(false);
+		const SourceBufferStats stats = buffer.stats();
+		longest = std::max(longest, stats.newestTime - keyframeTime);
+		mostBytes = std::max(mostBytes, stats.bytes);
+	}
+	CHECK(longest == 20s);
+	CHECK(mostBytes <= kBudget + (20 * 60 + 1) * LargePackets::kPacketBytes);
+
+	// The packet that would have passed the limit and those after it wait for a keyframe,
+	// and the GOPs from before stay.
+	SourceBufferStats stats = buffer.stats();
+	CHECK(stats.discontinuities == 1);
+	CHECK(stats.droppedOpenGops == 1);
+	CHECK(stats.droppedBeforeKeyframe == 40 * 60);
+	CHECK(stats.gopCount == sealedGops);
+	CHECK(stats.newestTime < keyframeTime);
+
+	const Nanoseconds back = encoder.nextTime();
+	encoder.push(true);
+	encoder.push(false);
+	stats = buffer.stats();
+	CHECK(stats.newestTime > back);
+	CHECK(buffer.clip(back, back).in() == back);
+	CHECK(stats.discontinuities == 1);
+	CHECK(stats.droppedOpenGops == 1);
+	CHECK(stats.droppedBeforeKeyframe == 40 * 60);
+
+	buffer.clear();
+	CHECK(buffer.stats().droppedOpenGops == 0);
+}
+
+TEST_CASE("SourceBuffer keeps a GOP of twenty seconds")
+{
+	SyntheticEncoder::Config encoderConfig;
+	encoderConfig.gopLength = 20 * 60 + 1;
+	SyntheticEncoder encoder(encoderConfig);
+	SourceBuffer buffer(makeConfig(encoder, 1h, kUnlimited));
+	pushFrames(buffer, encoder, 3 * (20 * 60 + 1));
+
+	const SourceBufferStats stats = buffer.stats();
+	CHECK(stats.gopCount == 3);
+	CHECK(stats.discontinuities == 0);
+	CHECK(stats.droppedOpenGops == 0);
+	CHECK(stats.droppedBeforeKeyframe == 0);
+	CHECK(consistent(buffer));
+}
+
+TEST_CASE("SourceBuffer keeps the longest GOPs of an encoder whatever its budget")
+{
+	SyntheticEncoder::Config encoderConfig;
+	encoderConfig.gopLength = 10 * 60;
+	SyntheticEncoder encoder(encoderConfig);
+	SourceBuffer buffer(makeConfig(encoder, 1h, 1));
+	pushFrames(buffer, encoder, 5 * 10 * 60);
+
+	const SourceBufferStats stats = buffer.stats();
+	CHECK(stats.gopCount == 2);
+	CHECK(stats.oldestTime == encoder.timeOf(3 * 10 * 60));
+	CHECK(stats.discontinuities == 0);
+	CHECK(stats.droppedBeforeKeyframe == 0);
+}
+
+TEST_CASE("SourceBuffer gives back the memory of GOPs that were too long")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator new cannot be replaced under this sanitizer");
+	}
+
+	constexpr int64_t kBudget = int64_t{64} << 20;
+	LiveBytes live;
+	SourceBuffer buffer(largePacketConfig(static_cast<size_t>(kBudget)));
+	LargePackets encoder(buffer);
+	encoder.pushGops(40, 30);
+	const int64_t before = live.bytes();
+
+	SECTION("three minutes without a keyframe")
+	{
+		encoder.pushGops(1, 3 * 60 * 60);
+		CHECK(live.bytes() < before + 1'000'000);
+	}
+	SECTION("keyframes that come just in time")
+	{
+		encoder.pushGops(3, 20 * 60);
+		REQUIRE(buffer.stats().droppedOpenGops == 0);
+	}
+	SECTION("a buffer whose packets stop")
+	{
+		encoder.pushGops(1, 19 * 60);
+		buffer.expire(encoder.nextTime() + 1min);
+		CHECK(buffer.stats().gopCount == 0);
+		CHECK(live.bytes() < 1'000'000);
+	}
+	SECTION("a buffer emptied")
+	{
+		encoder.pushGops(1, 19 * 60);
+		buffer.clear();
+		CHECK(live.bytes() < 1'000'000);
+	}
+
+	// Normal GOPs again until the budget is full of them.
+	encoder.pushGops(80, 30);
+	REQUIRE(buffer.stats().bytes > static_cast<size_t>(kBudget) * 9 / 10);
+	CHECK(live.bytes() < 2 * kBudget);
 }
 
 TEST_CASE("SourceBuffer treats time going backwards as a discontinuity")
@@ -589,6 +749,63 @@ TEST_CASE("SourceBuffer does not allocate per packet in steady state")
 			CHECK(allocations == 0);
 		}
 	}
+}
+
+TEST_CASE("SourceBuffer does not allocate per packet for GOPs larger than it reserves room for")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator new cannot be replaced under this sanitizer");
+	}
+
+	// Ten seconds at 30 Mbps, the longest GOP an encoder is asked for.
+	constexpr int kGopLength = 10 * 60;
+	SourceBuffer buffer(largePacketConfig(1));
+	LargePackets encoder(buffer);
+	encoder.pushGops(2, kGopLength);
+
+	size_t allocations = 0;
+	for (int frame = 0; frame < 2 * kGopLength; ++frame) {
+		const bool keyframe = frame % kGopLength == 0;
+		AllocationCounter counter;
+		encoder.push(keyframe);
+		if (!keyframe) {
+			allocations += counter.count();
+		}
+	}
+	CHECK(allocations == 0);
+	CHECK(buffer.stats().discontinuities == 0);
+}
+
+TEST_CASE("SourceBuffer can be read while it drops GOPs without an end")
+{
+	SyntheticEncoder::Config encoderConfig;
+	// A frame a second, so a GOP is dropped every 21 packets.
+	encoderConfig.frameTimebase = {1, 1};
+	encoderConfig.gopLength = 25;
+	SyntheticEncoder encoder(encoderConfig);
+	SourceBuffer buffer(makeConfig(encoder, 60s, kUnlimited));
+
+	std::atomic<bool> done{false};
+	std::atomic<int> failures{0};
+	std::thread reader([&] {
+		while (!done) {
+			const Clip clip = buffer.clip(60s);
+			for (const auto &gop : clip.gops()) {
+				if (gop->lastTime() - gop->startTime() > 20s ||
+				    !tapeloop::test::hasExpectedBytes(*gop)) {
+					++failures;
+				}
+			}
+		}
+	});
+	pushFrames(buffer, encoder, 200 * 25);
+	done = true;
+	reader.join();
+
+	CHECK(failures == 0);
+	CHECK(buffer.stats().droppedOpenGops == 200);
+	CHECK(buffer.stats().discontinuities == 200);
+	CHECK(buffer.stats().droppedBeforeKeyframe == 200 * 4);
 }
 
 TEST_CASE("SourceBuffer can be read while the encoder pushes")

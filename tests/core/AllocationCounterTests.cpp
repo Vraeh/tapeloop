@@ -6,10 +6,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <new>
 
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
+using tapeloop::test::LiveBytes;
 
 // Assertions wait until the hooks are released, since reporting them can allocate.
 TEST_CASE("Allocation hooks count the nothrow operator new")
@@ -32,6 +34,34 @@ TEST_CASE("Allocation hooks count the nothrow operator new")
 	CHECK(array != nullptr);
 	::operator delete(single, std::nothrow);
 	::operator delete[](array, std::nothrow);
+}
+
+TEST_CASE("Allocation hooks follow the bytes a thread has on the heap")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator new cannot be replaced under this sanitizer");
+	}
+
+	void *before = ::operator new(1000);
+	int64_t held = 0;
+	int64_t afterOne = 0;
+	int64_t afterAll = 0;
+	{
+		LiveBytes live;
+		void *single = ::operator new(1'000'000);
+		void *array = ::operator new[](2'000'000);
+		held = live.bytes();
+		::operator delete(single);
+		afterOne = live.bytes();
+		::operator delete[](array);
+		::operator delete(before);
+		afterAll = live.bytes();
+	}
+	CHECK(held >= 3'000'000);
+	CHECK(held < 3'100'000);
+	CHECK(afterOne >= 2'000'000);
+	CHECK(afterOne < 2'100'000);
+	CHECK(afterAll <= -1000);
 }
 
 TEST_CASE("An injected failure makes the nothrow operator new return null")
