@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QCheckBox>
@@ -2269,6 +2270,60 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says that no replay audio source is chosen")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *line = child<QLabel>(dock, "noAudioSource");
+	CHECK(line->isVisible());
+	CHECK(line->text() == localeText()("Dock.Air.NoAudioSource"));
+
+	SECTION("beside why a replay did not go on air")
+	{
+		auto *status = child<QLabel>(dock, "airStatus");
+		backend.refusal = AirRefusal::ChannelBusy;
+		dock.refresh();
+		CHECK(line->isVisible());
+		CHECK(status->text() == localeText()("Dock.Air.ChannelBusy"));
+		const QLayout *layout = dock.layout();
+		CHECK(layout->indexOf(line) == layout->indexOf(status) + 1);
+	}
+	SECTION("until one is picked in the on-air settings")
+	{
+		const auto pick = [&](int index) {
+			child<QPushButton>(dock, "airSettings")->click();
+			AirSettingsDialog *dialog = airDialog(dock);
+			REQUIRE(dialog);
+			child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(index);
+			dialog->accept();
+			QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		};
+		pick(1);
+		CHECK_FALSE(line->isVisible());
+		pick(0);
+		CHECK(line->isVisible());
+	}
+	SECTION("not when the chosen one is missing")
+	{
+		backend.current.replayAudio = {"uuid-gone", "Commentary"};
+		backend.audioChoices.push_back({"uuid-gone", "Commentary", true});
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+		backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
 }
 
 namespace {

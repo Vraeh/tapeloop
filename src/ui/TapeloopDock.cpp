@@ -207,6 +207,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  playerSlot_(new QWidget(this)),
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
+	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
 {
@@ -296,6 +297,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// It may name a file.
 	airStatus_->setTextFormat(Qt::PlainText);
 	airStatus_->hide();
+	noAudioSource_->setObjectName("noAudioSource");
+	noAudioSource_->setWordWrap(true);
+	noAudioSource_->hide();
 	playerPlace_->setObjectName("playerPlace");
 	playerPlace_->addItem(text_("Dock.Player.InDock"));
 	playerPlace_->addItem(text_("Dock.Player.InWindow"));
@@ -364,6 +368,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(showPlayer_);
 	layout->addWidget(playerSlot_);
 	layout->addWidget(airStatus_);
+	layout->addWidget(noAudioSource_);
 	layout->addWidget(exportStatus_);
 
 	connect(sources_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
@@ -604,6 +609,7 @@ void TapeloopDock::refresh()
 		resolution_->setCurrentIndex(indexOfResolution(settings.resolution));
 		startWithOutputs_->setChecked(settings.startWithOutputs);
 		activateOffAir_->setChecked(settings.activateOffAir);
+		noAudioSource_->setVisible(backend_.replayAudioSupported() && !settings.replayAudio.chosen());
 		forceH264_->setChecked(settings.forceH264);
 		// A chosen encoder decides the codec itself.
 		forceH264_->setEnabled(settings.replayEncoder.empty());

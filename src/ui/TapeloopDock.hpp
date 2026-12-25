@@ -118,6 +118,7 @@ private:
 	QWidget *playerSlot_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
+	QLabel *noAudioSource_;
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;
