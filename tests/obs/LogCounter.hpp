@@ -5,35 +5,64 @@
 
 #include <util/base.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 namespace tapeloop::test {
 
-// Counts the log lines whose format holds `text`, and passes every line on.
+// Counts the log lines whose format holds `text`, from any thread, and passes every line
+// on. libobs cannot tell when another thread is done with a handler it has read, so the
+// handler stays set once a counter has set it, and finds the counters alive itself.
 struct LogCounter {
 	const char *text;
-	int lines = 0;
-	log_handler_t previous = nullptr;
-	void *previousParam = nullptr;
+	std::atomic<int> lines{0};
 
 	explicit LogCounter(const char *counted) : text(counted)
 	{
-		base_get_log_handler(&previous, &previousParam);
-		base_set_log_handler(count, this);
+		const std::scoped_lock lock(mutex_);
+		log_handler_t current = nullptr;
+		void *currentParam = nullptr;
+		base_get_log_handler(&current, &currentParam);
+		if (current != count) {
+			previous_ = current;
+			previousParam_ = currentParam;
+			base_set_log_handler(count, nullptr);
+		}
+		alive_.push_back(this);
 	}
-	~LogCounter() { base_set_log_handler(previous, previousParam); }
+	~LogCounter()
+	{
+		const std::scoped_lock lock(mutex_);
+		std::erase(alive_, this);
+	}
 	LogCounter(const LogCounter &) = delete;
 	LogCounter &operator=(const LogCounter &) = delete;
 
-	static void count(int level, const char *format, va_list args, void *param)
+	static void count(int level, const char *format, va_list args, void *) noexcept
 	{
-		auto *counter = static_cast<LogCounter *>(param);
-		if (std::strstr(format, counter->text)) {
-			++counter->lines;
+		log_handler_t next = nullptr;
+		void *nextParam = nullptr;
+		{
+			const std::scoped_lock lock(mutex_);
+			for (LogCounter *counter : alive_) {
+				if (std::strstr(format, counter->text)) {
+					++counter->lines;
+				}
+			}
+			next = previous_;
+			nextParam = previousParam_;
 		}
-		counter->previous(level, format, args, counter->previousParam);
+		next(level, format, args, nextParam);
 	}
+
+private:
+	static inline std::mutex mutex_;
+	static inline std::vector<LogCounter *> alive_;
+	static inline log_handler_t previous_ = nullptr;
+	static inline void *previousParam_ = nullptr;
 };
 
 } // namespace tapeloop::test
