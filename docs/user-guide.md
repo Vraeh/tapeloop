@@ -173,16 +173,16 @@ follows when a clip plays forward to its end, and after the last the replay goes
 to live. Changing the order or the Shown boxes while a replay plays affects what has
 not played yet.
 
-The order and the Shown boxes are saved with the scene collection. The list starts in
-order of source name, without regard to case for the letters A to Z (accented letters
-sort after Z), with every source shown. Until you change the order or a Shown box,
-putting a replay on air moves the sources it plays above those no replay has played yet.
-Once you have changed either, a source added to the collection goes to the end of the
-list, shown.
+When you drag a row or change a Shown box, the whole list is saved with the scene
+collection as it then stands. Sources that are not in the saved list, which is all of
+them until your first change, come after it, shown and in order of name (without regard
+to case for the letters A to Z; accented letters sort after Z). When a replay goes on
+air, those it plays join the end of the list, above the others. Unless you then change
+the list, they lose that place when OBS restarts or the scene collection changes.
 
-The place of a source you delete from the collection is not saved. After OBS restarts or
-the scene collection changes, a replay that still holds that source plays it after the
-ones in the list, even if its Shown box was off.
+A source you delete from the collection stays in the replays that hold it. Once OBS
+restarts or the scene collection changes, it counts as one that is not in the list, so
+those replays play it even if its Shown box was off.
 
 ## Hotkeys
 
