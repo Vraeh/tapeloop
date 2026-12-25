@@ -116,10 +116,11 @@ public:
 
 	explicit AudioTimeline(AudioTimelineConfig config = {});
 
-	// Pushes what is missing up to two intervals after the video time: the audio until the
-	// next tick, and as much again in case that one is late. A fade out and the silence
-	// that ends the audio go past that, at once. The provider is read one fade further
-	// than what is pushed, and never again once the audio it gave has to stop.
+	// Pushes what is missing up to two intervals after the video time and a millisecond
+	// more: the audio until the next tick, and as much again in case a frame is skipped. A
+	// fade out and the silence that ends the audio go past that, at once. The provider is
+	// read one fade further than what is pushed, and never again once the audio it gave has
+	// to stop.
 	void tick(const AudioTick &tick, AudioSink &sink) noexcept;
 
 private:

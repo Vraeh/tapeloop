@@ -23,6 +23,10 @@ constexpr Nanoseconds kMappingTolerance = 5ms;
 constexpr Nanoseconds kMinInterval = 1ms;
 constexpr Nanoseconds kMaxInterval = 750ms;
 
+// Added to the two intervals the audio goes ahead. After one skipped frame the next tick
+// comes when those end, and rounding would leave the audio short of it by up to a frame.
+constexpr Nanoseconds kLeadMargin = 1ms;
+
 constexpr Nanoseconds kMinFade = 1ms;
 constexpr Nanoseconds kMaxFade = 100ms;
 constexpr Nanoseconds kMaxGap = 1s;
@@ -114,7 +118,7 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 	const Nanoseconds pieceStart = newPiece ? start : pieceStart_;
 	const int64_t pieceFrames = newPiece ? 0 : pieceFrames_;
 	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
-	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval);
+	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval + kLeadMargin);
 	const int64_t missing = framesAt(saturatingSub(horizon, pieceStart), format.sampleRate) - pieceFrames;
 
 	if (!playing()) {
