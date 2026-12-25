@@ -3615,6 +3615,7 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is made not to play until it 
 {
 	const CompositionSetup setup;
 	waitForPasses(2);
+	CHECK_FALSE(setup.outro().playing());
 	CHECK(setup.outro().starts() == 0);
 
 	// Going on air by itself starts nothing over.

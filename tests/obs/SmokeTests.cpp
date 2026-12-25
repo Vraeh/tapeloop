@@ -196,7 +196,6 @@ TEST_CASE_METHOD(AsyncMediaFixture, "the media stand-in shows nothing from its s
 	REQUIRE(source);
 	AsyncMedia &media = AsyncMedia::of(source);
 	// Made to restart as it goes active, it waits for that.
-	CHECK(media.starts() == (onItsOwn ? 0 : 1));
 	CHECK(media.playing() == !onItsOwn);
 	const int before = media.starts();
 

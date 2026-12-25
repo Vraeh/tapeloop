@@ -476,7 +476,7 @@ void AirComposition::makeMedia(obs_source_t *&media, AirMedia &made, const AirMe
 		// until the composition moves on, and kept open in between so that it starts at
 		// once.
 		obs_data_set_bool(settings, "looping", false);
-		obs_data_set_bool(settings, "restart_on_activate", true);
+		obs_data_set_bool(settings, "restart_on_activate", startsOnAir);
 		obs_data_set_bool(settings, "clear_on_media_end", false);
 		obs_data_set_bool(settings, "close_when_inactive", false);
 	} else {
@@ -488,10 +488,9 @@ void AirComposition::makeMedia(obs_source_t *&media, AirMedia &made, const AirMe
 		signal_handler_connect(signals, "media_started", handleMediaStarted, this);
 		signal_handler_connect(signals, "media_ended", handleMediaEnded, this);
 		if (!startsOnAir) {
-			// Turned off once made, as one made without it plays at once, off air.
-			const OBSDataAutoRelease off = obs_data_create();
-			obs_data_set_bool(off, "restart_on_activate", false);
-			obs_source_update(media, off);
+			// Made without it, it plays at once, off air. Making it with it and turning it off
+			// would not do: an update frees the options that the thread opening the file reads.
+			obs_source_media_stop(media);
 		}
 	}
 }

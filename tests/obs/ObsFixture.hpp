@@ -43,6 +43,12 @@ private:
 class AsyncMediaFixture : public ObsFixture {
 public:
 	AsyncMediaFixture() : ObsFixture(MediaKind::Async) {}
+	~AsyncMediaFixture();
+
+	AsyncMediaFixture(const AsyncMediaFixture &) = delete;
+	AsyncMediaFixture &operator=(const AsyncMediaFixture &) = delete;
+	AsyncMediaFixture(AsyncMediaFixture &&) = delete;
+	AsyncMediaFixture &operator=(AsyncMediaFixture &&) = delete;
 };
 
 // Polls condition every few milliseconds until it holds or timeout passes.

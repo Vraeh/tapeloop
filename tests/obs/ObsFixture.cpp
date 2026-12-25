@@ -95,6 +95,11 @@ ObsFixture::~ObsFixture()
 	CHECK(leftovers == 0);
 }
 
+AsyncMediaFixture::~AsyncMediaFixture()
+{
+	CHECK(AsyncMedia::earlyUpdates() == 0);
+}
+
 bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds timeout)
 {
 	const auto deadline = std::chrono::steady_clock::now() + timeout;

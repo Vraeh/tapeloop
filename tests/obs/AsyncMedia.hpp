@@ -23,6 +23,8 @@ namespace tapeloop::test {
 // - A restart starts it only while it is showing. Starting drops the picture it had and
 //   then says "media_started", with no frame yet.
 // - It keeps its last frame at its end, and drops it when stopped.
+// - It takes some ticks to open its file, on that thread. An update before then frees what
+//   the thread reads, whatever it changes, so none may come.
 // Each frame comes when the test gives it, and so does the end.
 class AsyncMedia {
 public:
@@ -45,9 +47,12 @@ public:
 	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
 	void refuse();
 
+	// Since it was made, without the play it may begin with and the stop that ends that one.
 	int starts() const;
 	int stops() const;
 	bool playing() const;
+	// The updates that came to any of them before it had opened, since registerAsyncMedia().
+	static int earlyUpdates();
 
 	// What libobs asks of it.
 	void update(obs_data_t *settings);
@@ -55,12 +60,14 @@ public:
 	void deactivate();
 	void restart();
 	void stop();
+	void tick();
 
 private:
 	struct Order {
 		std::optional<uint32_t> color;
 	};
 
+	void play();
 	void start();
 	bool carryOut(Order order);
 	void run();
@@ -69,6 +76,7 @@ private:
 	// Updated and read by libobs's calls only, which do not overlap.
 	bool restartOnActivate_ = false;
 	bool made_ = false;
+	int ticks_ = 0;
 
 	mutable std::mutex mutex_;
 	std::condition_variable changed_;

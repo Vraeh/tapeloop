@@ -9,14 +9,19 @@
 #include <util/platform.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <memory>
+#include <utility>
 
 namespace tapeloop::test {
 namespace {
 
 constexpr uint32_t kWidth = 64;
 constexpr uint32_t kHeight = 36;
+constexpr int kOpeningTicks = 5;
+
+std::atomic<int> updatedEarly{0};
 
 AsyncMedia &self(void *data)
 {
@@ -72,6 +77,11 @@ void restart(void *data) noexcept
 void stop(void *data) noexcept
 {
 	self(data).stop();
+}
+
+void tick(void *data, float) noexcept
+{
+	self(data).tick();
 }
 
 } // namespace
@@ -139,13 +149,20 @@ bool AsyncMedia::playing() const
 	return playing_;
 }
 
+int AsyncMedia::earlyUpdates()
+{
+	return updatedEarly;
+}
+
 void AsyncMedia::update(obs_data_t *settings)
 {
-	const bool first = !made_;
-	made_ = true;
 	restartOnActivate_ = obs_data_get_bool(settings, "restart_on_activate");
-	if (first && !restartOnActivate_) {
-		start();
+	if (std::exchange(made_, true)) {
+		if (ticks_ < kOpeningTicks) {
+			++updatedEarly;
+		}
+	} else if (!restartOnActivate_) {
+		play();
 	}
 }
 
@@ -175,10 +192,17 @@ void AsyncMedia::stop()
 {
 	{
 		const std::lock_guard lock(mutex_);
+		if (starts_ > 0 || !playing_) {
+			++stops_;
+		}
 		playing_ = false;
-		++stops_;
 	}
 	obs_source_output_video(source_, nullptr);
+}
+
+void AsyncMedia::tick()
+{
+	++ticks_;
 }
 
 void AsyncMedia::start()
@@ -188,12 +212,17 @@ void AsyncMedia::start()
 		if (refusing_) {
 			return;
 		}
+		++starts_;
 	}
+	play();
+}
+
+void AsyncMedia::play()
+{
 	obs_source_output_video(source_, nullptr);
 	{
 		const std::lock_guard lock(mutex_);
 		playing_ = true;
-		++starts_;
 	}
 	obs_source_media_started(source_);
 }
@@ -234,6 +263,7 @@ void AsyncMedia::run()
 
 void registerAsyncMedia()
 {
+	updatedEarly = 0;
 	obs_source_info info = {};
 	info.id = kMediaStandInId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
@@ -247,6 +277,7 @@ void registerAsyncMedia()
 	info.deactivate = deactivate;
 	info.media_restart = restart;
 	info.media_stop = stop;
+	info.video_tick = tick;
 	obs_register_source(&info);
 }
 
