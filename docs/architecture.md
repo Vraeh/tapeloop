@@ -176,6 +176,9 @@ can set in MiB. When what the buffers need for their windows exceeds the budget,
 gets a share in proportion to its need. The user guide has the details under [Settings
 and the RAM budget](user-guide.md#settings-and-the-ram-budget).
 
+Captures waiting to be written can keep up to a quarter of the budget on top of it, and
+the ones that are never dropped can keep more, as the next section explains.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
@@ -187,9 +190,17 @@ stored yet to the source's open segment, flushes, writes the replay's manifest u
 temporary name and renames it. A GOP already stored by an earlier capture is not
 written again. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played meanwhile finds every GOP in the buffer or in a file. Once written, a
-replay holds no picture in memory. The file layout is in
+replay played while it is written finds every GOP in memory or in a file. Once written,
+a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
+
+When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
+the buffers have already let go of. After each capture and at each poll, the
+CaptureManager has the store check how much dropping them would free, and past a quarter
+of the budget the store drops some of the older ones. A dropped replay is never saved,
+and it plays only what the buffers still hold of it. The capture being written, the
+newest one and the one of the replay that plays are never dropped, and while the disk
+stalls each can keep as much as the buffers do.
 
 ### Reading back
 

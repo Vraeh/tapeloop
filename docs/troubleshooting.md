@@ -218,7 +218,7 @@ A source that restarts when it becomes active:
   to do, and every replay among them keeps its footage in memory`: the disk
   is writing slower than replays are captured, and the unsaved ones stay in memory
   meanwhile. When the ones waiting keep more than a quarter of the memory for buffers
-  beyond what the buffers hold, the older ones are dropped and not saved. The replay
+  beyond what the buffers hold, some older ones are dropped and not saved. The replay
   being written, the newest one and the one on air or cued are never dropped, so while
   the disk stalls each of them can still take as much memory as the buffers do. Set the
   OBS recording folder on a faster disk.
