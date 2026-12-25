@@ -4,7 +4,9 @@
 #include "core/ReplayWriter.hpp"
 
 #include "core/FileIo.hpp"
+#include "core/ReplayNames.hpp"
 
+#include "ClaimHookScope.hpp"
 #include "FifoWatchdog.hpp"
 #include "LeaseHolder.hpp"
 #include "StoredReplays.hpp"
@@ -14,30 +16,37 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::File;
+using tapeloop::FileStep;
 using tapeloop::GopBuilder;
 using tapeloop::ReplayCapture;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
 using tapeloop::ReplayWriterConfig;
+using tapeloop::SegmentFile;
 using tapeloop::StoredSource;
 using tapeloop::VideoCodec;
 using tapeloop::WrittenReplay;
 using tapeloop::test::captureOf;
 using tapeloop::test::fileBytes;
+using tapeloop::test::ClaimHookScope;
 using tapeloop::test::Gops;
 using tapeloop::test::h264Config;
 using tapeloop::test::kGopLength;
@@ -51,6 +60,46 @@ using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// What the file hook does. It stands for another writer in the folder, which links the
+// name raced to nothing right before this writer creates it (atCreate) or publishes to it,
+// once. Exclusive renames and links fail with the errors set, 0 letting them run.
+struct HookPlan {
+	fs::path raced{};
+	bool atCreate = false;
+	int renameError = 0;
+	int linkError = 0;
+};
+
+HookPlan plan;
+
+int planHook(std::string_view call, const fs::path &path) noexcept
+{
+	if (!plan.raced.empty() && path == plan.raced && (call == "create") == plan.atCreate) {
+		std::error_code error;
+		fs::create_symlink(path.parent_path() / "nothing", path, error);
+		plan.raced.clear();
+	}
+	if (call == "exclusive rename") {
+		return plan.renameError;
+	}
+	return call == "link" ? plan.linkError : 0;
+}
+
+// Skips the test where links cannot be made, as on Windows without the privilege.
+void requireLinks(const fs::path &dir)
+{
+	std::error_code error;
+	fs::create_symlink(dir / "nothing", dir / "probe", error);
+	if (error) {
+		SKIP("links cannot be made here: " << error.message());
+	}
+	fs::remove(dir / "probe");
+}
+
+} // namespace
 
 TEST_CASE("a capture is written as segments and a manifest")
 {
@@ -264,6 +313,79 @@ TEST_CASE("a replay whose name is taken gets a number")
 	      dir.path() / (std::string(116, 's') + " (2).tplp"));
 }
 
+TEST_CASE("a replay never replaces a file that takes its name while it is written")
+{
+	TempDirectory dir;
+	requireLinks(dir.path());
+	plan = HookPlan{.raced = dir.path() / "same.tplp"};
+	const ClaimHookScope hook(planHook);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "same"));
+	CHECK(plan.raced.empty());
+	CHECK(written.manifest == dir.path() / "same (2).tplp");
+	CHECK(fs::is_symlink(dir.path() / "same.tplp"));
+	CHECK_FALSE(fs::exists(dir.path() / "same.tplp.part"));
+	CHECK_FALSE(fs::exists(dir.path() / "nothing"));
+}
+
+TEST_CASE("a replay never deletes what has the name of its half-written file")
+{
+	TempDirectory dir;
+	requireLinks(dir.path());
+	plan = HookPlan{.raced = dir.path() / "same.tplp.part", .atCreate = true};
+	const ClaimHookScope hook(planHook);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "same"));
+	CHECK(plan.raced.empty());
+	CHECK(written.manifest == dir.path() / "same (2).tplp");
+	CHECK(fs::is_symlink(dir.path() / "same.tplp.part"));
+	CHECK_FALSE(fs::exists(dir.path() / "same.tplp"));
+	CHECK_FALSE(fs::exists(dir.path() / "nothing"));
+}
+
+TEST_CASE("a replay takes the next number past a link at either of its names")
+{
+	for (const std::string name : {"same.tplp", "same.tplp.part"}) {
+		// A link to itself is a loop, which cannot be followed at all.
+		for (const bool loop : {false, true}) {
+			CAPTURE(name, loop);
+			TempDirectory dir;
+			std::error_code error;
+			fs::create_symlink(loop ? fs::path(name) : dir.path() / "nothing", dir.path() / name, error);
+			if (error) {
+				SKIP("links cannot be made here: " << error.message());
+			}
+			const WrittenReplay written =
+				ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "same"));
+			CHECK(written.manifest == dir.path() / "same (2).tplp");
+			CHECK(fs::is_symlink(dir.path() / name));
+			CHECK_FALSE(fs::exists(dir.path() / "nothing"));
+		}
+	}
+}
+
+#ifndef _WIN32
+TEST_CASE("a replay is published where the file system can neither rename exclusively nor link")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	plan = HookPlan{.renameError = EINVAL, .linkError = ENOSYS};
+	const ClaimHookScope hook(planHook);
+	ReplayWriter writer;
+	const WrittenReplay first = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "same"));
+	CHECK(first.manifest == dir.path() / "same.tplp");
+	const std::optional<ReplayIndex> index = readManifest(first.manifest);
+	REQUIRE(index);
+	requireReadsBack(first.manifest, index->sources[0], gops);
+
+	// What another writer puts at the name before the look keeps it, a link to nothing too.
+	plan.raced = dir.path() / "same (2).tplp";
+	const WrittenReplay second = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "same"));
+	CHECK(plan.raced.empty());
+	CHECK(second.manifest == dir.path() / "same (3).tplp");
+	CHECK(fs::is_symlink(dir.path() / "same (2).tplp"));
+	CHECK_FALSE(fs::exists(dir.path() / "same (2).tplp.part"));
+}
+#endif
+
 TEST_CASE("a writer appends only to segments it created")
 {
 	TempDirectory dir;
@@ -280,6 +402,182 @@ TEST_CASE("a writer appends only to segments it created")
 	REQUIRE(second);
 	requireReadsBack(before.manifest, first->sources[0], gops);
 	requireReadsBack(after.manifest, second->sources[0], gops);
+}
+
+TEST_CASE("segment names planted at the top of the numbers leave the numbering as it was")
+{
+	TempDirectory dir;
+	const Gops a = makeGops(2);
+	const Gops b = makeGops(2, 40);
+	ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", a)}, "before"));
+	// Anyone who can write to the folder can add these, with keys read from the names of
+	// other segments: kOwnFile - 1 and kOwnFile itself, and a run of numbers up to it.
+	for (const char *name : {"a-4294967294.tpls", "a-4294967295.tpls", "b-4294967293.tpls", "b-4294967294.tpls"}) {
+		File(dir.path() / "data" / name, File::Mode::CreateNew).close();
+	}
+	const WrittenReplay after =
+		ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", a), sourceOf("b", b)}, "after"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-4294967294.tpls",
+								 "a-4294967295.tpls", "b-000001.tpls",
+								 "b-4294967293.tpls", "b-4294967294.tpls"});
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(after.manifest);
+	REQUIRE(index);
+	REQUIRE(index->sources.size() == 2);
+	CHECK(index->sources[0].gops.front().segment == 2);
+	CHECK(index->sources[1].gops.front().segment == 1);
+	requireReadsBack(after.manifest, index->sources[0], a);
+	requireReadsBack(after.manifest, index->sources[1], b);
+}
+
+TEST_CASE("a segment name taken since the writer listed the folder is passed over")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	// One GOP per segment.
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	ReplayWriter writer(config);
+	writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 1))}, "one"));
+	File(dir.path() / "data" / "a-000002.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-000003.tpls"});
+	CHECK(fs::file_size(dir.path() / "data" / "a-000002.tpls") == 0);
+	const std::optional<ReplayIndex> index = readManifest(two.manifest);
+	REQUIRE(index);
+	CHECK(index->sources[0].gops[0].segment == 1);
+	CHECK(index->sources[0].gops[1].segment == 3);
+	requireReadsBack(two.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("a gap among segment names planted at the top of the numbers is not used")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	fs::create_directories(dir.path() / "data");
+	// 4294967293 is free, but nothing is past 4294967294 for the second segment.
+	File(dir.path() / "data" / "a-4294967292.tpls", File::Mode::CreateNew).close();
+	File(dir.path() / "data" / "a-4294967294.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay written = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}));
+	CHECK(segmentsOf(dir.path()) ==
+	      std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-4294967292.tpls", "a-4294967294.tpls"});
+	const std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	requireReadsBack(written.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("a writer numbers segments past the middle without touching those of a replay there")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	fs::create_directories(dir.path() / "data");
+	// The highest number that counts.
+	File(dir.path() / "data" / "a-2147483646.tpls", File::Mode::CreateNew).close();
+	const WrittenReplay before = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}, "before"));
+	const std::vector<uint8_t> first = fileBytes(dir.path() / "data" / "a-2147483647.tpls");
+	const std::vector<uint8_t> second = fileBytes(dir.path() / "data" / "a-2147483648.tpls");
+
+	// Another writer does not count the two segments, and finds their names taken.
+	const WrittenReplay after = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}, "after"));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-2147483646.tpls", "a-2147483647.tpls",
+								 "a-2147483648.tpls", "a-2147483649.tpls",
+								 "a-2147483650.tpls"});
+	CHECK(fileBytes(dir.path() / "data" / "a-2147483647.tpls") == first);
+	CHECK(fileBytes(dir.path() / "data" / "a-2147483648.tpls") == second);
+	for (const fs::path &manifest : {before.manifest, after.manifest}) {
+		const std::optional<ReplayIndex> index = readManifest(manifest);
+		REQUIRE(index);
+		requireReadsBack(manifest, index->sources[0], gops);
+	}
+}
+
+namespace {
+
+std::string lowerCase(std::string text)
+{
+	for (char &c : text) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	return text;
+}
+
+// Creates fail as on a file system that ignores letter case, as NTFS and APFS do by
+// default, when the folder holds the name in any case.
+int ignoringCaseHook(std::string_view call, const fs::path &path)
+{
+	if (call != "create") {
+		return 0;
+	}
+	const std::string name = lowerCase(path.filename().string());
+	for (const fs::directory_entry &entry : fs::directory_iterator(path.parent_path())) {
+		if (lowerCase(entry.path().filename().string()) == name) {
+#ifdef _WIN32
+			return 80; // ERROR_FILE_EXISTS
+#else
+			return EEXIST;
+#endif
+		}
+	}
+	return 0;
+}
+
+} // namespace
+
+TEST_CASE("a segment name taken in another letter case does not fail a capture")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	fs::create_directories(dir.path() / "data");
+	// The listing counts only names in the writer's own case, so 4294967294 looks free.
+	File(dir.path() / "data" / "a-4294967293.tpls", File::Mode::CreateNew).close();
+	File(dir.path() / "data" / "a-4294967294.TPLS", File::Mode::CreateNew).close();
+	// The name after the first segment's looks free too.
+	File(dir.path() / "data" / "a-000002.TPLS", File::Mode::CreateNew).close();
+	const ClaimHookScope hook(ignoringCaseHook);
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	const WrittenReplay written = ReplayWriter(config).write(captureOf(dir.path(), {sourceOf("a", gops)}));
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.TPLS", "a-000003.tpls",
+								 "a-4294967293.tpls", "a-4294967294.TPLS"});
+	const std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	requireReadsBack(written.manifest, index->sources[0], gops);
+}
+
+TEST_CASE("planted segment names that alternate between letter cases fail no capture")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	fs::create_directories(dir.path() / "data");
+	for (uint32_t pair = 0; pair < 4; ++pair) {
+		const uint32_t number = 4294967294 - 2 * pair;
+		File(dir.path() / "data" / ("a-" + std::to_string(number) + ".TPLS"), File::Mode::CreateNew).close();
+		File(dir.path() / "data" / ("a-" + std::to_string(number - 1) + ".tpls"), File::Mode::CreateNew).close();
+	}
+	const ClaimHookScope hook(ignoringCaseHook);
+	uint32_t captures = 0;
+	// The second writer stands for OBS after a restart.
+	for (int session = 0; session < 2; ++session) {
+		ReplayWriter writer;
+		for (int capture = 0; capture < 3; ++capture) {
+			CAPTURE(session, capture);
+			const std::string stem = "replay " + std::to_string(++captures);
+			std::optional<WrittenReplay> written;
+			CHECK_NOTHROW(written = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, stem)));
+			if (!written) {
+				continue;
+			}
+			const std::optional<ReplayIndex> index = readManifest(written->manifest);
+			REQUIRE(index);
+			CHECK(index->sources[0].gops.front().segment == static_cast<uint32_t>(session + 1));
+			requireReadsBack(written->manifest, index->sources[0], gops);
+		}
+	}
 }
 
 TEST_CASE("a writer starts over in another broadcast folder")
@@ -388,6 +686,104 @@ TEST_CASE("tags go to the older slot of a manifest")
 	const uint64_t newer = next.offset == tapeloop::kTagSlotA ? tapeloop::kTagSlotB : tapeloop::kTagSlotA;
 	File(manifest, File::Mode::ReadWrite).writeAt(newer, std::vector<uint8_t>(64, 0xEE));
 	CHECK(tapeloop::decodeTags(fileBytes(manifest)) == std::vector<std::string>{"Goal", "Foul"});
+}
+
+TEST_CASE("tags reach a manifest whose slot holds the last generation")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	ReplayCapture capture = captureOf(dir.path(), {sourceOf("a", makeGops(2))});
+	capture.tags = {"Goal"};
+	const fs::path manifest = writer.write(capture).manifest;
+	const std::vector<std::string> last = {"Corner"};
+	File(manifest, File::Mode::ReadWrite)
+		.writeAt(tapeloop::kTagSlotA, tapeloop::encodeTagSlot(last, std::numeric_limits<uint64_t>::max()));
+	REQUIRE(tapeloop::decodeTags(fileBytes(manifest)) == last);
+
+	writer.writeTags(manifest, std::vector<std::string>{"Foul"});
+	CHECK(tapeloop::decodeTags(fileBytes(manifest)) == std::vector<std::string>{"Foul"});
+	writer.writeTags(manifest, std::vector<std::string>{"Save"});
+	const std::vector<uint8_t> bytes = fileBytes(manifest);
+	CHECK(tapeloop::decodeTags(bytes) == std::vector<std::string>{"Save"});
+	CHECK(tapeloop::nextTagWrite(bytes).generation == 3);
+	CHECK(tapeloop::decodeManifest(bytes));
+}
+
+namespace {
+
+struct StepAt {
+	FileStep step = FileStep::Write;
+	uint64_t offset = 0;
+	size_t size = 0;
+	bool operator==(const StepAt &) const = default;
+};
+
+struct Cut {};
+
+std::vector<StepAt> fileSteps;
+size_t cutAt = 0;
+
+void recordStep(FileStep step, uint64_t offset, size_t size)
+{
+	if (fileSteps.size() == cutAt) {
+		throw Cut{};
+	}
+	fileSteps.push_back({step, offset, size});
+}
+
+// Records into fileSteps every write and flush of a File while it lives, and throws Cut
+// in place of the step numbered cut, from 0, as a crash right before it would.
+class RecordedSteps {
+public:
+	explicit RecordedSteps(size_t cut = std::numeric_limits<size_t>::max())
+	{
+		fileSteps.clear();
+		cutAt = cut;
+		tapeloop::setFileHook(recordStep);
+	}
+	~RecordedSteps() { tapeloop::setFileHook(nullptr); }
+	RecordedSteps(const RecordedSteps &) = delete;
+	RecordedSteps &operator=(const RecordedSteps &) = delete;
+};
+
+} // namespace
+
+TEST_CASE("tags starting the slots over reach the disk in the older slot first")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	ReplayCapture capture = captureOf(dir.path(), {sourceOf("a", makeGops(2))});
+	capture.tags = {"Goal"};
+	const fs::path manifest = writer.write(capture).manifest;
+	// The older slot holds tags from before those of the newer one, at the last generation.
+	const std::vector<std::string> earlier = {"Corner"};
+	const std::vector<std::string> last = {"Foul"};
+	{
+		File file(manifest, File::Mode::ReadWrite);
+		file.writeAt(tapeloop::kTagSlotA, tapeloop::encodeTagSlot(earlier, 5));
+		file.writeAt(tapeloop::kTagSlotB, tapeloop::encodeTagSlot(last, std::numeric_limits<uint64_t>::max()));
+	}
+	REQUIRE(tapeloop::decodeTags(fileBytes(manifest)) == last);
+
+	// A crash right before the second write leaves the last tags, not the earlier ones.
+	{
+		const RecordedSteps steps(2);
+		CHECK_THROWS_AS(writer.writeTags(manifest, std::vector<std::string>{"Save"}), Cut);
+	}
+	CHECK(tapeloop::decodeTags(fileBytes(manifest)) == last);
+
+	{
+		const RecordedSteps steps;
+		writer.writeTags(manifest, std::vector<std::string>{"Save"});
+	}
+	const std::vector<StepAt> expected = {
+		{FileStep::Write, tapeloop::kTagSlotA, tapeloop::kTagSlotSize},
+		{FileStep::Flush, 0, 0},
+		{FileStep::Write, tapeloop::kTagSlotB, tapeloop::kTagSlotSize},
+		{FileStep::Flush, 0, 0},
+	};
+	CHECK(fileSteps == expected);
+	CHECK(tapeloop::decodeTags(fileBytes(manifest)) == std::vector<std::string>{"Save"});
 }
 
 TEST_CASE("tags are written only into an intact manifest and when they fit")
@@ -591,6 +987,103 @@ TEST_CASE("a scan checks the first segment a manifest names")
 	const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir.path());
 	REQUIRE(scan.replays.size() == 1);
 	CHECK_FALSE(scan.replays[0].intact);
+}
+
+TEST_CASE("a scan checks a segment a manifest goes back to")
+{
+	TempDirectory dir;
+	const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
+	const WrittenReplay written = ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(4))}));
+	std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	std::vector<tapeloop::StoredGop> &gops = index->sources.at(0).gops;
+	for (size_t g = 1; g < gops.size(); g += 2) {
+		gops[g].segment = 2;
+	}
+	fs::remove(written.manifest);
+	File(written.manifest, File::Mode::CreateNew).writeAt(0, tapeloop::encodeManifest(*index, {}));
+
+	CHECK_FALSE(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+	fs::copy_file(folder / "data" / "a-000001.tpls", folder / "data" / "a-000002.tpls");
+	CHECK(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+}
+
+TEST_CASE("a scan checks the segments of every source")
+{
+	TempDirectory dir;
+	const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
+	ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(2)), sourceOf("b", makeGops(2))}));
+	CHECK(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+
+	fs::remove(folder / "data" / "b-000001.tpls");
+	CHECK_FALSE(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+}
+
+TEST_CASE("a scan looks up each segment file once")
+{
+	// Looked up once per change of segment in each source, a manifest whose GOPs go back
+	// and forth between two segments kept the store thread busy for seconds.
+	TempDirectory dir;
+	const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
+	const WrittenReplay written =
+		ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(500)), sourceOf("b", makeGops(500))}));
+	REQUIRE(segmentsOf(folder) == std::vector<std::string>{"a-000001.tpls", "b-000001.tpls"});
+	std::optional<ReplayIndex> index = readManifest(written.manifest);
+	REQUIRE(index);
+	for (StoredSource &source : index->sources) {
+		for (size_t g = 1; g < source.gops.size(); g += 2) {
+			source.gops[g].segment = 2;
+		}
+	}
+	fs::remove(written.manifest);
+	File(written.manifest, File::Mode::CreateNew).writeAt(0, tapeloop::encodeManifest(*index, {}));
+	fs::copy_file(folder / "data" / "a-000001.tpls", folder / "data" / "a-000002.tpls");
+	fs::copy_file(folder / "data" / "b-000001.tpls", folder / "data" / "b-000002.tpls");
+
+	const size_t before = tapeloop::segmentLookups();
+	CHECK(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+	CHECK(tapeloop::segmentLookups() - before == 4);
+
+	fs::remove(folder / "data" / "b-000002.tpls");
+	CHECK_FALSE(tapeloop::scanReplays(dir.path()).replays.at(0).intact);
+}
+
+TEST_CASE("each file that holds a replay's GOPs is listed once")
+{
+	// A scan looks for every file listed, so the list bounds its lookups. Listed once per
+	// change of segment in each source, a manifest whose GOPs go back and forth between
+	// two segments, or whose sources have keys that give one file name, kept the store
+	// thread busy for seconds.
+	ReplayIndex index;
+	const auto addSource = [&index](std::string key, const std::vector<uint32_t> &segments) {
+		StoredSource source;
+		source.key = std::move(key);
+		for (const uint32_t segment : segments) {
+			source.gops.push_back({segment, 1, 0, 0, 0, 0});
+		}
+		index.sources.push_back(std::move(source));
+	};
+	std::vector<uint32_t> alternating;
+	for (uint32_t g = 0; g < 1000; ++g) {
+		alternating.push_back(1 + g % 2);
+	}
+	addSource("a", alternating);
+	// Keys are cut to the longest file name, so these give one.
+	const std::string longKey(tapeloop::kMaxFileNameBytes, 'b');
+	for (int s = 0; s < 1000; ++s) {
+		addSource(longKey + std::to_string(s), {2, 1});
+	}
+	addSource("c", {1});
+	CHECK(tapeloop::segmentFilesOf(index) == std::vector<SegmentFile>{{0, 1}, {0, 2}, {1, 1}, {1, 2}, {1001, 1}});
+
+	ReplayIndex own;
+	for (const char *key : {"a", "b"}) {
+		StoredSource source;
+		source.key = key;
+		source.gops.assign(3, {tapeloop::kOwnFile, 1, 0, 0, 0, 0});
+		own.sources.push_back(std::move(source));
+	}
+	CHECK(tapeloop::segmentFilesOf(own) == std::vector<SegmentFile>{{0, tapeloop::kOwnFile}});
 }
 
 TEST_CASE("a scan of a base that does not exist finds nothing")

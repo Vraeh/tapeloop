@@ -16,8 +16,10 @@ using tapeloop::AirMediaKind;
 using tapeloop::BufferSettings;
 using tapeloop::ReplayResolution;
 using tapeloop::ResolutionMode;
+using tapeloop::SavedSequenceEntry;
 using tapeloop::SavedSettings;
 using tapeloop::SavedSource;
+using tapeloop::SequenceEntry;
 using tapeloop::SourceIdentity;
 using tapeloop::SourceSettings;
 
@@ -77,6 +79,9 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.replayEncoder = "obs_nvenc_hevc_tex";
 	settings.allowOtherAdapters = false;
 	settings.showAdvanced = true;
+	settings.playerPlace = tapeloop::PlayerPlace::Window;
+	settings.playerShows = tapeloop::PlayerShows::Controls;
+	settings.playerGeometry = "AdnQywADAAA=";
 	settings.bufferMemoryMiB = 2048;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
@@ -87,6 +92,8 @@ TEST_CASE("buffer settings survive a save and a load")
 	CHECK(saved.lengthSeconds == 45);
 	CHECK(saved.resolution == "output");
 	CHECK(saved.showAdvanced);
+	CHECK(saved.playerPlace == "window");
+	CHECK(saved.playerShows == "controls");
 	REQUIRE(saved.sources.size() == 3);
 	CHECK(saved.sources[0].uuid == "a");
 	CHECK(saved.sources[0].resolution == "fixed");
@@ -101,6 +108,28 @@ TEST_CASE("buffer settings survive a save and a load")
 	SavedSettings negative = saved;
 	negative.bufferMemoryMiB = -1;
 	CHECK(tapeloop::loadSettings(negative)->bufferMemoryMiB == 0);
+}
+
+TEST_CASE("the mini player is in the dock with controls and picture unless saved otherwise")
+{
+	SavedSettings saved = tapeloop::saveSettings(BufferSettings{});
+	CHECK(saved.playerPlace == "dock");
+	CHECK(saved.playerShows == "both");
+	saved.playerShows = "picture";
+	CHECK(tapeloop::loadSettings(saved)->playerShows == tapeloop::PlayerShows::Picture);
+	// Settings saved before the mini player, or by a later build with a choice this one
+	// does not know.
+	saved.playerPlace.clear();
+	saved.playerShows.clear();
+	std::optional<BufferSettings> loaded = tapeloop::loadSettings(saved);
+	CHECK(loaded->playerPlace == tapeloop::PlayerPlace::Dock);
+	CHECK(loaded->playerShows == tapeloop::PlayerShows::Both);
+	saved.playerPlace = "floating";
+	saved.playerShows = "everything";
+	loaded = tapeloop::loadSettings(saved);
+	CHECK(loaded->playerPlace == tapeloop::PlayerPlace::Dock);
+	CHECK(loaded->playerShows == tapeloop::PlayerShows::Both);
+	CHECK(loaded->playerGeometry.empty());
 }
 
 TEST_CASE("settings of another version are not loaded")
@@ -327,4 +356,65 @@ TEST_CASE("only a capturable source takes the settings of a name, but any source
 		CHECK(moves == std::map<std::string, std::string>{{"gone", "camera"}});
 	}
 	CHECK(settings.sources.at("audio").length == 30s);
+}
+
+TEST_CASE("the dock's list survives a save and a load in its order")
+{
+	BufferSettings settings;
+	settings.sequence = {{"wide", true}, {"camera", false}, {"goal", true}};
+
+	const SavedSettings saved = tapeloop::saveSettings(settings);
+	REQUIRE(saved.sequence.size() == 3);
+	CHECK(saved.sequence[1].uuid == "camera");
+	CHECK_FALSE(saved.sequence[1].shown);
+
+	const auto loaded = tapeloop::loadSettings(saved);
+	REQUIRE(loaded);
+	CHECK(loaded->sequence == settings.sequence);
+
+	// Settings saved before the list was kept have none.
+	SavedSettings older = saved;
+	older.sequence.clear();
+	CHECK(tapeloop::loadSettings(older)->sequence.empty());
+}
+
+TEST_CASE("a saved list entry without a UUID or listed twice is left out")
+{
+	SavedSettings saved;
+	saved.sequence = {SavedSequenceEntry{"", "Nameless", false}, SavedSequenceEntry{"camera", "Camera", false},
+			  SavedSequenceEntry{"wide", "Wide", true}, SavedSequenceEntry{"camera", "Camera", true}};
+
+	const auto loaded = tapeloop::loadSettings(saved);
+	REQUIRE(loaded);
+	CHECK(loaded->sequence == std::vector<SequenceEntry>{{"camera", false}, {"wide", true}});
+}
+
+TEST_CASE("the dock's list keeps the sources found and moves a gone UUID by its name")
+{
+	const std::map<std::string, std::string> names = {{"old-camera", "Camera"},
+							  {"deleted", "Deleted"},
+							  {"twin-a", "Twin"},
+							  {"held", "Wide"},
+							  {"audio-name", "Mic"}};
+	const std::vector<SourceIdentity> sources = {{"new-camera", "Camera"}, {"kept", "Kept"}, {"twin-1", "Twin"},
+						     {"twin-2", "Twin"},       {"wide", "Wide"}, {"mic", "Mic", false},
+						     {"added", "Added"}};
+	std::vector<SequenceEntry> sequence = {{"deleted", true},     {"old-camera", false}, {"twin-a", false},
+					       {"kept", false},       {"held", false},       {"wide", true},
+					       {"audio-name", false}, {"mic", false}};
+
+	tapeloop::matchSequenceByName(sequence, names, sources);
+	// The deleted source finds no name; the twins' name is not clear; Wide is listed
+	// already; the only source named Mic cannot capture. A source added since the save
+	// is not listed: the sequence adds it at the end.
+	CHECK(sequence ==
+	      std::vector<SequenceEntry>{{"new-camera", false}, {"kept", false}, {"wide", true}, {"mic", false}});
+}
+
+TEST_CASE("two gone list entries with one name both find nothing")
+{
+	std::vector<SequenceEntry> sequence = {{"gone", false}, {"also-gone", true}, {"kept", true}};
+	tapeloop::matchSequenceByName(sequence, {{"gone", "Camera"}, {"also-gone", "Camera"}},
+				      {{"camera", "Camera"}, {"kept", "Kept"}});
+	CHECK(sequence == std::vector<SequenceEntry>{{"kept", true}});
 }

@@ -10,6 +10,7 @@
 
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
+#include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplaySource.hpp"
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -358,6 +360,8 @@ TEST_CASE_METHOD(ObsFixture, "a dock edit waits for the replay on air to go off 
 		std::chrono::seconds(60)));
 	const uint64_t replay = backend.captureReplay();
 	REQUIRE(replay != 0);
+	// Cued as it is captured, and put on air from there.
+	CHECK(sequence.cuedReplay() == replay);
 	REQUIRE(sequence.putOnAir(replay));
 	REQUIRE(sequence.air().onAir());
 
@@ -493,6 +497,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources in the order of the rep
 		// The sources it did not have yet join the sequence where the dock lists them.
 		REQUIRE(backend.setShown(uuidB, false));
 		CHECK(keysOf(sequence) == std::vector<std::string>{"gone", uuidC + "-", uuidA, uuidB + "-"});
+		CHECK(host.saves == 1);
+		CHECK(manager.settings().sequence ==
+		      std::vector<SequenceEntry>(sequence.state().sequence().entries().begin(),
+						 sequence.state().sequence().entries().end()));
 		CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera-", "A camera", "B camera-"});
 
 		REQUIRE(backend.moveSource(uuidB, uuidC));
@@ -501,14 +509,54 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources in the order of the rep
 		REQUIRE(backend.moveSource(uuidB, uuidA));
 		CHECK(keysOf(sequence) == std::vector<std::string>{"gone", uuidC + "-", uuidA, uuidB + "-"});
 
+		CHECK(host.saves == 3);
+		CHECK(manager.settings().sequence.size() == 4);
+		CHECK(manager.settings().sequence[1] == SequenceEntry{uuidC, false});
+
 		CHECK_FALSE(backend.moveSource(uuidA, "unknown"));
 		CHECK_FALSE(backend.setShown("unknown", true));
+		CHECK(host.saves == 3);
 	}
 
 	ManagerDockBackend alone(manager);
 	CHECK(namesOf(alone.sources()) == std::vector<std::string>{"A camera", "B camera", "C camera"});
 	CHECK_FALSE(alone.setShown(uuidA, false));
 	CHECK_FALSE(alone.moveSource(uuidA, uuidB));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock's list comes back with the scene collection", "[obs][dock]")
+{
+	tapeloop::obs::registerReplaySource({});
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 320);
+	obs_data_set_int(settings, "height", 180);
+	OBSSourceAutoRelease a = obs_source_create(tapeloop::test::kTestPatternId, "A camera", settings, nullptr);
+	OBSSourceAutoRelease c = obs_source_create(tapeloop::test::kTestPatternId, "C camera", settings, nullptr);
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidC = obs_source_get_uuid(c);
+	OfflineHost host;
+	OBSDataAutoRelease collection = obs_data_create();
+	{
+		OBSSourceAutoRelease b =
+			obs_source_create(tapeloop::test::kTestPatternId, "B camera", settings, nullptr);
+		CaptureManager manager(host);
+		SequencePlayer sequence(manager.library());
+		ManagerDockBackend backend(manager, &sequence);
+		REQUIRE(backend.moveSource(obs_source_get_uuid(b), uuidA));
+		REQUIRE(backend.moveSource(uuidC, uuidA));
+		REQUIRE(backend.setShown(uuidA, false));
+		CHECK(namesOf(backend.sources()) == std::vector<std::string>{"B camera", "C camera", "A camera-"});
+		manager.save(collection);
+	}
+
+	// B camera is deleted since the save, and a source that sorts first is added.
+	OBSSourceAutoRelease added = obs_source_create(tapeloop::test::kTestPatternId, "0 camera", settings, nullptr);
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library());
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA + "-"});
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera-", "0 camera"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a drag moves the source the dock showed, though the list changed since", "[obs][dock]")
@@ -558,4 +606,93 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	REQUIRE(backend.moveSource(uuidC, uuidA));
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA, uuidB + "-"});
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera", "B camera-"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when there is one", "[obs][dock]")
+{
+	tapeloop::obs::registerReplaySource({});
+	OfflineHost host;
+	CaptureManager manager(host);
+	CHECK(ManagerDockBackend(manager).pictureSurface() == nullptr);
+
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	ManagerDockBackend backend(manager, &*sequence);
+	std::unique_ptr<tapeloop::ui::PictureSurface> picture = backend.pictureSurface();
+	CHECK(picture != nullptr);
+	// Unattached, it outlives the player.
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+	picture.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay and on air", "[obs][dock][replay]")
+{
+	using tapeloop::ui::DockPlayer;
+	using tapeloop::ui::PlayerControl;
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OfflineHost host;
+	CaptureManager manager(host);
+	CHECK_FALSE(ManagerDockBackend(manager).player().loaded);
+	SequencePlayer sequence(manager.library());
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK_FALSE(backend.player().loaded);
+	// Without a replay the controls reach nothing.
+	backend.controlPlayer(PlayerControl::Faster, true);
+	backend.seekPlayer(std::chrono::seconds(1));
+
+	BufferSettings settings = backend.settings();
+	settings.startWithOutputs = false;
+	settings.sources[obs_source_get_uuid(camera)].selected = true;
+	backend.setSettings(settings);
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(tapeloop::test::waitFor(
+		[&] {
+			const tapeloop::SourceBuffer *buffer = manager.buffer(obs_source_get_uuid(camera));
+			return buffer && buffer->stats().gopCount >= 2;
+		},
+		std::chrono::seconds(60)));
+	REQUIRE(backend.captureReplay() != 0);
+	const auto playerUntil = [&](bool (*condition)(const DockPlayer &)) {
+		return tapeloop::test::waitFor([&] { return condition(backend.player()); }, std::chrono::seconds(10));
+	};
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.loaded && state.length.count() > 0; }));
+	DockPlayer player = backend.player();
+	CHECK_FALSE(player.onAir);
+	CHECK_FALSE(player.playing);
+	CHECK(player.position.count() == 0);
+
+	backend.controlPlayer(PlayerControl::Faster, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 2000; }));
+	backend.controlPlayer(PlayerControl::Reverse, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == -2000; }));
+	// Normal speed keeps the direction.
+	backend.controlPlayer(PlayerControl::NormalSpeed, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == -1000; }));
+	backend.controlPlayer(PlayerControl::Reverse, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.rate == 1000; }));
+	// The last frame is as far as a seek goes, and the clip's length is where it is.
+	backend.seekPlayer(player.length + std::chrono::seconds(5));
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position == state.length; }));
+	backend.seekPlayer(tapeloop::Nanoseconds{0});
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position.count() == 0; }));
+	backend.controlPlayer(PlayerControl::NextFrame, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.position.count() > 0; }));
+
+	REQUIRE(sequence.putOnAir(backend.currentReplay()));
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.onAir && state.playing; }));
+	// Paused, so that the clip, a few seconds long, stays on air.
+	backend.controlPlayer(PlayerControl::PlayPause, true);
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.onAir && !state.playing; }));
+	backend.controlPlayer(PlayerControl::ScrubForward, true);
+	REQUIRE(tapeloop::test::waitFor([&] { return sequence.player()->state().scrubbing; },
+					std::chrono::seconds(10)));
+	backend.controlPlayer(PlayerControl::ScrubForward, false);
+	REQUIRE(tapeloop::test::waitFor([&] { return !sequence.player()->state().scrubbing; },
+					std::chrono::seconds(10)));
+	sequence.takeOffAir();
+
+	REQUIRE(backend.toggleRunning());
+	manager.finishWrites();
 }
