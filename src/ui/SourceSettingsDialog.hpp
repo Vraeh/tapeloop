@@ -23,7 +23,7 @@ public:
 
 	// The source's own length, resolution and activation as the dialog leaves them; the
 	// selection is not the dialog's and stays unset.
-	SourceSettings result() const;
+	SourceSettings chosen() const;
 
 private:
 	QCheckBox *ownLength_;

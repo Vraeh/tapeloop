@@ -20,12 +20,24 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_COMPILE_WARNING_AS_ERROR": true
       }
+    },
+    {
+      "name": "linux-ui-asan",
+      "displayName": "Linux, Qt offscreen, with ASan and UBSan",
+      "inherits": ["linux-ui"],
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "linux-ui",
       "configurePreset": "linux-ui"
+    },
+    {
+      "name": "linux-ui-asan",
+      "configurePreset": "linux-ui-asan"
     }
   ],
   "testPresets": [
@@ -39,6 +51,15 @@
         "noTestsAction": "error",
         "timeout": 120
       }
+    },
+    {
+      "name": "linux-ui-asan",
+      "inherits": ["linux-ui"],
+      "configurePreset": "linux-ui-asan",
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      }
     }
   ],
   "workflowPresets": [
@@ -48,6 +69,14 @@
         {"type": "configure", "name": "linux-ui"},
         {"type": "build", "name": "linux-ui"},
         {"type": "test", "name": "linux-ui"}
+      ]
+    },
+    {
+      "name": "linux-ui-asan",
+      "steps": [
+        {"type": "configure", "name": "linux-ui-asan"},
+        {"type": "build", "name": "linux-ui-asan"},
+        {"type": "test", "name": "linux-ui-asan"}
       ]
     }
   ]

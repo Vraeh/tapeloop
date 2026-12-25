@@ -88,7 +88,8 @@ Dock texts:
 ## Buffers and encoders
 
 The dock shows one status for each selected source: "Stopped", "%1 s, %2 MB" while it
-runs, "Waiting for a picture" and "Encoder failed".
+runs, "Waiting for a picture", "Waiting for video memory", "Not enough video memory",
+"Too large to capture" and "Encoder failed".
 
 Waiting for a picture:
 
@@ -97,6 +98,44 @@ Waiting for a picture:
   it has one." Log: `[tapeloop] '%s' has no size yet; showing it and waiting for a
   picture`. Nothing to do. If it stays, the source has no picture; check the source
   in OBS.
+
+Waiting for video memory:
+
+- Tooltip: "There is too little free video memory for this source's buffer. Tapeloop
+  tries again on its own and starts it when there is room. Closing other programs or a
+  lower replay resolution makes room." Log: `[tapeloop] '%s' needs about %llu MiB of
+  free video memory and there are %llu MiB; trying again on its own`, or `[tapeloop]
+  Could not get about %llu MiB of video memory for '%s'; trying again on its own` when
+  the graphics card refused it. The buffers that already run go on.
+
+Not enough video memory:
+
+- Tooltip: "Tapeloop could not start this source's buffer after several tries, most
+  likely for lack of video memory, and no longer tries on its own. Close other programs
+  or choose a lower replay resolution, then untick this source and tick it again." Log:
+  `[tapeloop] Could not get about %llu MiB of video memory for '%s' after several
+  tries; to try again, untick it in the dock and tick it again`. If it comes back with
+  video memory free, something else failed: send the log.
+
+Too large to capture:
+
+- Tooltip: "This source is over 8192 pixels on a side. Its buffer starts when it is
+  smaller. If nothing in OBS shows it, open its Properties for a moment while it is
+  smaller." Log: `[tapeloop] '%s' is %ux%u, larger than the %u pixels a capture allows`.
+  A window or a game that nothing shows does not tell its new size. OBS shows it while
+  its Properties window is open, without putting it on air. The limit is on the source's
+  own size, so a lower Resolution does not help.
+
+Video memory is short:
+
+- A buffer that runs, with its seconds and megabytes in the status, has the tooltip
+  "Video memory is short. This source's replays work, but OBS may stutter: it is not the
+  optimal path." Log: `[tapeloop] Video memory is short for '%s'. Its replays work, but
+  OBS may stutter: it is not the optimal path`. Close other programs that use the
+  graphics card: the note goes away on its own when there is room. A lower Resolution
+  makes room too, but only from the buffer's next start: choose it, then untick the
+  source and tick it again, which empties its buffer, or stop and start the buffers,
+  which empties them all.
 
 Encoder failed:
 
@@ -173,16 +212,20 @@ Choosing an encoder:
 
 Other reasons a buffer does not start:
 
-- `[tapeloop] '%s' is %ux%u, larger than the %u pixels a capture allows`: the
-  source is too big for a buffer.
 - `[tapeloop] '%s' is %ux%u, too small to encode at height %u`: the source itself is
   too small or too narrow to encode (under 2 pixels on a side at the replay's height).
   Replays are never scaled up, so a higher Resolution helps only a source many times
   taller than it is wide; check the source's size and crop.
 - `[tapeloop] OBS has no video, not capturing '%s'`: OBS had no video to take the
   picture from. The code gives no remedy; send the log.
-- `[tapeloop] Could not create a view of '%s' at %ux%u`: the code gives no remedy.
-  Send the log.
+- `[tapeloop] Could not create a view of '%s' at %ux%u`: OBS could not make the
+  textures for the source's pictures, usually because the graphics card had no memory
+  left. The dock shows "Waiting for video memory" or "Not enough video memory" (see
+  above). When the line goes on with `OBS left its graphics locked and Tapeloop unlocked
+  them; the memory the view had taken stays lost until OBS closes`, restart OBS once
+  nothing is on air to get that memory back.
+- `[tapeloop] Not capturing '%s' yet: the thread that starts it is inside OBS's
+  graphics`: Tapeloop tries again on its own. If it repeats, send the log.
 - `[tapeloop] Out of memory while starting the capture of '%s'` (error): the
   computer ran out of memory. The code gives no remedy; see "Memory for buffers"
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
