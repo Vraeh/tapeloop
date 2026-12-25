@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Fails when Tapeloop writes an encoder setting that the encoder's OBS plugin does not
+# read, or reads as another type: OBS drops it without a word and the encoder runs on its
+# default. The options inside a free-form setting ("keyint=30") are looked up the same
+# way, save those the plugin hands on without knowing their names. An encoder that OBS
+# registers and this script does not know fails too. Neither values nor the conditions
+# around a read are checked, those of the preprocessor included.
+# Usage: check-encoder-settings <settings> <OBS sources>, the first a file of lines
+# "<encoder id> <int, bool or string> <key> <value>" as tapeloop-encoder-settings prints.
+set -euo pipefail
+settings="$1"
+plugins="$2/plugins"
+
+# The functions that read each encoder's settings when it starts, as <file>:<function>.
+# By function, as one file can serve encoders that read different settings.
+declare -A readers=(
+  [obs_nvenc_h264_tex]="obs-nvenc/nvenc-properties.c:nvenc_properties_read"
+  [obs_nvenc_hevc_tex]="obs-nvenc/nvenc-properties.c:nvenc_properties_read"
+  [obs_qsv11_v2]="obs-qsv11/obs-qsv11.c:update_params"
+  [obs_qsv11_hevc]="obs-qsv11/obs-qsv11.c:update_params"
+  [h264_texture_amf]="obs-ffmpeg/texture-amf.cpp:amf_avc_init"
+  [h265_texture_amf]="obs-ffmpeg/texture-amf.cpp:amf_hevc_init"
+  [com.apple.videotoolbox.videoencoder.ave.avc]="mac-videotoolbox/encoder.c:update_params"
+  [com.apple.videotoolbox.videoencoder.ave.hevc]="mac-videotoolbox/encoder.c:update_params"
+  [obs_x264]="obs-x264/obs-x264.c:update_settings obs-x264/obs-x264.c:update_params"
+)
+# Encoders of the same plugins that the policy does not choose, by exact id, so that a new
+# one is looked at before it is chosen with settings nobody checked.
+left_out=(
+  # AV1, which a replay does not hold.
+  obs_nvenc_av1_tex obs_nvenc_av1_soft obs_nvenc_av1_cuda jim_av1_nvenc
+  obs_qsv11_av1 obs_qsv11_av1_soft av1_texture_amf av1_fallback_amf
+  # Internal: OBS hands a texture encoder over to them, and they read what it reads.
+  obs_nvenc_h264_soft obs_nvenc_hevc_soft obs_qsv11_soft_v2 obs_qsv11_hevc_soft
+  h264_fallback_amf h265_fallback_amf
+  # Deprecated.
+  obs_nvenc_h264_cuda obs_nvenc_hevc_cuda jim_nvenc jim_hevc_nvenc ffmpeg_nvenc ffmpeg_hevc_nvenc
+  obs_qsv11 obs_qsv11_soft
+)
+# Options that libx264 and AMD's driver read, not OBS.
+declare -A passed_on=([obs_x264]="keyint" [h265_texture_amf]="HevcGOPSize")
+
+status=0
+fail() {
+  echo "::error::$1"
+  status=1
+}
+
+# The text of <file>:<function> without comments or white space.
+function_text() {
+  cc -fpreprocessed -dD -E -P -w -x c++ "${plugins}/${1%%:*}" | awk -v name="${1#*:}" '
+    !inside && !done && /^[A-Za-z_]/ && $0 ~ "(^|[^A-Za-z0-9_])" name "\\(" { inside = 1; text = "" }
+    inside {
+      text = text $0
+      if (/^}/) { print text; inside = 0; done = 1 }
+      else if (/;$/ && text !~ /{/) inside = 0
+    }' | tr -d '[:space:]'
+}
+
+# Prints the text of every function named, and fails when one is not there.
+read_functions() {
+  local reader text
+  for reader in "$@"; do
+    text="$(function_text "${reader}")"
+    if [[ -z "${text}" ]]; then
+      echo "::error::No function ${reader#*:} in ${reader%%:*} of the OBS sources" >&2
+      return 1
+    fi
+    echo "${text}"
+  done
+}
+
+# Whether the encoder's plugin looks the option up by its name.
+reads_option() {
+  local id="$1" option="$2" text codec lookup
+  case "${id}" in
+    obs_nvenc_*)
+      text="$(read_functions obs-nvenc/nvenc.c:init_encoder_base)" || exit 1
+      [[ "${text}" == *"get_user_arg_int(enc,\"${option}\","* ]]
+      ;;
+    h26[45]_texture_amf)
+      codec=avc
+      [[ "${id}" == h265* ]] && codec=hevc
+      text="$(read_functions obs-ffmpeg/texture-amf-opts.hpp:amf_apply_opt)" || exit 1
+      # Names that only one codec takes stand behind its flag.
+      lookup="strcmp(opt->name,\"${option}\")==0"
+      [[ "${text}" == *"if(${lookup}"* || "${text}" == *"||${lookup}"* || "${text}" == *"if(${codec}&&${lookup}"* ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# Whether the encoder's plugin still hands on options it does not know by name.
+hands_options_on() {
+  local text
+  case "$1" in
+    obs_x264)
+      text="$(read_functions obs-x264/obs-x264.c:set_param)" || exit 1
+      [[ "${text}" == *"x264_param_parse(&obsx264->params,name,val)"* ]]
+      ;;
+    h265_texture_amf)
+      text="$(read_functions obs-ffmpeg/texture-amf-opts.hpp:amf_apply_opt)" || exit 1
+      [[ "${text}" == *"set_amf_property(enc,wname,val)"* ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+ids="$(awk '{ print $1 }' "${settings}" | sort -u)"
+if [[ -z "${ids}" ]]; then
+  echo "::error::No encoder settings in ${settings}"
+  exit 1
+fi
+for id in "${!readers[@]}"; do
+  grep -qxF -- "${id}" <<< "${ids}" || fail "No settings listed for encoder ${id}"
+done
+
+# VideoToolbox gives its ids at run time, so they are not in the sources.
+registered="$(grep -rhoE '\.id = "[^"]+"' "${plugins}" | cut -d '"' -f 2 | sort -u)"
+while read -r id; do
+  if [[ -z "${readers[${id}]:-}" && " ${left_out[*]} " != *" ${id} "* ]]; then
+    fail "OBS registers ${id}, which check-encoder-settings does not know: give it a reader or leave it out"
+  fi
+done < <(grep -E 'nvenc|qsv|amf|x264' <<< "${registered}")
+
+while read -r id; do
+  if [[ -z "${readers[${id}]:-}" ]]; then
+    fail "Encoder ${id} has no reader in check-encoder-settings: name the OBS functions that read its settings"
+    continue
+  fi
+  read -ra functions <<< "${readers[${id}]}"
+  if [[ "${id}" != com.apple.* ]] && ! grep -qxF -- "${id}" <<< "${registered}"; then
+    fail "OBS does not register the encoder ${id}"
+  fi
+  text="$(read_functions "${functions[@]}")"
+  keys=()
+  options=()
+  unchecked=()
+  while read -r _ type key value; do
+    if [[ "${text}" != *"obs_data_get_${type}(settings,\"${key}\")"* ]]; then
+      fail "${id} does not read the setting ${key} as ${type} (${readers[${id}]})"
+    fi
+    keys+=("${key}")
+    case "${key}" in
+      opts | ffmpeg_opts | x264opts) ;;
+      *) [[ "${type}" == string && "${value}" == *=* ]] || continue ;;
+    esac
+    for word in ${value}; do
+      option="${word%%=*}"
+      if [[ "${word}" != ?*=* ]]; then
+        fail "${id}: ${word} in ${key} is not <option>=<value>, and OBS ignores it"
+      elif [[ " ${passed_on[${id}]:-} " == *" ${option} "* ]] && hands_options_on "${id}"; then
+        unchecked+=("${option}")
+      elif reads_option "${id}" "${option}"; then
+        options+=("${option}")
+      else
+        fail "${id}: no code found in OBS that reads the option ${option} of ${key}"
+      fi
+    done
+  done < <(awk -v id="${id}" '$1 == id' "${settings}")
+  echo "${id}: settings ${keys[*]}; options ${options[*]:-none}; not checked ${unchecked[*]:-none}"
+done <<< "${ids}"
+if [[ ${status} != 0 ]]; then
+  exit "${status}"
+fi
+echo "OBS reads every setting of $(wc -l <<< "${ids}") encoders"

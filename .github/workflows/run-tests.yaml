@@ -266,6 +266,13 @@ jobs:
         working-directory: tests/obs
         run: xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24 -noreset' ctest --preset linux-obs-asan
 
+      # The build of libobs leaves the OBS sources there; a restored one comes without them.
+      - name: Check the encoder settings against the OBS sources
+        run: |
+          build_tests/linux-obs-asan/tapeloop-encoder-settings > "$RUNNER_TEMP/encoder-settings"
+          sources=$(.github/scripts/fetch-obs-sources "$RUNNER_TEMP/libobs-build")
+          .github/scripts/check-encoder-settings "$RUNNER_TEMP/encoder-settings" "$sources"
+
   ui:
     name: linux-ui
     runs-on: ubuntu-24.04

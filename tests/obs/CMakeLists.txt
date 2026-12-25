@@ -199,6 +199,11 @@ endif()
 set_target_properties(tapeloop-obs-tests PROPERTIES BUILD_RPATH "${TAPELOOP_LIBOBS_PREFIX}/lib")
 tapeloop_core_warnings(tapeloop-obs-tests)
 
+# What check-encoder-settings compares with the OBS sources.
+add_executable(tapeloop-encoder-settings PrintEncoderSettings.cpp)
+target_link_libraries(tapeloop-encoder-settings PRIVATE tapeloop-core)
+tapeloop_core_warnings(tapeloop-encoder-settings)
+
 enable_testing()
 list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)

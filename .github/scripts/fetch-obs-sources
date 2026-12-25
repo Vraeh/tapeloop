@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Prints the directory of the OBS sources pinned in buildspec.json, under a work directory
+# of BuildLibobs.cmake. Downloads and unpacks them there first unless that script already
+# did, and leaves them as it does. Usage: fetch-obs-sources <work dir>
+set -euo pipefail
+work="$1"
+buildspec="$(dirname "$0")/../../buildspec.json"
+version="$(jq -er '.dependencies["obs-studio"].version' "${buildspec}")"
+base_url="$(jq -er '.dependencies["obs-studio"].baseUrl' "${buildspec}")"
+hash="$(jq -er '.dependencies["obs-studio"].hashes["windows-x64"]' "${buildspec}")"
+archive="${work}/obs-studio-${version}.tar.gz"
+sources="${work}/obs-studio-${version}"
+marker="${sources}/.extracted-${hash}"
+if [[ -e "${marker}" ]]; then
+  echo "OBS ${version} is already in ${sources}" >&2
+else
+  mkdir -p "${work}"
+  if ! sha256sum --check --status <<< "${hash}  ${archive}" 2> /dev/null; then
+    echo "Downloading OBS ${version}" >&2
+    curl -fsSL --retry 3 -o "${archive}" "${base_url}/${version}.tar.gz"
+    sha256sum --check --quiet <<< "${hash}  ${archive}" >&2
+  fi
+  rm -rf "${sources}"
+  tar -xzf "${archive}" -C "${work}"
+  touch "${marker}"
+fi
+echo "${sources}"
