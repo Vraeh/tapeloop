@@ -121,14 +121,18 @@ is used only on this thread.
 
 ### Each player's decoding thread
 
-Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on
-it, so whatever device the decoder opens is opened there, and the decode planner and
-the GopReader that reads GOPs from disk belong to it. Controls and `load()` may come
-from any thread. Controls go into a fixed array of commands under a mutex. A load
-waits beside the array, under the same mutex, with its place among the commands, and
-replaces a load still waiting. The next tick applies them all to the playhead in that
-order. Pictures in memory come back through three buffers (one being filled, one being
-drawn, one ready); pictures on the GPU go through GpuPictures.
+Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on it,
+so whatever device the decoder opens is opened there, and the decode planner and the
+GopReader that reads GOPs from disk belong to it. Controls and `load()` may come from
+any thread. Controls go into a fixed array of commands under a mutex. Seeks measured
+from the start of the clip, as the dock's are, share one place when they come in a row:
+the last one replaces the one before, unless a load came between them. A control that
+finds the array full, as when OBS does not tick for a while, is dropped, and the log
+says so at most once a minute. A load waits beside the array, under the same mutex, with
+its place among the commands, and replaces a load still waiting. The next tick applies
+them all to the playhead in that order. Pictures in memory come back through three
+buffers (one being filled, one being drawn, one ready); pictures on the GPU go through
+GpuPictures.
 
 ### The export thread
 
@@ -319,6 +323,7 @@ profile change loads the bindings again.
 | Suite | Folder | What it covers | Runs in CI as |
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
+| Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
@@ -330,11 +335,13 @@ the fuzzers, the libobs harness on Linux and clang-tidy over the core. What it d
 cover follows.
 
 The core tests, the libobs harness and the dock tests are each a CMake project of their
-own with their own presets; the fuzzers and coverage are presets of the core tests. All
-build into `build_tests/<preset>` at the top of the checkout. The core tests build
-`src/core` with counters and a file hook that the tests read, so their library is not
-the one the plugin links. The fuzz preset is the only core preset that builds FFmpeg
-and `src/decode`, for the decode and export fuzzers.
+own with their own presets; the fuzzers and coverage are presets of the core tests. The
+plugin tests are part of the core tests' project, and every preset that runs the core
+tests runs them too; the fuzz preset leaves them out. All build into
+`build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
+counters and a file hook that the tests read, so their library is not the one the plugin
+links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
+the decode and export fuzzers.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That

@@ -206,6 +206,11 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
+- `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
+  %s`, on macOS and Linux only: the replay is saved and plays as usual, but Tapeloop may
+  not read the folder it made the new one in, which it needs to do to be sure that the
+  new folder has reached the disk. Give OBS permission to read the folder that the line
+  names.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:
@@ -262,6 +267,13 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
+- `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
+  next frame`, and the same with `, as they were %llu more times since this was last
+  said`: OBS drew no frame for a while, and so many controls came meanwhile that the
+  last ones were dropped. They can be anything you press in the player or with its
+  hotkeys, or the start of a replay that goes on air. The log repeats the line at most
+  once a minute. Once OBS draws again, repeat what did not take effect; if a replay on
+  air stands still, press play. If OBS keeps stopping like this, send the log.
 - `[tapeloop] The picture effect does not compile: %s` (error): the picture effect of
   the replay player could not be built. Send the log with your graphics card and
   driver.
