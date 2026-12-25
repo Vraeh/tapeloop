@@ -27,6 +27,9 @@ namespace tapeloop::test {
 //   for the play before comes after "media_started", and ahead of the first frame.
 // - It takes some ticks to open its file, on that thread. An update before then frees what
 //   the thread reads, whatever it changes, so none may come.
+// - It has silence for sound, a block of it as it starts and the rest as time goes by. A
+//   play is stamped from the last stop or end, whenever it starts, and on a clock of the
+//   media's own, for libobs to match with its own.
 // Each frame comes when the test gives it, and so do the ends.
 class AsyncMedia {
 public:
@@ -72,6 +75,7 @@ private:
 
 	void play();
 	void start();
+	void playSound();
 	bool carryOut(Order order, uint32_t color = 0);
 	void output(uint32_t color);
 	void run();
@@ -91,6 +95,11 @@ private:
 	bool stoppedEnd_ = false;
 	bool refusing_ = false;
 	bool closing_ = false;
+	// os_gettime_ns() times: of the last stop, end or the making, and of the first play since.
+	uint64_t stoppedAt_;
+	uint64_t playedFrom_ = 0;
+	// Of sound, in nanoseconds since that play started.
+	uint64_t soundGiven_ = 0;
 	int starts_ = 0;
 	int stops_ = 0;
 	std::thread thread_;

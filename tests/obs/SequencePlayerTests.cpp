@@ -30,6 +30,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <obs.h>
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <atomic>
@@ -3725,6 +3726,38 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with nothing to wait behind g
 	CHECK(setup.outro().starts() == 2);
 	CHECK(setup.outro().stops() == 1);
 	CHECK_FALSE(obs_source_showing(setup.source));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it is shown", "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	air.prepare();
+	for (int play = 1; play <= 2; ++play) {
+		CAPTURE(play);
+		// Longer before the second, or sound taken for the first play's would be early, and
+		// that does not show.
+		std::this_thread::sleep_for(play * 800ms);
+		air.show(AirPhase::Outro);
+		REQUIRE(waitFor([&] { return setup.outro().starts() == play; }, 10s));
+
+		// libobs puts it right after a second or so, so the end is too late to look.
+		bool heard = false;
+		int64_t late = 0;
+		const bool onTime = holdsFor(300ms, [&] {
+			if (const uint64_t next = obs_source_get_audio_timestamp(setup.source)) {
+				heard = true;
+				late = std::max(late, static_cast<int64_t>(os_gettime_ns() - next));
+			}
+			return late < 400'000'000;
+		});
+		CAPTURE(late);
+		CHECK(onTime);
+		CHECK(heard);
+
+		REQUIRE(setup.outro().finish());
+		air.cut();
+	}
 }
 
 TEST_CASE_METHOD(AsyncMediaFixture, "an intro stays on air until the video outro after it has a frame",

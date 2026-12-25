@@ -247,6 +247,12 @@ void AirComposition::endHold()
 void AirComposition::startOutro()
 {
 	outroStarted_ = true;
+	// Its sound is stamped from the last stop, and libobs takes it for the rest of what played
+	// before, off air as it was made at the least. It would be late by all the time since, and
+	// libobs makes room for that by delaying all of OBS's sound for good. Turning this on is
+	// the one call that makes it match the clocks again; on its own it changes nothing here.
+	obs_source_set_async_decoupled(outro_, true);
+	obs_source_set_async_decoupled(outro_, false);
 	obs_source_media_restart(outro_);
 }
 

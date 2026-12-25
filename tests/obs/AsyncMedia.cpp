@@ -20,8 +20,13 @@ namespace {
 constexpr uint32_t kWidth = 64;
 constexpr uint32_t kHeight = 36;
 constexpr int kOpeningTicks = 5;
+constexpr uint32_t kSoundRate = 48000;
+constexpr uint32_t kBlockFrames = 1024;
+constexpr uint64_t kBlockTime = uint64_t{kBlockFrames} * 1'000'000'000 / kSoundRate;
 
 std::atomic<int> updatedEarly{0};
+// Where the clock that stamps the sound of them all starts.
+std::atomic<uint64_t> clockStart{0};
 
 AsyncMedia &self(void *data)
 {
@@ -86,7 +91,9 @@ void tick(void *data, float) noexcept
 
 } // namespace
 
-AsyncMedia::AsyncMedia(obs_source_t *source) : source_(source), thread_([this] { run(); }) {}
+AsyncMedia::AsyncMedia(obs_source_t *source) : source_(source), stoppedAt_(os_gettime_ns()), thread_([this] { run(); })
+{
+}
 
 AsyncMedia::~AsyncMedia()
 {
@@ -183,7 +190,9 @@ void AsyncMedia::deactivate()
 {
 	if (restartOnActivate_) {
 		const std::lock_guard lock(mutex_);
-		playing_ = false;
+		if (std::exchange(playing_, false)) {
+			stoppedAt_ = os_gettime_ns();
+		}
 	}
 }
 
@@ -203,6 +212,7 @@ void AsyncMedia::stop()
 		}
 		if (std::exchange(playing_, false)) {
 			stoppedAtTick_ = ticks_;
+			stoppedAt_ = os_gettime_ns();
 		}
 		stoppedEnd_ = false;
 	}
@@ -212,6 +222,7 @@ void AsyncMedia::stop()
 void AsyncMedia::tick()
 {
 	++ticks_;
+	playSound();
 }
 
 void AsyncMedia::start()
@@ -232,10 +243,36 @@ void AsyncMedia::play()
 	obs_source_output_video(source_, nullptr);
 	{
 		const std::lock_guard lock(mutex_);
-		playing_ = true;
+		if (!std::exchange(playing_, true)) {
+			playedFrom_ = os_gettime_ns();
+			soundGiven_ = 0;
+		}
 		stoppedEnd_ = stoppedAtTick_ == ticks_;
 	}
 	obs_source_media_started(source_);
+	playSound();
+}
+
+void AsyncMedia::playSound()
+{
+	static constexpr std::array<float, kBlockFrames> kSilence{};
+	obs_source_audio audio = {};
+	audio.data[0] = reinterpret_cast<const uint8_t *>(kSilence.data());
+	audio.frames = kBlockFrames;
+	audio.speakers = SPEAKERS_MONO;
+	audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	audio.samples_per_sec = kSoundRate;
+	while (true) {
+		{
+			const std::lock_guard lock(mutex_);
+			if (!playing_ || playedFrom_ + soundGiven_ > os_gettime_ns()) {
+				return;
+			}
+			audio.timestamp = stoppedAt_ - clockStart + soundGiven_;
+			soundGiven_ += kBlockTime;
+		}
+		obs_source_output_audio(source_, &audio);
+	}
 }
 
 void AsyncMedia::run()
@@ -250,6 +287,7 @@ void AsyncMedia::run()
 		const uint32_t color = color_;
 		if (order == Order::End) {
 			playing_ = false;
+			stoppedAt_ = os_gettime_ns();
 		}
 		stoppedEnd_ = false;
 		lock.unlock();
@@ -282,10 +320,11 @@ void AsyncMedia::output(uint32_t color)
 void registerAsyncMedia()
 {
 	updatedEarly = 0;
+	clockStart = os_gettime_ns();
 	obs_source_info info = {};
 	info.id = kMediaStandInId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_CONTROLLABLE_MEDIA;
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CONTROLLABLE_MEDIA;
 	info.get_name = name;
 	info.get_defaults = defaults;
 	info.create = create;
