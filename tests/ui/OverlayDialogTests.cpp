@@ -750,7 +750,7 @@ TEST_CASE("the dock's stats show each selected buffer with the advanced settings
 	CHECK(stats->isVisibleTo(&dock));
 	REQUIRE(stats->rowCount() == 2);
 	CHECK(stats->item(0, 0)->text() == "Camera 1");
-	CHECK(stats->item(0, 1)->text() == "120.0 MB");
+	CHECK(stats->item(0, 1)->text() == "114.4 MiB");
 	CHECK(stats->item(0, 2)->text() == "Not reported");
 	CHECK(stats->item(0, 3)->text() == "30 of 3000 (1.0%)");
 	CHECK(stats->item(1, 0)->text() == "Scoreboard");

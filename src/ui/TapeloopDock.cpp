@@ -1376,7 +1376,8 @@ void TapeloopDock::updateStats(const std::vector<DockSource> &sources)
 			stats_->setRowCount(rows);
 		}
 		const bool running = source.state == SourceState::Running;
-		const double megabytes = static_cast<double>(source.bytes) / 1'000'000.0;
+		// In MiB, as the memory for buffers is set, so that the two compare.
+		const double mebibytes = static_cast<double>(source.bytes) / static_cast<double>(1 << 20);
 		QString skipped = text_("Dock.Stats.None");
 		if (running && source.totalFrames > 0) {
 			const double percent = 100.0 * static_cast<double>(source.skippedFrames) /
@@ -1388,7 +1389,7 @@ void TapeloopDock::updateStats(const std::vector<DockSource> &sources)
 		}
 		setCell(row, kStatsSourceColumn, QString::fromStdString(source.name));
 		setCell(row, kStatsMemoryColumn,
-			running ? text_("Dock.Stats.MB").arg(megabytes, 0, 'f', 1) : text_("Dock.Stats.None"));
+			running ? text_("Dock.Stats.MiB").arg(mebibytes, 0, 'f', 1) : text_("Dock.Stats.None"));
 		setCell(row, kStatsLoadColumn, text_("Dock.Stats.NotReported"));
 		setCell(row, kStatsSkippedColumn, skipped);
 	}
