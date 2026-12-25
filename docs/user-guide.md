@@ -18,6 +18,11 @@ plugin) and `data` (texts and license notices). To install it, close OBS and cop
 folder if it is not there. Start OBS, open the Docks menu and tick Tapeloop. OBS adds
 a new dock hidden and as a floating window, so tick it once and drag it into place.
 
+Before installing it, you can check that the zip downloaded whole: in PowerShell,
+`(Get-FileHash <zip>).Hash` must give the hash on the zip's line in the release's
+`SHA256SUMS` file, in upper or lower case. The release notes give other ways to check a
+download.
+
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable
 hardware encoder Tapeloop falls back to x264, which costs CPU time.
