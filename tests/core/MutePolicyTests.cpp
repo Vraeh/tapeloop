@@ -72,6 +72,7 @@ public:
 
 	void add(const WalkedSource &source) { sources_[source.uuid] = source; }
 	void remove(const std::string &uuid) { sources_.erase(uuid); }
+	void rename(const std::string &uuid, const std::string &name) { sources_.at(uuid).name = name; }
 	// As the mixer or obs-websocket would.
 	void set(const std::string &uuid, bool muted) { sources_.at(uuid).muted = muted; }
 	bool isMuted(const std::string &uuid) const { return sources_.at(uuid).muted; }
@@ -591,6 +592,28 @@ TEST_CASE("a private copy that inherited the mute is given back")
 		CHECK(program.sources.isMuted("copy"));
 	}
 	CHECK_FALSE(program.sources.isMuted("a"));
+}
+
+TEST_CASE("a private copy of a source renamed since its mute is given back")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.muted = true;
+	program.mute.start(program.sources.walk({"a"}));
+	program.sources.takeCalls();
+	program.sources.rename("a", "new name");
+
+	SECTION("with the new name")
+	{
+		copy.name = "new name";
+	}
+	SECTION("with the old one, from before it was renamed") {}
+	program.sources.add(copy);
+	program.mute.walkAgain(program.sources.walk({"copy", "a"}));
+	CHECK(program.sources.calls.empty());
+	CHECK(program.mute.journal() == Journal{{"a", "new name"}});
+	program.mute.restore();
+	CHECK(program.sources.calls == Calls{"-a", "-copy"});
 }
 
 TEST_CASE("an inherited copy met while the program is given back is given back too")

@@ -10,7 +10,6 @@
 #include <set>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace tapeloop {
@@ -149,7 +148,7 @@ private:
 	};
 
 	void mute(std::span<const WalkedSource> walk);
-	std::set<std::string_view> heldPublicNames() const;
+	std::set<std::string> heldPublicNames() const;
 
 	ProgramSources &sources_;
 	bool airing_ = false;

@@ -100,7 +100,15 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
 	const MuteSelection selection = selectMutes(walk);
 
-	const std::set<std::string_view> heldNames = heldPublicNames();
+	// A copy has the name its original had then, which a source renamed since no longer has.
+	std::set<std::string> heldNames = heldPublicNames();
+	for (const WalkedSource &source : selection.alreadyMuted) {
+		if (const auto held = held_.find(source.uuid); held != held_.end()) {
+			held->second.name = source.name;
+		}
+	}
+	heldNames.merge(heldPublicNames());
+
 	for (const WalkedSource &source : selection.alreadyMuted) {
 		if (held_.contains(source.uuid) || users_.contains(source.uuid)) {
 			continue;
@@ -214,9 +222,9 @@ void ProgramMute::saved()
 	mutesInFile_ = !journal().empty();
 }
 
-std::set<std::string_view> ProgramMute::heldPublicNames() const
+std::set<std::string> ProgramMute::heldPublicNames() const
 {
-	std::set<std::string_view> names;
+	std::set<std::string> names;
 	for (const auto &[uuid, source] : held_) {
 		// Plugins make private sources without a name, which says nothing of where they
 		// come from.
