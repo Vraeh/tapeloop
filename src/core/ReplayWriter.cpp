@@ -342,11 +342,15 @@ ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
 	if (found != sources_.end()) {
 		return found->second;
 	}
-	// Segments of this source already in the folder are left as they are.
+	// Segments of this source already in the folder are left as they are. Numbers from the
+	// upper half are not counted: a writer gets there only after billions of segments or
+	// past a planted name, and counting them could leave no number free before kOwnFile.
+	// openSegment passes over the names they take.
 	SourceState state;
 	std::vector<std::string> errors;
 	for (const std::filesystem::path &path : listDirectory(folder_ / pathFromUtf8(kDataFolder), errors)) {
-		if (const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key)) {
+		const std::optional<uint32_t> sequence = segmentSequenceOf(utf8FromPath(path.filename()), key);
+		if (sequence && *sequence < kOwnFile / 2) {
 			state.nextSequence = std::max(state.nextSequence, *sequence + 1);
 		}
 	}
@@ -428,10 +432,26 @@ void ReplayWriter::writeBatch(SourceState &state)
 ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const CaptureSource &source)
 {
 	Segment segment;
-	segment.sequence = state.nextSequence++;
-	const std::filesystem::path path =
-		folder_ / pathFromUtf8(kDataFolder) / pathFromUtf8(segmentFileName(source.key, segment.sequence));
-	segment.file = File(path, File::Mode::CreateNew);
+	// A name can be taken without being counted: since the folder was listed, with a number
+	// from the upper half, or in another letter case where the file system ignores it, as
+	// NTFS and APFS do by default. It is passed over. Numbers never go back down to a free
+	// one: it can be the name of a segment of this writer, deleted since, that the places of
+	// the GOPs it wrote still refer to.
+	while (!segment.file.isOpen()) {
+		if (state.nextSequence == kOwnFile) {
+			throw std::runtime_error("no free segment number for a source in " + utf8FromPath(folder_));
+		}
+		segment.sequence = state.nextSequence++;
+		const std::filesystem::path path = folder_ / pathFromUtf8(kDataFolder) /
+						   pathFromUtf8(segmentFileName(source.key, segment.sequence));
+		try {
+			segment.file = File(path, File::Mode::CreateNew);
+		} catch (const std::system_error &error) {
+			if (error.code() != std::errc::file_exists) {
+				throw;
+			}
+		}
+	}
 	newSegments_ = true;
 	const std::vector<uint8_t> header = encodeSegmentHeader(
 		{broadcast_, segment.sequence, source.key, shortened(source.name, kMaxSourceNameBytes)});
