@@ -3,6 +3,7 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "AllocationCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
@@ -12,6 +13,7 @@
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayWriter.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
@@ -37,10 +39,12 @@
 #include <vector>
 
 using tapeloop::AirPhase;
+using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::HotkeyAction;
 using tapeloop::obs::kHotkeyActions;
+using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ReplayHotkeys;
 using tapeloop::obs::SequencePlayer;
@@ -156,6 +160,7 @@ public:
 	std::string recordingFolder() const override { return tapeloop::utf8FromPath(dir.path()); }
 	std::string sceneCollectionName() const override { return "Liga"; }
 	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 
 	tapeloop::test::TempDirectory dir;
 };
@@ -232,6 +237,44 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys reach the UI thread in order while they la
 	REQUIRE(UiTasks::pending() == 1);
 	UiTasks::run();
 	CHECK(heard.size() == 4);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scrub key's release reaches the UI thread though memory runs out", "[obs][hotkey]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const UiTasks ui;
+	const Keys keys;
+	std::vector<std::pair<HotkeyAction, bool>> heard;
+	const ReplayHotkeys hotkeys([&](HotkeyAction action, bool pressed) { heard.emplace_back(action, pressed); },
+				    localeText);
+	const obs_hotkey_id scrub = hotkeys.id(HotkeyAction::ScrubBackward);
+
+	obs_hotkey_trigger_routed_callback(scrub, true);
+	{
+		// Another press before the release is dropped alone: the first keeps its release.
+		const tapeloop::test::AllocationFailure failure;
+		obs_hotkey_trigger_routed_callback(scrub, true);
+		CHECK(failure.triggered());
+	}
+	{
+		const tapeloop::test::AllocationFailure failure;
+		obs_hotkey_trigger_routed_callback(scrub, false);
+		CHECK_FALSE(failure.triggered());
+	}
+	// A press without room for itself, and then one with room for itself but not for its
+	// release, is dropped, and so is its release then.
+	for (size_t skip = 0; skip < 2; ++skip) {
+		const tapeloop::test::AllocationFailure failure(skip);
+		obs_hotkey_trigger_routed_callback(scrub, true);
+		CHECK(failure.triggered());
+	}
+	obs_hotkey_trigger_routed_callback(scrub, false);
+	handOver();
+	UiTasks::run();
+	CHECK(heard == std::vector<std::pair<HotkeyAction, bool>>{{HotkeyAction::ScrubBackward, true},
+								  {HotkeyAction::ScrubBackward, false}});
 }
 
 TEST_CASE_METHOD(ObsFixture, "hotkeys run once libobs has let go of its hotkeys", "[obs][hotkey]")
@@ -376,6 +419,15 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 		return state.loaded && !state.playing && state.frame == 0 && state.rate == 1000;
 	}));
 
+	// With its only source hidden the replay cannot go on air, and the dock hears why.
+	const ManagerDockBackend backend(manager, &*sequence);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	REQUIRE(sequence->setShown(uuid, false));
+	press(HotkeyAction::PutOnAir);
+	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(backend.airRefusal() == AirRefusal::CannotPlay);
+	REQUIRE(sequence->setShown(uuid, true));
+
 	// Presses that reach the UI thread after the collection went away change nothing.
 	Keys::press(*hotkeys, HotkeyAction::PutOnAir);
 	Keys::press(*hotkeys, HotkeyAction::StartStopBuffers);
@@ -387,8 +439,13 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	sequence->open();
 	press(HotkeyAction::PutOnAir);
 	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	press(HotkeyAction::PutOnAir);
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(backend.airRefusal() == AirRefusal::AlreadyOnAir);
 	press(HotkeyAction::TakeOffAir);
 	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(backend.airRefusal() == AirRefusal::None);
 
 	press(HotkeyAction::StartStopBuffers);
 	CHECK_FALSE(manager.running());

@@ -30,10 +30,16 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 {
 	switch (event) {
 	case AirEvent::CollectionChanging:
-	case AirEvent::ScriptingShutdown:
+		manager.onSceneCollectionChanging();
 		// The last the frontend says before it empties every channel, which would look
 		// like another source taking the replay's.
 		sequence.close();
+		break;
+	case AirEvent::ScriptingShutdown:
+		// Closing OBS says this first, once nothing can keep it open, and then clears the
+		// scene collection as a change of collection does, which would stop the captures
+		// with replays still to write.
+		exitInOrder([&sequence] { sequence.close(); }, [&manager] { manager.onExit(); });
 		break;
 	case AirEvent::CollectionCleanup:
 		// Duplicating or renaming a collection says nothing before this.
@@ -41,17 +47,20 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		manager.onSceneCollectionCleanup();
 		// A collection with no file yet loads nothing, so it starts from what the
 		// cleanup left.
+		sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 		sequence.setAir(manager.settings().air);
 		break;
 	case AirEvent::CollectionChanged:
 		// OBS sends it after every collection it loads, the first one included;
 		// FINISHED_LOADING comes only once.
+		manager.onSceneCollectionChanged();
 		sequence.open();
 		sequence.cueCurrent();
 		break;
 	case AirEvent::Exit:
 		// OBS unloads its modules before it destroys the sources still held, so those
-		// the composition made from other modules go now.
+		// the composition made from other modules go now. The manager has ended already,
+		// unless the frontend had saving off, when it leaves out the shutdown of scripting.
 		exitInOrder([&sequence] { sequence.destroyAir(); }, [&manager] { manager.onExit(); });
 		break;
 	case AirEvent::BuffersStopped:
@@ -65,6 +74,22 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		}
 		break;
 	}
+}
+
+void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager)
+{
+	manager.load(collection);
+	sequence.setDecodedCache(manager.settings().decodedCacheMiB);
+	sequence.setAir(manager.settings().air);
+	sequence.setEntries(manager.settings().sequence);
+}
+
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager)
+{
+	manager.poll();
+	// What the poll changed may change the current replay.
+	sequence.cueCurrent();
+	manager.setPlaybackBytes(sequence.playbackBytes());
 }
 
 void exitInOrder(const std::function<void()> &letGoOfAir, const std::function<void()> &endManager)

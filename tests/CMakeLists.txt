@@ -40,11 +40,13 @@ add_subdirectory(../src/core core)
 # without timing it.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_LOOKUPS)
 # Counts what a parameter set lookup compares, for a test that must fail rather than hang
-# when a lookup reads the whole configuration again.
+# when a lookup reads the whole configuration again, and the names compared to group
+# replays by broadcast and the tags, ids and manifests the library compares, for tests that
+# bound them.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_COUNT_COMPARISONS)
-# The tests follow the writes and flushes of the core's files, and make a file system
-# call fail or race it as file systems and other writers can, through hooks that the
-# plugin is built without.
+# The tests follow the writes and flushes of the core's files and the flushes of its
+# directories, and make a file system call fail or race it as file systems and other
+# writers can, through hooks that the plugin is built without.
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 add_executable(tapeloop-core-tests)
@@ -55,6 +57,7 @@ target_sources(
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
     core/AudioClockTests.cpp
+    core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
     core/BufferSettingsTests.cpp
@@ -88,8 +91,11 @@ target_sources(
     core/ReplayWriterTests.cpp
     core/SourceBufferTests.cpp
     core/StoredReplays.hpp
+    core/StoreStall.hpp
     core/SyntheticEncoder.hpp
     core/TempDirectory.hpp
+    core/TextTests.cpp
+    core/ViewMemoryTests.cpp
 )
 # Every core object goes into the test binary, tested or not, so that coverage also
 # reports a core file nothing calls yet.
@@ -101,14 +107,17 @@ list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 catch_discover_tests(tapeloop-core-tests)
 
+# The plugin's obs_log, which is C. The fuzz build leaves it out: its instrumentation
+# flags are for Clang, and its C compiler is the system's, for FFmpeg.
+if(NOT TAPELOOP_FUZZ)
+  enable_language(C)
+  add_subdirectory(plugin)
+endif()
+
 if(TAPELOOP_FUZZ)
-  # The replay readers are fuzzed through to the FFmpeg the plugin links. FFmpeg's own
-  # configure builds it with the system's compiler, whatever compiles the harnesses, and
-  # its build is keyed on the C compiler: the system's here too, as in the libobs
-  # harness, so that both share one build.
-  if(NOT CMAKE_C_COMPILER)
-    set(CMAKE_C_COMPILER cc)
-  endif()
+  # The replay readers are fuzzed through to the FFmpeg the plugin links, which is built
+  # with the C compiler: the preset names the system's, as in the libobs harness, so that
+  # both share one build.
   enable_language(C)
   include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ffmpeg/ffmpeg.cmake")
   tapeloop_add_ffmpeg()
