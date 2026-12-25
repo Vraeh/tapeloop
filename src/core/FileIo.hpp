@@ -76,6 +76,15 @@ void setFileHook(FileHook hook) noexcept;
 // its renames are written through and its file creation is durable with the file.
 void syncDirectory(const std::filesystem::path &directory);
 
+#ifdef TAPELOOP_FILE_HOOK
+// Test builds only. Called with each directory syncDirectory flushed, so that a test can
+// see which entries were made durable, or fail the flush by throwing. Windows calls it
+// too, though it has nothing to flush, so that tests see the same calls on every
+// platform. Null removes it.
+using DirectorySyncHook = void (*)(const std::filesystem::path &directory);
+void setDirectorySyncHook(DirectorySyncHook hook) noexcept;
+#endif
+
 // What became of a rename that did not fail.
 enum class RenameResult {
 	// Something has the new name already, so nothing was renamed.

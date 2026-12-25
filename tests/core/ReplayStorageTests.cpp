@@ -21,10 +21,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -37,6 +40,7 @@
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::EncodedPacket;
+using tapeloop::FileStep;
 using tapeloop::GopReader;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayCapture;
@@ -263,6 +267,245 @@ TEST_CASE("a manifest cut short anywhere is listed as damaged")
 		CHECK(scan.replays[1].manifest == kept);
 		CHECK(scan.replays[1].intact);
 		tapeloop::File(cut, tapeloop::File::Mode::ReadWrite).writeAt(0, whole);
+	}
+}
+
+namespace {
+
+constexpr size_t kNoStep = std::numeric_limits<size_t>::max();
+
+// The kind of a step and its size, which is 0 for a flush.
+using DiskStep = std::pair<FileStep, size_t>;
+
+std::vector<DiskStep> diskSteps;
+size_t failingStep = kNoStep;
+std::errc failingWith{};
+
+std::system_error diskError(std::errc error)
+{
+	return {std::make_error_code(error), "the disk refused"};
+}
+
+void takeDiskStep(FileStep kind, uint64_t, size_t size)
+{
+	diskSteps.emplace_back(kind, size);
+	if (diskSteps.size() - 1 == failingStep) {
+		throw diskError(failingWith);
+	}
+}
+
+// Records into diskSteps every write and flush of a File while it lives. The one numbered
+// failing, from 0, fails with the error, and only that one, so that a failure nobody
+// noticed is not covered up by the next.
+class DiskSteps {
+public:
+	explicit DiskSteps(size_t failing = kNoStep, std::errc error = {})
+	{
+		diskSteps.clear();
+		failingStep = failing;
+		failingWith = error;
+		tapeloop::setFileHook(takeDiskStep);
+	}
+	~DiskSteps() { tapeloop::setFileHook(nullptr); }
+	DiskSteps(const DiskSteps &) = delete;
+	DiskSteps &operator=(const DiskSteps &) = delete;
+};
+
+std::vector<DiskStep> sortedDiskSteps()
+{
+	std::vector<DiskStep> steps = diskSteps;
+	std::sort(steps.begin(), steps.end());
+	return steps;
+}
+
+// The GOPs of the capture the tests make fail.
+constexpr size_t kNextFrom = 6;
+constexpr size_t kNextCount = 12;
+
+ReplayWriterConfig smallSegments()
+{
+	ReplayWriterConfig config;
+	config.segmentBytes = size_t{40} << 10;
+	config.writeBytes = size_t{8} << 10;
+	return config;
+}
+
+// A broadcast of two sources with two replays. The capture the tests make fail comes
+// next: it finds some of its GOPs on disk, appends others to the segments left open, and
+// goes on in new ones.
+class Broadcast {
+public:
+	Broadcast()
+	{
+		capture(0, 6);
+		capture(3, 9);
+	}
+
+	tapeloop::WrittenReplay capture(size_t from, size_t to)
+	{
+		tapeloop::WrittenReplay written = writer_.write(
+			captureOfSources(folder_, slice(gops_, from, to), 2, "replay " + std::to_string(from)));
+		replays_.push_back(written.manifest);
+		return written;
+	}
+
+	tapeloop::WrittenReplay captureNext() { return capture(kNextFrom, kNextFrom + kNextCount); }
+
+	void checkNextFails(FileStep kind, size_t step, std::errc error)
+	{
+		const std::vector<std::string> names = namesInFolder();
+		const std::map<fs::path, uint64_t> sizes = segmentSizes();
+		std::optional<std::system_error> failure;
+		{
+			const DiskSteps disk(step, error);
+			try {
+				captureNext();
+			} catch (const std::system_error &e) {
+				failure = e;
+			}
+		}
+		REQUIRE(failure);
+		CHECK(diskSteps.at(step).first == kind);
+		CHECK(failure->code() == error);
+		CHECK(std::string(failure->what()) == diskError(error).what());
+		CHECK(namesInFolder() == names);
+
+		// What the capture wrote before it failed may never reach the disk. Dropping it
+		// shows a later replay that still counts on it.
+		for (const auto &[path, size] : segmentSizes()) {
+			const auto before = sizes.find(path);
+			fs::resize_file(path, before != sizes.end() ? before->second : 0);
+		}
+		checkReplays();
+	}
+
+	// The same writer takes the capture that failed again, and one that shares GOPs with it.
+	// The first takes the steps of a new writer, so nothing of the failed one is left in it:
+	// no file still to be flushed, no GOPs still to be written.
+	void checkWritesAgain(const std::vector<DiskStep> &stepsOfNew)
+	{
+		for (const size_t from : {kNextFrom, kNextFrom + 4}) {
+			CAPTURE(from);
+			const DiskSteps disk;
+			const tapeloop::WrittenReplay written = capture(from, from + kNextCount);
+			if (from == kNextFrom) {
+				CHECK(sortedDiskSteps() == stepsOfNew);
+			}
+			REQUIRE(written.index.sources.size() == 2);
+			for (const StoredSource &source : written.index.sources) {
+				tapeloop::test::requireReadsBack(written.manifest, source,
+								 slice(gops_, from, from + kNextCount));
+			}
+		}
+		checkReplays();
+	}
+
+private:
+	// The replays written are there, whole, and nothing else is.
+	void checkReplays() const
+	{
+		const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir_.path());
+		CHECK(scan.removed.empty());
+		CHECK(scan.errors.empty());
+		CHECK(scan.replays.size() == replays_.size());
+		for (const tapeloop::FoundReplay &found : scan.replays) {
+			CHECK(found.intact);
+		}
+		for (const fs::path &manifest : replays_) {
+			CAPTURE(tapeloop::utf8FromPath(manifest.filename()));
+			CHECK(readsBackWhole(manifest));
+		}
+	}
+
+	std::vector<std::string> namesInFolder() const
+	{
+		std::vector<std::string> names;
+		for (const auto &entry : fs::directory_iterator(folder_)) {
+			names.push_back(tapeloop::utf8FromPath(entry.path().filename()));
+		}
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	std::map<fs::path, uint64_t> segmentSizes() const
+	{
+		std::map<fs::path, uint64_t> sizes;
+		for (const auto &entry : fs::directory_iterator(folder_ / "data")) {
+			// Asked of the file itself: a directory can list an old size for one still open.
+			sizes.emplace(entry.path(),
+				      tapeloop::File(entry.path(), tapeloop::File::Mode::ReadOnly).size());
+		}
+		return sizes;
+	}
+
+	TempDirectory dir_;
+	fs::path folder_ = dir_.path() / "Liga 2026-10-09 21-00";
+	Gops gops_ = tapeloop::test::makeGops(kNextFrom + kNextCount + 4);
+	ReplayWriter writer_{smallSegments()};
+	std::vector<fs::path> replays_;
+};
+
+// The numbers of the writes and of the flushes in the capture the tests make fail.
+struct CaptureSteps {
+	std::vector<size_t> writes;
+	std::vector<size_t> flushes;
+};
+
+CaptureSteps stepsOfNextCapture()
+{
+	Broadcast broadcast;
+	const DiskSteps disk;
+	const tapeloop::WrittenReplay written = broadcast.captureNext();
+	REQUIRE(written.gopsShared > 0);
+	REQUIRE(written.gopsAppended > 0);
+	CaptureSteps steps;
+	for (size_t i = 0; i < diskSteps.size(); ++i) {
+		(diskSteps[i].first == FileStep::Write ? steps.writes : steps.flushes).push_back(i);
+	}
+	return steps;
+}
+
+// The steps a new writer takes for the same capture, sorted.
+std::vector<DiskStep> stepsOfNewWriter()
+{
+	TempDirectory dir;
+	const Gops gops = tapeloop::test::makeGops(kNextFrom + kNextCount);
+	ReplayWriter writer(smallSegments());
+	const DiskSteps disk;
+	writer.write(captureOfSources(dir.path(), slice(gops, kNextFrom, kNextFrom + kNextCount), 2, "replay"));
+	return sortedDiskSteps();
+}
+
+} // namespace
+
+TEST_CASE("a capture whose segment cannot be flushed fails, says why, and leaves earlier replays whole")
+{
+	// Each source rolls over at least once, and the manifest is flushed last.
+	const std::vector<size_t> flushes = stepsOfNextCapture().flushes;
+	REQUIRE(flushes.size() >= 5);
+	const std::vector<DiskStep> stepsOfNew = stepsOfNewWriter();
+	for (const size_t flush : flushes) {
+		CAPTURE(flush);
+		Broadcast broadcast;
+		broadcast.checkNextFails(FileStep::Flush, flush, std::errc::io_error);
+		broadcast.checkWritesAgain(stepsOfNew);
+	}
+}
+
+TEST_CASE("a disk that fills during a capture fails that capture, and the next one writes once there is room")
+{
+	// More writes than a header and one of GOPs for each file, so some disk fills in the
+	// middle of a segment's GOPs.
+	const CaptureSteps steps = stepsOfNextCapture();
+	REQUIRE(steps.writes.size() > 2 * steps.flushes.size());
+	const std::vector<DiskStep> stepsOfNew = stepsOfNewWriter();
+	for (const size_t write : steps.writes) {
+		CAPTURE(write);
+		Broadcast broadcast;
+		broadcast.checkNextFails(FileStep::Write, write, std::errc::no_space_on_device);
+		// Still full: not even the first write of the next one fits.
+		broadcast.checkNextFails(FileStep::Write, 0, std::errc::no_space_on_device);
+		broadcast.checkWritesAgain(stepsOfNew);
 	}
 }
 
