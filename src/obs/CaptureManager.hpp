@@ -111,6 +111,9 @@ public:
 	// no source reference is kept, so that the frontend can free them all. The replays
 	// stay, but none stays picked: the pick was made for the collection that goes.
 	void onSceneCollectionCleanup();
+	// Another number after every cleanup, which tells the scene collection open now from
+	// one open before.
+	uint64_t collectionId() const noexcept { return collectionId_; }
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size
@@ -262,6 +265,7 @@ private:
 	std::map<std::string, std::string> savedNames_;
 	// Settings of a version this build does not know, written back as they came.
 	OBSDataAutoRelease foreignSettings_;
+	uint64_t collectionId_ = 0;
 	bool exiting_ = false;
 	// Whether the buffers ran at the last reconcile, to name a broadcast when they start.
 	bool wasRunning_ = false;

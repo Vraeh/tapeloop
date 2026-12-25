@@ -65,10 +65,14 @@ private:
 
 	DockBackend &backend_;
 	TextLookup text_;
-	OverlaySettings opened_;
+	// The scene collection the dialog's copy came from.
+	uint64_t collection_;
 	OverlaySettings start_;
 	OverlayLayout layout_;
 	std::vector<OverlayScene> scenes_;
+	// The replay scene the settings asked for and OBS did not have when the scene list was
+	// built, which its entry there stands for.
+	OverlayScene missingScene_;
 	std::vector<std::string> knownSources_;
 
 	QListWidget *overlays_;

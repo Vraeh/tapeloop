@@ -207,6 +207,7 @@ void CaptureManager::onRecording(bool active)
 void CaptureManager::onSceneCollectionCleanup()
 {
 	releaseAll();
+	++collectionId_;
 	// The next start names a broadcast of the next collection.
 	wasRunning_ = false;
 	settings_ = BufferSettings{};

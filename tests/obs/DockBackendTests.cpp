@@ -221,6 +221,26 @@ TEST_CASE_METHOD(ObsFixture, "every settings change from the dock asks the host 
 	CHECK(host.saves == 4);
 }
 
+TEST_CASE_METHOD(ObsFixture, "the dock tells the scene collection open from the one before", "[obs][dock]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	const uint64_t opened = backend.collectionId();
+
+	BufferSettings settings = backend.settings();
+	settings.length = std::chrono::seconds(90);
+	backend.setSettings(settings);
+	CHECK(backend.collectionId() == opened);
+
+	manager.onSceneCollectionCleanup();
+	const uint64_t next = backend.collectionId();
+	CHECK(next != opened);
+	manager.onSceneCollectionCleanup();
+	CHECK(backend.collectionId() != next);
+	CHECK(backend.collectionId() != opened);
+}
+
 TEST_CASE_METHOD(ObsFixture, "the dock is offered the transitions the sequence knows of", "[obs][dock][air]")
 {
 	class Catalog final : public tapeloop::obs::TransitionCatalog {

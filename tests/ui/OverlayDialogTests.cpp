@@ -222,6 +222,7 @@ TEST_CASE("overlays opened under another scene collection are dropped")
 		dialog.show();
 		child<QSpinBox>(dialog, "opacity")->setValue(50);
 		backend.current.overlays.items.pop_back();
+		++backend.collection;
 		dialogButton(dialog, QDialogButtonBox::Apply)->click();
 		CHECK(backend.settingsChanges == 0);
 		CHECK(backend.current.overlays.items.size() == 2);
@@ -233,10 +234,42 @@ TEST_CASE("overlays opened under another scene collection are dropped")
 		OverlayDialog dialog(backend, localeText());
 		child<QSpinBox>(dialog, "opacity")->setValue(50);
 		backend.current.overlays.items.pop_back();
+		++backend.collection;
 		dialogButton(dialog, QDialogButtonBox::Ok)->click();
 		CHECK(backend.settingsChanges == 0);
 		CHECK(backend.current.overlays.items.size() == 2);
 	}
+}
+
+TEST_CASE("edits are dropped under another scene collection with the same overlays")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.overlayList = {{"uuid-logo", "Logo", false, 400, 200}};
+	backend.sceneList = {{"uuid-replays", "Replays"}};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	SECTION("an overlay added")
+	{
+		pick(openPicker(dialog), 0);
+		REQUIRE(dialog.editing().items().size() == 1);
+	}
+	SECTION("a replay scene picked")
+	{
+		auto *scene = child<QComboBox>(dialog, "replayScene");
+		scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
+		REQUIRE(dialog.editing().settings().mode == OverlayMode::Scene);
+	}
+
+	// Two collections without overlays, or one and its duplicate, have the same ones.
+	backend.current = tapeloop::BufferSettings{};
+	backend.current.length = 77s;
+	++backend.collection;
+	dialogButton(dialog, QDialogButtonBox::Apply)->click();
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.current.overlays == tapeloop::OverlaySettings{});
+	CHECK_FALSE(dialog.isVisible());
+	CHECK(dialog.result() == QDialog::Rejected);
 }
 
 TEST_CASE("the overlay dialog writes the rest of the settings as they are now")
@@ -504,6 +537,37 @@ TEST_CASE("the overlay dialog says when the replay scene will not show the repla
 	CHECK(dialog.editing().settings().mode == OverlayMode::Scene);
 	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-gone", "Old replays"});
 	CHECK_FALSE(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
+}
+
+TEST_CASE("the replay scene not found is the one the dialog opened with, after an Apply too")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}};
+	backend.current.overlays.mode = OverlayMode::Scene;
+	backend.current.overlays.scene = {"uuid-gone", "Old replays"};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *scene = child<QComboBox>(dialog, "replayScene");
+	const int missing = scene->findData(QString("uuid-gone"));
+	REQUIRE(missing > 0);
+	SECTION("another scene applied")
+	{
+		scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
+	}
+	SECTION("no scene applied")
+	{
+		scene->setCurrentIndex(0);
+	}
+	dialogButton(dialog, QDialogButtonBox::Apply)->click();
+	REQUIRE(backend.settingsChanges == 1);
+
+	scene->setCurrentIndex(missing);
+	CHECK(dialog.editing().settings().mode == OverlayMode::Scene);
+	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-gone", "Old replays"});
+	CHECK(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
+	CHECK(child<QLabel>(dialog, "sceneWarning")->text() ==
+	      "The scene Old replays is not there, so replays go on air with the overlays above.");
 }
 
 TEST_CASE("without the advanced settings the overlay dialog says a scene of the user's goes on air")

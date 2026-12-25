@@ -24,6 +24,8 @@ class FakeBackend : public tapeloop::ui::DockBackend {
 public:
 	std::vector<tapeloop::ui::DockSource> shown;
 	BufferSettings current;
+	// Moved on to stand for another scene collection.
+	uint64_t collection = 0;
 	std::vector<std::string> transitionNames;
 	bool isRunning = false;
 	bool manualEnabled = true;
@@ -121,6 +123,8 @@ public:
 		current = settings;
 		++settingsChanges;
 	}
+
+	uint64_t collectionId() const override { return collection; }
 
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override { return choices; }
 	std::vector<std::string> transitions() const override { return transitionNames; }

@@ -155,6 +155,9 @@ public:
 	virtual bool moveSource(const std::string &uuid, const std::string &target) = 0;
 	virtual BufferSettings settings() const = 0;
 	virtual void setSettings(const BufferSettings &settings) = 0;
+	// Another number once the scene collection is cleared, so that what was read from one
+	// collection is not written into the next.
+	virtual uint64_t collectionId() const = 0;
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;

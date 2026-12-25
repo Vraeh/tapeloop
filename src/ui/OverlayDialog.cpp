@@ -63,8 +63,8 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	: QDialog(parent),
 	  backend_(backend),
 	  text_(std::move(text)),
-	  opened_(backend_.settings().overlays),
-	  layout_(opened_),
+	  collection_(backend_.collectionId()),
+	  layout_(backend_.settings().overlays),
 	  overlays_(new QListWidget(this)),
 	  add_(new QPushButton(text_("Overlays.Add"), this)),
 	  remove_(new QPushButton(text_("Overlays.Remove"), this)),
@@ -394,6 +394,7 @@ void OverlayDialog::buildScenes()
 	const QString uuid = QString::fromStdString(settings.scene.uuid);
 	int index = scene_->findData(uuid);
 	if (index < 0) {
+		missingScene_ = settings.scene;
 		const std::string &name = settings.scene.name.empty() ? settings.scene.uuid : settings.scene.name;
 		scene_->addItem(text_("Overlays.ReplayScene.Missing").arg(QString::fromStdString(name)), uuid);
 		index = scene_->count() - 1;
@@ -509,13 +510,12 @@ bool OverlayDialog::apply()
 	if (layout_.settings() == start_) {
 		return true;
 	}
-	BufferSettings settings = backend_.settings();
-	if (settings.overlays != opened_) {
+	if (backend_.collectionId() != collection_) {
 		return false;
 	}
+	BufferSettings settings = backend_.settings();
 	settings.overlays = layout_.settings();
 	backend_.setSettings(settings);
-	opened_ = backend_.settings().overlays;
 	start_ = layout_.settings();
 	showSelected();
 	return true;
@@ -644,9 +644,9 @@ void OverlayDialog::chooseScene(int index)
 	} else if (uuid != layout_.settings().scene.uuid) {
 		const auto found = std::find_if(scenes_.begin(), scenes_.end(),
 						[&](const OverlayScene &scene) { return scene.uuid == uuid; });
-		// The only entry not among the scenes is the missing one the dialog opened with.
+		// The only entry not among the scenes is the missing one.
 		layout_.setMode(OverlayMode::Scene);
-		layout_.setScene(found != scenes_.end() ? *found : start_.scene);
+		layout_.setScene(found != scenes_.end() ? *found : missingScene_);
 	} else {
 		layout_.setMode(OverlayMode::Scene);
 	}
