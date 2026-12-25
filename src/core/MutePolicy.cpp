@@ -85,35 +85,30 @@ void ProgramMute::start(std::span<const WalkedSource> walk)
 {
 	if (!airing_) {
 		airing_ = true;
-		users_.clear();
+		// An airing that starts while the one before is given back goes on with what is
+		// held, and so with what the user did to it.
+		if (held_.empty()) {
+			muted_.clear();
+			users_.clear();
+		}
 	}
 	mute(walk);
 }
 
 void ProgramMute::walkAgain(std::span<const WalkedSource> walk)
 {
-	if (ProgramMuteRules::kMuteLaterSources) {
+	if constexpr (ProgramMuteRules::kMuteLaterSources) {
 		mute(walk);
+		if (!airing_) {
+			giveBack();
+		}
 	}
 }
 
 void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
 	const MuteSelection selection = selectMutes(walk);
-
-	const std::set<std::string_view> heldNames = namesOfHeld();
-	for (const WalkedSource &source : selection.alreadyMuted) {
-		if (held_.contains(source.uuid) || users_.contains(source.uuid)) {
-			continue;
-		}
-		// OBS copies the mute with the source, and studio mode puts private copies on the
-		// program. Left to the user, a copy of a source held here would stay silent.
-		if (source.isPrivate && heldNames.contains(source.name)) {
-			hold(source.uuid, source.name, true);
-		} else {
-			users_.insert(source.uuid);
-		}
-	}
+	adoptCopies(selection.alreadyMuted);
 
 	for (const WalkedSource &source : selection.toMute) {
 		// A walk can come late, off air. Setting a mute can also call back into any of the
@@ -138,61 +133,80 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 	}
 }
 
-void ProgramMute::hold(const std::string &uuid, const std::string &name, bool isPrivate)
+// OBS copies the mute with the source, and studio mode puts private copies on the program.
+// Left to the user, a copy of a source muted here would stay silent.
+void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 {
-	HeldSource &source = held_[uuid];
-	source.isPrivate = isPrivate;
-	if (!isPrivate && !name.empty()) {
-		source.names.insert(name);
-	}
-}
-
-// The names that a copy of a source held here can have.
-std::set<std::string_view> ProgramMute::namesOfHeld()
-{
+	// Of the sources muted here that are held still or heard again. One that is muted and
+	// not held was muted by the user, and a copy of it has their mute.
 	std::set<std::string_view> names;
-	for (auto &[uuid, source] : held_) {
+	for (auto &[uuid, source] : muted_) {
 		if (source.isPrivate) {
 			continue;
 		}
 		const std::optional<SourceState> state = sources_.state(uuid);
-		// Plugins make private sources without a name, which says nothing of where they
-		// come from.
+		// Without a name there is nothing to tell a copy by.
 		if (state && !state->name.empty()) {
 			source.names.insert(state->name);
 		}
-		names.insert(source.names.begin(), source.names.end());
+		if (held_.contains(uuid) || (state && !state->muted)) {
+			names.insert(source.names.begin(), source.names.end());
+		}
 	}
-	return names;
+
+	for (const WalkedSource &source : alreadyMuted) {
+		if (held_.contains(source.uuid) || users_.contains(source.uuid)) {
+			continue;
+		}
+		if (source.isPrivate && names.contains(source.name)) {
+			hold(source.uuid, source.name, true);
+		} else {
+			users_.insert(source.uuid);
+		}
+	}
+}
+
+void ProgramMute::hold(const std::string &uuid, const std::string &name, bool isPrivate)
+{
+	MutedSource &source = muted_[uuid];
+	source.isPrivate = isPrivate;
+	if (!isPrivate && !name.empty()) {
+		source.names.insert(name);
+	}
+	held_.insert(uuid);
 }
 
 void ProgramMute::changedOutside(const std::string &uuid)
 {
-	// Also while the program is given back: a late walk could take a copy the user has just
-	// muted for one that inherited it.
-	if (airing_ || !held_.empty()) {
-		users_.insert(uuid);
-	}
+	users_.insert(uuid);
 	held_.erase(uuid);
 }
 
-bool ProgramMute::restore()
+bool ProgramMute::restore(std::span<const WalkedSource> walk)
 {
 	airing_ = false;
+	adoptCopies(selectMutes(walk).alreadyMuted);
+	giveBack();
+	return mutesInFile_;
+}
+
+void ProgramMute::giveBack()
+{
 	// Giving a source back can also call back in: hand back another, restore the rest, or
 	// start the next airing, which keeps what is still held.
 	while (!airing_ && !held_.empty()) {
-		const auto source = held_.extract(held_.begin());
-		const std::optional<SourceState> state = sources_.state(source.key());
+		const auto uuid = held_.extract(held_.begin());
+		const std::optional<SourceState> state = sources_.state(uuid.value());
 		if (state && state->muted) {
-			sources_.setMuted(source.key(), false);
+			sources_.setMuted(uuid.value(), false);
 		}
 	}
-	return mutesInFile_;
 }
 
 bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources)
 {
+	airing_ = false;
+	muted_.clear();
 	held_.clear();
 	users_.clear();
 
@@ -226,15 +240,17 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 			hold(source->uuid, source->name, false);
 		}
 	}
+
 	// Held as if this run had muted them, they are given back with the same care.
-	return restore();
+	giveBack();
+	return mutesInFile_;
 }
 
 std::vector<MuteJournalEntry> ProgramMute::journal() const
 {
 	std::vector<MuteJournalEntry> entries;
-	for (const auto &[uuid, source] : held_) {
-		if (!source.isPrivate) {
+	for (const std::string &uuid : held_) {
+		if (!muted_.at(uuid).isPrivate) {
 			std::optional<SourceState> state = sources_.state(uuid);
 			entries.push_back({.uuid = uuid, .name = state ? std::move(state->name) : std::string()});
 		}
@@ -244,7 +260,8 @@ std::vector<MuteJournalEntry> ProgramMute::journal() const
 
 void ProgramMute::saved()
 {
-	mutesInFile_ = std::any_of(held_.begin(), held_.end(), [](const auto &held) { return !held.second.isPrivate; });
+	mutesInFile_ = std::any_of(held_.begin(), held_.end(),
+				   [&](const std::string &uuid) { return !muted_.at(uuid).isPrivate; });
 }
 
 } // namespace tapeloop

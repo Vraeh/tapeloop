@@ -10,7 +10,6 @@
 #include <set>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace tapeloop {
@@ -115,6 +114,9 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 // Mutes the program of one scene collection while a replay plays its own sound, and gives
 // it back. Not thread safe: a change signaled on another thread has to be brought to the
 // thread that makes the other calls.
+//
+// Whoever uses it listens to the mute of every source in the walks it passes, not only of
+// those it is asked to mute: a copy found muted can be held too.
 class ProgramMute {
 public:
 	explicit ProgramMute(ProgramSources &sources) noexcept : sources_(sources) {}
@@ -128,15 +130,18 @@ public:
 	// A replay goes on air over the program of this walk. If one is on air already, this is
 	// another walk of the same airing.
 	void start(std::span<const WalkedSource> walk);
-	// Something went live during the airing. Coming late, off air, it mutes nothing.
+	// Something went live during the airing. Coming late, off air, it mutes nothing, and
+	// gives back the copies of what the airing had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
 	// Someone else set the mute of a source, to whatever value: it is theirs until the
 	// airing ends and the program is given back. A change that a mute set here has
 	// overwritten since must not be told, or that mute would stay.
 	void changedOutside(const std::string &uuid);
-	// Ends the airing. Every way off air calls it, so it can come more than once. True
-	// while the collection's file has mutes of Tapeloop's in it, which takes a save to undo.
-	bool restore();
+	// Ends the airing. The walk is of the program as it is now, for the copies that no walk
+	// has met, and empty when there is no program to walk. Every way off air calls it, so it
+	// can come more than once. True while the collection's file has mutes of Tapeloop's in
+	// it, which takes a save to undo.
+	bool restore(std::span<const WalkedSource> walk);
 
 	// A scene collection was loaded, with these entries in its file and these sources, each
 	// once. What was held in the one before is forgotten, since its sources are gone. Of
@@ -153,7 +158,7 @@ public:
 	void saved();
 
 private:
-	struct HeldSource {
+	struct MutedSource {
 		bool isPrivate = false;
 		// Every name a public one was seen with, since a copy has the one of when it was
 		// made.
@@ -161,14 +166,17 @@ private:
 	};
 
 	void mute(std::span<const WalkedSource> walk);
+	void adoptCopies(std::span<const WalkedSource> alreadyMuted);
 	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
-	std::set<std::string_view> namesOfHeld();
+	void giveBack();
 
 	ProgramSources &sources_;
 	bool airing_ = false;
-	// What Tapeloop muted and has not given back, by UUID.
-	std::map<std::string, HeldSource> held_;
-	// The sources that are the user's until the program is given back.
+	// What Tapeloop muted since the airing started, by UUID, also when it is no longer held.
+	std::map<std::string, MutedSource> muted_;
+	// The ones of muted_ that are still to be given back.
+	std::set<std::string> held_;
+	// The sources that are the user's until the next airing.
 	std::set<std::string> users_;
 	bool mutesInFile_ = false;
 };

@@ -50,6 +50,14 @@ WalkedSource privateInput(const std::string &uuid, const std::string &name)
 	return source;
 }
 
+// As studio mode makes one of a muted source.
+WalkedSource mutedCopy(const std::string &uuid, const std::string &name)
+{
+	WalkedSource source = privateInput(uuid, name);
+	source.muted = true;
+	return source;
+}
+
 // The sources of a collection, which note every mute set by Tapeloop as "+uuid" or "-uuid".
 class FakeSources final : public ProgramSources {
 public:
@@ -326,7 +334,7 @@ TEST_CASE("an airing mutes the program and gives it back")
 	CHECK(program.sources.takeCalls() == Calls{"+a", "+b"});
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
 
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.takeCalls() == Calls{"-a", "-b"});
 	CHECK(program.mute.journal().empty());
 }
@@ -350,7 +358,7 @@ TEST_CASE("what the user had muted stays muted after the replay")
 	program.sources.set("a", true);
 	program.mute.start(program.sources.walk({"a", "b"}));
 	CHECK(program.mute.journal() == Journal{entryOf("b")});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+b", "-b"});
 	CHECK(program.sources.isMuted("a"));
 }
@@ -363,26 +371,26 @@ TEST_CASE("a restore can come twice")
 
 	SECTION("the second finds nothing to do")
 	{
-		program.mute.restore();
+		program.mute.restore({});
 		program.sources.takeCalls();
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls.empty());
 	}
 	SECTION("what the user mutes in between stays muted")
 	{
-		program.mute.restore();
+		program.mute.restore({});
 		program.changeOutside("a", true);
 		program.sources.takeCalls();
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls.empty());
 		CHECK(program.sources.isMuted("a"));
 	}
 	SECTION("the second comes from inside the first")
 	{
 		program.sources.onSignal = [&](const std::string &, bool) {
-			program.mute.restore();
+			program.mute.restore({});
 		};
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"-a", "-b"});
 	}
 	CHECK(program.mute.journal().empty());
@@ -391,7 +399,7 @@ TEST_CASE("a restore can come twice")
 TEST_CASE("a restore before any airing does nothing")
 {
 	Program program;
-	CHECK_FALSE(program.mute.restore());
+	CHECK_FALSE(program.mute.restore({}));
 	CHECK(program.sources.calls.empty());
 }
 
@@ -402,7 +410,7 @@ TEST_CASE("a restore leaves alone what is gone or no longer muted")
 	program.sources.takeCalls();
 	program.sources.remove("a");
 	program.sources.set("b", false);
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-c"});
 	CHECK(program.mute.journal().empty());
 }
@@ -418,7 +426,7 @@ TEST_CASE("a source that comes back during the airing is given back")
 	WalkedSource again = audibleInput("a");
 	again.muted = true;
 	program.sources.add(again);
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK_FALSE(program.sources.isMuted("a"));
 	CHECK_FALSE(program.sources.isMuted("b"));
 }
@@ -443,7 +451,7 @@ TEST_CASE("a source muted since the walk is the user's")
 
 	program.sources.set("a", false);
 	program.mute.walkAgain(program.sources.walk({"a", "b"}));
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+b", "-b"});
 }
 
@@ -480,7 +488,7 @@ TEST_CASE("a change from outside hands the source back for the whole airing")
 	program.mute.walkAgain(program.sources.walk({"a", "b"}));
 	CHECK(program.mute.journal() == Journal{entryOf("b")});
 	CHECK(program.sources.calls.empty());
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-b"});
 	CHECK(program.sources.isMuted("a") == leftMuted);
 }
@@ -514,7 +522,7 @@ TEST_CASE("what goes live during the airing is muted and given back")
 	program.mute.walkAgain(program.sources.walk({"b", "c"}));
 	CHECK(program.sources.takeCalls() == Calls{"+a", "+b", "+c"});
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b"), entryOf("c")});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-b", "-c"});
 }
 
@@ -528,7 +536,7 @@ TEST_CASE("a source found muted stays the user's for the whole airing")
 	program.sources.set("a", false);
 	program.sources.set("b", false);
 	program.mute.walkAgain(program.sources.walk({"a", "b"}));
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls.empty());
 
 	// The next replay is another matter.
@@ -541,7 +549,7 @@ TEST_CASE("a walk off air mutes nothing")
 	Program program;
 	program.mute.walkAgain(program.sources.walk({"a"}));
 	program.mute.start(program.sources.walk({"b"}));
-	program.mute.restore();
+	program.mute.restore({});
 	program.sources.takeCalls();
 	program.mute.walkAgain(program.sources.walk({"a", "b"}));
 	CHECK(program.sources.calls.empty());
@@ -556,7 +564,7 @@ TEST_CASE("a start during an airing goes on with it")
 	program.sources.set("b", false);
 	program.mute.start(program.sources.walk({"a", "b", "c"}));
 	CHECK(program.sources.takeCalls() == Calls{"+a", "+c"});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-c"});
 }
 
@@ -566,7 +574,7 @@ TEST_CASE("a private source is muted and given back but not journaled")
 	program.sources.add(privateInput("copy", "window"));
 	program.mute.start(program.sources.walk({"a", "copy"}));
 	CHECK(program.mute.journal() == Journal{entryOf("a")});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+a", "+copy", "-a", "-copy"});
 }
 
@@ -584,7 +592,7 @@ TEST_CASE("a private copy that inherited the mute is given back")
 		program.mute.walkAgain(program.sources.walk({"copy"}));
 		CHECK(program.sources.calls.empty());
 		CHECK(program.mute.journal() == Journal{entryOf("a")});
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK_FALSE(program.sources.isMuted("copy"));
 	}
 	SECTION("unless it was changed since")
@@ -592,7 +600,7 @@ TEST_CASE("a private copy that inherited the mute is given back")
 		program.mute.walkAgain(program.sources.walk({"copy"}));
 		program.changeOutside("copy", true);
 		program.mute.walkAgain(program.sources.walk({"copy"}));
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.isMuted("copy"));
 	}
 	CHECK_FALSE(program.sources.isMuted("a"));
@@ -616,7 +624,7 @@ TEST_CASE("a private copy of a source renamed since its mute is given back")
 	program.mute.walkAgain(program.sources.walk({"copy", "a"}));
 	CHECK(program.sources.calls.empty());
 	CHECK(program.mute.journal() == Journal{{"a", "new name"}});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-copy"});
 }
 
@@ -662,6 +670,94 @@ TEST_CASE("a crash during the replay does not open a source the user muted")
 	}
 }
 
+TEST_CASE("a copy that no walk met during the airing is given back at its end")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.add(mutedCopy("copy", "name of a"));
+	program.sources.takeCalls();
+
+	SECTION("met by the last walk")
+	{
+		program.mute.restore(program.sources.walk({"b", "copy"}));
+		CHECK(program.sources.calls == Calls{"-a", "-b", "-copy"});
+	}
+	SECTION("met by a walk that comes late")
+	{
+		program.mute.restore({});
+		program.mute.walkAgain(program.sources.walk({"copy"}));
+		CHECK(program.sources.calls == Calls{"-a", "-b", "-copy"});
+	}
+	SECTION("met by the last walk of a second restore")
+	{
+		program.mute.restore({});
+		program.mute.restore(program.sources.walk({"copy"}));
+		CHECK(program.sources.calls == Calls{"-a", "-b", "-copy"});
+	}
+	CHECK(program.mute.journal().empty());
+}
+
+TEST_CASE("a copy of a source that the user opened is given back")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.add(mutedCopy("copy", "name of a"));
+	program.changeOutside("a", false);
+	SECTION("met during the airing")
+	{
+		program.mute.walkAgain(program.sources.walk({"b", "copy"}));
+		program.mute.restore({});
+	}
+	SECTION("met by the last walk")
+	{
+		program.mute.restore(program.sources.walk({"b", "copy"}));
+	}
+	CHECK_FALSE(program.sources.isMuted("copy"));
+	CHECK_FALSE(program.sources.isMuted("b"));
+}
+
+TEST_CASE("a copy the user mutes after the replay stays theirs")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a"}));
+	program.mute.restore({});
+	program.sources.add(privateInput("copy", "name of a"));
+	program.changeOutside("copy", true);
+	program.mute.walkAgain(program.sources.walk({"copy"}));
+	program.mute.restore(program.sources.walk({"copy"}));
+	CHECK(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("what an airing muted says nothing of the copies in the next one")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a"}));
+	program.mute.restore({});
+	program.sources.add(mutedCopy("copy", "name of a"));
+	program.mute.start(program.sources.walk({"b"}));
+	program.mute.walkAgain(program.sources.walk({"copy"}));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a copy the user mutes before a replay that cuts a give back stays theirs")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of b"));
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			program.sources.onSignal = nullptr;
+			program.changeOutside("copy", true);
+			program.mute.start(program.sources.walk({"b", "copy"}));
+		}
+	};
+	program.mute.restore({});
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("copy"));
+	CHECK_FALSE(program.sources.isMuted("b"));
+}
+
 TEST_CASE("an inherited copy met while the program is given back is given back too")
 {
 	Program program;
@@ -674,7 +770,7 @@ TEST_CASE("an inherited copy met while the program is given back is given back t
 			program.mute.walkAgain(program.sources.walk({"c", "copy"}));
 		}
 	};
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+a", "+b", "-a", "-b", "-copy"});
 }
 
@@ -689,7 +785,7 @@ TEST_CASE("a copy the user mutes while the program is given back stays theirs")
 			program.mute.walkAgain(program.sources.walk({"copy"}));
 		}
 	};
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+a", "+b", "-a", "-b"});
 	CHECK(program.sources.isMuted("copy"));
 }
@@ -699,6 +795,7 @@ TEST_CASE("a muted source that inherited nothing stays the user's")
 	Program program;
 	std::vector<std::string> first{"a"};
 	WalkedSource other = privateInput("other", "name of a");
+	bool bMuted = false;
 
 	SECTION("a private one met in the first walk")
 	{
@@ -718,10 +815,11 @@ TEST_CASE("a muted source that inherited nothing stays the user's")
 		first = {"a", "copy"};
 		other.name = "window";
 	}
-	SECTION("a private one with the name of one handed back")
+	SECTION("a private one with the name of one the user muted")
 	{
 		first = {"a", "b"};
 		other.name = "name of b";
+		bMuted = true;
 	}
 	SECTION("a private one without a name")
 	{
@@ -736,8 +834,9 @@ TEST_CASE("a muted source that inherited nothing stays the user's")
 	program.sources.add(other);
 	program.mute.start(program.sources.walk(first));
 	program.changeOutside("b", false);
+	program.changeOutside("b", bMuted);
 	program.mute.walkAgain(program.sources.walk({"a", "other"}));
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.isMuted("other"));
 	CHECK_FALSE(program.sources.isMuted("a"));
 }
@@ -750,23 +849,23 @@ TEST_CASE("a restore says whether the file still has mutes to take out")
 	{
 		program.mute.saved();
 		program.mute.start(program.sources.walk({"a"}));
-		CHECK_FALSE(program.mute.restore());
+		CHECK_FALSE(program.mute.restore({}));
 	}
 	SECTION("until a save after a save on air")
 	{
 		program.mute.start(program.sources.walk({"a"}));
 		program.mute.saved();
-		CHECK(program.mute.restore());
-		CHECK(program.mute.restore());
+		CHECK(program.mute.restore({}));
+		CHECK(program.mute.restore({}));
 		program.mute.saved();
-		CHECK_FALSE(program.mute.restore());
+		CHECK_FALSE(program.mute.restore({}));
 	}
 	SECTION("also when the source was handed back after the save")
 	{
 		program.mute.start(program.sources.walk({"a"}));
 		program.mute.saved();
 		program.changeOutside("a", false);
-		CHECK(program.mute.restore());
+		CHECK(program.mute.restore({}));
 	}
 	SECTION("not when a later save found everything handed back")
 	{
@@ -774,22 +873,22 @@ TEST_CASE("a restore says whether the file still has mutes to take out")
 		program.mute.saved();
 		program.changeOutside("a", false);
 		program.mute.saved();
-		CHECK_FALSE(program.mute.restore());
+		CHECK_FALSE(program.mute.restore({}));
 	}
 	SECTION("also after another airing that was not saved")
 	{
 		program.mute.start(program.sources.walk({"a"}));
 		program.mute.saved();
-		program.mute.restore();
+		program.mute.restore({});
 		program.mute.start(program.sources.walk({"b"}));
-		CHECK(program.mute.restore());
+		CHECK(program.mute.restore({}));
 	}
 	SECTION("not when only private sources were muted")
 	{
 		program.sources.add(privateInput("copy", "window"));
 		program.mute.start(program.sources.walk({"copy"}));
 		program.mute.saved();
-		CHECK_FALSE(program.mute.restore());
+		CHECK_FALSE(program.mute.restore({}));
 	}
 }
 
@@ -806,7 +905,7 @@ TEST_CASE("a mute changed from inside another one stays as it was set")
 		};
 		program.mute.start(program.sources.walk({"a", "b"}));
 		CHECK(program.mute.journal() == Journal{entryOf("b")});
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+a", "+b", "-b"});
 	}
 	SECTION("of a source muted before")
@@ -818,7 +917,7 @@ TEST_CASE("a mute changed from inside another one stays as it was set")
 		};
 		program.mute.start(program.sources.walk({"a", "b", "c"}));
 		CHECK(program.mute.journal() == Journal{entryOf("b"), entryOf("c")});
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+a", "+b", "+c", "-b", "-c"});
 	}
 	SECTION("of a source still to be muted")
@@ -830,7 +929,7 @@ TEST_CASE("a mute changed from inside another one stays as it was set")
 			}
 		};
 		program.mute.start(program.sources.walk({"a", "b", "c"}));
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+a", "-a"});
 		CHECK(program.sources.isMuted("c"));
 	}
@@ -842,8 +941,8 @@ TEST_CASE("a mute changed from inside another one stays as it was set")
 			}
 		};
 		program.mute.start(program.sources.walk({"a", "b"}));
-		program.mute.restore();
-		program.mute.restore();
+		program.mute.restore({});
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+a", "+b", "-a", "-b"});
 		CHECK(program.sources.isMuted("a"));
 	}
@@ -855,7 +954,7 @@ TEST_CASE("a mute changed from inside another one stays as it was set")
 			}
 		};
 		program.mute.start(program.sources.walk({"a", "b", "c"}));
-		program.mute.restore();
+		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+a", "+b", "+c", "-a", "-c"});
 		CHECK(program.sources.isMuted("b"));
 	}
@@ -867,7 +966,7 @@ TEST_CASE("a replay that ends while the program is being muted leaves nothing mu
 	Program program;
 	program.sources.onSignal = [&](const std::string &uuid, bool muted) {
 		if (uuid == "b" && muted) {
-			program.mute.restore();
+			program.mute.restore({});
 		}
 	};
 	program.mute.start(program.sources.walk({"a", "b", "c"}));
@@ -885,7 +984,7 @@ TEST_CASE("a walk from inside a mute mutes each source once")
 	};
 	program.mute.start(program.sources.walk({"a", "b", "c"}));
 	CHECK(program.sources.takeCalls() == Calls{"+a", "+b", "+d", "+c"});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-b", "-c", "-d"});
 }
 
@@ -900,10 +999,10 @@ TEST_CASE("a replay that starts while the program is given back finds it muted")
 			program.mute.start(program.sources.walk({"a", "b"}));
 		}
 	};
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.takeCalls() == Calls{"-a", "+a"});
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-b"});
 }
 
@@ -1140,9 +1239,9 @@ TEST_CASE("a load asks for a save until one is made")
 	SECTION("after giving something back")
 	{
 		CHECK(collection.load({{"a", "Mic"}}));
-		CHECK(collection.mute.restore());
+		CHECK(collection.mute.restore({}));
 		collection.mute.saved();
-		CHECK_FALSE(collection.mute.restore());
+		CHECK_FALSE(collection.mute.restore({}));
 	}
 	SECTION("also when nothing in the journal was found")
 	{
@@ -1151,7 +1250,7 @@ TEST_CASE("a load asks for a save until one is made")
 	SECTION("not when the journal was empty")
 	{
 		CHECK_FALSE(collection.load({}));
-		CHECK_FALSE(collection.mute.restore());
+		CHECK_FALSE(collection.mute.restore({}));
 	}
 	SECTION("not when its entries said nothing")
 	{
@@ -1175,20 +1274,30 @@ TEST_CASE("a load forgets the collection before it")
 	}
 	SECTION("after the replay")
 	{
-		CHECK(program.mute.restore());
+		CHECK(program.mute.restore({}));
 		program.sources.takeCalls();
 		CHECK_FALSE(program.mute.load({}, program.sources.all()));
 	}
 
 	CHECK(program.mute.journal().empty());
 	program.mute.walkAgain(program.sources.walk({"d"}));
-	CHECK_FALSE(program.mute.restore());
+	CHECK_FALSE(program.mute.restore({}));
 	CHECK(program.sources.calls.empty());
 
 	// What was the user's in the replay before is not in the next one.
 	program.sources.set("c", false);
 	program.mute.start(program.sources.walk({"c"}));
 	CHECK(program.sources.calls == Calls{"+c"});
+}
+
+TEST_CASE("a source without a name in the file has no copies")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("a", ""));
+	collection.sources.add(mutedCopy("other", ""));
+	collection.load(Journal{{"a", ""}});
+	collection.mute.walkAgain(collection.sources.walk({"other"}));
+	CHECK(collection.sources.calls == Calls{"-a"});
 }
 
 TEST_CASE("a copy that was the user's before a load is not after it")
@@ -1227,7 +1336,7 @@ TEST_CASE("a collection loaded with the journal of a replay on air is given back
 	SECTION("with the replay ended by then")
 	{
 		const std::vector<WalkedSource> loaded = program.sources.all();
-		program.mute.restore();
+		program.mute.restore({});
 		for (const WalkedSource &source : loaded) {
 			program.sources.add(source);
 		}
@@ -1269,7 +1378,7 @@ TEST_CASE("a replay that starts while a load gives the program back mutes all of
 	program.mute.load(Journal{entryOf("a"), entryOf("b"), entryOf("c")}, program.sources.all());
 	CHECK(program.sources.takeCalls() == Calls{"-a", "+a", "+c"});
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b"), entryOf("c")});
-	program.mute.restore();
+	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-b", "-c"});
 }
 
@@ -1316,7 +1425,7 @@ TEST_CASE("a hundred thousand sources do not hang a load or a walk")
 		mute.start(sources);
 		start = std::clock();
 		mute.walkAgain(copies);
-		mute.restore();
+		mute.restore({});
 		CHECK(collection.calls.size() == 3 * kCount);
 	}
 	CHECK((std::clock() - start) / CLOCKS_PER_SEC < 20);

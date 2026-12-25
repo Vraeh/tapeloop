@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <set>
 #include <span>
@@ -39,36 +40,57 @@ constexpr size_t kMaxDepth = 3;
 // Few enough for sources to share them often.
 const std::array<std::string, 4> kNames{"", "Camera", "Game", "Mic"};
 
+// Maybe where the policy has nothing to tell the two apart by, and either will do.
+enum class Answer { No, Maybe, Yes };
+
+// Who set the mute a source has.
+struct MuteOrigin {
+	// Of the airing that did it, or zero for the user.
+	uint64_t airing = 0;
+	// The source it was set on, which a copy takes along.
+	std::string uuid;
+};
+
 // A source of the collection, with what Tapeloop owes it.
 struct Source {
 	WalkedSource facts;
+	MuteOrigin origin;
 	bool there = true;
 	// When it was made or last came back.
 	uint64_t since = 0;
 	// Its mute is Tapeloop's, to give back.
-	bool held = false;
+	Answer held = Answer::No;
+	// It was held at some moment of this airing.
+	Answer everHeld = Answer::No;
+	// The user changed its mute during this airing, or had muted it.
+	Answer theirs = Answer::No;
 	// The names it had when the policy could look at them, since it is held.
 	std::set<std::string> names;
-	// The user changed its mute during this airing, or had muted it.
-	bool theirs = false;
-	// The user changed its mute on another thread, and the notice is still on its way.
-	bool untold = false;
+};
+
+// A change by the user whose notice is still on its way.
+struct Notice {
+	std::string uuid;
+	bool muted;
 };
 
 // What all the meetings of one source in a walk say of it.
 struct Meeting {
 	WalkedSource first;
 	bool everMuted = false;
+	// Of the mute it was met with.
+	MuteOrigin origin;
 };
 
 // A call into the policy that has not returned.
 struct Call {
-	enum class Kind { Walk, GiveBack };
-
-	Kind kind;
 	uint64_t begun;
-	uint64_t airing;
+	bool airing;
+	// How many times the program had been given back.
+	uint64_t endings;
 	std::vector<Meeting> met;
+	// The sources whose mute was judged by this call.
+	std::vector<std::string> judged;
 };
 
 struct SavedCollection {
@@ -134,36 +156,36 @@ public:
 
 	std::optional<SourceState> state(const std::string &uuid) noexcept override
 	{
-		Source *source = find(uuid);
-		if (!source || !source->there) {
-			return std::nullopt;
+		std::optional<SourceState> state;
+		if (const Source *source = find(uuid); source && source->there) {
+			state = {.name = source->facts.name, .muted = source->facts.muted};
 		}
-		// Met unmuted and muted since, by someone else.
-		if (source->facts.muted && !source->held && airing_ && metUnmuted(uuid)) {
-			source->theirs = true;
+		if (!checking_) {
+			lastRead_ = {uuid, state && state->muted};
 		}
-		return SourceState{.name = source->facts.name, .muted = source->facts.muted};
+		return state;
 	}
 
 	void setMuted(const std::string &uuid, bool muted) noexcept override
 	{
 		require(!calls_.empty() && !uuid.empty());
-		const Call &call = calls_.back();
 		Source *source = find(uuid);
-		require(source && source->there && source->facts.muted != muted && !source->theirs);
+		require(source && source->there && lastRead_.uuid == uuid && lastRead_.muted != muted);
 		if (muted) {
 			const Meeting *met = metUnmuted(uuid);
-			require(airing_ && !source->held && met && sounds(met->first));
-			source->names = {source->facts.name};
+			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
+			require(met && sounds(met->first));
+			source->origin = {.airing = airings_, .uuid = uuid};
+			source->everHeld = Answer::Yes;
+			source->names.insert(source->facts.name);
 		} else {
-			require(call.kind == Call::Kind::GiveBack && !airing_ && source->held);
+			require(!airing_ && source->held != Answer::No);
 		}
-		source->held = muted;
+		source->held = muted ? Answer::Yes : Answer::No;
+		source->theirs = Answer::No;
 		// Before the mute is in place, as a save could come at any moment after it.
 		checkJournal();
 		source->facts.muted = muted;
-		// A notice of a change that this one overwrites is dropped.
-		source->untold = false;
 
 		// OBS signals the change now, and whoever listens can do anything.
 		if (listening_ && calls_.size() <= kMaxDepth) {
@@ -199,7 +221,7 @@ private:
 				const uint8_t how = input_.byte();
 				changeByUser(*source, (how & 1) != 0);
 				if ((how & 2) == 0) {
-					tell(*source);
+					tellAll();
 				}
 			}
 			break;
@@ -215,6 +237,10 @@ private:
 		case 10:
 			if (Source *source = pick()) {
 				source->there = false;
+				if (source->facts.isPrivate) {
+					// Gone for good, and nothing shows when the policy lets go of it.
+					source->held = std::min(source->held, Answer::Maybe);
+				}
 			}
 			break;
 		case 11:
@@ -302,6 +328,7 @@ private:
 		source.facts.mixers = (odd & 0x10) != 0 ? 0xC0 : (odd & 0x20) != 0 ? 0x20 : 0xFF;
 		source.facts.monitorOnly = (odd & 0x40) != 0;
 		source.facts.muted = (odd & 0x80) != 0;
+		source.origin.uuid = source.facts.uuid;
 		source.since = ++clock_;
 		sources_.push_back(source);
 	}
@@ -318,6 +345,7 @@ private:
 		copy.facts = original->facts;
 		copy.facts.uuid = newUuid(order);
 		copy.facts.isPrivate = true;
+		copy.origin = original->origin;
 		copy.since = ++clock_;
 		sources_.push_back(copy);
 	}
@@ -339,36 +367,39 @@ private:
 	void changeByUser(Source &source, bool muted)
 	{
 		source.facts.muted = muted;
-		source.untold = true;
+		source.origin = {.airing = 0, .uuid = source.facts.uuid};
+		notices_.push_back({source.facts.uuid, muted});
 	}
 
-	bool givingBack() const
+	bool untold(const Source &source) const
 	{
-		return std::any_of(calls_.begin(), calls_.end(),
-				   [](const Call &call) { return call.kind == Call::Kind::GiveBack; });
+		return std::any_of(notices_.begin(), notices_.end(),
+				   [&](const Notice &notice) { return notice.uuid == source.facts.uuid; });
 	}
 
-	void tell(Source &source)
-	{
-		source.untold = false;
-		source.held = false;
-		source.theirs = source.theirs || airing_ || givingBack();
-		mute_->changedOutside(source.facts.uuid);
-	}
-
+	// The notices in the order of the changes, as whoever uses the policy has to tell them.
 	void tellAll()
 	{
-		for (Source &source : sources_) {
-			if (source.untold) {
-				tell(source);
+		while (!notices_.empty()) {
+			const Notice notice = notices_.front();
+			notices_.pop_front();
+			if (Source *source = find(notice.uuid)) {
+				source->held = Answer::No;
+				source->theirs = Answer::Yes;
 			}
+			mute_->changedOutside(notice.uuid);
 		}
 	}
 
+	struct Met {
+		WalkedSource facts;
+		MuteOrigin origin;
+	};
+
 	// The sources met, some more than once, while the user goes on changing mutes.
-	std::vector<WalkedSource> readWalk()
+	std::vector<Met> readWalk()
 	{
-		std::vector<WalkedSource> met;
+		std::vector<Met> met;
 		const size_t count = input_.byte() % (kMaxMeetings + 1);
 		for (size_t i = 0; i < count; ++i) {
 			Source *source = pick();
@@ -376,7 +407,7 @@ private:
 			if (!source) {
 				continue;
 			}
-			met.push_back(source->facts);
+			met.push_back({source->facts, source->origin});
 			if ((change & 1) != 0) {
 				changeByUser(*source, (change & 2) != 0);
 			}
@@ -384,119 +415,201 @@ private:
 		return met;
 	}
 
-	static std::vector<Meeting> summarize(const std::vector<WalkedSource> &walk)
+	static std::vector<Meeting> summarize(const std::vector<Met> &walk)
 	{
 		std::vector<Meeting> met;
-		for (const WalkedSource &source : walk) {
+		for (const Met &source : walk) {
 			const auto before = std::find_if(met.begin(), met.end(), [&](const Meeting &meeting) {
-				return meeting.first.uuid == source.uuid;
+				return meeting.first.uuid == source.facts.uuid;
 			});
 			if (before != met.end()) {
-				before->everMuted = before->everMuted || source.muted;
-			} else if (!source.uuid.empty()) {
-				met.push_back({source, source.muted});
+				if (source.facts.muted) {
+					before->everMuted = true;
+					before->origin = source.origin;
+				}
+			} else if (!source.facts.uuid.empty()) {
+				met.push_back({source.facts, source.facts.muted, source.origin});
 			}
 		}
 		return met;
 	}
 
-	// Whose each source found muted is.
-	void judgeMuted(const std::vector<Meeting> &met)
+	// Whether the policy can take a muted source with this name for a copy of this one.
+	static bool passesFor(const Source &original, const std::string &name)
 	{
-		// A copy has the name its original had when it was made.
-		std::set<std::string> heldNames;
+		return original.everHeld != Answer::No && !original.facts.isPrivate && !name.empty() &&
+		       original.names.contains(name) &&
+		       (original.held != Answer::No || (original.there && !original.facts.muted));
+	}
+
+	// Whether a source found muted has a mute of Tapeloop's: by who set it, on the source or
+	// on the one it was copied from.
+	Answer mutedByTapeloop(const Meeting &meeting)
+	{
+		if (!meeting.first.isPrivate) {
+			return Answer::No;
+		}
+		const std::string &name = meeting.first.name;
+		if (meeting.origin.airing != 0) {
+			// Nothing tells it from the user's once its original is the user's, has a
+			// name the policy never saw, or was muted by an airing before this one.
+			const Source *original = find(meeting.origin.uuid);
+			const bool known = meeting.origin.airing == airings_ && original &&
+					   original->everHeld == Answer::Yes && passesFor(*original, name);
+			return known ? Answer::Yes : Answer::Maybe;
+		}
+		// Nor from Tapeloop's when it has the name of a source that is.
+		const bool looksHeld = std::any_of(sources_.begin(), sources_.end(),
+						   [&](const Source &source) { return passesFor(source, name); });
+		return looksHeld ? Answer::Maybe : Answer::No;
+	}
+
+	void judgeMuted(Call &call)
+	{
 		for (Source &source : sources_) {
-			if (source.held && !source.facts.isPrivate) {
-				if (source.there) {
-					source.names.insert(source.facts.name);
-				}
-				heldNames.insert(source.names.begin(), source.names.end());
+			if (source.there && source.everHeld != Answer::No) {
+				source.names.insert(source.facts.name);
 			}
 		}
-		for (const Meeting &meeting : met) {
+		for (const Meeting &meeting : call.met) {
 			Source *source = find(meeting.first.uuid);
-			if (!meeting.everMuted || source->held || source->theirs) {
+			if (!meeting.everMuted || source->held != Answer::No || source->theirs != Answer::No) {
 				continue;
 			}
-			const std::string &name = meeting.first.name;
-			if (source->facts.isPrivate && !name.empty() && heldNames.contains(name)) {
-				source->held = true;
-			} else {
-				source->theirs = true;
+			const Answer answer = mutedByTapeloop(meeting);
+			source->held = answer;
+			source->everHeld = std::max(source->everHeld, answer);
+			source->theirs = answer == Answer::Yes  ? Answer::No
+					 : answer == Answer::No ? Answer::Yes
+								: Answer::Maybe;
+			call.judged.push_back(source->facts.uuid);
+		}
+	}
+
+	void endAiring()
+	{
+		airing_ = false;
+		++endings_;
+	}
+
+	void beginAiring()
+	{
+		airing_ = true;
+		const auto isHeld = [](Answer least) {
+			return [least](const Source &source) {
+				return source.held >= least;
+			};
+		};
+		if (std::any_of(sources_.begin(), sources_.end(), isHeld(Answer::Yes))) {
+			return;
+		}
+		// A private one that may be held may keep what the airing before knew.
+		const Answer most = std::any_of(sources_.begin(), sources_.end(), isHeld(Answer::Maybe)) ? Answer::Maybe
+													 : Answer::No;
+		++airings_;
+		for (Source &source : sources_) {
+			source.theirs = std::min(source.theirs, most);
+			source.everHeld = std::min(source.everHeld, most);
+			if (most == Answer::No) {
+				source.names.clear();
 			}
 		}
+	}
+
+	std::vector<WalkedSource> beginCall(const std::vector<Met> &walk)
+	{
+		Call call{.begun = ++clock_,
+			  .airing = airing_,
+			  .endings = endings_,
+			  .met = summarize(walk),
+			  .judged = {}};
+		judgeMuted(call);
+		calls_.push_back(std::move(call));
+		std::vector<WalkedSource> facts;
+		for (const Met &source : walk) {
+			facts.push_back(source.facts);
+		}
+		return facts;
 	}
 
 	void walk(bool start)
 	{
 		tellAll();
-		const std::vector<WalkedSource> walk = readWalk();
+		const std::vector<Met> met = readWalk();
 		if (start && !airing_) {
-			airing_ = true;
-			++airings_;
-			for (Source &source : sources_) {
-				source.theirs = false;
-			}
+			beginAiring();
 		}
-		const std::vector<Meeting> met = summarize(walk);
-		judgeMuted(met);
-		calls_.push_back({Call::Kind::Walk, ++clock_, airings_, met});
+		const std::vector<WalkedSource> walk = beginCall(met);
 		if (start) {
 			mute_->start(walk);
 		} else {
 			mute_->walkAgain(walk);
 		}
+		checkJournal();
 		const Call call = std::move(calls_.back());
 		calls_.pop_back();
-		checkJournal();
-		if (!airing_ || airings_ != call.airing) {
+		if (!airing_) {
+			checkGivenBack();
+			return;
+		}
+		if (!call.airing || endings_ != call.endings) {
 			return;
 		}
 		for (const Meeting &meeting : call.met) {
 			const Source *source = find(meeting.first.uuid);
 			if (meeting.everMuted || !sounds(meeting.first) || !source || !source->there ||
-			    source->since > call.begun || source->theirs || source->untold) {
+			    source->since > call.begun || source->theirs != Answer::No || untold(*source)) {
 				continue;
 			}
-			require(source->held && source->facts.muted);
+			require(source->held == Answer::Yes && source->facts.muted);
 		}
 	}
 
 	void restore()
 	{
 		tellAll();
-		airing_ = false;
-		calls_.push_back({Call::Kind::GiveBack, ++clock_, airings_, {}});
-		checkGivenBack(mute_->restore());
-	}
-
-	void checkGivenBack(bool saveNeeded)
-	{
+		const std::vector<Met> met = readWalk();
+		endAiring();
+		const std::vector<WalkedSource> walk = beginCall(met);
+		const bool saveNeeded = mute_->restore(walk);
 		calls_.pop_back();
 		require(saveNeeded == mutesInFile_);
+		checkGivenBack();
+	}
+
+	void checkGivenBack()
+	{
 		// A replay that started meanwhile keeps what was still held.
 		if (airing_) {
 			return;
 		}
 		for (Source &source : sources_) {
-			require(!source.held || !source.there || !source.facts.muted || source.untold);
-			source.held = false;
+			require(source.held != Answer::Yes || !source.there || !source.facts.muted || untold(source));
+			source.held = Answer::No;
 		}
-		require(mute_->journal().empty());
+		require(journalNow().empty());
+	}
+
+	Journal journalNow()
+	{
+		checking_ = true;
+		Journal journal = mute_->journal();
+		checking_ = false;
+		return journal;
 	}
 
 	void save()
 	{
 		tellAll();
 		checkJournal();
-		saved_.journal = mute_->journal();
-		require(decodeMuteJournal(saved_.journal) == saved_.journal);
 		saved_.sources.clear();
 		for (const Source &source : sources_) {
 			if (source.there && !source.facts.isPrivate) {
 				saved_.sources.push_back(source);
 			}
 		}
+		saved_.journal = journalNow();
+		require(decodeMuteJournal(saved_.journal) == saved_.journal);
 		mute_->saved();
 		mutesInFile_ = !saved_.journal.empty();
 	}
@@ -575,6 +688,7 @@ private:
 		}
 
 		std::vector<WalkedSource> loaded;
+		++airings_;
 		for (Source &source : sources_) {
 			if (duplicated && !source.facts.uuid.empty()) {
 				source.facts.uuid = newUuid(input_.byte());
@@ -586,21 +700,29 @@ private:
 			if (ownJournal && fromFile) {
 				// Nobody edited the file, so it owes what was held when it was saved. A
 				// duplicate has only the names to say it, when they can.
-				require(owed == source.held || (duplicated && !owed));
-				owed = source.held && (!duplicated || hasOwnName(source.facts));
+				const bool wasHeld = source.held == Answer::Yes;
+				require(owed == wasHeld || (duplicated && !owed));
+				owed = wasHeld && (!duplicated || hasOwnName(source.facts));
 			}
-			source.held = owed && source.facts.muted;
+			source.held = owed && source.facts.muted ? Answer::Yes : Answer::No;
+			source.everHeld = source.held;
+			source.theirs = Answer::No;
 			source.names = {source.facts.name};
-			source.theirs = false;
-			source.untold = false;
+			if (source.held == Answer::Yes) {
+				source.origin = {.airing = airings_, .uuid = source.facts.uuid};
+			}
 			source.since = ++clock_;
 		}
+		notices_.clear();
 		const Journal expected = expectedDecode(journal);
 		require(decodeMuteJournal(journal) == expected);
 		mutesInFile_ = !expected.empty();
-		airing_ = false;
-		calls_.push_back({Call::Kind::GiveBack, ++clock_, airings_, {}});
-		checkGivenBack(mute_->load(journal, loaded));
+		endAiring();
+		beginCall({});
+		const bool saveNeeded = mute_->load(journal, loaded);
+		calls_.pop_back();
+		require(saveNeeded == mutesInFile_);
+		checkGivenBack();
 	}
 
 	// The journal has every public source held, with its name of now, and no other. It can
@@ -608,18 +730,23 @@ private:
 	// giving back.
 	void checkJournal()
 	{
-		const Journal journal = mute_->journal();
+		const Journal journal = journalNow();
 		size_t explained = 0;
 		for (Source &source : sources_) {
-			const MuteJournalEntry listed{.uuid = source.facts.uuid,
-						      .name = source.there ? source.facts.name : ""};
-			if (std::find(journal.begin(), journal.end(), listed) != journal.end()) {
-				require(source.held && !source.facts.isPrivate);
+			const auto entry =
+				std::find_if(journal.begin(), journal.end(), [&](const MuteJournalEntry &listed) {
+					return listed.uuid == source.facts.uuid;
+				});
+			if (entry != journal.end()) {
+				require(source.held != Answer::No && !source.facts.isPrivate);
+				require(entry->name == (source.there ? source.facts.name : ""));
+				source.held = Answer::Yes;
 				++explained;
-			} else if (source.held && !source.facts.isPrivate) {
-				require(source.untold || (!source.there && givingBack()));
-				source.held = false;
-				source.theirs = airing_;
+			} else if (source.held != Answer::No && !source.facts.isPrivate) {
+				require(source.held == Answer::Maybe || source.theirs == Answer::Yes ||
+					untold(source) || (!source.there && !airing_));
+				source.held = Answer::No;
+				source.theirs = std::max(source.theirs, Answer::Maybe);
 			}
 		}
 		require(explained == journal.size());
@@ -631,13 +758,18 @@ private:
 	SavedCollection saved_;
 	std::optional<ProgramMute> mute_;
 	std::vector<Call> calls_;
+	std::deque<Notice> notices_;
+	Notice lastRead_{};
 	uint64_t clock_ = 0;
 	uint64_t uuidsMade_ = 0;
 	uint64_t airings_ = 0;
+	uint64_t endings_ = 0;
 	bool airing_ = false;
 	bool mutesInFile_ = false;
 	// Whether something acts on the signals of the policy's own mutes.
 	bool listening_ = false;
+	// The journal is asked for by a check, which is no moment for anything to happen.
+	bool checking_ = false;
 };
 
 } // namespace
