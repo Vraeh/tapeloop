@@ -67,7 +67,7 @@ void addTransitions(QComboBox &combo, const std::string &picked, const std::vect
 } // namespace
 
 AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,
-				     const TextLookup &text, QWidget *parent)
+				     const TextLookup &text, const ReplayAudioOptions &audio, QWidget *parent)
 	: QDialog(parent),
 	  videoFilters_{filter(text("AirSettings.VideoFiles"), kVideoPatterns),
 			filter(text("AirSettings.AllFiles"), "*")},
@@ -81,6 +81,7 @@ AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vect
 				  current.intro, current.into, transitions, text));
 	layout->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
 				  text("AirSettings.Outro"), current.outro, current.back, transitions, text));
+	layout->addWidget(addReplayAudio(audio, text));
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -163,6 +164,32 @@ QGroupBox *AirSettingsDialog::addPart(Part &part, const QString &name, const QSt
 	return box;
 }
 
+QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, const TextLookup &text)
+{
+	auto *box = new QGroupBox(text("AirSettings.ReplayAudio"), this);
+	audioSource_ = new QComboBox(box);
+	audioSource_->setObjectName("replayAudioSource");
+	audioSource_->addItem(text("AirSettings.None"), QString());
+	for (const AudioSourceChoice &source : audio.sources) {
+		const QString name = QString::fromStdString(source.name);
+		audioSource_->addItem(source.missing ? text("AirSettings.MissingAudioSource").arg(name) : name,
+				      QString::fromStdString(source.uuid));
+	}
+	audioSource_->setCurrentIndex(audioSource_->findData(QString::fromStdString(audio.current.uuid)));
+	audioSource_->setEnabled(audio.supported);
+	currentAudio_ = audio.current;
+	currentAudioIndex_ = audioSource_->currentIndex();
+
+	auto *form = new QFormLayout(box);
+	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);
+	if (!audio.supported) {
+		auto *reason = new QLabel(text("AirSettings.NoReplayAudio"), box);
+		reason->setObjectName("replayAudioReason");
+		form->addRow(reason);
+	}
+	return box;
+}
+
 void AirSettingsDialog::browse(const Part &part)
 {
 	// Not run with exec(): its nested event loop could outlive this dialog. As a child,
@@ -208,6 +235,18 @@ AirSettings AirSettingsDialog::chosen() const
 	settings.outro = mediaOf(outro_);
 	settings.back = transitionOf(outro_);
 	return settings;
+}
+
+ReplayAudioSource AirSettingsDialog::chosenAudio() const
+{
+	// The text of a missing source is not its name, and only the current one can be missing.
+	if (audioSource_->currentIndex() == currentAudioIndex_) {
+		return currentAudio_;
+	}
+	if (audioSource_->currentIndex() == 0) {
+		return {};
+	}
+	return {audioSource_->currentData().toString().toStdString(), audioSource_->currentText().toStdString()};
 }
 
 } // namespace tapeloop::ui
