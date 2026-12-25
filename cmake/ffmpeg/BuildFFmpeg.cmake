@@ -1,6 +1,7 @@
 # Builds the FFmpeg that Tapeloop links statically: the H.264 and HEVC decoders and
 # parsers for playback, the MP4 muxer and the file protocol for the export of replays,
-# with the one parser the muxer needs to compile, and nothing else, under the LGPL (no
+# with the one parser the muxer needs to compile, the AAC encoder and decoder whose cost
+# is measured for the audio of replays, and nothing else, under the LGPL (no
 # --enable-gpl, no --enable-version3), and on Windows the D3D11VA hwaccels. Run in
 # script mode:
 #
@@ -32,7 +33,8 @@ set(
   --disable-avdevice
   --disable-swscale
   --disable-swresample
-  --enable-decoder=h264,hevc
+  --enable-encoder=aac
+  --enable-decoder=h264,hevc,aac
   --enable-parser=h264,hevc
   --enable-muxer=mp4
   --enable-protocol=file
@@ -79,6 +81,7 @@ set(
   "libavutil/avsscanf.c|MIT|Permission is hereby granted"
   "libavutil/fixed_dsp.c|BSD-3-Clause|Redistribution and use"
   "libavutil/fixed_dsp.h|BSD-3-Clause|Redistribution and use"
+  "libavutil/softfloat_tables.h|BSD-3-Clause|Redistribution and use"
   "libavutil/uuid.c|BSD-3-Clause|Redistribution and use"
   "libavutil/x86/x86inc.asm|ISC|Permission to use"
 )
@@ -253,6 +256,8 @@ set(
   required
   CONFIG_H264_DECODER
   CONFIG_HEVC_DECODER
+  CONFIG_AAC_ENCODER
+  CONFIG_AAC_DECODER
   CONFIG_H264_PARSER
   CONFIG_HEVC_PARSER
   HAVE_THREADS
