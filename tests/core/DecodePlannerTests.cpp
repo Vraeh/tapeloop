@@ -654,6 +654,43 @@ TEST_CASE("DecodePlanner keeps the next clip's frames within the byte cap set be
 	}
 }
 
+TEST_CASE("DecodePlanner takes another byte cap in the middle of a clip")
+{
+	FakeDecoder decoder = makeDecoder();
+	decoder.frameBytes = 100;
+	DecodePlannerConfig config;
+	config.maxBytes = 1000;
+	DecodePlanner planner(decoder, config);
+	planner.load(makeClip({{VideoCodec::H264, {}, 3}}));
+	REQUIRE(shows(planner, decoder, kGopLength + 9));
+	CHECK(planner.heldFrames() == 10);
+
+	// A smaller one gives nothing back by itself, and is kept to from the next frame on.
+	planner.setMaxBytes(300);
+	CHECK(planner.heldFrames() == 10);
+	REQUIRE(shows(planner, decoder, kGopLength + 10));
+	CHECK(planner.heldBytes() <= 300);
+
+	// Every frame still comes out, both ways, while the cap goes up and down.
+	for (const bool backward : {false, true}) {
+		for (int64_t step = 0; step < 3 * kGopLength; ++step) {
+			const int64_t frame = backward ? 3 * kGopLength - 1 - step : step;
+			CAPTURE(backward, frame);
+			REQUIRE(shows(planner, decoder, frame));
+			if (step % 7 == 0) {
+				planner.setMaxBytes(static_cast<size_t>(1 + step * 13 % 40) * 100);
+			}
+			const uint64_t before = planner.work().framesReceived;
+			REQUIRE(planner.prefetch(backward ? PlayDirection::Backward : PlayDirection::Forward) ==
+				DecodeStatus::Ok);
+			if (planner.work().framesReceived != before) {
+				CHECK(planner.heldBytes() <= planner.maxBytes());
+			}
+			REQUIRE(shows(planner, decoder, frame));
+		}
+	}
+}
+
 TEST_CASE("DecodePlanner shows a frame larger than the byte cap and keeps only it")
 {
 	FakeDecoder decoder = makeDecoder();

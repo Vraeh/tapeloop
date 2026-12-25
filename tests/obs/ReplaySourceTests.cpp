@@ -826,6 +826,9 @@ TEST_CASE("what a machine tells of its memory says where a replay's frames are",
 	// What cannot be read never cuts the default short.
 	CHECK(playerMemory(std::nullopt, 8192 * kMiB).onGpu == FrameMemory::System);
 	CHECK(playerMemory(tapeloop::obs::AdapterMemory{0, false}, 8192 * kMiB).onGpu == FrameMemory::System);
+	// Nor does an integrated adapter whose driver does not say it is one.
+	CHECK(defaultCache(playerMemory(tapeloop::obs::AdapterMemory{128 * kMiB, false}, 8192 * kMiB)) == 512);
+	CHECK(playerMemory(tapeloop::obs::AdapterMemory{512 * kMiB, false}, 8192 * kMiB).onGpu == FrameMemory::Video);
 	CHECK(defaultCache(playerMemory(std::nullopt, 8192 * kMiB)) == 512);
 	CHECK(defaultCache(playerMemory(std::nullopt, 0)) == 512);
 }

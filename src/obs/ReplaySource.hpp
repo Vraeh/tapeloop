@@ -23,7 +23,8 @@ inline constexpr const char *kReplaySourceId = "tapeloop_replay_player";
 // The memory of a machine for its players, from what its render adapter tells, if it
 // does, and its system memory in bytes, zero when that cannot be read. An adapter that
 // does not tell counts as an integrated one: a quarter of system memory holds the default
-// cache, which a wrong guess at the adapter's own memory might cut short.
+// cache, which a wrong guess at the adapter's own memory might cut short. So does one with
+// less memory than that cache, as a driver may not say that its adapter is integrated.
 PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t system) noexcept;
 
 // Every player of the type makes its decoders with a copy of decoders, and keeps decoded

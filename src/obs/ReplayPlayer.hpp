@@ -62,8 +62,8 @@ struct PlayerState {
 struct PlayerMemory {
 	// A system size nobody could read leaves room for the default cache and no more.
 	MemorySizes sizes{0, uint64_t{4} * kDefaultDecodedCacheBytes};
-	// Where a decoder asked for pictures on the GPU keeps its frames. One asked for
-	// pictures in memory keeps them in system memory.
+	// Where the frames of the pictures on the GPU are. Those of a picture in memory are in
+	// system memory, even from a decoder asked for the GPU.
 	FrameMemory onGpu = FrameMemory::System;
 };
 
@@ -131,7 +131,8 @@ public:
 	// one loaded last keeps what it had. Kept within cacheBounds(). From any thread, as
 	// the two below.
 	void setCacheSize(int64_t mib) noexcept;
-	// The sizes this machine allows, by the memory the frames are decoded into.
+	// The sizes this machine allows, by the memory the last picture decoded was in. Before
+	// the first, a player with GpuPictures expects them on the GPU.
 	DecodedCacheBounds cacheBounds() const noexcept;
 	// What the clip the decoder took last may take, in bytes; zero before the first.
 	size_t cacheBytes() const noexcept { return cacheBytes_; }
@@ -233,6 +234,7 @@ private:
 	static void apply(Playhead &playhead, const Command &command) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;
+	void setCacheBytes(size_t bytes) noexcept;
 	// Copies a picture in memory for render(), or publishes one on the GPU; false when
 	// render() has nothing new to show.
 	bool handOff(const decode::Picture &picture, const Wanted &wanted);
@@ -300,6 +302,7 @@ private:
 	std::unique_ptr<DecodePlanner> planner_;
 	// Read from any thread.
 	std::atomic<size_t> cacheBytes_{0};
+	std::atomic<FrameMemory> framesIn_;
 	uint64_t handled_ = 0;
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;

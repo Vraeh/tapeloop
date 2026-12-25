@@ -52,7 +52,8 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu)
 	: decoders_(std::move(decoders)),
 	  memory_(memory),
-	  gpu_(gpu)
+	  gpu_(gpu),
+	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
 }
 
@@ -133,8 +134,7 @@ void ReplayPlayer::setCacheSize(int64_t mib) noexcept
 
 DecodedCacheBounds ReplayPlayer::cacheBounds() const noexcept
 {
-	const std::lock_guard lock(mutex_);
-	return decodedCacheBounds(gpu_ && !inMemory_ ? memory_.onGpu : FrameMemory::System, memory_.sizes);
+	return decodedCacheBounds(framesIn_, memory_.sizes);
 }
 
 void ReplayPlayer::play() noexcept
@@ -489,9 +489,15 @@ void ReplayPlayer::decode(Request &request) noexcept
 			}
 		}
 		if (opening && planner_) {
-			planner_->setMaxBytes(decodedCacheBytes(
-				request.cacheMiB, decoderOnGpu_ ? memory_.onGpu : FrameMemory::System, memory_.sizes));
-			cacheBytes_ = planner_->maxBytes();
+			// A decoder asked for the GPU may answer in memory, which only its pictures
+			// tell. Until the first one the frames fit in either, since lowering the cap
+			// later would give none back at once.
+			size_t bytes = decodedCacheBytes(request.cacheMiB, FrameMemory::System, memory_.sizes);
+			if (decoderOnGpu_) {
+				bytes = std::min(bytes,
+						 decodedCacheBytes(request.cacheMiB, memory_.onGpu, memory_.sizes));
+			}
+			setCacheBytes(bytes);
 			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
 		}
 		loading = false;
@@ -507,9 +513,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 		const DecodeResult result = planner_->frameAt(wanted.time);
 		// A frame that cannot be decoded leaves the one before on screen.
 		if (result.status == DecodeStatus::Ok && !(handedOff_ && handedOff_->frame == wanted.frame)) {
-			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame);
-			    picture && handOff(*picture, wanted)) {
-				handedOff_ = wanted;
+			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame)) {
+				framesIn_ = picture->texture ? memory_.onGpu : FrameMemory::System;
+				setCacheBytes(decodedCacheBytes(request.cacheMiB, framesIn_, memory_.sizes));
+				if (handOff(*picture, wanted)) {
+					handedOff_ = wanted;
+				}
 			}
 		}
 		planner_->prefetch(wanted.direction);
@@ -521,6 +530,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 			gops_.reset();
 		}
 	}
+}
+
+void ReplayPlayer::setCacheBytes(size_t bytes) noexcept
+{
+	planner_->setMaxBytes(bytes);
+	cacheBytes_ = bytes;
 }
 
 bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)

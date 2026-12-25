@@ -135,7 +135,7 @@ PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t 
 	if (system != 0) {
 		memory.sizes.system = system;
 	}
-	if (adapter && !adapter->integrated && adapter->dedicated != 0) {
+	if (adapter && !adapter->integrated && adapter->dedicated >= kDefaultDecodedCacheBytes) {
 		memory.sizes.dedicatedVideo = adapter->dedicated;
 		memory.onGpu = FrameMemory::Video;
 	}

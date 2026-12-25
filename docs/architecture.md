@@ -223,8 +223,10 @@ ahead of time. A GOP is read from its source when a pass over it starts.
 The cap is 512 MiB unless the settings say otherwise, and never more than a quarter of
 the memory the frames live in or 4 GiB, nor less than 128 MiB. A discrete adapter keeps
 the frames it decodes in its own video memory; an integrated one, and the CPU path, keep
-them in system memory. The player works the cap out for each clip it loads, so a changed
-setting leaves the clip on screen alone.
+them in system memory. So does a decoder asked for the GPU when the adapter cannot decode
+the stream, which only the pictures tell: a clip starts within the smaller of the two caps
+and takes its own with its first picture. The size set is taken when a clip is loaded, so
+a changed setting leaves the one on screen alone.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports

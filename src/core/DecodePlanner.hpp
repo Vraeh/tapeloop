@@ -100,8 +100,8 @@ public:
 	void load(std::unique_ptr<GopSource> gops);
 	void load(Clip clip) { load(std::make_unique<ClipGops>(std::move(clip))); }
 
-	// The most memory the kept frames may hold in the clips loaded from now on. Called right
-	// before load(), since what is held until then was kept within the cap it replaces.
+	// The most memory the kept frames may hold from now on. A smaller cap gives nothing back
+	// until the next frame comes out.
 	void setMaxBytes(size_t bytes) noexcept { config_.maxBytes = bytes; }
 	size_t maxBytes() const noexcept { return config_.maxBytes; }
 
