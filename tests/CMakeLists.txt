@@ -104,20 +104,17 @@ list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 catch_discover_tests(tapeloop-core-tests)
 
-# The plugin's obs_log, which is C. The fuzz build leaves it out: its instrumentation
-# flags are for Clang, and its C compiler is the system's, for FFmpeg.
+# The plugin's obs_log, which is C. The fuzz build leaves it out: no harness reaches it.
 if(NOT TAPELOOP_FUZZ)
   enable_language(C)
   add_subdirectory(plugin)
 endif()
 
 if(TAPELOOP_FUZZ)
-  # The replay readers are fuzzed through to the FFmpeg the plugin links, which is built
-  # with the C compiler: the preset names the system's, as in the libobs harness, so that
-  # both share one build.
-  enable_language(C)
+  # The replay readers are fuzzed through to FFmpeg, in a build of its own that ASan and
+  # libFuzzer see into.
   include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ffmpeg/ffmpeg.cmake")
-  tapeloop_add_ffmpeg()
+  tapeloop_add_ffmpeg(INSTRUMENTED)
   add_subdirectory(../src/decode decode)
   add_subdirectory(fuzz)
 endif()

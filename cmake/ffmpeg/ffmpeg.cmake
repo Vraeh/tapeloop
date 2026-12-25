@@ -5,6 +5,8 @@
 # tapeloop_add_ffmpeg() defines the imported targets FFmpeg::avformat, FFmpeg::avcodec and
 # FFmpeg::avutil, and the global property TAPELOOP_FFMPEG_NOTICES: the notice and license
 # files a package that links them carries.
+# tapeloop_add_ffmpeg(INSTRUMENTED) is for the fuzzers alone: the same targets from a build
+# with ASan and libFuzzer's coverage, in a directory of its own.
 include_guard(GLOBAL)
 
 set(_tapeloop_ffmpeg_dir "${CMAKE_CURRENT_LIST_DIR}")
@@ -32,6 +34,7 @@ function(_tapeloop_ffmpeg_link_libraries pc_file own_library out_variable)
 endfunction()
 
 function(tapeloop_add_ffmpeg)
+  cmake_parse_arguments(PARSE_ARGV 0 ffmpeg "INSTRUMENTED" "" "")
   if(TARGET FFmpeg::avcodec)
     return()
   endif()
@@ -51,6 +54,17 @@ function(tapeloop_add_ffmpeg)
     if(CMAKE_VS_PLATFORM_TOOLSET_VERSION)
       list(APPEND toolchain "-DVC_TOOLSET=${CMAKE_VS_PLATFORM_TOOLSET_VERSION}")
     endif()
+  endif()
+  if(ffmpeg_INSTRUMENTED)
+    # Part of the key as well, so no other caller finds this build.
+    list(APPEND toolchain "-DINSTRUMENTED=ON")
+    # The Clang that builds the fuzzers, by the name of its C driver. A C compiler of the
+    # project's own could be another one, and changing it in a configured tree makes CMake
+    # start over without the preset's other variables.
+    string(REGEX REPLACE "clang\\+\\+([^/]*)$" "clang\\1" CMAKE_C_COMPILER "${CMAKE_CXX_COMPILER}")
+    set(CMAKE_C_COMPILER_ARG1)
+    set(CMAKE_C_COMPILER_ID "${CMAKE_CXX_COMPILER_ID}")
+    set(CMAKE_C_COMPILER_VERSION "${CMAKE_CXX_COMPILER_VERSION}")
   endif()
   # Elsewhere FFmpeg is built with the project's own compiler, which its ID and version
   # name in the key: the same compiler under another name (cc, gcc) shares the build.

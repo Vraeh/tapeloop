@@ -11,9 +11,10 @@
 # -DVISUAL_STUDIO=<installation>, -DWINDOWS_SDK=<version> and -DVC_TOOLSET=<version>
 # pick the compiler the plugin uses; without them, the newest Visual Studio and its
 # defaults. Elsewhere -DC_COMPILER=<command>, -DCXX_COMPILER=<command> and
-# -DARCHIVER=<path> name the tools; without them, FFmpeg's configure picks its own. The
-# version and the options below are the build's identity: cmake/ffmpeg/ffmpeg.cmake keys
-# the install directory on this file's hash.
+# -DARCHIVER=<path> name the tools; without them, FFmpeg's configure picks its own.
+# -DINSTRUMENTED=ON makes the build of the fuzzers instead, with Clang and without nasm.
+# The version and the options below are the build's identity: cmake/ffmpeg/ffmpeg.cmake
+# keys the install directory on this file's hash.
 cmake_minimum_required(VERSION 3.28)
 
 set(version 8.1.4)
@@ -75,7 +76,15 @@ else()
     list(APPEND options "--ar='${ARCHIVER}'")
   endif()
 endif()
-if(CMAKE_HOST_LINUX)
+if(INSTRUMENTED)
+  # ASan and libFuzzer's coverage. Neither sees inside assembly, and most of what a broken
+  # bitstream gets wrong is an offset or a size handed to it, so the fuzzers take the C
+  # versions, where a bad access is reported. The assembly runs in the libobs harness.
+  list(APPEND options --toolchain=clang-asan-fuzz --disable-asm)
+endif()
+# Not when instrumented: ASan does not check the calls _FORTIFY_SOURCE replaces, and
+# guards the stack itself.
+if(CMAKE_HOST_LINUX AND NOT INSTRUMENTED)
   # The plugin's own hardening (cmake/linux/compilerconfig.cmake). Static libraries are not
   # linked, so what the linker adds comes with the plugin's.
   set(hardening "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection")

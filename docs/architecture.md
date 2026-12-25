@@ -379,7 +379,8 @@ tests runs them too; the fuzz preset leaves them out. All build into
 `build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
 counters and a file hook that the tests read, so their library is not the one the plugin
 links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
-the decode and export fuzzers.
+the decode and export fuzzers. That FFmpeg is a build of its own, with ASan and
+libFuzzer's coverage and without assembly, which neither sees into.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That

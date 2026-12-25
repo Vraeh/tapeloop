@@ -4,7 +4,13 @@
 # Usage: check-ffmpeg-exports <binary> [<ffmpeg prefix>]
 set -euo pipefail
 binary="$1"
-prefix="${2:-$(ls -dt .deps/ffmpeg-*/ | head -1)}"
+prefix="${2:-}"
+if [[ -z "${prefix}" ]]; then
+  # The newest build but the fuzzers' instrumented one, which no checked binary links.
+  prefix="$(awk 'FNR == 1 && !/--toolchain=clang-asan-fuzz/ { print FILENAME }' .deps/ffmpeg-*/configure-line.txt |
+    xargs -r ls -t | head -1)"
+  prefix="${prefix%/configure-line.txt}"
+fi
 ours="$(mktemp)"
 exported="$(mktemp)"
 trap 'rm -f "${ours}" "${exported}"' EXIT

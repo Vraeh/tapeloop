@@ -49,26 +49,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm
-
       - name: Read the runner image
         id: image
         run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
-      # The fuzzers link the FFmpeg of the libobs harness, built with the same C compiler,
-      # and only that job saves it.
-      - name: Restore FFmpeg
+      # The fuzzers link an FFmpeg instrumented for them, which must never land in the
+      # cache of the plain one the other jobs share: its key has a prefix of its own.
+      - name: Restore the instrumented FFmpeg
+        id: restore-ffmpeg
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.deps/ffmpeg-*
-          key: ffmpeg-ubuntu-24.04-${{ steps.image.outputs.version }}-${{ hashFiles('cmake/ffmpeg/*.cmake') }}
+          key: instrumented-ffmpeg-ubuntu-24.04-${{ steps.image.outputs.version }}-${{ hashFiles('cmake/ffmpeg/*.cmake') }}
 
       # Builds FFmpeg into .deps first when it was not restored.
       - name: Configure
         run: cmake --preset linux-clang-fuzz
+
+      - name: Save the instrumented FFmpeg
+        if: always() && steps.restore-ffmpeg.outputs.cache-hit != 'true' && hashFiles('.deps/ffmpeg-*/configure-line.txt') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.deps/ffmpeg-*
+          key: ${{ steps.restore-ffmpeg.outputs.cache-primary-key }}
 
       - name: Build
         run: cmake --build --preset linux-clang-fuzz
