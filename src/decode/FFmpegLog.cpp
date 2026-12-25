@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "decode/FFmpegLog.hpp"
+#include "decode/FFmpegHeaders.hpp"
 
 #include "core/FailurePacer.hpp"
 
