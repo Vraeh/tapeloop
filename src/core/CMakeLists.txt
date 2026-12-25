@@ -14,6 +14,8 @@ add_library(tapeloop-core STATIC)
 target_sources(
   tapeloop-core
   PRIVATE
+    BroadcastGroups.cpp
+    BroadcastGroups.hpp
     BufferBudget.cpp
     BufferBudget.hpp
     BufferLifecycle.cpp

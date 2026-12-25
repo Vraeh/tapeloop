@@ -202,6 +202,9 @@ public:
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
 	// From the clip's first frame.
 	virtual void seekPlayer(Nanoseconds position) = 0;
+
+	// Writes a warning to the log, for a failure the dock has no place to show.
+	virtual void log(const std::string &message) = 0;
 };
 
 } // namespace tapeloop::ui
