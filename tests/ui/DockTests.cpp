@@ -497,6 +497,105 @@ TEST_CASE("a source on an encoder path that is not the optimal one says so")
 	CHECK(table->item(1, 2)->toolTip().isEmpty());
 }
 
+TEST_CASE("the note of a source is read without a mouse")
+{
+	FakeBackend backend;
+	addSources(backend);
+	for (DockSource &source : backend.shown) {
+		source.state = SourceState::Running;
+		backend.current.sources[source.uuid].selected = true;
+	}
+	backend.shown[1].encoderPath = tapeloop::EncoderPath::Software;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	auto *line = child<QLabel>(dock, "sourceNote");
+	const QString note = localeText()("Dock.Status.Software.Tooltip");
+
+	// What assistive technology reads of each cell.
+	const auto described = [&](int row, int column) {
+		return table->item(row, column)->data(Qt::AccessibleDescriptionRole).toString();
+	};
+	CHECK(described(0, 2).isEmpty());
+	CHECK(described(1, 2) == note);
+	CHECK(described(0, 0) == localeText()("Dock.Source.Capture.Description"));
+	CHECK(table->horizontalHeaderItem(0)->data(Qt::AccessibleDescriptionRole).toString() ==
+	      localeText()("Dock.Source.Description"));
+
+	CHECK_FALSE(line->isVisible());
+	table->setCurrentCell(0, 0);
+	CHECK_FALSE(line->isVisible());
+	QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+	QApplication::sendEvent(table, &down);
+	CHECK(line->isVisible());
+	CHECK(line->text() == note);
+	QApplication::sendEvent(table, &down);
+	CHECK_FALSE(line->isVisible());
+
+	// It follows the state of the source and the source itself.
+	backend.shown[2].budgetLimited = true;
+	dock.refresh();
+	CHECK(line->isVisible());
+	CHECK(line->text() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	std::swap(backend.shown[0], backend.shown[2]);
+	dock.refresh();
+	CHECK(table->currentRow() == 0);
+	CHECK(line->text() == localeText()("Dock.Status.BudgetLimited.Tooltip"));
+	backend.shown.erase(backend.shown.begin());
+	dock.refresh();
+	CHECK(table->currentRow() == -1);
+	CHECK_FALSE(line->isVisible());
+}
+
+TEST_CASE("the note of a source leaves its row in view")
+{
+	FakeBackend backend;
+	for (int i = 0; i < 12; ++i) {
+		const std::string name = "Camera " + std::to_string(i);
+		backend.shown.push_back({name, name, false, SourceState::Running, 0s, 0});
+		backend.current.sources[name].selected = true;
+	}
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const int height = table->viewport()->height();
+	const int last = table->rowAt(height - table->rowHeight(0));
+	REQUIRE(last > 0);
+	backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+	dock.refresh();
+
+	table->setCurrentCell(last, 0);
+	QApplication::processEvents();
+	REQUIRE(child<QLabel>(dock, "sourceNote")->isVisible());
+	CHECK(table->viewport()->height() < height);
+	const QRect row = table->visualItemRect(table->item(last, 0));
+	CHECK(row.top() >= 0);
+	CHECK(row.bottom() < table->viewport()->height());
+}
+
+TEST_CASE("the note of a source never widens the dock")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::Running;
+	backend.shown[0].encoderPath = tapeloop::EncoderPath::Software;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	const QString note = "<b>" + QString(400, 'm') + "</b>";
+	TapeloopDock dock(backend, [&](const char *key) {
+		return std::string(key) == "Dock.Status.Software.Tooltip" ? note : localeText()(key);
+	});
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	child<QTableWidget>(dock, "sources")->setCurrentCell(0, 0);
+	const auto *line = child<QLabel>(dock, "sourceNote");
+	REQUIRE(line->isVisible());
+	CHECK(line->text() == note);
+	CHECK(line->textFormat() == Qt::PlainText);
+	CHECK(dock.minimumSizeHint().width() == width);
+}
+
 TEST_CASE("a tag comes off the selected replay, and a deleted one off every replay")
 {
 	FakeBackend backend;
@@ -1436,26 +1535,45 @@ TEST_CASE("the on-air settings write the rest of the settings as they are now")
 	CHECK(backend.current.air.into.duration == 2000ms);
 }
 
-TEST_CASE("every control of the dock can be reached with the keyboard")
+TEST_CASE("every control of the dock is reached with the keyboard in order")
 {
 	FakeBackend backend;
 	addSources(backend);
-	TapeloopDock dock(backend, localeText());
-	size_t controls = 0;
-	for (QWidget *widget : dock.findChildren<QWidget *>()) {
-		const bool control = qobject_cast<QAbstractButton *>(widget) || qobject_cast<QSpinBox *>(widget) ||
-				     qobject_cast<QComboBox *>(widget) || qobject_cast<QAbstractItemView *>(widget) ||
-				     qobject_cast<QLineEdit *>(widget) || qobject_cast<QSlider *>(widget);
+	backend.current.showAdvanced = true;
+	backend.current.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	dock.show();
+	const auto named = [](const QWidget *widget) {
 		// Qt's own parts, such as the table's corner button or a spin box's line edit,
 		// have no name or one of Qt's.
-		if (!control || widget->objectName().isEmpty() || widget->objectName().startsWith("qt_")) {
-			continue;
+		return !widget->objectName().isEmpty() && !widget->objectName().startsWith("qt_");
+	};
+	QStringList order;
+	QWidget *widget = child<QTableWidget>(dock, "sources");
+	const QWidget *first = widget;
+	do {
+		if ((widget->focusPolicy() & Qt::TabFocus) != 0 && widget->isVisible() && named(widget)) {
+			order.append(widget->objectName());
 		}
-		++controls;
-		CAPTURE(widget->objectName().toStdString());
-		CHECK((widget->focusPolicy() & Qt::TabFocus) != 0);
+		widget = widget->nextInFocusChain();
+	} while (widget != first);
+	CHECK(order ==
+	      QStringList{"sources",        "sourceSettings", "length",       "resolution",   "startWithOutputs",
+			  "activateOffAir", "playerPlace",    "playerShows",  "advanced",     "replayEncoder",
+			  "otherAdapters",  "forceH264",      "bufferMemory", "airSettings",  "startStop",
+			  "captureReplay",  "tagFilter",      "deleteTag",    "replays",      "tagName",
+			  "addTag",         "removeTag",      "exportMp4",    "exportReplay", "showPlayer"});
+
+	for (const QWidget *control : dock.findChildren<QWidget *>()) {
+		if (named(control) &&
+		    (qobject_cast<const QAbstractButton *>(control) || qobject_cast<const QSpinBox *>(control) ||
+		     qobject_cast<const QComboBox *>(control) || qobject_cast<const QAbstractItemView *>(control) ||
+		     qobject_cast<const QLineEdit *>(control) || qobject_cast<const QSlider *>(control))) {
+			CAPTURE(control->objectName().toStdString());
+			CHECK(order.contains(control->objectName()));
+		}
 	}
-	CHECK(controls == 25);
 }
 
 TEST_CASE("every string the dock asks for is in the locale file")
@@ -2191,6 +2309,27 @@ TEST_CASE("the mini player's slider seeks and follows the player")
 	dock.refresh();
 	CHECK(position->value() == 7000);
 	CHECK(backend.seeks.size() == 2);
+}
+
+TEST_CASE("the mini player says what its button does and where it stands without a screen")
+{
+	FakeBackend backend;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *position = child<QSlider>(dock, "position");
+	auto *playPause = child<QPushButton>(dock, "playPause");
+	CHECK(position->accessibleDescription().isEmpty());
+	CHECK(playPause->accessibleName() == "Play");
+
+	backend.playerState = {true, false, true, 1000, 12'500ms, 60s};
+	dock.refresh();
+	CHECK(position->accessibleDescription() == "12.5 of 60.0 s");
+	CHECK(playPause->accessibleName() == "Pause");
+
+	backend.playerState = {true, false, false, 1000, 13s, 60s};
+	dock.refresh();
+	CHECK(position->accessibleDescription() == "13.0 of 60.0 s");
+	CHECK(playPause->accessibleName() == "Play");
 }
 
 TEST_CASE("the mini player's controls are off while it holds no replay")
