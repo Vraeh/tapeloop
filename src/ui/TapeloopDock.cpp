@@ -38,7 +38,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <string>
@@ -569,7 +571,10 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 
 void TapeloopDock::refresh()
 {
-	guarded([this] {
+	// What the operator acts on during a match comes first.
+	refreshPart(Part::StartStop, [this] { updateStartStop(); });
+	refreshPart(Part::AirStatus, [this] { updateAirStatus(); });
+	refreshPart(Part::Sources, [this] {
 		const std::vector<DockSource> sources = backend_.sources();
 		std::vector<std::string> uuids;
 		std::vector<std::string> names;
@@ -584,7 +589,8 @@ void TapeloopDock::refresh()
 		} else {
 			updateSources(sources);
 		}
-
+	});
+	refreshPart(Part::Settings, [this] {
 		const BufferSettings settings = backend_.settings();
 		const QSignalBlocker blockLength(length_);
 		const QSignalBlocker blockResolution(resolution_);
@@ -611,24 +617,74 @@ void TapeloopDock::refresh()
 		advanced_->setChecked(settings.showAdvanced);
 		playerPlace_->setCurrentIndex(settings.playerPlace == PlayerPlace::Window ? 1 : 0);
 		playerShows_->setCurrentIndex(indexOfShows(settings.playerShows));
-		updatePlayer(settings);
+		refreshPart(Part::Player, [&] { updatePlayer(settings); });
 		advancedSettings_->setVisible(settings.showAdvanced);
-		updateMemory(settings.bufferMemoryMiB);
+		refreshPart(Part::Memory, [&] { updateMemory(settings.bufferMemoryMiB); });
 		// The encoders are looked up only while the advanced settings show them.
 		if (settings.showAdvanced) {
-			updateEncoders(settings.replayEncoder);
+			refreshPart(Part::Encoders, [&] { updateEncoders(settings.replayEncoder); });
 		}
-
-		updateReplays();
-		updateExports();
-		updateAirStatus();
-
-		startStop_->setText(backend_.running() ? text_("Dock.Stop") : text_("Dock.Start"));
-		const bool enabled = backend_.manualControlEnabled();
-		startStop_->setEnabled(enabled);
-		startStop_->setToolTip(enabled ? QString() : text_("Dock.FollowsOutputs"));
-		followsOutputs_->setVisible(!enabled);
 	});
+	refreshPart(Part::Replays, [this] { updateReplays(); });
+	refreshPart(Part::Exports, [this] { updateExports(); });
+}
+
+template<typename Update> void TapeloopDock::refreshPart(Part part, Update &&update) noexcept
+{
+	try {
+		update();
+		reported_[static_cast<size_t>(part)] = false;
+	} catch (const std::exception &error) {
+		reportFailure(part, error.what());
+	} catch (...) {
+		reportFailure(part, "unknown error");
+	}
+}
+
+const char *TapeloopDock::partName(Part part)
+{
+	switch (part) {
+	case Part::StartStop:
+		return "the start and stop button";
+	case Part::AirStatus:
+		return "the air status";
+	case Part::Sources:
+		return "the sources";
+	case Part::Settings:
+		return "the settings";
+	case Part::Player:
+		return "the replay player";
+	case Part::Memory:
+		return "the memory for buffers";
+	case Part::Encoders:
+		return "the list of encoders";
+	case Part::Replays:
+		return "the replays";
+	case Part::Exports:
+		return "the exports";
+	}
+	return "one of its parts";
+}
+
+void TapeloopDock::reportFailure(Part part, const char *reason) noexcept
+{
+	bool &reported = reported_[static_cast<size_t>(part)];
+	if (reported) {
+		return;
+	}
+	guarded([&] {
+		backend_.log(std::string("The dock could not update ") + partName(part) + ": " + reason);
+		reported = true;
+	});
+}
+
+void TapeloopDock::updateStartStop()
+{
+	startStop_->setText(backend_.running() ? text_("Dock.Stop") : text_("Dock.Start"));
+	const bool enabled = backend_.manualControlEnabled();
+	startStop_->setEnabled(enabled);
+	startStop_->setToolTip(enabled ? QString() : text_("Dock.FollowsOutputs"));
+	followsOutputs_->setVisible(!enabled);
 }
 
 TapeloopDock::~TapeloopDock()
