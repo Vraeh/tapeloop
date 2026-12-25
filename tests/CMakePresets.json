@@ -135,6 +135,7 @@
         "replay-player-fuzz",
         "replay-format-fuzz",
         "parameter-sets-fuzz",
+        "overlay-layout-fuzz",
         "replay-decode-fuzz",
         "replay-export-fuzz"
       ]
