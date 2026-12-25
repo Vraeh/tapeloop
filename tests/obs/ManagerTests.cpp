@@ -1106,6 +1106,37 @@ TEST_CASE_METHOD(ObsFixture, "a source with no size until it is shown starts onc
 	CHECK_FALSE(obs_source_showing(display));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a start from inside the graphics is tried again once outside them", "[obs][manager]")
+{
+	OBSSourceAutoRelease display = createHiddenPattern("Display");
+	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuidOf(display));
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(manager.status(uuidOf(display)).stats.state == CaptureState::Waiting);
+
+	const LogCounter refused("inside OBS's graphics");
+	settings.sources[uuidOf(camera)].selected = true;
+	obs_enter_graphics();
+	manager.poll();
+	const int refusedByPoll = refused.lines;
+	manager.setSettings(settings);
+	manager.poll();
+	manager.poll();
+	obs_leave_graphics();
+	CHECK(refusedByPoll == 0);
+	CHECK(refused.lines == 2);
+	CHECK(manager.status(uuidOf(display)).stats.state == CaptureState::Waiting);
+
+	manager.poll();
+	CHECK(manager.status(uuidOf(display)).stats.state == CaptureState::Running);
+	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
+	CHECK(refused.lines == 2);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a source waiting for its size is let go of whenever its capture would stop",
 		 "[obs][manager]")
 {

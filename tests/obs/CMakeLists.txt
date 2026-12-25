@@ -170,10 +170,11 @@ target_link_libraries(
   tapeloop-obs-tests
   PRIVATE tapeloop-core tapeloop-obs tapeloop-decode OBS::libobs FFmpeg::avcodec Catch2::Catch2WithMain
 )
-# The display tests draw into windows of the X server the tests run on.
+# The display tests draw into windows of the X server the tests run on, and the view
+# failure tests cap the address space and the thread stacks of the process.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(X11 REQUIRED)
-  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp)
+  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp ViewFailureTests.cpp)
   target_link_libraries(tapeloop-obs-tests PRIVATE X11::X11)
 endif()
 # On Windows obs-deps, which libobs brings in for SIMDe, also holds the headers of OBS's
@@ -200,5 +201,18 @@ if(WIN32)
     DL_PATHS "${_obs_rundir}/bin/64bit" "${_obs_deps_dir}/bin"
   )
 else()
-  catch_discover_tests(tapeloop-obs-tests)
+  catch_discover_tests(tapeloop-obs-tests TEST_SPEC "~[texture-memory]")
+  # The view whose textures do not fit. Under ASan its allocator refuses the largest one,
+  # and libobs loses what it had already allocated for the view. Both only for this test,
+  # so that a view lost by any other is still a leak.
+  configure_file(lsan.supp lsan-lost-view.supp COPYONLY)
+  file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp" "leak:^obs_create_video_mix$\n")
+  catch_discover_tests(
+    tapeloop-obs-tests
+    TEST_SPEC "[texture-memory]"
+    PROPERTIES
+      ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp:print_suppressions=0"
+      ENVIRONMENT_MODIFICATION
+        "ASAN_OPTIONS=path_list_append:max_allocation_size_mb=200:allocator_may_return_null=1"
+  )
 endif()

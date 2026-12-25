@@ -202,8 +202,8 @@ private:
 		OBSSourceAutoRelease source;
 		// Set by the remove signal, from whatever thread removes the source.
 		std::atomic<bool> removed{false};
-		// Starting failed for lack of a size or of the source itself, which poll retries
-		// with the same keepBuffer.
+		// Starting failed for lack of a size or of the source itself, or came from inside
+		// the graphics, which poll retries with the same keepBuffer.
 		bool retry = false;
 		bool retryKeepsBuffer = false;
 		// Held while the capture runs or waits, when the settings ask for it and the source

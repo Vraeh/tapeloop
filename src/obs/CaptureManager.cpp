@@ -195,7 +195,9 @@ void CaptureManager::onExit()
 
 void CaptureManager::poll()
 {
-	if (exiting_) {
+	// With the graphics context entered no capture starts, and stopping one can deadlock
+	// with the graphics thread; the next poll does what this one would have.
+	if (exiting_ || gs_get_context()) {
 		return;
 	}
 	takeStoreResults();
@@ -812,7 +814,7 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 
 	const StartResult result = entry.capture.start(source, captureSettings(uuid, candidates), keepBuffer);
 	if (result != StartResult::Started) {
-		entry.retry = result == StartResult::NoSourceSize;
+		entry.retry = result == StartResult::NoSourceSize || result == StartResult::InsideGraphics;
 		if (!entry.retry) {
 			entry.activation.reset();
 		}

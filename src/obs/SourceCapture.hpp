@@ -33,6 +33,7 @@ enum class StartResult {
 	Started,
 	AlreadyRunning,
 	NoSourceSize,
+	InsideGraphics,
 	SourceTooLarge,
 	NoOutputSize,
 	ViewFailed,
@@ -79,7 +80,9 @@ public:
 	// rate needs a new buffer, kept or not. Logs why when it does not start. A source
 	// without a size stays shown on the capture's view (see hold), waiting, and gives
 	// NoSourceSize; a later start uses that view. Any other failure leaves the capture
-	// stopped, and one before an encoder has initialized leaves the buffer as it was.
+	// stopped, and one before an encoder has initialized leaves the buffer as it was. With
+	// the graphics context entered nothing starts and nothing is let go of, and it gives
+	// InsideGraphics; a later start outside them works.
 	StartResult start(obs_source_t *source, const CaptureSettings &settings, bool keepBuffer = false);
 
 	// Shows the source on the capture's view, without encoding. Display, window and game
