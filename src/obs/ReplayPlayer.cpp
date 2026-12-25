@@ -435,10 +435,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 			onScreen_.reset();
 		}
 	}
-	bool drawn = false;
-	if (onScreen_) {
-		drawn = onScreen_->onGpu ? gpu_->draw(renderer, width, height) : renderer.draw(width, height);
-	}
+	const bool drawn = onScreen_ && drawFitted(*onScreen_, renderer, width, height);
 
 	const std::lock_guard lock(mutex_);
 	if (drawn) {
@@ -450,6 +447,29 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	} else {
 		state_.drawn.reset();
 	}
+	return drawn;
+}
+
+bool ReplayPlayer::drawFitted(const Shown &shown, PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept
+{
+	uint32_t fitWidth = width;
+	uint32_t fitHeight = height;
+	const uint64_t pictureWidth = shown.width;
+	const uint64_t pictureHeight = shown.height;
+	const uint64_t across = width * pictureHeight;
+	const uint64_t down = height * pictureWidth;
+	// To the nearest pixel, so that 1920 by 1080 fills 853 by 480.
+	if (across > down) {
+		fitWidth = static_cast<uint32_t>((down + pictureHeight / 2) / pictureHeight);
+	} else if (across < down) {
+		fitHeight = static_cast<uint32_t>((across + pictureWidth / 2) / pictureWidth);
+	}
+	const uint32_t left = (width - fitWidth) / 2;
+	const uint32_t top = (height - fitHeight) / 2;
+	gs_matrix_push();
+	gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
+	const bool drawn = shown.onGpu ? gpu_->draw(renderer, fitWidth, fitHeight) : renderer.draw(fitWidth, fitHeight);
+	gs_matrix_pop();
 	return drawn;
 }
 

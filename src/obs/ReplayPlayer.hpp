@@ -53,8 +53,9 @@ struct PlayerState {
 	size_t frame = 0;
 	std::optional<size_t> drawn;
 	size_t frames = 0;
-	// The size of the picture last drawn or, before the first, of the one that waits to be:
-	// whoever places the source reads it ahead of the render() that draws that one.
+	// The size of the picture last drawn, of whatever clip, or before the first ever of the
+	// one that waits to be: whoever places the source reads it ahead of the render() that
+	// draws that one.
 	uint32_t width = 0;
 	uint32_t height = 0;
 	// The number load() gave the clip the playhead holds, zero before the first.
@@ -155,9 +156,11 @@ public:
 
 	// Not with a lock held that a thread inside the graphics context may wait for.
 	void tick(Nanoseconds elapsed) noexcept;
-	// Inside the graphics context. Draws at the origin of the current matrix, scaled to
-	// width by height; false when there is nothing to draw. The renderer is the same on
-	// every call.
+	// Inside the graphics context. Draws the picture as large as fits width by height,
+	// centered, at the origin of the current matrix, or at its own size when both are zero;
+	// false when there is nothing to draw. Whoever draws has placed the source by the size
+	// of the picture before, and one of another shape would be stretched to fill that. The
+	// renderer is the same on every call.
 	bool render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
 	// Decodes what changed since the last call. False when nothing had.
 	bool decodeNext() noexcept;
@@ -233,6 +236,8 @@ private:
 	// render() has nothing new to show.
 	bool handOff(const decode::Picture &picture, const Wanted &wanted);
 	bool handOffGpu(const decode::Picture &picture, const Wanted &wanted) noexcept;
+	// Inside the graphics context, with that picture on screen.
+	bool drawFitted(const Shown &shown, PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
 	// Inside the graphics context. Prepares the GpuPictures for pictures of that size, if
 	// it is not, and has the frame on screen handed over again when its generation changed.
 	void prepareGpu(uint32_t width, uint32_t height) noexcept;

@@ -22,6 +22,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <obs.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -89,6 +90,15 @@ struct Shown {
 	std::optional<uint32_t> number;
 };
 
+struct Area {
+	uint32_t left = 0;
+	uint32_t top = 0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+
+	bool operator==(const Area &) const = default;
+};
+
 // Stands in for the source: a renderer and a target to draw into, made and destroyed
 // inside the graphics context, and the test thread in place of the player's own.
 class Screen {
@@ -126,10 +136,10 @@ public:
 		if (began) {
 			if (allocations) {
 				const AllocationCounter counter;
-				shown.drawn = player.render(*renderer_, kClipWidth, kClipHeight);
+				shown.drawn = player.render(*renderer_, width_, height_);
 				*allocations += counter.count();
 			} else {
-				shown.drawn = player.render(*renderer_, kClipWidth, kClipHeight);
+				shown.drawn = player.render(*renderer_, width_, height_);
 			}
 			gs_texrender_end(target_);
 		}
@@ -141,7 +151,9 @@ public:
 			mapped = gs_stagesurface_map(stage_, &data, &stride);
 			if (mapped) {
 				for (size_t i = 0; i < reds_.size(); ++i) {
-					reds_[i] = data[(i / kClipWidth) * stride + (i % kClipWidth) * 4];
+					const uint8_t *pixel = data + (i / kClipWidth) * stride + (i % kClipWidth) * 4;
+					reds_[i] = pixel[0];
+					alphas_[i] = pixel[3];
 				}
 				gs_stagesurface_unmap(stage_);
 			}
@@ -154,6 +166,33 @@ public:
 				reds_.data(), kClipWidth, static_cast<int>(kClipWidth), static_cast<int>(kClipHeight));
 		}
 		return shown;
+	}
+
+	// What render() covers of the target when asked for width by height.
+	Area covered(ReplayPlayer &player, uint32_t width, uint32_t height)
+	{
+		width_ = width;
+		height_ = height;
+		const bool drawn = draw(player).drawn;
+		width_ = kClipWidth;
+		height_ = kClipHeight;
+		REQUIRE(drawn);
+		uint32_t left = kClipWidth;
+		uint32_t top = kClipHeight;
+		uint32_t right = 0;
+		uint32_t bottom = 0;
+		for (uint32_t y = 0; y < kClipHeight; ++y) {
+			for (uint32_t x = 0; x < kClipWidth; ++x) {
+				if (alphas_[size_t{y} * kClipWidth + x] != 0) {
+					left = std::min(left, x);
+					top = std::min(top, y);
+					right = std::max(right, x + 1);
+					bottom = std::max(bottom, y + 1);
+				}
+			}
+		}
+		REQUIRE(left < right);
+		return {left, top, right - left, bottom - top};
 	}
 
 	// What render() returns, without a read back or a check, so that a thread other
@@ -210,6 +249,10 @@ private:
 	gs_texrender_t *target_ = nullptr;
 	gs_stagesurf_t *stage_ = nullptr;
 	std::vector<uint8_t> reds_ = std::vector<uint8_t>(size_t{kClipWidth} * kClipHeight);
+	std::vector<uint8_t> alphas_ = std::vector<uint8_t>(size_t{kClipWidth} * kClipHeight);
+	// What draw() asks render() for.
+	uint32_t width_ = kClipWidth;
+	uint32_t height_ = kClipHeight;
 };
 
 // A tick, then the frame on screen must be the one the playhead is on.
@@ -1364,6 +1407,30 @@ TEST_CASE_METHOD(ObsFixture, "a replay player shows pictures decoded on the GPU 
 	CHECK(state.width == kClipWidth - 2);
 	CHECK(state.height == kClipHeight - 2);
 	CHECK(gpu.prepares == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay player does not stretch a picture to a size of another shape", "[obs][player]")
+{
+	const Clip clip = captureClip(1);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	Screen screen;
+	for (const bool onGpu : {false, true}) {
+		CAPTURE(onGpu);
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, onGpu ? &gpu : nullptr);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, onGpu);
+
+		CHECK(screen.covered(player, kClipWidth, kClipHeight) == Area{0, 0, 320, 180});
+		CHECK(screen.covered(player, 160, 90) == Area{0, 0, 160, 90});
+		// Of the same shape but for the rounding, a little narrow and a little wide.
+		CHECK(screen.covered(player, 213, 120) == Area{0, 0, 213, 120});
+		CHECK(screen.covered(player, 171, 96) == Area{0, 0, 171, 96});
+		CHECK(screen.covered(player, 180, 180) == Area{0, 39, 180, 101});
+		CHECK(screen.covered(player, 320, 90) == Area{80, 0, 160, 90});
+		CHECK(screen.covered(player, 0, 0) == Area{0, 0, 320, 180});
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player switches between pictures in memory and on the GPU", "[obs][player]")
