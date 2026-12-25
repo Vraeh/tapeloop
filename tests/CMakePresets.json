@@ -143,6 +143,7 @@
         "replay-player-fuzz",
         "replay-format-fuzz",
         "parameter-sets-fuzz",
+        "mute-journal-fuzz",
         "replay-decode-fuzz",
         "replay-export-fuzz"
       ]
