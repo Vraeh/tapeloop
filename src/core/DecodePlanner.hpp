@@ -26,10 +26,10 @@ inline constexpr size_t kDefaultDecodedCacheBytes = size_t{512} << 20;
 // How long a GOP that was unavailable is left alone before it is read again, at least and
 // at most: four times what the read took, since one that fails on a share or a disk that is
 // gone may take seconds, and whatever the caller wants next waits for it. A replay paused
-// on such a disk spends a fifth of the time in failed reads, or under a third in reverse,
-// where the GOP before is read ahead too, until the longest wait cuts that short. One that
-// plays on comes to GOPs that have not failed yet, which wait only as long as the last
-// failed read took, so it spends up to half.
+// on such a disk spends a fifth of the time in failed reads, or up to a third in reverse,
+// where the GOP before is read ahead too. One that plays on comes to GOPs that have not
+// failed yet, which wait only as long as the last failed read took, so it spends up to
+// half. Reads so slow that the longest wait cuts their pause short take a larger share.
 inline constexpr Nanoseconds kGopRetryInterval = std::chrono::milliseconds{250};
 inline constexpr Nanoseconds kMaxGopRetryInterval = std::chrono::seconds{30};
 

@@ -466,7 +466,8 @@ GopRead DecodePlanner::readGop(size_t gop) noexcept
 			readsFreeAt_ = std::max(readsFreeAt_, saturatingAdd(after, pause));
 		}
 		const Nanoseconds ownPause = std::clamp(4 * took, kGopRetryInterval, kMaxGopRetryInterval);
-		// This GOP's own entry, if it had one, is over by now, so it never waits in two.
+		// An entry this GOP already had is over by now, unless it was read for being in
+		// memory. It may then wait in two, and the later one counts.
 		const auto soonest = std::min_element(unavailable_.begin(), unavailable_.end(),
 						      [](const UnavailableGop &a, const UnavailableGop &b) {
 							      return a.freeAt < b.freeAt;

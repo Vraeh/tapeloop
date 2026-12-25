@@ -1567,6 +1567,62 @@ TEST_CASE("DecodePlanner does not take an unavailable GOP for a pass that failed
 	}
 }
 
+TEST_CASE("DecodePlanner gives up on a refused GOP though a read fails between its passes")
+{
+	FakeDecoder decoder = makeDecoder();
+	decoder.refused = {kGopLength + 2};
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 2}}));
+	CopiedGops &gops = *owned;
+	planner.load(std::move(owned));
+
+	const Nanoseconds wanted = timeOf(kGopLength + 4);
+	CHECK_FALSE(planner.frameAt(wanted).retryAt);
+	gops.unavailable = {1};
+	CHECK(planner.frameAt(wanted).retryAt);
+	gops.unavailable.clear();
+	testTime += tapeloop::kGopRetryInterval;
+	CHECK_FALSE(planner.frameAt(wanted).retryAt);
+	const uint64_t sent = planner.work().packetsSent;
+	CHECK(sent == 2 * 3);
+	CHECK(planner.frameAt(wanted).status == DecodeStatus::InvalidData);
+	CHECK(planner.work().packetsSent == sent);
+}
+
+TEST_CASE("DecodePlanner tries a refused GOP again after a turn at an unavailable one")
+{
+	FakeDecoder decoder = makeDecoder();
+	decoder.refused = {20};
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 2}}));
+	owned->unavailable = {1};
+	planner.load(std::move(owned));
+
+	for (int i = 0; i < 3; ++i) {
+		CHECK(planner.frameAt(timeOf(25)).status != DecodeStatus::Ok);
+	}
+	REQUIRE(planner.work().packetsSent == 2 * 21);
+	decoder.refused.clear();
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt);
+	CHECK(shows(planner, decoder, 25));
+}
+
+TEST_CASE("DecodePlanner does not ask again for a damaged GOP after an unavailable one")
+{
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 2}}));
+	owned->unreadable = {0};
+	owned->unavailable = {1};
+	planner.load(std::move(owned));
+
+	CHECK_FALSE(planner.frameAt(timeOf(0)).retryAt);
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt);
+	const DecodeResult damaged = planner.frameAt(timeOf(0));
+	CHECK(damaged.status == DecodeStatus::InvalidData);
+	CHECK_FALSE(damaged.retryAt);
+}
+
 TEST_CASE("DecodePlanner stops asking for a replay that is never saved")
 {
 	const tapeloop::test::TempDirectory dir;
@@ -1638,9 +1694,10 @@ TEST_CASE("DecodePlanner leaves GOPs alone for longer when their reads take long
 		CHECK(shows(planner, decoder, kGopLength));
 
 		// Nor does what one clip could not read hold back the next.
-		gops.unavailable = {0};
+		gops.unavailable = {0, 2};
 		takes = slow.takes;
 		CHECK(planner.frameAt(timeOf(0)).retryAt);
+		CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt);
 		auto next = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 2}}));
 		next->unavailable = {1};
 		planner.load(std::move(next));
@@ -1684,6 +1741,26 @@ TEST_CASE("DecodePlanner soon reads a GOP that has not failed after two that fai
 	CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt == 30s);
 	testTime = 30s;
 	CHECK(shows(planner, decoder, 2 * kGopLength));
+}
+
+TEST_CASE("DecodePlanner holds a GOP that has not failed back for half a minute at most")
+{
+	using namespace std::chrono_literals;
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 4}}));
+	owned->unavailable = {0, 1};
+	owned->whenUnavailable = [] {
+		testTime += 1min;
+	};
+	planner.load(std::move(owned));
+
+	CHECK(planner.frameAt(timeOf(0)).retryAt == 90s);
+	// The first still waits when this read begins, and no longer when it ends.
+	CHECK(planner.frameAt(timeOf(kGopLength)).retryAt == 150s);
+	CHECK(planner.frameAt(timeOf(3 * kGopLength)).retryAt == 150s);
+	testTime = 150s;
+	CHECK(shows(planner, decoder, 3 * kGopLength));
 }
 
 TEST_CASE("DecodePlanner forgets the GOP free soonest when a fourth fails")
@@ -1744,7 +1821,7 @@ TEST_CASE("DecodePlanner decodes a frame again after its decoder ran out of memo
 TEST_CASE("DecodePlanner shows GOPs in memory while it leaves the files alone")
 {
 	const tapeloop::test::TempDirectory dir;
-	const tapeloop::test::Gops written = tapeloop::test::makeGops(4);
+	const tapeloop::test::Gops written = tapeloop::test::makeGops(5);
 	const tapeloop::ReplayCapture capture =
 		tapeloop::test::captureOf(dir.path(), {tapeloop::test::sourceOf("a", written)});
 	const tapeloop::WrittenReplay replay = tapeloop::ReplayWriter().write(capture);
@@ -1753,7 +1830,7 @@ TEST_CASE("DecodePlanner shows GOPs in memory while it leaves the files alone")
 		tapeloop::segmentPath(replay.manifest, source, source.gops.front().segment);
 	const std::filesystem::path away = dir.path() / "away";
 	// The buffer still holds the last GOP.
-	const std::vector<std::weak_ptr<const tapeloop::Gop>> live{{}, {}, {}, written[3]};
+	const std::vector<std::weak_ptr<const tapeloop::Gop>> live{{}, {}, {}, {}, written[4]};
 
 	// Files known from the start, and files that come once it plays, as in the plugin.
 	for (const bool late : {false, true}) {
@@ -1775,11 +1852,13 @@ TEST_CASE("DecodePlanner shows GOPs in memory while it leaves the files alone")
 		std::filesystem::rename(segment, away);
 		CHECK(show(1).retryAt);
 		CHECK(show(2).retryAt);
-		CHECK(show(3).status == DecodeStatus::Ok);
+		CHECK(show(4).status == DecodeStatus::Ok);
 		CHECK(show(0).status == DecodeStatus::Ok);
 		CHECK(show(1).retryAt);
-		CHECK(decoder.violations == 0);
+		// Nor do they end the wait of a GOP that needs its file, though it is back.
 		std::filesystem::rename(away, segment);
+		CHECK(show(3).retryAt);
+		CHECK(decoder.violations == 0);
 	}
 }
 
@@ -1797,6 +1876,22 @@ TEST_CASE("DecodePlanner decodes a GOP it kept in part ahead once it is no longe
 	CHECK(planner.prefetch(PlayDirection::Backward) == DecodeStatus::InvalidData);
 	gops.unavailable.clear();
 	testTime += tapeloop::kGopRetryInterval;
+	CHECK(planner.prefetch(PlayDirection::Backward) == DecodeStatus::Ok);
+	const uint64_t sent = planner.work().packetsSent;
+	CHECK(shows(planner, decoder, 2 * kGopLength - 1));
+	CHECK(planner.work().packetsSent == sent);
+}
+
+TEST_CASE("DecodePlanner still decodes a good GOP ahead after the playhead turned round")
+{
+	FakeDecoder decoder = makeDecoder();
+	DecodePlanner planner(decoder);
+	planner.load(makeClip({{VideoCodec::H264, {1}, 3}}));
+
+	// Back and forth inside the middle GOP, which is kept in part.
+	REQUIRE(shows(planner, decoder, kGopLength + 3));
+	REQUIRE(shows(planner, decoder, kGopLength + 2));
+	REQUIRE(shows(planner, decoder, 2 * kGopLength));
 	CHECK(planner.prefetch(PlayDirection::Backward) == DecodeStatus::Ok);
 	const uint64_t sent = planner.work().packetsSent;
 	CHECK(shows(planner, decoder, 2 * kGopLength - 1));
