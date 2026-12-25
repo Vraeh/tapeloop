@@ -16,9 +16,13 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTest>
+#include <QWindow>
 
 #include <iterator>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 using tapeloop::CanvasPoint;
@@ -106,6 +110,29 @@ void mouse(OverlayPreview &preview, QEvent::Type type, QPoint position,
 	const Qt::MouseButtons buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
 	QMouseEvent event(type, position, target->mapToGlobal(position), button, buttons, modifiers);
 	QApplication::sendEvent(target, &event);
+}
+
+// A move with no button held.
+void hover(OverlayPreview &preview, QPoint position)
+{
+	QWidget *target = preview.view() ? preview.view()->widget() : &preview;
+	QMouseEvent event(QEvent::MouseMove, position, target->mapToGlobal(position), Qt::NoButton, Qt::NoButton,
+			  Qt::NoModifier);
+	QApplication::sendEvent(target, &event);
+}
+
+// Through the window, as the window system sends them: only then does Qt know which
+// buttons are held, which the preview asks before a key or a change of focus.
+void press(OverlayPreview &preview, QPoint position)
+{
+	QTest::mousePress(preview.window()->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+			  preview.mapTo(preview.window(), position));
+}
+
+void release(OverlayPreview &preview, QPoint position)
+{
+	QTest::mouseRelease(preview.window()->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+			    preview.mapTo(preview.window(), position));
 }
 
 void click(OverlayPreview &preview, QPoint position)
@@ -230,14 +257,14 @@ TEST_CASE("a drag in the overlay preview moves the overlay, snapping unless Ctrl
 	CHECK(child<QSpinBox>(dialog, "overlayX")->value() == 1520 + back);
 
 	// Ctrl pressed or let go during a drag counts at once, without the mouse moving.
-	mouse(*preview, QEvent::MouseButtonPress, edge);
+	press(*preview, edge);
 	mouse(*preview, QEvent::MouseMove, inside);
 	CHECK(boxOf(dialog, kLogo).left == 1520);
 	key(preview, QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
 	CHECK(boxOf(dialog, kLogo).left == 1520 + 2 * back);
 	key(preview, QEvent::KeyRelease, Qt::Key_Control);
 	CHECK(boxOf(dialog, kLogo).left == 1520);
-	mouse(*preview, QEvent::MouseButtonRelease, inside);
+	release(*preview, inside);
 	CHECK_FALSE(dialog.editing().dragging());
 }
 
@@ -265,6 +292,18 @@ TEST_CASE("a handle in the overlay preview resizes the selected overlay")
 	const OverlayBox smaller{1300, 250, kept.width + grows.x, kept.height + grows.y};
 	CHECK(boxOf(dialog, kLogo) == smaller);
 	checkFields(dialog, smaller);
+
+	// Shift let go during a drag counts at once, without the mouse moving.
+	const QPoint held = at(dialog, smaller.left + smaller.width, smaller.top + smaller.height);
+	const QPoint wider = at(dialog, smaller.left + smaller.width + 100, smaller.top + smaller.height);
+	const CanvasPoint widens = shift(dialog, held, wider);
+	const OverlayBox stretched{1300, 250, smaller.width + widens.x, smaller.height + widens.y};
+	press(*preview, held);
+	mouse(*preview, QEvent::MouseMove, wider, Qt::ControlModifier | Qt::ShiftModifier);
+	CHECK_FALSE(boxOf(dialog, kLogo) == stretched);
+	key(preview, QEvent::KeyRelease, Qt::Key_Shift, Qt::ControlModifier);
+	CHECK(boxOf(dialog, kLogo) == stretched);
+	release(*preview, wider);
 }
 
 TEST_CASE("Escape in the overlay preview puts back what a drag changed")
@@ -275,7 +314,7 @@ TEST_CASE("Escape in the overlay preview puts back what a drag changed")
 	OverlayPreview *preview = shownPreview(dialog);
 
 	const QPoint from = at(dialog, 1500, 350);
-	mouse(*preview, QEvent::MouseButtonPress, from);
+	press(*preview, from);
 	mouse(*preview, QEvent::MouseMove, at(dialog, 1550, 380), Qt::ControlModifier);
 	CHECK(boxOf(dialog, kLogo).left == 1300 + shift(dialog, from, at(dialog, 1550, 380)).x);
 	key(preview, QEvent::KeyPress, Qt::Key_Escape);
@@ -286,12 +325,133 @@ TEST_CASE("Escape in the overlay preview puts back what a drag changed")
 	CHECK_FALSE(canApply(dialog));
 	CHECK(dialog.isVisible());
 	mouse(*preview, QEvent::MouseMove, at(dialog, 1600, 400), Qt::ControlModifier);
-	mouse(*preview, QEvent::MouseButtonRelease, at(dialog, 1600, 400));
+	release(*preview, at(dialog, 1600, 400));
 	CHECK(boxOf(dialog, kLogo) == start);
 
 	// Without a drag, Escape is the dialog's.
 	key(preview, QEvent::KeyPress, Qt::Key_Escape);
 	CHECK_FALSE(dialog.isVisible());
+}
+
+TEST_CASE("a drag in the overlay preview that loses its release ends where it is")
+{
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+
+	const QPoint from = at(dialog, 1500, 350);
+	const QPoint to = at(dialog, 1550, 380);
+	mouse(*preview, QEvent::MouseButtonPress, from);
+	mouse(*preview, QEvent::MouseMove, to, Qt::ControlModifier);
+	REQUIRE(dialog.editing().dragging());
+	SECTION("to another window")
+	{
+		QFocusEvent focus(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+		QApplication::sendEvent(preview, &focus);
+	}
+	SECTION("to the preview hiding")
+	{
+		preview->hide();
+		preview->show();
+	}
+	CHECK_FALSE(dialog.editing().dragging());
+	OverlayBox moved{1300 + shift(dialog, from, to).x, 250 + shift(dialog, from, to).y, 400, 200};
+	CHECK(boxOf(dialog, kLogo) == moved);
+
+	key(preview, QEvent::KeyPress, Qt::Key_Right);
+	++moved.left;
+	CHECK(boxOf(dialog, kLogo) == moved);
+	checkFields(dialog, moved);
+}
+
+TEST_CASE("a drag in the overlay preview outlives a focus lost with the button held")
+{
+	QWindow other;
+	other.resize(100, 100);
+	other.show();
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+
+	const QPoint from = at(dialog, 1500, 350);
+	const QPoint to = at(dialog, 1550, 380);
+	press(*preview, from);
+	REQUIRE(dialog.editing().dragging());
+	QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+	QApplication::sendEvent(preview, &out);
+	REQUIRE(dialog.editing().dragging());
+	QFocusEvent in(QEvent::FocusIn, Qt::ActiveWindowFocusReason);
+	QApplication::sendEvent(preview, &in);
+	REQUIRE(dialog.editing().dragging());
+	mouse(*preview, QEvent::MouseMove, to, Qt::ControlModifier);
+	OverlayBox moved{1300 + shift(dialog, from, to).x, 250 + shift(dialog, from, to).y, 400, 200};
+	CHECK(boxOf(dialog, kLogo) == moved);
+
+	SECTION("until a move without the button")
+	{
+		hover(*preview, at(dialog, 1600, 400));
+	}
+	SECTION("until the focus comes back without the button")
+	{
+		QTest::mouseRelease(&other, Qt::LeftButton);
+		REQUIRE(dialog.editing().dragging());
+		QApplication::sendEvent(preview, &in);
+	}
+	SECTION("until a key pressed without the button")
+	{
+		QTest::mouseRelease(&other, Qt::LeftButton);
+		REQUIRE(dialog.editing().dragging());
+		key(preview, QEvent::KeyPress, Qt::Key_Right);
+		++moved.left;
+	}
+	CHECK_FALSE(dialog.editing().dragging());
+	CHECK(boxOf(dialog, kLogo) == moved);
+	key(preview, QEvent::KeyPress, Qt::Key_Escape);
+	CHECK(boxOf(dialog, kLogo) == moved);
+	QTest::mouseRelease(&other, Qt::LeftButton);
+}
+
+TEST_CASE("Ctrl let go after a drag lost its release leaves the overlay where it is")
+{
+	QWindow other;
+	other.resize(100, 100);
+	other.show();
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+
+	// Near enough to the right edge to snap to it without Ctrl.
+	press(*preview, at(dialog, 1500, 350));
+	mouse(*preview, QEvent::MouseMove, at(dialog, 1715, 350), Qt::ControlModifier);
+	const OverlayBox moved = boxOf(dialog, kLogo);
+	REQUIRE(moved.left != 1520);
+	QTest::mouseRelease(&other, Qt::LeftButton);
+	REQUIRE(dialog.editing().dragging());
+	key(preview, QEvent::KeyRelease, Qt::Key_Control);
+	CHECK_FALSE(dialog.editing().dragging());
+	CHECK(boxOf(dialog, kLogo) == moved);
+}
+
+TEST_CASE("the overlay dialog can be deleted in the middle of a drag")
+{
+	FakeBackend backend;
+	placeOverlays(backend);
+	// Too long to be stored in the string itself, so that a drag freed twice shows.
+	for (OverlayItem &item : backend.current.overlays.items) {
+		item.uuid += std::string(64, '-');
+		item.name += std::string(64, '-');
+	}
+	const tapeloop::OverlaySettings saved = backend.current.overlays;
+	auto dialog = std::make_unique<OverlayDialog>(backend, localeText());
+	OverlayPreview *preview = shownPreview(*dialog);
+	mouse(*preview, QEvent::MouseButtonPress, at(*dialog, 1500, 350));
+	mouse(*preview, QEvent::MouseMove, at(*dialog, 1550, 380));
+	REQUIRE(dialog->editing().dragging());
+	dialog.reset();
+	CHECK(backend.current.overlays == saved);
 }
 
 TEST_CASE("the arrows move the overlay selected in the preview")

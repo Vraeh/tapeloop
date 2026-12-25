@@ -9,6 +9,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
@@ -16,11 +17,13 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QWheelEvent>
 
 #include <chrono>
 #include <set>
@@ -468,6 +471,29 @@ TEST_CASE("the overlay fields edit the selected overlay")
 	CHECK(dialog.editing().items()[2].opacity == 100);
 }
 
+TEST_CASE("the overlay position fields reach a box anchored far past the other side")
+{
+	FakeBackend backend;
+	backend.overlayList = {{"uuid-logo", "Logo", false, 400, 200}};
+	tapeloop::OverlayItem item = tapeloop::newOverlay("uuid-logo", "Logo", 400, 200, backend.canvasSize);
+	item.anchor = tapeloop::OverlayAnchor::BottomRight;
+	item.x = tapeloop::kMaxOverlayExtent;
+	item.y = tapeloop::kMaxOverlayExtent;
+	item.width = tapeloop::kMaxOverlayExtent;
+	item.height = tapeloop::kMaxOverlayExtent;
+	backend.current.overlays.items = {item};
+	OverlayDialog dialog(backend, localeText());
+	const tapeloop::OverlayBox box = tapeloop::boxOf(dialog.editing().items()[0], dialog.editing().canvas());
+	REQUIRE(box.left == 1920 - 2 * tapeloop::kMaxOverlayExtent);
+
+	auto *x = child<QSpinBox>(dialog, "overlayX");
+	auto *y = child<QSpinBox>(dialog, "overlayY");
+	CHECK(x->value() == box.left);
+	CHECK(y->value() == box.top);
+	x->stepBy(1);
+	CHECK(tapeloop::boxOf(dialog.editing().items()[0], dialog.editing().canvas()).left == box.left + 1);
+}
+
 TEST_CASE("the overlay dialog shows the advanced fields only with the advanced settings")
 {
 	FakeBackend backend;
@@ -568,6 +594,102 @@ TEST_CASE("the replay scene not found is the one the dialog opened with, after a
 	CHECK(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
 	CHECK(child<QLabel>(dialog, "sceneWarning")->text() ==
 	      "The scene Old replays is not there, so replays go on air with the overlays above.");
+}
+
+TEST_CASE("the replay scene list is read again when the combo is reached")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}, {"uuid-intro", "Intro"}};
+	backend.sceneViews = {"uuid-replays", "uuid-intro", "uuid-highlights"};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *scene = child<QComboBox>(dialog, "replayScene");
+	auto *warning = child<QLabel>(dialog, "sceneWarning");
+
+	SECTION("a scene added and one deleted")
+	{
+		backend.sceneList = {{"uuid-intro", "Intro"}, {"uuid-highlights", "Highlights"}};
+		press(scene, Qt::Key_Down);
+		REQUIRE(scene->count() == 3);
+		CHECK(scene->itemText(1) == "Intro");
+		CHECK(scene->itemText(2) == "Highlights");
+		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-intro", "Intro"});
+		CHECK_FALSE(warning->isVisibleTo(&dialog));
+	}
+	SECTION("the replay scene deleted")
+	{
+		scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
+		backend.sceneList = {{"uuid-intro", "Intro"}};
+		QFocusEvent focus(QEvent::FocusIn, Qt::TabFocusReason);
+		QApplication::sendEvent(scene, &focus);
+		CHECK(scene->currentText() == "Replays (not found)");
+		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-replays", "Replays"});
+		CHECK(warning->text() ==
+		      "The scene Replays is not there, so replays go on air with the overlays above.");
+	}
+	SECTION("by a click, with the replay scene renamed")
+	{
+		backend.sceneViews = {"uuid-intro"};
+		scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
+		REQUIRE(warning->text().startsWith("The scene Replays holds no"));
+		backend.sceneList = {{"uuid-replays", "Renamed"}, {"uuid-intro", "Intro"}};
+		QMouseEvent click(QEvent::MouseButtonPress, scene->rect().center(),
+				  scene->mapToGlobal(scene->rect().center()), Qt::LeftButton, Qt::LeftButton,
+				  Qt::NoModifier);
+		QApplication::sendEvent(scene, &click);
+		scene->hidePopup();
+		CHECK(scene->currentText() == "Renamed");
+		CHECK(warning->text().startsWith("The scene Renamed holds no"));
+	}
+	SECTION("by the wheel, which moves a combo that has the focus already")
+	{
+		backend.sceneList = {{"uuid-highlights", "Highlights"}, {"uuid-intro", "Intro"}};
+		const QPointF center = scene->rect().center();
+		QWheelEvent wheel(center, scene->mapToGlobal(center), {}, {0, -120}, Qt::NoButton, Qt::NoModifier,
+				  Qt::NoScrollPhase, false);
+		QApplication::sendEvent(scene, &wheel);
+		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-highlights", "Highlights"});
+	}
+	SECTION("but not before a pick in its open list is set")
+	{
+		dialog.activateWindow();
+		QApplication::processEvents();
+		scene->setFocus();
+		REQUIRE(scene->hasFocus());
+		scene->showPopup();
+		backend.sceneList = {{"uuid-highlights", "Highlights"},
+				     {"uuid-replays", "Replays"},
+				     {"uuid-intro", "Intro"}};
+		scene->view()->setCurrentIndex(scene->model()->index(2, 0));
+		press(scene->view(), Qt::Key_Return);
+		CHECK(dialog.editing().settings().mode == OverlayMode::Scene);
+		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-intro", "Intro"});
+	}
+}
+
+TEST_CASE("the overlay dialog finds a source deleted while it is open")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	auto *list = child<QListWidget>(dialog, "overlays");
+	auto *properties = child<QPushButton>(dialog, "overlayProperties");
+	list->setCurrentRow(1);
+	REQUIRE(properties->isEnabled());
+	backend.overlayList.erase(backend.overlayList.begin() + 1);
+
+	SECTION("when its properties are asked for")
+	{
+		properties->click();
+	}
+	SECTION("when the picker opens")
+	{
+		delete openPicker(dialog);
+	}
+	CHECK(rows(*list) == QStringList{"Clock", "Logo (not found)", "Score"});
+	CHECK(list->currentRow() == 1);
+	CHECK_FALSE(properties->isEnabled());
 }
 
 TEST_CASE("without the advanced settings the overlay dialog says a scene of the user's goes on air")

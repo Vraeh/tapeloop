@@ -34,6 +34,12 @@ class OverlayPreview;
 class OverlayDialog : public QDialog {
 public:
 	OverlayDialog(DockBackend &backend, TextLookup text, QWidget *parent = nullptr);
+	~OverlayDialog() override;
+
+	OverlayDialog(const OverlayDialog &) = delete;
+	OverlayDialog &operator=(const OverlayDialog &) = delete;
+	OverlayDialog(OverlayDialog &&) = delete;
+	OverlayDialog &operator=(OverlayDialog &&) = delete;
 
 	// The dock's advanced settings switch shown or hidden.
 	void showAdvanced(bool advanced);
@@ -45,6 +51,9 @@ protected:
 
 private:
 	void buildScenes();
+	// OBS's scenes and sources can change while the dialog is open.
+	void readScenes();
+	void readSources(const std::vector<OverlaySource> &sources);
 	void showItems();
 	void showSelected();
 	// After the preview changed the copy or chose another overlay.

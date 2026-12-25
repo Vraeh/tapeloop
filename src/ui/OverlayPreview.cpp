@@ -5,6 +5,7 @@
 
 #include "ui/Guarded.hpp"
 
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QVBoxLayout>
@@ -51,11 +52,15 @@ OverlayPreview::OverlayPreview(DockBackend &backend, OverlayLayout &layout, std:
 	  view_(backend.createOverlayView(this))
 {
 	setFocusPolicy(Qt::StrongFocus);
+	// A move without a button tells a drag that its release was lost, and the picture
+	// passes one on only when it asks for them too.
+	setMouseTracking(true);
 	setMinimumSize(kMinimumWidth, kMinimumHeight);
 	auto *box = new QVBoxLayout(this);
 	box->setContentsMargins(0, 0, 0, 0);
 	if (view_) {
 		view_->widget()->setFocusPolicy(Qt::NoFocus);
+		view_->widget()->setMouseTracking(true);
 		box->addWidget(view_->widget());
 	}
 	refresh();
@@ -121,7 +126,10 @@ void OverlayPreview::mousePressEvent(QMouseEvent *event)
 
 void OverlayPreview::mouseMoveEvent(QMouseEvent *event)
 {
-	if (!layout_.dragging() || !event->buttons().testFlag(Qt::LeftButton)) {
+	if (!event->buttons().testFlag(Qt::LeftButton)) {
+		layout_.endDrag();
+	}
+	if (!layout_.dragging()) {
 		QWidget::mouseMoveEvent(event);
 		return;
 	}
@@ -142,6 +150,7 @@ void OverlayPreview::mouseReleaseEvent(QMouseEvent *event)
 
 void OverlayPreview::keyPressEvent(QKeyEvent *event)
 {
+	endLostDrag();
 	const int key = event->key();
 	const Qt::KeyboardModifiers modifiers = event->modifiers() & ~Qt::KeypadModifier;
 	if (layout_.dragging()) {
@@ -188,6 +197,7 @@ void OverlayPreview::keyPressEvent(QKeyEvent *event)
 
 void OverlayPreview::keyReleaseEvent(QKeyEvent *event)
 {
+	endLostDrag();
 	const int key = event->key();
 	if (!layout_.dragging() || event->isAutoRepeat() || (key != Qt::Key_Shift && key != Qt::Key_Control)) {
 		QWidget::keyReleaseEvent(event);
@@ -195,6 +205,18 @@ void OverlayPreview::keyReleaseEvent(QKeyEvent *event)
 	}
 	event->accept();
 	guarded([&] { dragTo(afterKey(event->modifiers() & ~Qt::KeypadModifier, key, false)); });
+}
+
+void OverlayPreview::focusInEvent(QFocusEvent *event)
+{
+	QWidget::focusInEvent(event);
+	endLostDrag();
+}
+
+void OverlayPreview::focusOutEvent(QFocusEvent *event)
+{
+	QWidget::focusOutEvent(event);
+	endLostDrag();
 }
 
 void OverlayPreview::resizeEvent(QResizeEvent *event)
@@ -217,6 +239,7 @@ void OverlayPreview::showEvent(QShowEvent *event)
 void OverlayPreview::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
+	layout_.endDrag();
 	guarded([this] {
 		if (view_) {
 			view_->setActive(false);
@@ -229,6 +252,17 @@ double OverlayPreview::scale() const
 	const QRectF area = canvasArea();
 	const CanvasSize canvas = layout_.canvas();
 	return area.isEmpty() || canvas.width <= 0 ? 0.0 : area.width() / canvas.width;
+}
+
+// The release of a drag can be lost to another window or a message box, and a drag left
+// on would take the arrow keys and revert the move on Escape. It ends where it is. The
+// focus alone says nothing of the button: the picture is a native window, and a click on
+// it may take the focus from here as a drag begins.
+void OverlayPreview::endLostDrag()
+{
+	if (!QGuiApplication::mouseButtons().testFlag(Qt::LeftButton)) {
+		layout_.endDrag();
+	}
 }
 
 void OverlayPreview::dragTo(Qt::KeyboardModifiers modifiers)

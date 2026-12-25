@@ -220,7 +220,8 @@ public:
 	bool openProperties(const std::string &uuid) override
 	{
 		propertiesOpened.push_back(uuid);
-		return true;
+		return std::any_of(overlayList.begin(), overlayList.end(),
+				   [&](const tapeloop::ui::OverlaySource &source) { return source.uuid == uuid; });
 	}
 	tapeloop::ui::OverlayView *createOverlayView(QWidget *parent) override
 	{

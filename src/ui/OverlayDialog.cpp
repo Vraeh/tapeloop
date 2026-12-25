@@ -27,9 +27,10 @@
 namespace tapeloop::ui {
 namespace {
 
-// A box anchored to one side of the largest canvas and a distance away can start that
-// far beyond it.
-constexpr int kMaxBoxPosition = kMaxOverlayExtent + kMaxCanvasSize;
+// A box as large as it may be, anchored to the far side of the smallest canvas and as far
+// from that side as it may be, starts nearly two extents before the canvas. None starts
+// as far the other way.
+constexpr int kMaxBoxPosition = 2 * kMaxOverlayExtent;
 
 // The preset combo's first entry stands for a layout no preset gives.
 constexpr int kCustomPreset = -1;
@@ -172,6 +173,7 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	sceneBox_->setObjectName("sceneBox");
 	scene_->setObjectName("replayScene");
 	scene_->setToolTip(text_("Overlays.ReplayScene.Tooltip"));
+	scene_->installEventFilter(this);
 	sceneWarning_->setObjectName("sceneWarning");
 	sceneWarning_->setWordWrap(true);
 	// Scene names are the user's and shown as they are.
@@ -350,6 +352,12 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	showScene();
 }
 
+// The preview edits layout_, and as a child it would outlive it and still get events.
+OverlayDialog::~OverlayDialog()
+{
+	delete preview_;
+}
+
 void OverlayDialog::showAdvanced(bool advanced)
 {
 	// The dock asks every second; the scene is looked at again only on a change.
@@ -363,6 +371,17 @@ void OverlayDialog::showAdvanced(bool advanced)
 
 bool OverlayDialog::eventFilter(QObject *watched, QEvent *event)
 {
+	if (watched == scene_) {
+		// Before the combo opens or moves to another scene. Its open list gives the focus
+		// back before the scene picked in it is set, too late to change the entries.
+		const QEvent::Type type = event->type();
+		const bool focused = type == QEvent::FocusIn &&
+				     static_cast<QFocusEvent *>(event)->reason() != Qt::PopupFocusReason;
+		if (focused || type == QEvent::MouseButtonPress || type == QEvent::KeyPress || type == QEvent::Wheel) {
+			guarded([this] { readScenes(); });
+		}
+		return QDialog::eventFilter(watched, event);
+	}
 	if (watched != overlays_ || event->type() != QEvent::KeyPress) {
 		return QDialog::eventFilter(watched, event);
 	}
@@ -400,6 +419,31 @@ void OverlayDialog::buildScenes()
 		index = scene_->count() - 1;
 	}
 	scene_->setCurrentIndex(index);
+}
+
+void OverlayDialog::readScenes()
+{
+	std::vector<OverlayScene> scenes = backend_.scenes();
+	if (scenes == scenes_) {
+		return;
+	}
+	scenes_ = std::move(scenes);
+	buildScenes();
+	showScene();
+}
+
+void OverlayDialog::readSources(const std::vector<OverlaySource> &sources)
+{
+	std::vector<std::string> known;
+	known.reserve(sources.size());
+	for (const OverlaySource &source : sources) {
+		known.push_back(source.uuid);
+	}
+	if (known == knownSources_) {
+		return;
+	}
+	knownSources_ = std::move(known);
+	showItems();
 }
 
 void OverlayDialog::showItems()
@@ -485,10 +529,12 @@ void OverlayDialog::showScene()
 {
 	const OverlaySettings &settings = layout_.settings();
 	const bool sceneMode = settings.mode == OverlayMode::Scene;
-	const QString name =
-		QString::fromStdString(settings.scene.name.empty() ? settings.scene.uuid : settings.scene.name);
-	const bool found = std::any_of(scenes_.begin(), scenes_.end(),
-				       [&](const OverlayScene &scene) { return scene.uuid == settings.scene.uuid; });
+	const auto entry = std::find_if(scenes_.begin(), scenes_.end(),
+					[&](const OverlayScene &scene) { return scene.uuid == settings.scene.uuid; });
+	const bool found = entry != scenes_.end();
+	// A scene renamed since it was chosen goes by the name it has now.
+	const OverlayScene &scene = found ? *entry : settings.scene;
+	const QString name = QString::fromStdString(scene.name.empty() ? scene.uuid : scene.name);
 
 	// The scene is an advanced setting, but the list says why it may not be what shows.
 	sceneNote_->setVisible(sceneMode && !sceneBox_->isVisibleTo(this));
@@ -525,7 +571,9 @@ void OverlayDialog::openPicker()
 {
 	const OverlaySettings &settings = layout_.settings();
 	std::vector<OverlaySource> sources = backend_.overlaySources();
-	// The replay's own scene inside itself would be a loop OBS refuses.
+	readSources(sources);
+	// Overlays go on air only while the replay scene is not there, so that scene as an
+	// overlay would never show.
 	if (settings.mode == OverlayMode::Scene) {
 		std::erase_if(sources, [&](const OverlaySource &source) { return source.uuid == settings.scene.uuid; });
 	}
@@ -569,9 +617,6 @@ void OverlayDialog::addOverlay(const OverlaySource &source)
 	if (!layout_.add(newOverlay(source.uuid, source.name, source.width, source.height, layout_.canvas()))) {
 		return;
 	}
-	if (std::find(knownSources_.begin(), knownSources_.end(), source.uuid) == knownSources_.end()) {
-		knownSources_.push_back(source.uuid);
-	}
 	showItems();
 	overlays_->setFocus();
 }
@@ -612,7 +657,9 @@ void OverlayDialog::moveSelected(bool up)
 void OverlayDialog::openProperties()
 {
 	if (const std::optional<size_t> index = layout_.selected()) {
-		backend_.openProperties(layout_.items()[*index].uuid);
+		if (!backend_.openProperties(layout_.items()[*index].uuid)) {
+			readSources(backend_.overlaySources());
+		}
 	}
 }
 
