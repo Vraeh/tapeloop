@@ -59,6 +59,9 @@ public:
 	AirPhase phase() const noexcept { return phase_; }
 	// The source on air during the Source phase, empty otherwise.
 	std::string_view source() const noexcept { return source_; }
+	// The source that goes on air should the intro end now, for the caller to have it ready.
+	// Empty outside the Intro phase, and while the list shows none the replay has a clip of.
+	std::string_view afterIntro() const noexcept;
 	// Changes every time a part goes on air or the replay goes back to live.
 	uint64_t token() const noexcept { return token_; }
 	// The rate the sources play at, in thousandths of real time as the Playhead keeps
