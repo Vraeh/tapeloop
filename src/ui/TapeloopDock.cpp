@@ -1205,6 +1205,10 @@ void TapeloopDock::updateAirStatus()
 	if (!outro.empty()) {
 		lines << text_("Dock.Air.OutroMissing").arg(fileName(outro));
 	}
+	const std::string scene = backend_.missingScene();
+	if (!scene.empty()) {
+		lines << text_("Dock.Air.SceneMissing").arg(QString::fromStdString(scene));
+	}
 	const QString text = lines.join('\n');
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {

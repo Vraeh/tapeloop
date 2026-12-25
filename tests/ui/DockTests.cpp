@@ -2139,6 +2139,33 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	CHECK(status->text().isEmpty());
 }
 
+TEST_CASE("the dock says which replay scene is missing")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *status = child<QLabel>(dock, "airStatus");
+	// A scene's name is not markup, and nothing in it is taken for a placeholder.
+	const QString name = "<b>Replays %1";
+	const QString scene = localeText()("Dock.Air.SceneMissing").arg(name);
+	const QString outro = localeText()("Dock.Air.OutroMissing").arg("outro.png");
+
+	backend.sceneMissing = name.toStdString();
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == scene);
+	CHECK(status->text().endsWith(name));
+
+	backend.outroMissing = "/pictures/outro.png";
+	dock.refresh();
+	CHECK(status->text() == outro + "\n" + scene);
+
+	backend.sceneMissing.clear();
+	dock.refresh();
+	CHECK(status->text() == outro);
+}
+
 namespace {
 
 const std::initializer_list<std::pair<const char *, PlayerControl>> kPlayerButtons{

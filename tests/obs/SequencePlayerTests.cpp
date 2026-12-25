@@ -3252,6 +3252,38 @@ TEST_CASE_METHOD(ObsFixture, "a replay in the scene mode goes on air in the user
 	setup.sequence->takeOffAir();
 }
 
+TEST_CASE_METHOD(ObsFixture, "the replay scene is missing only while OBS does not have it", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	tapeloop::OverlaySettings later = user.overlays();
+	later.scene = {"9f1c0a7e-0000-4000-8000-000000000006", "Later"};
+	setup.sequence->setOverlays(later);
+	CHECK(setup.sequence->air().missingScene() == "Later");
+
+	// As undoing a deletion does, which brings the scene back under its UUID.
+	const OBSDataAutoRelease saved = obs_data_create();
+	obs_data_set_string(saved, "id", "scene");
+	obs_data_set_string(saved, "name", "Later");
+	obs_data_set_string(saved, "uuid", later.scene.uuid.c_str());
+	// libobs 32.0.4 reads past an empty canvas UUID, and a saved scene always has one.
+	const OBSCanvasAutoRelease canvas = obs_get_main_canvas();
+	obs_data_set_string(saved, "canvas_uuid", obs_canvas_get_uuid(canvas));
+	const OBSSourceAutoRelease back = obs_load_source(saved);
+	REQUIRE(back);
+	CHECK(setup.sequence->air().missingScene().empty());
+	obs_source_remove(back);
+	CHECK(setup.sequence->air().missingScene() == "Later");
+	setup.sequence->setOverlays({});
+	CHECK(setup.sequence->air().missingScene().empty());
+
+	// The scene picked while a replay is on air is only looked up for the next one.
+	setup.putOnAir();
+	setup.sequence->setOverlays(user.overlays());
+	CHECK(setup.sequence->air().missingScene().empty());
+	setup.sequence->takeOffAir();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay in the scene mode goes on air with its overlays while the scene is missing",
 		 "[obs][sequence][air]")
 {

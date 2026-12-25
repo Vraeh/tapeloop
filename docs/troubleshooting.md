@@ -280,6 +280,11 @@ Dock messages:
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
+- "The replay scene is missing, so replays go on air with the overlays instead: %1".
+  The scene's name follows. Log: `The scene %s is not there, so the replay goes on air
+  with its overlays`. The scene picked as the replay scene under "Overlays..." was
+  deleted, or the scene collection no longer has it. Undo the deletion, or pick another
+  scene there, with the advanced settings on.
 
 Log lines:
 

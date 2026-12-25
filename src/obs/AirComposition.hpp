@@ -107,9 +107,8 @@ public:
 	// replay is about to go on air and when one has gone off.
 	std::string missingIntro() const;
 	std::string missingOutro() const;
-	// The name of the scene the scene mode asks for and OBS does not have, or its UUID when
-	// the name is not known; empty when there is none. As of the last look at it, as for
-	// the intro, and when OBS removes a scene.
+	// The name of the scene the scene mode asks for and OBS does not have at the time of
+	// the call, or its UUID when the name is not known; empty when there is none.
 	std::string missingScene() const;
 	// Whether the channel is empty or holds the composition.
 	bool channelFree() const;

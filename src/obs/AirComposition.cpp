@@ -65,6 +65,17 @@ obs_source_t *sourceOf(calldata_t *call)
 	return static_cast<obs_source_t *>(calldata_ptr(call, "source"));
 }
 
+// The scene of the user's with this UUID, if OBS has one.
+OBSSourceAutoRelease userScene(const std::string &uuid)
+{
+	OBSSourceAutoRelease source = sourceByUuid(uuid.c_str());
+	// The lookup finds private and removed sources too.
+	if (source && (!obs_scene_from_source(source) || obs_obj_is_private(source) || obs_source_removed(source))) {
+		source = nullptr;
+	}
+	return source;
+}
+
 void noteUnopened(obs_source_t *, obs_source_t *child, void *param) noexcept
 {
 	if ((obs_source_get_output_flags(child) & OBS_SOURCE_CONTROLLABLE_MEDIA) != 0 &&
@@ -372,11 +383,9 @@ std::string AirComposition::missingOutro() const
 std::string AirComposition::missingScene() const
 {
 	const OverlaySettings &overlays = composition_.overlays();
-	if (destroyed_ || overlays.mode != OverlayMode::Scene) {
-		return {};
-	}
-	const OBSSourceAutoRelease scene = obs_weak_source_get_source(scene_);
-	if (scene && !obs_source_removed(scene)) {
+	// Asked of OBS rather than of scene_: the scene may have come back, or been picked
+	// while a replay is on air, since it was last looked up.
+	if (destroyed_ || overlays.mode != OverlayMode::Scene || userScene(overlays.scene.uuid)) {
 		return {};
 	}
 	return overlays.scene.name.empty() ? overlays.scene.uuid : overlays.scene.name;
@@ -462,11 +471,7 @@ void AirComposition::applyScene()
 	const OverlaySettings &overlays = composition_.overlays();
 	OBSSourceAutoRelease wanted;
 	if (overlays.mode == OverlayMode::Scene) {
-		wanted = sourceByUuid(overlays.scene.uuid.c_str());
-	}
-	// The lookup finds private and removed sources too.
-	if (wanted && (!obs_scene_from_source(wanted) || obs_obj_is_private(wanted) || obs_source_removed(wanted))) {
-		wanted = nullptr;
+		wanted = userScene(overlays.scene.uuid);
 	}
 	if (wanted && obs_weak_source_references_source(scene_, wanted)) {
 		return;
