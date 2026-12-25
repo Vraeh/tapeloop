@@ -174,22 +174,26 @@ packet.
 
 A view takes video memory, so before creating one the CaptureManager asks a
 ViewMemoryGate, with an estimate of what the view and the textures queued for its
-encoder take and of the video memory left to OBS. The second comes from Windows; on
-other systems it is unknown, and only failures count. The gate gives one of three
-answers:
+encoder take and of the video memory left to OBS. The second comes from Windows, when
+OBS renders with Direct3D 11. Where it is unknown, as on other systems, only failures
+count. The gate gives one of three answers:
 
-- Start, when the view leaves 128 MiB free, or takes no more than the one it replaces.
+- Start, when the view fits: it leaves 128 MiB free, counting what the one it replaces
+  gives back, or takes no more than that one.
 - Rehearse, when it does not fit but takes at most 96 MiB, or no more than the last view
   that ran for the source. ViewRehearsal creates the same textures, all at once, and
-  releases them, and the view is created only if that worked. A source whose last try
-  failed is rehearsed too, and so is every source for five minutes after any failure.
-- Wait, for any other view that does not fit, which is looked at again every 10 seconds.
+  releases them, and the view is created only if that worked. A view that fits is
+  rehearsed too when its source's last try failed, or for five minutes after any source
+  failed.
+- Wait, for any other view that does not fit, which is looked at again every 10 seconds,
+  or sooner if the source's size or the settings change.
 
 A source that failed also waits, 10 seconds at first and twice as long after each
-failure at the same size, up to five minutes, or less if enough memory is freed. After
-three views in a row that failed although their rehearsal worked, it waits for the user
-to start it again. The gate never stops a running capture, but a source that changes
-size restarts its capture, which asks again.
+failure of a view with the same estimate, up to five minutes, or less if enough memory
+is freed. After three views in a row that failed although their rehearsal worked, it
+waits until the buffers start again, or until the source is unticked and ticked again.
+The gate never stops a running capture, but a source that changes size restarts its
+capture, which asks again.
 
 A GopBuilder groups packets into GOPs, each starting at a keyframe. A finished Gop is
 immutable and carries its codec, H.264 or HEVC, and a shared copy of the codec
