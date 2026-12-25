@@ -256,13 +256,14 @@ private:
 	std::array<std::array<uint8_t, size_t{kWidth} * kHeight / 2>, 3> chroma_{};
 };
 
-// Notes, on the graphics thread, what each pass of libobs drew near the corner of the
-// canvas, once per pass and whatever it was: 1, 2 or 3 for the source a picture of a
-// ColorDecoder is of, i for an intro or outro, which the test pattern stands in for, and -
-// for nothing.
+// Notes, on the graphics thread, what each pass of libobs drew at that many pixels from
+// the top and the left of the canvas, once per pass and whatever it was: 1, 2 or 3 for the
+// source a picture of a ColorDecoder is of, i for an intro or outro, which the test pattern
+// stands in for, and - for nothing. Unless told otherwise it looks near the corner, which a
+// picture covers also where nothing fits it to the canvas.
 class PassWatch {
 public:
-	explicit PassWatch(const SequencePlayer &sequence) : player_(*sequence.player())
+	explicit PassWatch(const SequencePlayer &sequence, uint32_t at = 8) : player_(*sequence.player()), at_(at)
 	{
 		obs_add_main_rendered_callback(rendered, this);
 	}
@@ -323,7 +324,6 @@ private:
 
 	char read() noexcept
 	{
-		constexpr uint32_t kAt = 8;
 		gs_texture_t *canvas = obs_get_main_texture();
 		if (!stage_) {
 			stage_ = gs_stagesurface_create(gs_texture_get_width(canvas), gs_texture_get_height(canvas),
@@ -336,7 +336,7 @@ private:
 			return '?';
 		}
 		// BGRA, as the canvas of an 8-bit output is.
-		const std::span<const uint8_t> pixel(data + size_t{kAt} * stride + size_t{kAt} * 4, 4);
+		const std::span<const uint8_t> pixel(data + size_t{at_} * stride + size_t{at_} * 4, 4);
 		const int blue = pixel[0];
 		const int green = pixel[1];
 		const int red = pixel[2];
@@ -358,6 +358,7 @@ private:
 	}
 
 	const tapeloop::obs::ReplayPlayer &player_;
+	const uint32_t at_;
 	// The graphics thread's.
 	gs_stagesurf_t *stage_ = nullptr;
 	mutable std::mutex mutex_;
@@ -1314,6 +1315,7 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 {
 	DecodeGate gate;
 	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	registerFade();
 	const UiTasks ui;
 	const TempDirectory folder;
 	ReplayLibrary library;
@@ -1349,7 +1351,8 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 		REQUIRE(sequence->cuedReplay() == captured.id());
 		hidden = true;
 	}
-	std::optional<PassWatch> passes(std::in_place, *sequence);
+	// Where only a picture that fills the canvas is.
+	std::optional<PassWatch> passes(std::in_place, *sequence, 200);
 
 	REQUIRE(sequence->putOnAir(captured.id()));
 	REQUIRE(passes->untilDrawn('i'));
@@ -1369,7 +1372,13 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 	const uint64_t clip = sequence->player()->state().clip;
 
 	gate.close(0);
-	sequence->skip();
+	// The player sees at a tick what waits to be drawn. Ended between two passes, the intro
+	// leaves the transition a tick to place the replay before it draws it.
+	waitForPasses(1);
+	{
+		const TicksHeld held;
+		sequence->skip();
+	}
 	REQUIRE(sequence->state().phase() == AirPhase::Source);
 	CHECK(passes->untilDrawn(static_cast<char>('1' + first)));
 	CHECK(sequence->player()->state().clip == clip);

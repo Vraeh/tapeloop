@@ -1619,9 +1619,12 @@ TEST_CASE_METHOD(ObsFixture, "a replay player has its first picture ready on the
 		player.tick(0ns);
 		CHECK(gpu.prepares == 1);
 		Screen::decodeAll(player);
+		CHECK(player.state().width == 0);
 		player.tick(0ns);
 		CHECK_FALSE(player.decodeNext());
 		CHECK_FALSE(player.state().drawn);
+		CHECK(player.state().width == kClipWidth);
+		CHECK(player.state().height == kClipHeight);
 
 		const Shown shown = screen.draw(player);
 		CHECK(shown.drawn);

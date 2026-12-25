@@ -53,7 +53,8 @@ struct PlayerState {
 	size_t frame = 0;
 	std::optional<size_t> drawn;
 	size_t frames = 0;
-	// The size of the picture last drawn.
+	// The size of the picture last drawn or, before the first, of the one that waits to be:
+	// whoever places the source reads it ahead of the render() that draws that one.
 	uint32_t width = 0;
 	uint32_t height = 0;
 	// The number load() gave the clip the playhead holds, zero before the first.

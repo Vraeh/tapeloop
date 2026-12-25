@@ -301,6 +301,22 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		wanted = Wanted{clip_, playhead_.displayedFrame(), playhead_.position(),
 				rate < 0 ? PlayDirection::Backward : PlayDirection::Forward};
 	}
+	bool gpuSizeWaits = false;
+	uint32_t gpuWidth = 0;
+	uint32_t gpuHeight = 0;
+	uint32_t waitingWidth = 0;
+	uint32_t waitingHeight = 0;
+	{
+		const std::lock_guard lock(picturesMutex_);
+		gpuSizeWaits = std::exchange(gpuSizeWaits_, false);
+		gpuWidth = gpuWidth_;
+		gpuHeight = gpuHeight_;
+		const Copy &waiting = copies_[ready_];
+		if (fresh_ && waiting.clip == clip_) {
+			waitingWidth = waiting.onGpu ? gpuWidth_ : waiting.picture.width;
+			waitingHeight = waiting.onGpu ? gpuHeight_ : waiting.picture.height;
+		}
+	}
 	const bool post = wanted && !(posted_ && posted_->clip == wanted->clip && posted_->frame == wanted->frame &&
 				      posted_->direction == wanted->direction);
 	{
@@ -324,6 +340,10 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 			oldest_ = oldest;
 			state_.drawn.reset();
 		}
+		if (state_.width == 0) {
+			state_.width = waitingWidth;
+			state_.height = waitingHeight;
+		}
 	}
 	if (post) {
 		posted_ = wanted;
@@ -333,21 +353,10 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 	// Nothing on air draws the replay during its intro, and its first picture must be
 	// ready when that ends, so making room for it is not left to render(). Any other tick
 	// does without the graphics context.
-	if (gpu_) {
-		bool waiting = false;
-		uint32_t width = 0;
-		uint32_t height = 0;
-		{
-			const std::lock_guard lock(picturesMutex_);
-			waiting = std::exchange(gpuSizeWaits_, false);
-			width = gpuWidth_;
-			height = gpuHeight_;
-		}
-		if (waiting) {
-			obs_enter_graphics();
-			prepareGpu(width, height);
-			obs_leave_graphics();
-		}
+	if (gpu_ && gpuSizeWaits) {
+		obs_enter_graphics();
+		prepareGpu(gpuWidth, gpuHeight);
+		obs_leave_graphics();
 	}
 }
 
