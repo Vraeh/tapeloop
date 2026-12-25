@@ -1,2 +1,4 @@
 # Shipped as they are on every platform: their license asks for them unaltered.
 cmake/ffmpeg/FFmpeg-IJG-README-*.txt -text
+# Also runs in the Bash of the Windows runners, whose Git checks text out with CRLF.
+.github/scripts/docs-only text eol=lf

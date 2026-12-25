@@ -85,7 +85,9 @@ cmake --workflow --preset linux-gcc
 ```
 
 The presets are `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc` and
-`macos`. CI runs all five on every pull request.
+`macos`. CI runs all five on every pull request, but a feature's that changes
+only `docs`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md` or `SECURITY.md` builds
+nothing, and its checks pass.
 
 CI also runs the libFuzzer harnesses in `tests/fuzz` for a minute each. They need
 LLVM Clang (Apple's Clang has no libFuzzer):

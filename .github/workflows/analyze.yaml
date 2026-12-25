@@ -10,12 +10,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        run: .github/scripts/docs-only
 
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests
         run: cmake --preset linux-clang-tidy
 
       - name: Run clang-tidy
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           shopt -s globstar
           clang-tidy-18 -p build_tests/linux-clang-tidy --quiet src/core/**/*.cpp
@@ -23,6 +30,7 @@ jobs:
       # The other checks are written for the core; the tests only share its brace rule.
       # The fuzz harnesses are not in the compile database, so their flags are given.
       - name: Check braces in the core tests and fuzz harnesses
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           shopt -s globstar
           braces=(--quiet --checks='-*,readability-braces-around-statements' --warnings-as-errors='*')
@@ -33,9 +41,11 @@ jobs:
       # The decoder and the OBS glue compile against libobs and the plugin's FFmpeg, so
       # their compile database comes from the libobs harness. Its job saves both caches.
       - name: Locate libobs
+        if: steps.changes.outputs.docs-only != 'true'
         run: echo "TAPELOOP_LIBOBS_PREFIX=$RUNNER_TEMP/libobs" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config extra-cmake-modules \
@@ -45,6 +55,7 @@ jobs:
             libxkbcommon-dev nasm
 
       - name: Restore libobs
+        if: steps.changes.outputs.docs-only != 'true'
         id: restore-libobs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -52,16 +63,18 @@ jobs:
           key: libobs-asan-ubuntu-24.04-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
 
       - name: Build libobs
-        if: steps.restore-libobs.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.docs-only != 'true' && steps.restore-libobs.outputs.cache-hit != 'true'
         run: |
           cmake -DPREFIX="$TAPELOOP_LIBOBS_PREFIX" -DWORK_DIR="$RUNNER_TEMP/libobs-build" -DSANITIZE=ON \
             -P tests/obs/BuildLibobs.cmake
 
       - name: Read the runner image
+        if: steps.changes.outputs.docs-only != 'true'
         id: image
         run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore FFmpeg
+        if: steps.changes.outputs.docs-only != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.deps/ffmpeg-*
@@ -69,12 +82,14 @@ jobs:
 
       # Builds FFmpeg into .deps first when it was not restored.
       - name: Configure the libobs harness
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: cmake --preset linux-obs-tidy
 
       # The Windows-only code is not in the database: SharedPictures.cpp and the _WIN32
       # parts of FFmpegDecoder.cpp. An empty list means the database is broken, not clean.
       - name: Run clang-tidy on the decoder and the OBS glue
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           files="$RUNNER_TEMP/tidy-glue-files"
           jq -r '.[].file' build_tests/linux-obs-tidy/compile_commands.json | grep -E '/src/(decode|obs)/' |

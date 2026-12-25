@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Tells a job whether its pull request changes only documentation, so that its steps can
+# be skipped while the job itself still runs and reports: a required check whose job was
+# skipped would count as passed or never report. Whatever is not known to be
+# documentation builds, and so does every run that is not a pull request's.
+#
+# It compares the merge commit GitHub checks out for a pull request with its first
+# parent, the base branch, so the checkout needs fetch-depth: 2. Steps after it test for
+# != 'true', which leaves a step without the condition, or without an answer, running.
+# Usage: docs-only, in a step with an id; its output docs-only is true or false.
+set -euo pipefail
+# In a UTF-8 locale read takes the NUL after half a character as the rest of it, and a
+# file name that ends in one would hide the change after it.
+export LC_ALL=C
+
+build() {
+  echo "Not skipping anything: $1"
+  echo "docs-only=false" >> "${GITHUB_OUTPUT}"
+  exit 0
+}
+
+if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+  build "this is a ${GITHUB_EVENT_NAME} run, not a pull request's"
+fi
+# Releases and hotfixes go to master and to dev, and both pull requests report on the same
+# commit: one that skipped could stand in for the other's build.
+if [[ "${GITHUB_BASE_REF}" != dev || "${GITHUB_HEAD_REF}" == release/* || "${GITHUB_HEAD_REF}" == hotfix/* ]]; then
+  build "only a feature's pull request to dev may skip"
+fi
+# Without its parents, as in a checkout of depth 1, the commit looks like any other. One
+# that is not the event's may be a merge of something else.
+if [[ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]] || ! git rev-parse --quiet --verify 'HEAD^2^{commit}' > /dev/null; then
+  echo "::warning::The checkout is not the pull request's merge commit with its parents"
+  build "what the pull request changes is not known"
+fi
+
+changes="$(mktemp)"
+trap 'rm -f "${changes}"' EXIT
+git diff-tree -r -z --no-renames --ignore-submodules=none HEAD^1 HEAD > "${changes}"
+
+# Each entry is ":<old mode> <new mode> <old blob> <new blob> <status>" and then the path.
+# The paths are not printed: a name could hold a workflow command.
+count=0
+entry=''
+while IFS= read -r -d '' entry && IFS= read -r -d '' path; do
+  count=$((count + 1))
+  read -r old_mode new_mode _ <<< "${entry#:}"
+  for mode in "${old_mode}" "${new_mode}"; do
+    if [[ "${mode}" != 000000 && "${mode}" != 100644 ]]; then
+      build "change ${count} is to an executable, a link or a submodule"
+    fi
+  done
+  # Only what no build or test reads. The source tarball holds these files, and nothing
+  # in them can break it; LICENSE goes in the packages, so it builds.
+  case "${path}" in
+    docs/* | CHANGELOG.md | CONTRIBUTING.md | README.md | SECURITY.md) ;;
+    *) build "change ${count} is not to documentation" ;;
+  esac
+done < "${changes}"
+if [[ -n "${entry}" ]]; then
+  build "the list of changes ends in the middle of one"
+fi
+if [[ ${count} == 0 ]]; then
+  build "the pull request changes no file"
+fi
+
+message="Only documentation changed (files: ${count}), so this job built and tested nothing."
+echo "${message}" | tee -a "${GITHUB_STEP_SUMMARY}"
+echo "docs-only=true" >> "${GITHUB_OUTPUT}"

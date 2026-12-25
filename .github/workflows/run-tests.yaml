@@ -28,14 +28,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        shell: bash
+        run: ../.github/scripts/docs-only
 
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --preset ${{ matrix.preset }}
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         run: ctest --preset ${{ matrix.preset }}
 
   fuzz:
@@ -48,19 +57,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        run: ../.github/scripts/docs-only
 
       - name: Install dependencies
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nasm
 
       - name: Read the runner image
+        if: steps.changes.outputs.docs-only != 'true'
         id: image
         run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
       # The fuzzers link the FFmpeg of the libobs harness, built with the same C compiler,
       # and only that job saves it.
       - name: Restore FFmpeg
+        if: steps.changes.outputs.docs-only != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.deps/ffmpeg-*
@@ -68,54 +85,64 @@ jobs:
 
       # Builds FFmpeg into .deps first when it was not restored.
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --preset linux-clang-fuzz
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --build --preset linux-clang-fuzz
 
       - name: Fuzz the source buffer
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/source-buffer" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/source-buffer-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/source-buffer" fuzz/corpus/source-buffer
 
       - name: Fuzz the playhead
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/playhead" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/playhead-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/playhead" fuzz/corpus/playhead
 
       - name: Fuzz the decode planner
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/decode-planner" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/decode-planner-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/decode-planner" fuzz/corpus/decode-planner
 
       - name: Fuzz the replay player
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-player" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/replay-player-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-player" fuzz/corpus/replay-player
 
       - name: Fuzz the replay format
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-format" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/replay-format-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-format" fuzz/corpus/replay-format
 
       - name: Fuzz the parameter set filter
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/parameter-sets" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/parameter-sets-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/parameter-sets" fuzz/corpus/parameter-sets
 
       - name: Fuzz decoding stored replays
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-decode" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/replay-decode-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-decode" fuzz/corpus/replay-decode
 
       - name: Fuzz exporting stored replays
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-export" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/replay-export-fuzz -max_total_time=60 -timeout=10 \
@@ -137,8 +164,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        run: .github/scripts/docs-only
 
       - name: Install LLVM tools
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           if ! command -v llvm-cov-18 > /dev/null; then
             sudo apt-get update
@@ -146,18 +179,22 @@ jobs:
           fi
 
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests
         run: cmake --preset linux-clang-coverage
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests
         run: cmake --build --preset linux-clang-coverage
 
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests
         run: ctest --preset linux-clang-coverage
 
       - name: Report
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           llvm-profdata-18 merge -sparse "$BUILD"/profiles/*.profraw -o "$BUILD/core.profdata"
           llvm-cov-18 report "$BUILD/tapeloop-core-tests" -instr-profile="$BUILD/core.profdata" src/core \
@@ -172,12 +209,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the HTML report
+        if: steps.changes.outputs.docs-only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: ${{ env.BUILD }}/html
 
       - name: Require 90% line coverage
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           set -o pipefail
           percent=$(llvm-cov-18 export -summary-only "$BUILD/tapeloop-core-tests" \
@@ -194,13 +233,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        run: .github/scripts/docs-only
 
       # libobs looks for its data under the prefix it was built for, so a restored build
       # must land at the same path.
       - name: Locate libobs
+        if: steps.changes.outputs.docs-only != 'true'
         run: echo "TAPELOOP_LIBOBS_PREFIX=$RUNNER_TEMP/libobs" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config extra-cmake-modules \
@@ -210,6 +256,7 @@ jobs:
             libxkbcommon-dev xvfb xauth libgl1-mesa-dri libegl-mesa0 nasm
 
       - name: Restore libobs
+        if: steps.changes.outputs.docs-only != 'true'
         id: restore-libobs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -217,23 +264,25 @@ jobs:
           key: libobs-asan-ubuntu-24.04-${{ hashFiles('buildspec.json', 'tests/obs/BuildLibobs.cmake', 'tests/obs/x264-plugin/**', '.github/workflows/run-tests.yaml') }}
 
       - name: Build libobs
-        if: steps.restore-libobs.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.docs-only != 'true' && steps.restore-libobs.outputs.cache-hit != 'true'
         run: |
           cmake -DPREFIX="$TAPELOOP_LIBOBS_PREFIX" -DWORK_DIR="$RUNNER_TEMP/libobs-build" -DSANITIZE=ON \
             -P tests/obs/BuildLibobs.cmake
 
       - name: Save libobs
-        if: steps.restore-libobs.outputs.cache-hit != 'true'
+        if: steps.changes.outputs.docs-only != 'true' && steps.restore-libobs.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TAPELOOP_LIBOBS_PREFIX }}
           key: ${{ steps.restore-libobs.outputs.cache-primary-key }}
 
       - name: Read the runner image
+        if: steps.changes.outputs.docs-only != 'true'
         id: image
         run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore FFmpeg
+        if: steps.changes.outputs.docs-only != 'true'
         id: restore-ffmpeg
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -242,6 +291,7 @@ jobs:
 
       # Builds FFmpeg into .deps first when it was not restored.
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: cmake --preset linux-obs-asan
 
@@ -253,16 +303,19 @@ jobs:
           key: ${{ steps.restore-ffmpeg.outputs.cache-primary-key }}
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: cmake --build --preset linux-obs-asan
 
       # libobs loads the system's FFmpeg into the test binary as well.
       - name: Check exported symbols
+        if: steps.changes.outputs.docs-only != 'true'
         run: .github/scripts/check-ffmpeg-exports build_tests/linux-obs-asan/tapeloop-obs-tests
 
       # Xvfb resets when its last client disconnects, and a test that starts libobs again
       # right after shutting it down can find no display while it does.
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: xvfb-run --auto-servernum --server-args='-screen 0 1920x1080x24 -noreset' ctest --preset linux-obs-asan
 
@@ -276,29 +329,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        run: ../../.github/scripts/docs-only
 
       - name: Install Qt
+        if: steps.changes.outputs.docs-only != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build qt6-base-dev libgl-dev libegl-dev \
             libxkbcommon-dev
 
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --preset linux-ui
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --build --preset linux-ui
 
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         run: ctest --preset linux-ui
 
       - name: Configure with ASan and UBSan
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --preset linux-ui-asan
 
       - name: Build with ASan and UBSan
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --build --preset linux-ui-asan
 
       - name: Test with ASan and UBSan
+        if: steps.changes.outputs.docs-only != 'true'
         run: ctest --preset linux-ui-asan
 
   windows-obs:
@@ -314,35 +379,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Look for changes beyond documentation
+        id: changes
+        shell: bash
+        run: .github/scripts/docs-only
 
       # The plugin's configure below builds FFmpeg as the Windows build does, and shares
       # its cache.
       - name: Read the runner image
+        if: steps.changes.outputs.docs-only != 'true'
         id: image
         run: '"version=$env:ImageVersion" >> $env:GITHUB_OUTPUT'
 
       - name: Restore FFmpeg
+        if: steps.changes.outputs.docs-only != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.deps/ffmpeg-*
           key: ffmpeg-windows-2022-${{ steps.image.outputs.version }}-${{ hashFiles('cmake/ffmpeg/*.cmake') }}
 
       - name: Install MSYS2 tools
+        if: steps.changes.outputs.docs-only != 'true'
         run: C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed --noprogressbar make nasm diffutils
 
       # The runner has no GPU: libobs renders on WARP, which has no NV12 textures, and
       # no hardware encoder registers.
       - name: Build libobs with its Direct3D 11 renderer and obs-x264
+        if: steps.changes.outputs.docs-only != 'true'
         run: cmake --preset windows-ci-x64 -DTAPELOOP_OBS_TEST_RUNTIME=ON
 
       - name: Configure
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: cmake --preset windows-obs
 
       - name: Build
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: cmake --build --preset windows-obs
 
       - name: Test
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: tests/obs
         run: ctest --preset windows-obs
