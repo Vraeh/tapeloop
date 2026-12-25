@@ -43,6 +43,8 @@ public:
 	// memory ran out.
 	GopRead read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
 		     const std::weak_ptr<const Gop> &live = {}) noexcept;
+	// Whether read() would take the GOP from the cache.
+	bool cached(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) const noexcept;
 
 	size_t cachedBytes() const noexcept { return bytes_; }
 	const Stats &stats() const noexcept { return stats_; }
@@ -90,12 +92,15 @@ public:
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
 	GopRead read(size_t gop) noexcept override;
+	bool inMemory(size_t gop) const noexcept override;
 
 	const GopReader::Stats &stats() const noexcept { return reader_.stats(); }
 
 private:
 	// Takes the files of the replay, if they are set by now.
 	void takeFiles();
+	const std::filesystem::path &manifest() const noexcept { return written_ ? written_->manifest : manifest_; }
+	const StoredSource &source() const noexcept { return stored_ ? *stored_ : source_; }
 
 	std::filesystem::path manifest_;
 	StoredSource source_;

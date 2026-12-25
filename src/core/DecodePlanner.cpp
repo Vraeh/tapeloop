@@ -408,19 +408,24 @@ DecodeStatus DecodePlanner::fail(DecodeStatus status) noexcept
 
 GopRead DecodePlanner::readGop(size_t gop) noexcept
 {
-	if (unavailable_ > 0 && config_.clock() >= readsFreeAt_) {
+	const Nanoseconds before = config_.clock();
+	if (unavailable_ > 0 && before >= readsFreeAt_) {
 		unavailable_ = 0;
 	}
-	if (unavailable_ > 1 || (unavailable_ == 1 && gop == unavailableGop_)) {
+	const bool heldBack = unavailable_ > 1 || (unavailable_ == 1 && gop == unavailableGop_);
+	if (heldBack && !gops_->inMemory(gop)) {
 		retryAt_ = readsFreeAt_;
 		return {nullptr, GopFailure::Unavailable};
 	}
 	GopRead read = gops_->read(gop);
 	if (!read && read.failure == GopFailure::Unavailable) {
-		// From now, not from before the read: one that fails may take seconds.
-		++unavailable_;
+		const Nanoseconds after = config_.clock();
+		const Nanoseconds slow = 4 * std::min(saturatingSub(after, before), kMaxGopRetryInterval / 4);
+		const int failures = unavailable_ > 0 ? 2 : 1;
+		const Nanoseconds until = saturatingAdd(after, std::max(slow, failures * kGopRetryInterval));
+		readsFreeAt_ = failures > 1 ? std::max(readsFreeAt_, until) : until;
+		unavailable_ = failures;
 		unavailableGop_ = gop;
-		readsFreeAt_ = saturatingAdd(config_.clock(), unavailable_ * kGopRetryInterval);
 		retryAt_ = readsFreeAt_;
 	}
 	return read;

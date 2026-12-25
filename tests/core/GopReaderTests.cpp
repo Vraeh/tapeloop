@@ -291,6 +291,7 @@ TEST_CASE("a GOP is unavailable, not damaged, when memory runs out while it is r
 	const Gops gops = makeGops(2);
 	const Stored stored = store(dir.path(), gops);
 	size_t unavailable = 0;
+	size_t notRemembered = 0;
 	// Each allocation of a read in turn, until none is left to fail.
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
@@ -310,12 +311,18 @@ TEST_CASE("a GOP is unavailable, not damaged, when memory runs out while it is r
 		const GopRead again = reader.read(stored.manifest(), stored.source(), 1);
 		REQUIRE(again);
 		CHECK(sameGop(*again.gop, *gops[1]));
+		// A GOP read with no memory left to cache it plays all the same.
+		if (triggered && read) {
+			++notRemembered;
+			CHECK(reader.stats().read == 2);
+		}
 		if (!triggered) {
 			REQUIRE(read);
 			break;
 		}
 	}
 	CHECK(unavailable > 0);
+	CHECK(notRemembered > 0);
 }
 
 TEST_CASE("a self-contained replay is read from its own file, its index without its GOPs")

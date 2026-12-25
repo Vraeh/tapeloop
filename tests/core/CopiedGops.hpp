@@ -8,6 +8,7 @@
 #include "core/GopSource.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -36,6 +37,9 @@ public:
 		}
 		if (unavailable.contains(gop)) {
 			++unavailableReads;
+			if (whenUnavailable) {
+				whenUnavailable();
+			}
 			return {nullptr, GopFailure::Unavailable};
 		}
 		const Gop &held = *clip_.gops()[gop];
@@ -53,6 +57,8 @@ public:
 	std::set<size_t> unreadable;
 	std::set<size_t> unavailable;
 	int unavailableReads = 0;
+	// Called by each read that fails so, to make it take time on the test's clock.
+	std::function<void()> whenUnavailable;
 
 private:
 	Clip clip_;

@@ -101,12 +101,12 @@ CopiedGops *load(DecodePlanner &planner, const Model &model)
 	return gops;
 }
 
-// A frame to ask for again later is missing, and never held back for longer than two
-// failures hold reads back.
+// A frame to ask for again later is missing, and never held back for longer than the most
+// a failure holds reads back.
 bool heldBack(const DecodeResult &result)
 {
 	return result.status == DecodeStatus::InvalidData && result.retryAt && *result.retryAt > fuzzTime &&
-	       *result.retryAt <= fuzzTime + 2 * tapeloop::kGopRetryInterval;
+	       *result.retryAt <= fuzzTime + tapeloop::kMaxGopRetryInterval;
 }
 
 void checkAlways(const DecodePlanner &planner, const FakeDecoder &decoder, const DecodePlannerConfig &config,
@@ -227,12 +227,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				lastGop = 0;
 				break;
 			case 6: {
-				// A GOP is gone, or all are back.
+				// A GOP is gone, its reads quick or slow to fail, or all are back.
 				const uint8_t which = input.byte();
 				if (which % 4 == 0) {
 					gops->unavailable.clear();
 				} else {
 					gops->unavailable.insert(which % gops->gopCount());
+					gops->whenUnavailable = [takes = std::chrono::seconds{which / 64 * 3}] {
+						fuzzTime += takes;
+					};
 				}
 				break;
 			}
@@ -242,7 +245,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				if (!gops->unavailable.empty() || !input.flag()) {
 					break;
 				}
-				fuzzTime += 2 * tapeloop::kGopRetryInterval;
+				fuzzTime += tapeloop::kMaxGopRetryInterval;
 				const DecodeResult result =
 					planner.frameAt(SyntheticEncoder(encoderConfig(model.gopLength)).timeOf(last));
 				lastGop = model.gopOf(last);

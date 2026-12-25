@@ -22,8 +22,11 @@ enum class PlayDirection { Forward, Backward };
 
 inline constexpr size_t kDefaultDecodedCacheBytes = size_t{512} << 20;
 
-// How long a GOP that was unavailable is left alone before it is read again.
+// How long a GOP that was unavailable is left alone before it is read again, at least and
+// at most: four times what the read took, since one that fails on a share or a disk that is
+// gone may take seconds, and whatever the caller wants next waits for it.
 inline constexpr Nanoseconds kGopRetryInterval = std::chrono::milliseconds{250};
+inline constexpr Nanoseconds kMaxGopRetryInterval = std::chrono::seconds{30};
 
 // The time on a clock that only goes forward.
 Nanoseconds steadyTime() noexcept;
@@ -37,7 +40,8 @@ struct DecodePlannerConfig {
 	// stepping back or playing in reverse decode it again when they need it; the frame
 	// asked for is kept whatever its size.
 	size_t maxBytes = kDefaultDecodedCacheBytes;
-	// What paces the reads of GOPs that were unavailable. Read only after such a failure.
+	// What paces the reads of GOPs that were unavailable. Read before each read of a GOP
+	// and after one that failed so.
 	Nanoseconds (*clock)() noexcept = steadyTime;
 };
 
@@ -211,8 +215,9 @@ private:
 	std::optional<size_t> lastGop_;
 	// The GOPs found unavailable since reads were last free, the last of them, and when
 	// they are free again. The first holds back only itself, so that the GOPs around it
-	// play on; a second one holds back every read, for twice as long, which leaves about
-	// four failed reads a second however many GOPs are asked for.
+	// play on; a second one holds back every read but those of GOPs in memory, for twice
+	// kGopRetryInterval at least and no less than the first, which leaves about four failed
+	// reads a second at most however many GOPs are asked for.
 	int unavailable_ = 0;
 	size_t unavailableGop_ = 0;
 	Nanoseconds readsFreeAt_{0};

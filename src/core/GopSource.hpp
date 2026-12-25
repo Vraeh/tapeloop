@@ -49,6 +49,9 @@ public:
 	// The times of the frames between the in and out points, sorted.
 	virtual std::vector<Nanoseconds> frameTimes() const = 0;
 	virtual GopRead read(size_t gop) noexcept = 0;
+	// Whether a read of the GOP needs no file. A planner that leaves files alone after
+	// reads that failed asks before it holds one back; no is always a safe answer.
+	virtual bool inMemory(size_t) const noexcept { return false; }
 };
 
 // The GOPs of a clip, which holds them all.

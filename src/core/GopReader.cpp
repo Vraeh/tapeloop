@@ -37,6 +37,22 @@ bool matchesIndex(const Gop &gop, const StoredSource &source, size_t index) noex
 	return true;
 }
 
+bool lists(const StoredSource &source, size_t gop) noexcept
+{
+	return gop < source.gops.size() && source.gops[gop].run < source.runs.size();
+}
+
+// The header CRC tells apart chunks at one offset of segments that were written again.
+std::string cacheKey(const std::filesystem::path &segment, const StoredGop &stored)
+{
+	std::string key = utf8FromPath(segment);
+	key += ':';
+	key += std::to_string(stored.offset);
+	key += ':';
+	key += std::to_string(stored.headerCrc);
+	return key;
+}
+
 } // namespace
 
 GopReader::GopReader(size_t cacheBytes) : limit_(cacheBytes) {}
@@ -53,7 +69,7 @@ GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSourc
 	if (manifest.empty()) {
 		return failed(GopFailure::Damaged, "it has no files yet");
 	}
-	if (gop >= source.gops.size() || source.gops[gop].run >= source.runs.size()) {
+	if (!lists(source, gop)) {
 		return failed(GopFailure::Damaged, "its index does not say where they are");
 	}
 	try {
@@ -65,17 +81,25 @@ GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSourc
 	}
 }
 
+bool GopReader::cached(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) const noexcept
+{
+	if (manifest.empty() || !lists(source, gop)) {
+		return false;
+	}
+	try {
+		const StoredGop &stored = source.gops[gop];
+		return byKey_.contains(cacheKey(segmentPath(manifest, source, stored.segment), stored));
+	} catch (...) {
+		return false;
+	}
+}
+
 GopRead GopReader::readStored(const std::filesystem::path &manifest, const StoredSource &source, size_t gop)
 {
 	constexpr std::string_view kOtherTimes = "its files hold other times than its index";
 	const StoredGop &stored = source.gops[gop];
 	const std::filesystem::path segment = segmentPath(manifest, source, stored.segment);
-	// The header CRC tells apart chunks at one offset of segments that were written again.
-	std::string key = utf8FromPath(segment);
-	key += ':';
-	key += std::to_string(stored.offset);
-	key += ':';
-	key += std::to_string(stored.headerCrc);
+	std::string key = cacheKey(segment, stored);
 
 	if (const auto found = byKey_.find(key); found != byKey_.end()) {
 		entries_.splice(entries_.begin(), entries_, found->second);
@@ -213,7 +237,7 @@ GopRead StoredGops::read(size_t gop) noexcept
 	if (files_ && !held) {
 		takeFiles();
 	}
-	GopRead read = reader_.read(written_ ? written_->manifest : manifest_, stored_ ? *stored_ : source_, gop, live);
+	GopRead read = reader_.read(manifest(), source(), gop, live);
 	// The library may still set the files, but a capture that could not be written never
 	// gets any.
 	if (!read && files_) {
@@ -225,6 +249,11 @@ GopRead StoredGops::read(size_t gop) noexcept
 		}
 	}
 	return read;
+}
+
+bool StoredGops::inMemory(size_t gop) const noexcept
+{
+	return (gop < live_.size() && !live_[gop].expired()) || reader_.cached(manifest(), source(), gop);
 }
 
 void StoredGops::takeFiles()
