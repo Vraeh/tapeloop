@@ -28,6 +28,7 @@ struct AudioFormat {
 // the callback can copy it without allocating.
 struct CapturedAudio {
 	AudioFormat format;
+	// Can be zero: a source can send no frames, and OBS's resampler can hold back all it got.
 	uint32_t frames = 0;
 	// As the source stamped it. Not every source uses the OBS clock, so any value is
 	// possible.
@@ -36,7 +37,8 @@ struct CapturedAudio {
 	Nanoseconds arrival{0};
 	// The source's sync offset when the packet arrived.
 	Nanoseconds syncOffset{0};
-	// Another number whenever the chosen source changes.
+	// Another number for another source, and for the same one if its callback was off in
+	// between. Packets lost after the callback are no reason for one.
 	uint64_t source = 0;
 
 	bool valid() const noexcept;

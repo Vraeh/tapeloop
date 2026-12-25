@@ -76,7 +76,7 @@ TEST_CASE("Audio formats differ by rate, channels and layout")
 	CHECK(kStereo != AudioFormat{48000, 2, 1});
 }
 
-TEST_CASE("A captured packet needs a format, frames and a clock that can be read")
+TEST_CASE("A captured packet needs a format and a clock that can be read")
 {
 	CHECK(capturedPacket().valid());
 	CHECK_FALSE(CapturedAudio{}.valid());
@@ -87,7 +87,7 @@ TEST_CASE("A captured packet needs a format, frames and a clock that can be read
 
 	CapturedAudio noFrames = capturedPacket();
 	noFrames.frames = 0;
-	CHECK_FALSE(noFrames.valid());
+	CHECK(noFrames.valid());
 
 	CapturedAudio arrival = capturedPacket();
 	arrival.arrival = Nanoseconds{0};

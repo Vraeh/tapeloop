@@ -35,9 +35,9 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 	const auto arrival = static_cast<uint64_t>(packet.arrival.count());
 	if (started_ && packet.source != source_) {
 		// libobs keeps all of this per source, so nothing of the last one applies.
-		const uint64_t run = run_ + 1;
+		const uint64_t runs = runs_;
 		*this = AudioClock{};
-		run_ = run;
+		runs_ = runs;
 	}
 	source_ = packet.source;
 	const bool first = !started_;
@@ -113,27 +113,35 @@ std::optional<TimedAudio> AudioClock::place(const CapturedAudio &packet) noexcep
 		}
 	}
 
-	// A new format changes nothing in where libobs puts the source's audio, so only the run
-	// is new.
-	const bool newFormat = !first && packet.format != format_;
-	format_ = packet.format;
-	if (newFormat || (!first && time < end)) {
-		++run_;
-		contiguous = false;
-	}
 	if (!contiguous) {
 		start_ = time;
 		frames_ = 0;
+		apart_ = true;
 	}
+	if (packet.frames == 0) {
+		return std::nullopt;
+	}
+
+	// A new format changes nothing in where libobs puts the source's audio, so only the run
+	// is new.
+	if (!lastEnd_ || time < *lastEnd_ || packet.format != format_) {
+		++runs_;
+		start_ = time;
+		frames_ = 0;
+		apart_ = true;
+	}
+	format_ = packet.format;
+	frames_ += packet.frames;
+	lastEnd_ = saturatingAdd(start_, framesToTime(frames_, rate));
 
 	TimedAudio timed;
 	timed.time = time;
 	timed.frames = packet.frames;
 	timed.rawTime = packet.rawTime;
 	timed.syncOffset = placedOffset_;
-	timed.run = run_;
-	timed.discontinuity = !contiguous;
-	frames_ += packet.frames;
+	timed.run = runs_ - 1;
+	timed.discontinuity = apart_;
+	apart_ = false;
 	return timed;
 }
 

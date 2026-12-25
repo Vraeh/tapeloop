@@ -40,13 +40,8 @@ public:
 
 	TimedAudio send(Nanoseconds offset = 0ns)
 	{
-		CapturedAudio packet;
-		packet.format = format;
+		CapturedAudio packet = next(offset);
 		packet.frames = format.sampleRate / 100;
-		packet.source = source;
-		packet.rawTime = static_cast<uint64_t>((now_ + ahead_).count());
-		packet.arrival = now_ + delay;
-		packet.syncOffset = offset;
 		now_ += kLength;
 		const std::optional<TimedAudio> timed = clock_.place(packet);
 		REQUIRE(timed);
@@ -55,11 +50,24 @@ public:
 		return *timed;
 	}
 
+	void sendWithoutFrames(Nanoseconds offset = 0ns) { CHECK_FALSE(clock_.place(next(offset))); }
+
 	Nanoseconds delay = kDelay;
 	AudioFormat format{48000, 2, 2};
 	uint64_t source = 0;
 
 private:
+	CapturedAudio next(Nanoseconds offset) const
+	{
+		CapturedAudio packet;
+		packet.format = format;
+		packet.source = source;
+		packet.rawTime = static_cast<uint64_t>((now_ + ahead_).count());
+		packet.arrival = now_ + delay;
+		packet.syncOffset = offset;
+		return packet;
+	}
+
 	AudioClock clock_;
 	Nanoseconds now_ = kStart;
 	Nanoseconds ahead_;
@@ -444,7 +452,7 @@ TEST_CASE("A packet that cannot be read leaves the clock as it was")
 {
 	AudioClock clock;
 	CapturedAudio broken = packetAt(raw(kStart + 50s), kStart, 200ms);
-	broken.frames = 0;
+	broken.arrival = -1ns;
 	CHECK_FALSE(clock.place(broken));
 
 	const auto first = clock.place(packetAt(raw(kStart + kFarAhead), kStart));
@@ -452,7 +460,7 @@ TEST_CASE("A packet that cannot be read leaves the clock as it was")
 	CHECK(first->time == kStart);
 	CHECK(first->discontinuity);
 
-	broken.frames = 480;
+	broken.arrival = kStart;
 	broken.format.sampleRate = 0;
 	CHECK_FALSE(clock.place(broken));
 
@@ -699,20 +707,170 @@ TEST_CASE("Another source is timed afresh")
 	}
 }
 
-TEST_CASE("Audio after lost packets keeps its time under another source number")
+TEST_CASE("Audio after lost samples keeps its time if the clock got every packet")
 {
-	const bool told = GENERATE(false, true);
+	Sender sender(kFarAhead);
+	sender.send();
+	// The two clocks drift apart, so a correction taken again now would be another.
+	sender.delay = 45ms;
+	sender.send();
+	sender.send();
+	const TimedAudio after = sender.send();
+	CHECK(after.time == kStart + kDelay + 3 * kLength);
+	CHECK(after.run == 0);
+	CHECK_FALSE(after.discontinuity);
+}
+
+TEST_CASE("Audio after packets the clock never got is off under either source number")
+{
+	Sender sender(kFarAhead);
+	sender.send();
+	sender.delay = 45ms;
+	sender.skip(2 * kLength);
+	SECTION("early by what is missing under the same one")
+	{
+		const TimedAudio after = sender.send();
+		CHECK(after.time == kStart + kDelay + kLength);
+		CHECK(after.run == 0);
+		CHECK_FALSE(after.discontinuity);
+	}
+	SECTION("late by the drift under another")
+	{
+		sender.source = 1;
+		const TimedAudio after = sender.send();
+		CHECK(after.time == kStart + 45ms + 3 * kLength);
+		CHECK(after.run == 1);
+		CHECK(after.discontinuity);
+	}
+}
+
+TEST_CASE("A first packet without frames decides where the audio starts")
+{
+	SECTION("by its own time on the OBS clock")
+	{
+		Sender sender;
+		sender.sendWithoutFrames();
+		sender.skip(50ms);
+		const TimedAudio first = sender.send();
+		CHECK(first.time == kStart);
+		CHECK(first.run == 0);
+		CHECK(first.discontinuity);
+		CHECK_FALSE(sender.send().discontinuity);
+	}
+	SECTION("by its arrival on another clock")
+	{
+		Sender sender(kFarAhead);
+		sender.sendWithoutFrames();
+		sender.delay = 40ms;
+		CHECK(sender.send().time == kStart + kDelay);
+		sender.skip(500ms);
+		CHECK(sender.send().time == kStart + kDelay + kLength + 500ms);
+	}
+	SECTION("unless the audio is too far from it")
+	{
+		Sender sender;
+		sender.sendWithoutFrames();
+		sender.skip(-500ms);
+		const TimedAudio first = sender.send();
+		CHECK(first.time == kStart - 500ms);
+		CHECK(first.run == 0);
+		CHECK(first.discontinuity);
+	}
+}
+
+TEST_CASE("A packet without frames between two that touch changes nothing")
+{
+	Sender sender(GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead));
+	const TimedAudio before = sender.send();
+	sender.format = {44100, 1, 1};
+	sender.sendWithoutFrames();
+	sender.format = {48000, 2, 2};
+	const TimedAudio after = sender.send();
+	CHECK(after.time == before.time + kLength);
+	CHECK(after.run == 0);
+	CHECK_FALSE(after.discontinuity);
+}
+
+TEST_CASE("Audio goes on from a packet without frames that was placed")
+{
+	SECTION("after a silence")
+	{
+		Sender sender;
+		sender.send();
+		sender.skip(500ms);
+		sender.sendWithoutFrames();
+		sender.skip(50ms);
+		const TimedAudio after = sender.send();
+		CHECK(after.time == kStart + kLength + 500ms);
+		CHECK(after.run == 0);
+		CHECK(after.discontinuity);
+		const TimedAudio next = sender.send();
+		CHECK(next.time == after.time + kLength);
+		CHECK_FALSE(next.discontinuity);
+	}
+	SECTION("before the end of what came before")
+	{
+		Sender sender;
+		sender.send();
+		sender.skip(-500ms);
+		sender.sendWithoutFrames();
+		sender.skip(50ms);
+		const TimedAudio after = sender.send();
+		CHECK(after.time == kStart + kLength - 500ms);
+		CHECK(after.run == 1);
+		CHECK(after.discontinuity);
+	}
+	SECTION("where a source on another clock started again")
+	{
+		Sender sender(kFarAhead);
+		sender.send();
+		sender.moveSourceClock(7200s);
+		sender.delay = 25ms;
+		sender.sendWithoutFrames();
+		sender.delay = 40ms;
+		const TimedAudio after = sender.send();
+		CHECK(after.time == kStart + kLength + 25ms);
+		CHECK(after.run == 0);
+		CHECK(after.discontinuity);
+	}
+}
+
+TEST_CASE("The sync offset of a packet without frames counts as the last one")
+{
+	Sender sender;
+	SECTION("so the one before it is a change")
+	{
+		sender.send(200ms);
+		sender.sendWithoutFrames(100ms);
+		const TimedAudio after = sender.send(200ms);
+		CHECK(after.time == kStart + kLength + 200ms);
+		CHECK(after.syncOffset == 200ms);
+		CHECK(after.run == 0);
+	}
+	SECTION("so after a zero the next offset waits")
+	{
+		sender.send(200ms);
+		sender.sendWithoutFrames(0ns);
+		const TimedAudio after = sender.send(200ms);
+		CHECK(after.time == kStart + kLength);
+		CHECK(after.syncOffset == 0ns);
+		CHECK(after.run == 1);
+	}
+}
+
+TEST_CASE("Runs are counted by packets with audio only")
+{
 	Sender sender;
 	sender.send();
-	const TimedAudio before = sender.send();
-	sender.skip(2 * kLength);
-	if (told) {
-		sender.source = 1;
-	}
-	const TimedAudio after = sender.send();
-	CHECK(after.time == before.time + (told ? 3 : 1) * kLength);
-	CHECK(after.run == (told ? 1u : 0u));
-	CHECK(after.discontinuity == told);
+	sender.source = 7;
+	sender.sendWithoutFrames();
+	sender.source = 8;
+	sender.sendWithoutFrames();
+	const TimedAudio other = sender.send();
+	CHECK(other.run == 1);
+	CHECK(other.discontinuity);
+	sender.source = 0;
+	CHECK(sender.send().run == 2);
 }
 
 TEST_CASE("A packet that cannot be read starts no run")
@@ -720,7 +878,7 @@ TEST_CASE("A packet that cannot be read starts no run")
 	AudioClock clock;
 	REQUIRE(clock.place(packetAt(raw(kStart), kStart)));
 	CapturedAudio broken = packetAt(raw(kStart + kLength), kStart + kLength);
-	broken.frames = 0;
+	broken.arrival = -1ns;
 	broken.source = 7;
 	broken.format.sampleRate = 44100;
 	CHECK_FALSE(clock.place(broken));

@@ -15,23 +15,38 @@ namespace tapeloop {
 // capture callback gets. It repeats what source_output_audio_data does in libobs, down to
 // what looks odd there, because replay audio has to match what the program had.
 //
-// Three things it cannot see are left out:
+// It has to be told all that libobs was, so give it every packet of the source that reaches
+// the callback, in order: also one without frames, and one whose samples are lost later.
+//
+// What it cannot see is left out:
 // - The delay of libobs's resampler. It has no getter, and is zero for a source already in
 //   OBS's format.
 // - The correction libobs takes from the video of a source on another clock when it draws a
 //   frame. Here it always comes from the audio.
 // - A source both unbuffered and decoupled from its video, whose correction libobs works out
 //   again on every packet.
+// - What OBS's audio thread does to the source's buffer. Each time the buffer has too little
+//   for a tick of 1024 frames, what is left of it and all that is appended after it play up
+//   to a tick later than given here, until a packet is placed by its own time. The buffer of
+//   a source that stops is emptied, and then the next packet is placed by its own time even
+//   if here it is close enough to be appended. At the maximum audio buffering libobs can
+//   drop a source's audio and take its correction again.
 //
-// It never reads a clock and never allocates.
+// It belongs to one thread at a time, never reads a clock and never allocates.
 class AudioClock {
 public:
-	// Takes the packets in the order they were captured. Empty, with nothing changed, for a
-	// packet that is not valid().
+	// Empty for a packet that is not valid(), with nothing changed, and for one without
+	// frames. libobs counts that one too, so it can decide where the audio after it goes,
+	// but it starts no run.
 	//
-	// Another source is timed afresh, in a new run. Give the same source another number when
-	// packets of it were lost on the way here: less than 70 ms of them would otherwise pull
-	// the audio after them early, while the program has every sample.
+	// Another source number is timed afresh, in a new run, so a source keeps its number for
+	// as long as its callback stays on. Lost samples need no other number: the caller knows
+	// which are missing, and nothing here marks them. Only if packets never got here is it a
+	// last resort, and neither way is right then. Under the same number, less than 70 ms of
+	// them pull all the audio after them early by what is missing. Another number forgets
+	// what libobs keeps: the audio of a source on another clock is then off by what the two
+	// clocks drifted since it started, and a sync offset the program has not applied yet is
+	// applied.
 	//
 	// A run can start before the end of the last one. If the source is the same, libobs
 	// dropped what it had not played yet from that point on.
@@ -40,8 +55,8 @@ public:
 private:
 	bool started_ = false;
 	uint64_t source_ = 0;
-	AudioFormat format_;
-	uint64_t run_ = 0;
+	// The runs given out so far, over all the sources.
+	uint64_t runs_ = 0;
 
 	// These follow libobs's arithmetic, which wraps around: a source can stamp its packets
 	// anywhere in 64 bits.
@@ -59,6 +74,13 @@ private:
 	Nanoseconds start_{0};
 	uint64_t frames_ = 0;
 	Nanoseconds placedOffset_{0};
+	// It does not go on from the last packet given out.
+	bool apart_ = true;
+
+	// The last packet of the source given out: its format, and its end if there is one.
+	// Packets without frames can move the contiguous audio away from there.
+	AudioFormat format_;
+	std::optional<Nanoseconds> lastEnd_;
 };
 
 } // namespace tapeloop

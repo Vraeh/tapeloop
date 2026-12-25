@@ -47,7 +47,7 @@ bool readable(const CapturedAudio &packet)
 	const AudioFormat &format = packet.format;
 	return format.sampleRate > 0 && format.sampleRate <= uint32_t{std::numeric_limits<int32_t>::max()} &&
 	       std::find(kLayouts.begin(), kLayouts.end(), format.layout) != kLayouts.end() &&
-	       format.channels == format.layout && packet.frames > 0 && packet.arrival.count() >= 0;
+	       format.channels == format.layout && packet.arrival.count() >= 0;
 }
 
 bool onObsClock(const CapturedAudio &packet)
@@ -80,16 +80,37 @@ AudioFormat readFormat(FuzzInput &input)
 // Follows the runs the clock gives out in 128 bits, so that nothing here can overflow.
 class Model {
 public:
+	// A packet without frames gives nothing to check, but the audio after it can go on from
+	// wherever it was placed.
+	void skip(const CapturedAudio &packet)
+	{
+		if (packet.source != source_) {
+			source_ = packet.source;
+			last_.reset();
+		}
+		skipped_ = true;
+		steady_ = 0;
+	}
+
 	void check(const CapturedAudio &packet, const TimedAudio &timed)
 	{
 		require(timed.frames == packet.frames && timed.rawTime == packet.rawTime);
 		const Int128 time = timed.time.count();
-		if (!last_ || packet.source != last_->source) {
+		if (packet.source != source_) {
+			source_ = packet.source;
+			last_.reset();
+			skipped_ = false;
+		}
+		if (skipped_) {
+			checkSkipped(packet, timed);
+			steady_ = 0;
+		} else if (!last_) {
 			checkFirst(packet, timed);
 			steady_ = 0;
 		} else {
 			checkNext(packet, timed);
 		}
+		skipped_ = false;
 
 		if (timed.discontinuity) {
 			start_ = time;
@@ -109,7 +130,21 @@ private:
 		const Int128 place = onObsClock(packet) ? Int128{packet.rawTime} : Int128{packet.arrival.count()};
 		require(timed.discontinuity && timed.syncOffset == packet.syncOffset);
 		require(timed.time.count() == inRange(inRange(place) + packet.syncOffset.count()));
-		require(timed.run == (last_ ? run_ + 1 : 0));
+		require(timed.run == (run_ ? *run_ + 1 : 0));
+	}
+
+	void checkSkipped(const CapturedAudio &packet, const TimedAudio &timed) const
+	{
+		if (!last_) {
+			require(timed.discontinuity && timed.run == (run_ ? *run_ + 1 : 0));
+			return;
+		}
+		const Int128 time = timed.time.count();
+		const Int128 end = std::min(start_ + duration(frames_, last_->format.sampleRate), kLastTime);
+		const bool newRun = packet.format != last_->format || time < end;
+		require(timed.discontinuity || time == end);
+		require(timed.run == *run_ + (newRun ? 1 : 0));
+		require(timed.discontinuity || !newRun);
 	}
 
 	void checkNext(const CapturedAudio &packet, const TimedAudio &timed)
@@ -121,8 +156,8 @@ private:
 		// Audio that goes on touches what came before it, and only a new format or a step
 		// back starts a run.
 		require(timed.discontinuity || time == end);
-		require(timed.run == run_ + (newFormat || time < end ? 1 : 0));
-		require(timed.discontinuity || timed.run == run_);
+		require(timed.run == *run_ + (newFormat || time < end ? 1 : 0));
+		require(timed.discontinuity || timed.run == *run_);
 
 		require(timed.syncOffset == packet.syncOffset || timed.syncOffset == Nanoseconds{0} ||
 			(time == end && timed.syncOffset == offset_));
@@ -152,9 +187,12 @@ private:
 		require(steady_ < 3 || !timed.discontinuity);
 	}
 
+	std::optional<uint64_t> source_;
+	// The last packet with audio of that source, and the run it was given.
 	std::optional<CapturedAudio> last_;
+	std::optional<uint64_t> run_;
+	bool skipped_ = false;
 	Nanoseconds offset_{0};
-	uint64_t run_ = 0;
 	Int128 start_ = 0;
 	Int128 frames_ = 0;
 	int steady_ = 0;
@@ -220,12 +258,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 		for (; count > 0; --count) {
 			const std::optional<TimedAudio> timed = clock.place(packet);
-			require(timed.has_value() == readable(packet));
-			if (!timed) {
+			require(timed.has_value() == (readable(packet) && packet.frames > 0));
+			if (!readable(packet)) {
 				break;
 			}
 			const std::optional<TimedAudio> expected = undisturbed.place(packet);
-			require(expected && same(*timed, *expected));
+			require(expected.has_value() == timed.has_value());
+			if (!timed) {
+				model.skip(packet);
+				break;
+			}
+			require(same(*timed, *expected));
 			model.check(packet, *timed);
 
 			const Nanoseconds length = framesToTime(packet.frames, packet.format.sampleRate);

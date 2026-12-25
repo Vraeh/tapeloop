@@ -32,7 +32,7 @@ bool AudioFormat::valid() const noexcept
 
 bool CapturedAudio::valid() const noexcept
 {
-	return format.valid() && frames != 0 && arrival >= Nanoseconds{0};
+	return format.valid() && arrival >= Nanoseconds{0};
 }
 
 Nanoseconds framesToTime(uint64_t frames, uint32_t sampleRate) noexcept
