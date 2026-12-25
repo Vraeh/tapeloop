@@ -238,6 +238,9 @@ jobs:
       - name: Check exported symbols
         run: .github/scripts/check-ffmpeg-exports "$(find build_x86_64 -name tapeloop.so -print -quit)"
 
+      - name: Check hardening
+        run: .github/scripts/check-hardening "$(find build_x86_64 -name tapeloop.so -print -quit)"
+
       # Kept even when the plugin fails to build, once FFmpeg itself was complete.
       - name: Save FFmpeg
         if: always() && steps.ffmpeg-cache.outputs.cache-hit != 'true' && hashFiles('.deps/ffmpeg-*/configure-line.txt') != ''
