@@ -68,6 +68,18 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL GNU)
   endif()
 endif()
 
+# Asked for by name, as only some distributions' compilers turn these on by themselves.
+# _FORTIFY_SOURCE needs optimization; undefined first, as the compiler may define it.
+add_compile_options(
+  -fstack-protector-strong
+  -fstack-clash-protection
+  "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=3>"
+)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
+  add_compile_options(-fcf-protection=full)
+endif()
+add_link_options("LINKER:-z,relro" "LINKER:-z,now")
+
 # Enable compiler and build tracing (requires Ninja generator)
 if(ENABLE_COMPILER_TRACE AND CMAKE_GENERATOR STREQUAL "Ninja")
   add_compile_options($<$<COMPILE_LANG_AND_ID:C,Clang>:-ftime-trace> $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-ftime-trace>)

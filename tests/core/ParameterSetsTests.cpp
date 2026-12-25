@@ -136,6 +136,74 @@ TEST_CASE("a packet the filter cannot read is copied whole")
 	CHECK(filtered(VideoCodec::H264, config, kLong) == kLong);
 }
 
+TEST_CASE("a packet of no bytes, or of H.264 without a slice or a new parameter set, has nothing to decode")
+{
+	const auto nothingIn = [](VideoCodec codec, const Bytes &config, const Bytes &packet) {
+		tapeloop::KnownParameterSets known;
+		known.assign(codec, config);
+		return known.nothingToDecodeIn(packet);
+	};
+	const Bytes config = join({kLong, kSps, kLong, kPps});
+	CHECK(nothingIn(VideoCodec::H264, config, {}));
+	CHECK(nothingIn(VideoCodec::H264, config, config));
+	CHECK(nothingIn(VideoCodec::H264, config, join({kLong, kAud, kShort, kSei})));
+	CHECK(nothingIn(VideoCodec::H264, config, join({kLong, kAud, kShort, kPps, kShort, kSei})));
+	CHECK(nothingIn(VideoCodec::H264, config, kLong));
+	CHECK(nothingIn(VideoCodec::H264, {}, join({kLong, kSei})));
+
+	// A slice, wherever it is and whatever is left of it.
+	CHECK_FALSE(nothingIn(VideoCodec::H264, config, join({kLong, kSps, kLong, kPps, kLong, kIdr})));
+	CHECK_FALSE(nothingIn(VideoCodec::H264, config, join({kLong, kAud, kShort, kSlice})));
+	CHECK_FALSE(nothingIn(VideoCodec::H264, config, join({kLong, Bytes{0x65}})));
+	// A parameter set the configuration does not hold: the slices after it may need it.
+	const Bytes otherSps = {0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9};
+	CHECK_FALSE(nothingIn(VideoCodec::H264, config, join({kLong, otherSps, kLong, kPps})));
+	CHECK_FALSE(nothingIn(VideoCodec::H264, {}, config));
+
+	// Not Annex B: garbage, and a packet whose first length reads as a start code, as its
+	// configuration tells.
+	CHECK_FALSE(nothingIn(VideoCodec::H264, config, Bytes{0xAA, 0xBB}));
+	const Bytes avcC = {0x01, 0x64, 0x00, 0x28, 0xFF, 0xE0, 0x00};
+	CHECK_FALSE(
+		nothingIn(VideoCodec::H264, avcC, join({kLong, Bytes{0x0A}, Bytes{0, 0, 0, 2}, Bytes{0x65, 0x88}})));
+	CHECK(nothingIn(VideoCodec::H264, avcC, {}));
+
+	const Bytes vps = {0x40, 0x01, 0x0C, 0x01, 0xFF};
+	CHECK(nothingIn(VideoCodec::Hevc, join({kLong, vps}), {}));
+	CHECK_FALSE(nothingIn(VideoCodec::Hevc, join({kLong, vps}), join({kLong, vps})));
+}
+
+TEST_CASE("no parameter set is known once the stream has brought another")
+{
+	const Bytes config = join({kLong, kSps, kLong, kPps});
+	const Bytes keyframe = join({kLong, kSps, kLong, kPps, kLong, kIdr});
+	const Bytes otherSps = {0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9};
+	const auto whole = [](tapeloop::KnownParameterSets &known, const Bytes &packet) {
+		Bytes out(packet.size());
+		out.resize(known.copyWithout(packet, out));
+		return out == packet;
+	};
+	// With its slices, in a packet of its own, among known ones, and where only a decoder
+	// that looks past the start of the packet finds it.
+	for (const Bytes &packet : {join({kLong, otherSps, kLong, kPps, kLong, kIdr}), join({kLong, otherSps}),
+				    join({kLong, kSps, kLong, otherSps}), join({Bytes{0}, kLong, otherSps})}) {
+		tapeloop::KnownParameterSets known;
+		known.assign(VideoCodec::H264, config);
+		CHECK_FALSE(whole(known, keyframe));
+		CHECK(known.nothingToDecodeIn(config));
+
+		CHECK(whole(known, packet));
+		CHECK(whole(known, keyframe));
+		CHECK_FALSE(known.nothingToDecodeIn(config));
+		CHECK(known.nothingToDecodeIn(join({kLong, kSei})));
+		CHECK(known.nothingToDecodeIn({}));
+
+		known.assign(VideoCodec::H264, config);
+		CHECK_FALSE(whole(known, keyframe));
+		CHECK(known.nothingToDecodeIn(config));
+	}
+}
+
 TEST_CASE("a packet's parameter sets are not looked for through the whole configuration")
 {
 	// A configuration of 4096 SEI units, 287 picture parameter sets and a sequence

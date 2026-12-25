@@ -8,17 +8,20 @@
 #include "core/ReplayExport.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
+#include "core/ViewMemory.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <obs.hpp>
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -48,6 +51,27 @@ public:
 	virtual void buffersStopped() = 0;
 };
 
+// What a source's view is short of, whether its capture runs or not.
+enum class ViewTrouble {
+	None,
+	// It runs, but with so little video memory left that OBS may stutter.
+	LowMemory,
+	// It is not captured for lack of video memory, and is tried again on its own.
+	WaitingForMemory,
+	// Its view failed too often to go on trying: only a start of the buffers does, or
+	// selecting it again.
+	WaitingForUser,
+	// It is larger than any view, and is tried again once it is not.
+	TooLarge,
+};
+
+// What the manager asks the computer before it starts a view. Tests replace it.
+struct ViewConditions {
+	// The video memory OBS can still take; empty when nothing reports it.
+	std::function<std::optional<uint64_t>()> room;
+	std::function<Nanoseconds()> now;
+};
+
 struct SourceStatus {
 	bool selected = false;
 	CaptureStats stats;
@@ -60,6 +84,7 @@ struct SourceStatus {
 	// The buffers together need more memory than the budget, so this one holds less than
 	// its length.
 	bool budgetLimited = false;
+	ViewTrouble viewTrouble = ViewTrouble::None;
 };
 
 // An export asked for since OBS started.
@@ -82,8 +107,10 @@ struct ExportStatus {
 // lifecycle and the settings say. Every call runs on the UI thread.
 class CaptureManager {
 public:
-	// Without an MP4 writer, replays export only as replay files.
-	explicit CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4 = {});
+	// Without an MP4 writer, replays export only as replay files. What conditions leaves
+	// out is asked of the computer.
+	explicit CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4 = {},
+				ViewConditions conditions = {});
 	~CaptureManager();
 
 	CaptureManager(const CaptureManager &) = delete;
@@ -113,13 +140,25 @@ public:
 	// no source reference is kept, so that the frontend can free them all. The replays
 	// stay, but none stays picked: the pick was made for the collection that goes.
 	void onSceneCollectionCleanup();
+	// The frontend goes to another scene collection, and once it finished opening it, whose
+	// settings are in place by then. A collection renamed or duplicated opens again too,
+	// but nothing said that it would change.
+	void onSceneCollectionChanging() noexcept { collectionChanging_ = true; }
+	void onSceneCollectionChanged() noexcept
+	{
+		if (std::exchange(collectionChanging_, false)) {
+			++collectionsOpened_;
+		}
+	}
+	// How many times it went to one. It does not rise while one is still loading.
+	uint64_t collectionsOpened() const noexcept { return collectionsOpened_; }
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size
-	// keeping their buffers, retries selected sources that had no size or were not found,
-	// catches up with output changes the frontend did not report, takes in what the store
-	// did, and lets the library forget the frames of replays the buffers no longer hold.
-	// Meant to run every second or so.
+	// keeping their buffers, retries selected sources that had no size, were not found,
+	// were too large or wait for video memory, catches up with output changes the frontend
+	// did not report, takes in what the store did, and lets the library forget the frames
+	// of replays the buffers no longer hold. Meant to run every second or so.
 	void poll();
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
@@ -148,8 +187,12 @@ public:
 	void finishWrites();
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// The memory every buffer may hold together, from the settings and the computer's
-	// memory, which is zero when it cannot be read.
+	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;
+	// What playing a replay may hold besides the buffers, which share what it leaves of the
+	// budget, never less than half.
+	void setPlaybackBytes(uint64_t bytes);
+	uint64_t playbackBytes() const noexcept { return playbackBytes_; }
 	// What the selected sources need for their lengths at their target bitrates, without
 	// the margin each buffer has for a bitrate that runs over: the need of each buffer
 	// running, and for the others what a start now would give.
@@ -205,8 +248,8 @@ private:
 		OBSSourceAutoRelease source;
 		// Set by the remove signal, from whatever thread removes the source.
 		std::atomic<bool> removed{false};
-		// Starting failed for lack of a size or of the source itself, which poll retries
-		// with the same keepBuffer.
+		// Starting failed for lack of a size, of video memory or of the source itself, or
+		// came from inside the graphics, which poll retries with the same keepBuffer.
 		bool retry = false;
 		bool retryKeepsBuffer = false;
 		// Held while the capture runs or waits, when the settings ask for it and the source
@@ -214,6 +257,27 @@ private:
 		Activation activation;
 		bool activationLeftOut = false;
 		bool budgetLimited = false;
+		ViewHistory viewHistory;
+		ViewTrouble viewTrouble = ViewTrouble::None;
+		// The last one logged, which a source that loses its size for a moment keeps.
+		ViewTrouble loggedTrouble = ViewTrouble::None;
+		// While it waits for video memory: the size it was tried at, and when poll tries it
+		// again unless that changes.
+		FrameSize triedSize;
+		// With LowMemory, when poll looks at the room again.
+		Nanoseconds lookAt{0};
+		// What the last view that ran takes; zero when none has since the buffers started.
+		uint64_t viewCost = 0;
+		// The same, while the restart that replaces that view runs.
+		uint64_t replacedCost = 0;
+	};
+
+	// What was asked and answered about the view of one start, and whether it was.
+	struct ViewAttempt {
+		bool asked = false;
+		FrameSize size;
+		ViewRequest request;
+		ViewAnswer answer;
 	};
 
 	// What a start found out about the source.
@@ -227,6 +291,16 @@ private:
 	// shows it on the capture's view, without logging.
 	StartOutcome start(const std::string &uuid, Entry &entry, bool keepBuffer, bool quiet,
 			   std::optional<std::vector<EncoderInfo>> &candidates);
+	// Whether the view may be created now, after a rehearsal when the gate asks for one.
+	bool admitView(Entry &entry, const ViewPlan &plan, ViewAttempt &attempt);
+	// Takes in how the start went, and has poll retry one that waits for video memory or a
+	// smaller source.
+	void settleView(Entry &entry, obs_source_t *source, const ViewAttempt &attempt, StartResult result);
+	// Whether the memory is still short for a source running with LowMemory.
+	void recheckLowMemory(Entry &entry);
+	// The room there is, asked at most once in a round of starts, less what the views
+	// started since then take.
+	std::optional<uint64_t> &roomLeft();
 	// What a start of the source is given, candidates filled as for start.
 	CaptureSettings captureSettings(const std::string &uuid,
 					std::optional<std::vector<EncoderInfo>> &candidates) const;
@@ -253,10 +327,17 @@ private:
 
 	CaptureHost &host_;
 	ReplayExporter exporter_;
+	ViewConditions conditions_;
+	ViewMemoryGate viewGate_;
+	// Null until a start or a recheck of this round asks.
+	std::optional<std::optional<uint64_t>> roundRoom_;
 	// By ticket, so in the order they were asked for.
 	std::map<uint64_t, ExportStatus> exports_;
 	BufferSettings settings_;
+	bool collectionChanging_ = false;
+	uint64_t collectionsOpened_ = 0;
 	uint64_t physicalMemory_ = 0;
+	uint64_t playbackBytes_ = 0;
 	mutable std::optional<Vendor> renderVendor_;
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;
