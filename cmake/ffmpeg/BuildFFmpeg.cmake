@@ -72,6 +72,7 @@ endif()
 # taken. Their notices go into FFmpeg-THIRD-PARTY.txt.
 set(
   other_licenses
+  "libavcodec/aarch64/fdctdsp_neon.S|zlib|provided 'as-is'"
   "libavcodec/aom_film_grain_template.c|BSD-2-Clause|Redistribution and use"
   "libavcodec/faandct.c|ISC|Permission to use"
   "libavcodec/jfdctfst.c|IJG|Independent JPEG Group"
