@@ -60,7 +60,16 @@ void render(void *, gs_effect_t *) noexcept
 		return;
 	}
 	const PlayerState state = shared.player->state();
-	if (!state.loaded || state.width == 0 || state.height == 0) {
+	if (!state.loaded) {
+		return;
+	}
+	if (state.width == 0 || state.height == 0) {
+		// The replay has a size only once it has drawn a picture, and this view may be all
+		// that draws it: clipped whole, that first draw stays unseen.
+		const gs_rect none = {};
+		gs_set_scissor_rect(&none);
+		obs_source_video_render(shared.replay);
+		gs_set_scissor_rect(nullptr);
 		return;
 	}
 	const CanvasSize canvas = mainCanvas();

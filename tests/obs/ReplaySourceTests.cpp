@@ -805,6 +805,40 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay being played in the
 	CHECK(screen.drewNothing());
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay when nothing else draws it", "[obs][player][source][view]")
+{
+	const Clip clip = captureClip(1);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	constexpr uint32_t kCanvasWidth = kClipWidth * 2;
+	constexpr uint32_t kLeft = kClipWidth / 2;
+	REQUIRE(ObsFixture::resetCanvas({kCanvasWidth, kClipHeight, 30}) == OBS_VIDEO_SUCCESS);
+	registerReplaySource(makeDecoder);
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+
+	SourceRun run(expected);
+	SourceScreen screen(view, kCanvasWidth, kLeft);
+	setViewedReplay(run.source());
+	REQUIRE(run.control().load(gopsOf(clip)));
+	run.control().play();
+	// Frames go by through the gate alone: a frame of the run would draw the replay itself.
+	std::optional<uint32_t> number;
+	for (int tick = 0; tick < 300 && screen.drewNothing(); ++tick) {
+		run.gate().frame();
+		number = screen.draw(true);
+	}
+	REQUIRE_FALSE(screen.drewNothing());
+	const std::optional<size_t> drawn = replayPlayer(run.source())->state().drawn;
+	REQUIRE(drawn);
+	CHECK(number == expected.at(*drawn).number);
+	CHECK(screen.alphaAt(kLeft - 1, kClipHeight / 2) == 0);
+	CHECK(screen.alphaAt(kLeft, kClipHeight / 2) == 255);
+	CHECK(screen.alphaAt(kLeft + kClipWidth - 1, kClipHeight / 2) == 255);
+	CHECK(screen.alphaAt(kLeft + kClipWidth, kClipHeight / 2) == 0);
+	unsetViewedReplay(run.source());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a sequence shows the replay it cued off air, and allocates nothing per frame paused",
 		 "[obs][player][source][sequence]")
 {
