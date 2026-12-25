@@ -43,24 +43,30 @@ TEST_CASE("Allocation hooks follow the bytes a thread has on the heap")
 	}
 
 	void *before = ::operator new(1000);
+	int64_t one = 0;
 	int64_t held = 0;
 	int64_t afterOne = 0;
+	int64_t afterBoth = 0;
 	int64_t afterAll = 0;
 	{
 		LiveBytes live;
 		void *single = ::operator new(1'000'000);
+		one = live.bytes();
 		void *array = ::operator new[](2'000'000);
 		held = live.bytes();
 		::operator delete(single);
 		afterOne = live.bytes();
 		::operator delete[](array);
+		afterBoth = live.bytes();
 		::operator delete(before);
 		afterAll = live.bytes();
 	}
-	CHECK(held >= 3'000'000);
-	CHECK(held < 3'100'000);
-	CHECK(afterOne >= 2'000'000);
-	CHECK(afterOne < 2'100'000);
+	// No upper bounds: the runtime can hand out a block larger than asked for, but what
+	// leaves with a block is what came with it.
+	CHECK(one >= 1'000'000);
+	CHECK(held - one >= 2'000'000);
+	CHECK(afterOne == held - one);
+	CHECK(afterBoth == 0);
 	CHECK(afterAll <= -1000);
 }
 

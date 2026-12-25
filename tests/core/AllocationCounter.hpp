@@ -60,7 +60,9 @@ private:
 };
 
 // Follows the bytes the current thread has on the heap: those of the blocks it allocated
-// while this is alive, less those it freed, as the C runtime sizes them.
+// while this is alive, less those it freed, as the C runtime sizes them. A block can be
+// larger than what was asked for, on macOS nearly twice as large when the runtime hands
+// a freed one out again, so upper bounds on these bytes need room for that.
 class LiveBytes {
 public:
 	LiveBytes();

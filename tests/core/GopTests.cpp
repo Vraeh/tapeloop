@@ -23,7 +23,6 @@ using tapeloop::GopBuilder;
 using tapeloop::Nanoseconds;
 using tapeloop::VideoCodec;
 using tapeloop::test::AllocationCounter;
-using tapeloop::test::LiveBytes;
 using tapeloop::test::SyntheticEncoder;
 
 namespace {
@@ -275,10 +274,6 @@ TEST_CASE("GopBuilder gives its buffers back with the GOP it drops")
 
 TEST_CASE("GopBuilder caps what it reserves for the next GOP")
 {
-	if (!tapeloop::test::kAllocationHooks) {
-		SKIP("operator new cannot be replaced under this sanitizer");
-	}
-
 	const Nanoseconds frameDuration{16'666'667};
 	const std::vector<uint8_t> data(1'000'000);
 	GopBuilder builder(frameDuration);
@@ -286,9 +281,8 @@ TEST_CASE("GopBuilder caps what it reserves for the next GOP")
 	builder.seal();
 	builder.release();
 
-	LiveBytes live;
 	appendGop(builder, data, 1, frameDuration);
-	const int64_t reserved = live.bytes();
+	const size_t reserved = builder.release().bytes.capacity();
 	CHECK(reserved >= 1'000'000);
 	CHECK(reserved < 20'000'000);
 }
