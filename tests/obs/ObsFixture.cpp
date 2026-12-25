@@ -3,6 +3,7 @@
 
 #include "ObsFixture.hpp"
 
+#include "AsyncMedia.hpp"
 #include "BufferOutput.hpp"
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
@@ -51,7 +52,7 @@ void loadModule(const std::string &name)
 
 } // namespace
 
-ObsFixture::ObsFixture() : allocationsBefore_(bnum_allocs())
+ObsFixture::ObsFixture(MediaKind media) : allocationsBefore_(bnum_allocs())
 {
 	leftovers = 0;
 	base_set_log_handler(logHandler, nullptr);
@@ -71,6 +72,11 @@ ObsFixture::ObsFixture() : allocationsBefore_(bnum_allocs())
 		}
 		loadModule("obs-x264");
 		registerTestPattern();
+		if (media == MediaKind::Async) {
+			registerAsyncMedia();
+		} else {
+			registerMediaStandIn();
+		}
 		registerSilence();
 		registerTone();
 		registerTestEncoders();

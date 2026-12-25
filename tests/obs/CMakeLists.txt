@@ -123,6 +123,8 @@ target_sources(
   PRIVATE
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
+    AsyncMedia.cpp
+    AsyncMedia.hpp
     BufferOutput.cpp
     BufferOutput.hpp
     CaptureTests.cpp

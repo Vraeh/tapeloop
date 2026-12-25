@@ -15,6 +15,10 @@ struct CanvasFormat {
 	uint32_t fps = 30;
 };
 
+// Which stand-in of OBS's media source a test has: the test pattern, which draws at once, or
+// an AsyncMedia.
+enum class MediaKind { Pattern, Async };
+
 // Starts libobs for one test case, on Linux with the OpenGL renderer of whatever X
 // display DISPLAY names and on Windows with the Direct3D 11 one, with the obs-x264
 // plugin, the test pattern source, the test encoders, the buffer output and the capture
@@ -23,7 +27,7 @@ struct CanvasFormat {
 // views it had to free itself.
 class ObsFixture {
 public:
-	ObsFixture();
+	explicit ObsFixture(MediaKind media = MediaKind::Pattern);
 	~ObsFixture();
 
 	ObsFixture(const ObsFixture &) = delete;
@@ -34,6 +38,11 @@ public:
 
 private:
 	long allocationsBefore_ = 0;
+};
+
+class AsyncMediaFixture : public ObsFixture {
+public:
+	AsyncMediaFixture() : ObsFixture(MediaKind::Async) {}
 };
 
 // Polls condition every few milliseconds until it holds or timeout passes.

@@ -35,7 +35,9 @@ inline constexpr const char *kImageStandInId = "image_source";
 inline constexpr const char *kBrowserStandInId = "browser_source";
 inline constexpr int kFrameNumberBits = 16;
 
+// Every source above but the media source.
 void registerTestPattern();
+void registerMediaStandIn();
 
 // An input with audio only and no samples, to show what video-only code leaves out.
 inline constexpr const char *kSilenceId = "tapeloop_test_silence";

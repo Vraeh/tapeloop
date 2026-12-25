@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AsyncMedia.hpp"
 #include "BufferOutput.hpp"
 #include "ClipDecoder.hpp"
 #include "ObsFixture.hpp"
@@ -27,6 +28,8 @@ using namespace std::chrono_literals;
 using tapeloop::Clip;
 using tapeloop::Nanoseconds;
 using tapeloop::SourceBuffer;
+using tapeloop::test::AsyncMedia;
+using tapeloop::test::AsyncMediaFixture;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
 
@@ -175,4 +178,70 @@ TEST_CASE_METHOD(ObsFixture, "x264 encodes a view of a source into a buffer of d
 	const Clip unconfigured({builder.snapshot()}, Nanoseconds::min(), Nanoseconds::max());
 	REQUIRE(unconfigured.gops().front()->codecConfig() == nullptr);
 	CHECK_THROWS_AS(tapeloop::test::decodeGops(unconfigured), std::runtime_error);
+}
+
+// What obs-ffmpeg's source does with the settings Tapeloop gives it, which the tests of an
+// intro or outro stand on.
+TEST_CASE_METHOD(AsyncMediaFixture, "the media stand-in shows nothing from its start to its first frame", "[obs]")
+{
+	const OBSDataAutoRelease settings = obs_data_create();
+	SECTION("restarted by whoever shows it")
+	{
+		obs_data_set_bool(settings, "restart_on_activate", false);
+	}
+	SECTION("restarted on its own as it goes active") {}
+	const bool onItsOwn = !obs_data_has_user_value(settings, "restart_on_activate");
+	const OBSSourceAutoRelease source =
+		obs_source_create_private(tapeloop::test::kMediaStandInId, "media", settings);
+	REQUIRE(source);
+	AsyncMedia &media = AsyncMedia::of(source);
+	// Made to restart as it goes active, it waits for that.
+	CHECK(media.starts() == (onItsOwn ? 0 : 1));
+	CHECK(media.playing() == !onItsOwn);
+	const int before = media.starts();
+
+	const auto isWide = [&](bool wide) {
+		return waitFor([&] { return (obs_source_get_width(source) != 0) == wide; }, 10s);
+	};
+	const auto show = [&] {
+		if (onItsOwn) {
+			obs_source_inc_active(source);
+		} else {
+			obs_source_inc_showing(source);
+			obs_source_media_restart(source);
+		}
+	};
+	const auto hide = [&] {
+		if (onItsOwn) {
+			obs_source_dec_active(source);
+		} else {
+			obs_source_dec_showing(source);
+		}
+	};
+	show();
+	REQUIRE(waitFor([&] { return media.starts() == before + 1; }, 10s));
+	CHECK(obs_source_get_width(source) == 0);
+	REQUIRE(media.give(0xff0000ff));
+	CHECK(isWide(true));
+	REQUIRE(media.finish());
+	CHECK_FALSE(media.playing());
+	CHECK_FALSE(media.give(0xff0000ff));
+	hide();
+	// Told to the source on its next tick. The first of these may run in a pass past it.
+	for (int i = 0; i < 2; ++i) {
+		obs_queue_task(OBS_TASK_GRAPHICS, [](void *) {}, nullptr, true);
+	}
+	// The last frame stays, until the next start or a stop.
+	CHECK(obs_source_get_width(source) != 0);
+
+	show();
+	REQUIRE(waitFor([&] { return media.starts() == before + 2; }, 10s));
+	CHECK(obs_source_get_width(source) == 0);
+	REQUIRE(media.give(0xff0000ff));
+	CHECK(isWide(true));
+	obs_source_media_stop(source);
+	CHECK(isWide(false));
+	CHECK(media.stops() == 1);
+	CHECK_FALSE(media.playing());
+	hide();
 }

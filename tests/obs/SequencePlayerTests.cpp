@@ -6,6 +6,7 @@
 #include "../core/FifoWatchdog.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "AsyncMedia.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -77,6 +78,8 @@ using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::obs::TransitionCatalog;
 using tapeloop::obs::TransitionTemplate;
+using tapeloop::test::AsyncMedia;
+using tapeloop::test::AsyncMediaFixture;
 using tapeloop::test::captureOf;
 using tapeloop::test::FakeDecoder;
 using tapeloop::test::Gops;
@@ -2476,6 +2479,40 @@ TEST_CASE_METHOD(ObsFixture, "a video intro is made to play once from the start 
 	CHECK(says("restart_on_activate", true));
 	CHECK(says("clear_on_media_end", false));
 	CHECK(says("close_when_inactive", false));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video intro plays from its start each time a replay goes on air",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
+	air.into.duration = 100ms;
+	air.back.duration = 100ms;
+	setup.sequence->setAir(air);
+	obs_source_t *source = setup.sequence->air().partSource(AirPhase::Intro);
+	REQUIRE(source);
+	AsyncMedia &intro = AsyncMedia::of(source);
+	// Kept open and still while nothing is on air.
+	waitForPasses(2);
+	CHECK(intro.starts() == 0);
+
+	for (int replay = 1; replay <= 2; ++replay) {
+		CAPTURE(replay);
+		setup.putOnAir();
+		REQUIRE(runUntil([&] { return intro.starts() == replay; }));
+		CHECK(obs_source_get_width(source) == 0);
+		REQUIRE(intro.give(0xff0000ff));
+		CHECK(runUntil([&] { return obs_source_get_width(source) != 0; }));
+		CHECK(setup.phase() == AirPhase::Intro);
+		REQUIRE(intro.finish());
+		REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+		setup.sequence->takeOffAir();
+		REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+		waitForPasses(2);
+		CHECK(intro.starts() == replay);
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay closed just after another source took its channel leaves that source there",

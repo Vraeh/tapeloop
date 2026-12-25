@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
+
+#include "AsyncMedia.hpp"
+
+#include "TestPattern.hpp"
+
+#include <obs-module.h>
+#include <util/platform.h>
+
+#include <array>
+#include <cstddef>
+#include <memory>
+
+namespace tapeloop::test {
+namespace {
+
+constexpr uint32_t kWidth = 64;
+constexpr uint32_t kHeight = 36;
+
+AsyncMedia &self(void *data)
+{
+	return *static_cast<AsyncMedia *>(data);
+}
+
+const char *name(void *) noexcept
+{
+	return "Tapeloop test media";
+}
+
+void defaults(obs_data_t *settings) noexcept
+{
+	obs_data_set_default_bool(settings, "restart_on_activate", true);
+}
+
+void *create(obs_data_t *settings, obs_source_t *source) noexcept
+{
+	try {
+		auto media = std::make_unique<AsyncMedia>(source);
+		media->update(settings);
+		return media.release();
+	} catch (...) {
+		return nullptr;
+	}
+}
+
+void destroy(void *data) noexcept
+{
+	const std::unique_ptr<AsyncMedia> media(static_cast<AsyncMedia *>(data));
+}
+
+void update(void *data, obs_data_t *settings) noexcept
+{
+	self(data).update(settings);
+}
+
+void activate(void *data) noexcept
+{
+	self(data).activate();
+}
+
+void deactivate(void *data) noexcept
+{
+	self(data).deactivate();
+}
+
+void restart(void *data) noexcept
+{
+	self(data).restart();
+}
+
+void stop(void *data) noexcept
+{
+	self(data).stop();
+}
+
+} // namespace
+
+AsyncMedia::AsyncMedia(obs_source_t *source) : source_(source), thread_([this] { run(); }) {}
+
+AsyncMedia::~AsyncMedia()
+{
+	{
+		const std::lock_guard lock(mutex_);
+		closing_ = true;
+	}
+	changed_.notify_all();
+	thread_.join();
+}
+
+AsyncMedia &AsyncMedia::of(obs_source_t *source)
+{
+	return *static_cast<AsyncMedia *>(obs_obj_get_data(source));
+}
+
+bool AsyncMedia::give(uint32_t color)
+{
+	return carryOut({color});
+}
+
+bool AsyncMedia::finish()
+{
+	return carryOut({std::nullopt});
+}
+
+bool AsyncMedia::carryOut(Order order)
+{
+	std::unique_lock lock(mutex_);
+	if (!playing_) {
+		return false;
+	}
+	order_ = order;
+	changed_.notify_all();
+	changed_.wait(lock, [this] { return !order_; });
+	return true;
+}
+
+int AsyncMedia::starts() const
+{
+	const std::lock_guard lock(mutex_);
+	return starts_;
+}
+
+int AsyncMedia::stops() const
+{
+	const std::lock_guard lock(mutex_);
+	return stops_;
+}
+
+bool AsyncMedia::playing() const
+{
+	const std::lock_guard lock(mutex_);
+	return playing_;
+}
+
+void AsyncMedia::update(obs_data_t *settings)
+{
+	const bool first = !made_;
+	made_ = true;
+	restartOnActivate_ = obs_data_get_bool(settings, "restart_on_activate");
+	if (first && !restartOnActivate_) {
+		start();
+	}
+}
+
+void AsyncMedia::activate()
+{
+	if (restartOnActivate_) {
+		obs_source_media_restart(source_);
+	}
+}
+
+void AsyncMedia::deactivate()
+{
+	if (restartOnActivate_) {
+		const std::lock_guard lock(mutex_);
+		playing_ = false;
+	}
+}
+
+void AsyncMedia::restart()
+{
+	if (obs_source_showing(source_)) {
+		start();
+	}
+}
+
+void AsyncMedia::stop()
+{
+	{
+		const std::lock_guard lock(mutex_);
+		playing_ = false;
+		++stops_;
+	}
+	obs_source_output_video(source_, nullptr);
+}
+
+void AsyncMedia::start()
+{
+	obs_source_output_video(source_, nullptr);
+	{
+		const std::lock_guard lock(mutex_);
+		playing_ = true;
+		++starts_;
+	}
+	obs_source_media_started(source_);
+}
+
+void AsyncMedia::run()
+{
+	std::unique_lock lock(mutex_);
+	while (true) {
+		changed_.wait(lock, [this] { return order_ || closing_; });
+		if (closing_) {
+			return;
+		}
+		const Order order = *order_;
+		if (!order.color) {
+			playing_ = false;
+		}
+		lock.unlock();
+		if (order.color) {
+			std::array<uint32_t, size_t{kWidth} * kHeight> pixels;
+			pixels.fill(*order.color);
+			obs_source_frame frame = {};
+			frame.data[0] = reinterpret_cast<uint8_t *>(pixels.data());
+			frame.linesize[0] = kWidth * sizeof(uint32_t);
+			frame.width = kWidth;
+			frame.height = kHeight;
+			frame.timestamp = os_gettime_ns();
+			frame.format = VIDEO_FORMAT_RGBA;
+			frame.full_range = true;
+			obs_source_output_video(source_, &frame);
+		} else {
+			obs_source_media_ended(source_);
+		}
+		lock.lock();
+		order_.reset();
+		changed_.notify_all();
+	}
+}
+
+void registerAsyncMedia()
+{
+	obs_source_info info = {};
+	info.id = kMediaStandInId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_CONTROLLABLE_MEDIA;
+	info.get_name = name;
+	info.get_defaults = defaults;
+	info.create = create;
+	info.destroy = destroy;
+	info.update = update;
+	info.activate = activate;
+	info.deactivate = deactivate;
+	info.media_restart = restart;
+	info.media_stop = stop;
+	obs_register_source(&info);
+}
+
+} // namespace tapeloop::test

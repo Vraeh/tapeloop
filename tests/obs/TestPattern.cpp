@@ -260,21 +260,7 @@ void *createSilence(obs_data_t *, obs_source_t *) noexcept
 
 void destroySilence(void *) noexcept {}
 
-} // namespace
-
-void registerSilence()
-{
-	obs_source_info info = {};
-	info.id = kSilenceId;
-	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_AUDIO;
-	info.get_name = silenceName;
-	info.create = createSilence;
-	info.destroy = destroySilence;
-	obs_register_source(&info);
-}
-
-void registerTestPattern()
+obs_source_info patternInfo()
 {
 	obs_source_info info = {};
 	info.id = kTestPatternId;
@@ -289,9 +275,26 @@ void registerTestPattern()
 	info.get_height = height;
 	info.video_tick = tick;
 	info.video_render = render;
-	obs_register_source(&info);
+	return info;
+}
 
-	obs_source_info media = info;
+} // namespace
+
+void registerSilence()
+{
+	obs_source_info info = {};
+	info.id = kSilenceId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_AUDIO;
+	info.get_name = silenceName;
+	info.create = createSilence;
+	info.destroy = destroySilence;
+	obs_register_source(&info);
+}
+
+void registerMediaStandIn()
+{
+	obs_source_info media = patternInfo();
 	media.id = kMediaStandInId;
 	media.get_name = mediaName;
 	media.get_defaults = mediaDefaults;
@@ -300,6 +303,12 @@ void registerTestPattern()
 	media.media_restart = mediaRestart;
 	media.media_get_duration = mediaDuration;
 	obs_register_source(&media);
+}
+
+void registerTestPattern()
+{
+	const obs_source_info info = patternInfo();
+	obs_register_source(&info);
 
 	struct StandIn {
 		const char *id;
