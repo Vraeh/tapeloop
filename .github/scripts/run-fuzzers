@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Runs every fuzzer of a build for the same time, several at once, from the checked-in
+# seeds of its name. A fuzzer that fails does not stop the others: the script fails at the
+# end, names it and leaves its log and the input it failed on in <output>/crashes. The
+# fuzzers are found rather than listed, and one without seeds, or seeds without a fuzzer,
+# fail before anything runs. With a kept corpus every fuzzer starts from its part of it
+# too, and the script then replaces it with the smallest inputs that reach all the code
+# the seeds, the kept ones and the new ones reached.
+# Usage: run-fuzzers <seconds> <at once> <fuzzers> <seeds> <output> [<kept corpus>]
+set -euo pipefail
+shopt -s nullglob
+if (($# < 5 || $# > 6)); then
+  echo "::error::Usage: run-fuzzers <seconds> <at once> <fuzzers> <seeds> <output> [<kept corpus>]"
+  exit 1
+fi
+seconds="$1"
+at_once="$2"
+fuzzers="$3"
+seeds="$4"
+output="$5"
+kept="${6:-}"
+# libFuzzer takes 0 seconds as no limit.
+if [[ ! "${seconds}" =~ ^[1-9][0-9]{0,5}$ || ! "${at_once}" =~ ^[1-9][0-9]?$ ]]; then
+  echo "::error::The seconds and the number at once must be whole numbers above 0"
+  exit 1
+fi
+
+names=()
+status=0
+for fuzzer in "${fuzzers}"/*-fuzz; do
+  name="$(basename "${fuzzer}" -fuzz)"
+  names+=("${name}")
+  if [[ -z "$(compgen -G "${seeds}/${name}/*")" ]]; then
+    echo "::error::${name}-fuzz has no seeds in ${seeds}/${name}"
+    status=1
+  fi
+done
+for folder in "${seeds}"/*/; do
+  name="$(basename "${folder}")"
+  if [[ ! -x "${fuzzers}/${name}-fuzz" ]]; then
+    echo "::error::The seeds in ${seeds}/${name} have no ${name}-fuzz in ${fuzzers}"
+    status=1
+  fi
+done
+if ((${#names[@]} == 0)); then
+  echo "::error::Found no fuzzers in ${fuzzers}"
+  status=1
+fi
+if [[ ${status} != 0 ]]; then
+  exit "${status}"
+fi
+
+# Fails when the folder is there already: results of another run would pass for this one's.
+mkdir "${output}"
+mkdir "${output}"/{crashes,finished,found,kept,logs,results}
+
+size() {
+  find "$@" -type f -printf '%s\n' | awk '{ bytes += $1 } END { printf "%d inputs, %d bytes", NR, bytes }'
+}
+
+# Writes a line "<log> <reason>" in the fuzzer's results for each stage that failed.
+fuzz() {
+  local name="$1" status=0 before=none runs corpus
+  local results="${output}/results/$1" limit=$((seconds + 60))
+  local fuzzer="${fuzzers}/${name}-fuzz" merged="${output}/kept/${name}"
+  local corpora=("${output}/found/${name}")
+  mkdir "${corpora[0]}"
+  if [[ -n "${kept}" && -d "${kept}/${name}" ]]; then
+    corpora+=("${kept}/${name}")
+    before="$(size "${kept}/${name}")"
+  fi
+
+  timeout -k 30 "${limit}" "${fuzzer}" -max_total_time="${seconds}" -timeout=10 \
+    -artifact_prefix="${output}/crashes/${name}-" \
+    "${corpora[@]}" "${seeds}/${name}" > "${output}/logs/${name}.log" 2>&1 || status=$?
+  runs="$(grep -aE '^Done [1-9][0-9]* runs' "${output}/logs/${name}.log")" || runs="stopped early"
+  echo "${name}: exit status ${status}, ${runs}"
+  if [[ ${status} != 0 ]]; then
+    echo "${name}.log failed with exit status ${status}" >> "${results}"
+  elif [[ "${runs}" == "stopped early" ]]; then
+    echo "${name}.log ended without having fuzzed" >> "${results}"
+  fi
+
+  if [[ -n "${kept}" ]]; then
+    # An input that fails is left out, so one that a change made fail is reported once and
+    # does not end every later run at its start.
+    status=0
+    mkdir "${merged}"
+    timeout -k 30 "${limit}" "${fuzzer}" -merge=1 -timeout=10 \
+      -artifact_prefix="${output}/crashes/${name}-merge-" \
+      "${merged}" "${corpora[@]}" "${seeds}/${name}" > "${output}/logs/${name}-merge.log" 2>&1 || status=$?
+    if [[ ${status} != 0 || -z "$(compgen -G "${merged}/*")" ]]; then
+      echo "${name}-merge.log could not minimize its corpus, exit status ${status}" >> "${results}"
+      # What is left goes on to the next run as it is. One folder at a time, because cp
+      # refuses two files of one name, and with + because a failed copy must end this.
+      for corpus in "${corpora[@]}"; do
+        find "${corpus}" -type f -exec cp -t "${merged}" {} +
+      done
+    elif [[ -n "$(compgen -G "${output}/crashes/${name}-merge-*")" ]]; then
+      echo "${name}-merge.log failed on an input of its corpus" >> "${results}"
+    fi
+    echo "${name}: corpus kept before: ${before}; new: $(size "${corpora[0]}"); kept now: $(size "${merged}")"
+  fi
+  touch "${output}/finished/${name}"
+}
+
+echo "Running ${#names[@]} fuzzers, ${at_once} at once, ${seconds} s each"
+for name in "${names[@]}"; do
+  while (($(jobs -rp | wc -l) >= at_once)); do
+    wait -n || true
+  done
+  fuzz "${name}" &
+done
+wait
+
+for name in "${names[@]}"; do
+  if [[ ! -f "${output}/finished/${name}" ]]; then
+    # What it had of the new corpus may be cut, so the one before stays.
+    echo "::error::${name}-fuzz did not finish"
+    status=1
+    kept=""
+  fi
+  if [[ ! -f "${output}/results/${name}" ]]; then
+    continue
+  fi
+  while read -r log reason; do
+    cp "${output}/logs/${log}" "${output}/crashes/"
+    echo "The end of ${log}, which is whole in ${output}/crashes:"
+    tail -n 200 "${output}/logs/${log}"
+    echo "::error::${name}-fuzz ${reason}"
+    status=1
+  done < "${output}/results/${name}"
+done
+
+if [[ -n "${kept}" ]]; then
+  rm -rf "${kept:?}"
+  mv "${output}/kept" "${kept}"
+fi
+exit "${status}"

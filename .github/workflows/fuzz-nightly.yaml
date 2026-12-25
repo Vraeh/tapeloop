@@ -1,0 +1,117 @@
+name: Nightly Fuzzing
+# Every night each fuzzer runs for half an hour from the checked-in seeds and the corpus
+# the night before left in the Actions cache, and its new corpus is saved for the next
+# one. A fuzzer that fails fails the run, and its log and the input are an artifact.
+# Schedules run on the default branch only, so a change to this file or to the script also
+# runs it on its feature branch, for a minute per fuzzer. There it starts from the default
+# branch's corpus and saves its own where only that branch reads it.
+on:
+  schedule:
+    # 03:43 in the Chilean summer, 02:43 in winter.
+    - cron: '43 6 * * *'
+  push:
+    branches:
+      - 'feature/**'
+    paths:
+      - .github/workflows/fuzz-nightly.yaml
+      - .github/scripts/run-fuzzers
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per fuzzer, from 1 to 3600
+        required: false
+        default: '1800'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: '${{ github.workflow }} @ ${{ github.ref }}'
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+jobs:
+  fuzz:
+    name: Fuzz from the kept corpus
+    runs-on: ubuntu-24.04
+    # Every four fuzzers take a little over half an hour.
+    timeout-minutes: 240
+    env:
+      FUZZ_SECONDS: ${{ github.event_name == 'push' && '60' || inputs.seconds || '1800' }}
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - name: Check the seconds
+        working-directory: .
+        shell: bash
+        run: |
+          if [[ ! "${FUZZ_SECONDS}" =~ ^[1-9][0-9]{0,3}$ ]] || ((FUZZ_SECONDS > 3600)); then
+            echo "::error::seconds must be a whole number from 1 to 3600"
+            exit 1
+          fi
+          echo "${FUZZ_SECONDS} s per fuzzer"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm
+
+      - name: Read the runner image
+        id: image
+        run: echo "version=${ImageVersion}" >> "${GITHUB_OUTPUT}"
+
+      # The same build and key as the fuzz job of run-tests.yaml.
+      - name: Restore FFmpeg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.deps/ffmpeg-*
+          key: ffmpeg-ubuntu-24.04-${{ steps.image.outputs.version }}-${{ hashFiles('cmake/ffmpeg/*.cmake') }}
+
+      # Builds FFmpeg into .deps first when it was not restored.
+      - name: Configure
+        run: cmake --preset linux-clang-fuzz
+
+      - name: Build
+        run: cmake --build --preset linux-clang-fuzz
+
+      # A saved cache never changes, so every run saves one under its own key and starts
+      # from the newest. Without one, the fuzzers start from the seeds alone.
+      - name: Restore the corpus
+        id: corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-
+
+      # What this run saves becomes the newest corpus, so one that could not be restored is
+      # lost to the nights after it.
+      - name: Warn of a corpus begun again
+        if: steps.corpus.outputs.cache-matched-key == ''
+        run: echo "::warning::No corpus was restored, so this run begins a new one from the seeds"
+
+      - name: Fuzz
+        id: fuzz
+        # Below the job's limit, which would skip the steps that keep the corpus and crashes.
+        timeout-minutes: 210
+        run: |
+          ../.github/scripts/run-fuzzers "$FUZZ_SECONDS" 4 ../build_tests/linux-clang-fuzz/fuzz fuzz/corpus \
+            "$RUNNER_TEMP/fuzz" "$RUNNER_TEMP/corpus"
+
+      # Also after a fuzzer failed: the others found new inputs, and the failing one is not
+      # among them.
+      - name: Save the corpus
+        if: ${{ !cancelled() && steps.fuzz.outcome != 'skipped' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep the crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-fuzz-crashes
+          path: ${{ runner.temp }}/fuzz/crashes
