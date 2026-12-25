@@ -1114,7 +1114,7 @@ TEST_CASE("the source settings dialog sets and clears a source's own settings")
 	CHECK(activate->isEnabled());
 	activate->setChecked(true);
 
-	SourceSettings result = dialog.result();
+	SourceSettings result = dialog.chosen();
 	CHECK(result.length == 30s);
 	CHECK(result.resolution == ReplayResolution{ResolutionMode::Fixed, 2160});
 	CHECK(result.activateOffAir == true);
@@ -1122,7 +1122,7 @@ TEST_CASE("the source settings dialog sets and clears a source's own settings")
 	child<QCheckBox>(dialog, "ownLength")->setChecked(false);
 	child<QCheckBox>(dialog, "ownResolution")->setChecked(false);
 	child<QCheckBox>(dialog, "ownActivation")->setChecked(false);
-	result = dialog.result();
+	result = dialog.chosen();
 	CHECK_FALSE(result.length);
 	CHECK_FALSE(result.resolution);
 	CHECK_FALSE(result.activateOffAir);
