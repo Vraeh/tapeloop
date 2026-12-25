@@ -6,8 +6,10 @@
 #include "core/MediaTime.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace tapeloop {
@@ -86,34 +88,71 @@ struct AudioTick {
 	PcmProvider *pcm = nullptr;
 };
 
+// Out of range values are brought into range.
+struct AudioTimelineConfig {
+	// The rate OBS mixes at.
+	uint32_t outputRate = 48'000;
+	// How long each fade in or out lasts.
+	Nanoseconds fade = std::chrono::milliseconds(10);
+};
+
 // Turns the ticks of a player into the audio to push to OBS, so that each sample plays when
 // the playhead is on it. Audio that reaches OBS late delays the audio of the whole program
 // until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the sample
-// where the last one ended. It never reads a clock and does not allocate after
-// construction. Used from one thread.
+// where the last one ended. What was pushed cannot be taken back, so when the audio stops
+// or moves elsewhere it first fades out from there. It never reads a clock and does not
+// allocate after construction. Used from one thread.
 class AudioTimeline {
 public:
 	static constexpr size_t kMaxChunkFrames = 1024;
 	// Above it a provider is not played, which bounds the work of a tick.
 	static constexpr uint32_t kMaxSampleRate = 192'000;
 
-	AudioTimeline();
+	explicit AudioTimeline(AudioTimelineConfig config = {});
 
 	// Pushes what is missing up to two intervals after the video time: the audio until the
-	// next tick, and as much again in case that one is late.
+	// next tick, and as much again in case that one is late. A fade out and the silence
+	// that ends the audio go past that, at once. The provider is read one fade further
+	// than what is pushed, and never again once the audio it gave has to stop.
 	void tick(const AudioTick &tick, AudioSink &sink) noexcept;
 
 private:
-	void push(PcmProvider &pcm, int64_t frames, AudioSink &sink) noexcept;
+	bool playing() const noexcept { return ahead_ > 0; }
+	bool follows(const AudioTick &tick) const noexcept;
+	std::span<float> plane(size_t channel) noexcept
+	{
+		return std::span{samples_}.subspan(channel * planeFrames_, planeFrames_);
+	}
 
+	void play(PcmProvider &pcm, int64_t frames, AudioSink &sink) noexcept;
+	void fadeOut(AudioSink &sink) noexcept;
+	void pushTail(AudioSink &sink) noexcept;
+
+	void readAhead(PcmProvider &pcm, int64_t frames) noexcept;
+	void applyFades(int64_t frames, int64_t untilSilence) noexcept;
+	void pushAhead(int64_t frames, int64_t untilSilence, AudioSink &sink) noexcept;
+	void push(int64_t frames, AudioSink &sink) noexcept;
+	float level(int64_t framesFromSilence) const noexcept;
+
+	uint32_t outputRate_;
+	Nanoseconds fade_;
+
+	// One plane per channel. While playing they hold the frames that follow the end of what
+	// was pushed, enough of them for a fade out unless the clip ends before.
+	size_t planeFrames_;
 	std::vector<float> samples_;
+	int64_t ahead_ = 0;
 
-	// The audio being played, while active_.
-	bool active_ = false;
+	// The audio being played.
 	uint64_t shown_ = 0;
 	PcmFormat format_;
-	// The frames of the provider follow each other from here on.
+	int64_t clipFrames_ = 0;
+	int64_t fadeFrames_ = 1;
+	// The first frame held, and how many were pushed since the audio last faded in.
 	int64_t nextFrame_ = 0;
+	int64_t played_ = 0;
+	// Whether audio was pushed that no silence follows yet.
+	bool tailDue_ = false;
 
 	// The end of what was pushed. It is counted in frames from the start of a piece, because
 	// adding up the lengths of chunks, each rounded to a nanosecond, would drift.
