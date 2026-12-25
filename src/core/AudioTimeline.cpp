@@ -27,6 +27,10 @@ constexpr Nanoseconds kMaxInterval = 750ms;
 // comes when those end, and rounding would leave the audio short of it by up to a frame.
 constexpr Nanoseconds kLeadMargin = 1ms;
 
+// The pitch goes down with the rate: two octaves here, and little worth hearing below.
+constexpr int32_t kMinAudibleRate = 250;
+constexpr int32_t kNormalRate = 1000;
+
 constexpr Nanoseconds kMinFade = 1ms;
 constexpr Nanoseconds kMaxFade = 100ms;
 constexpr Nanoseconds kMaxGap = 1s;
@@ -35,8 +39,9 @@ constexpr uint32_t kMinOutputRate = 8'000;
 // libobs mixes this many frames at a time and drops what is left of a source that stops
 // pushing when it is less, so the end of a fade out is only heard with as much after it.
 constexpr int64_t kMixFrames = 1024;
-// Its resampler also holds back about 16 frames of the lower rate. Twice that is safe,
-// and covers the rounding between rates.
+// Its resampler also holds back about 16 frames of the lower rate, and loses them when the
+// rate or the format of the chunks changes. Twice that is safe, and covers the rounding
+// between rates.
 constexpr int64_t kResamplerFrames = 32;
 
 Rational frameTimebase(uint32_t sampleRate) noexcept
@@ -63,14 +68,22 @@ int64_t framesAtRate(int64_t frames, uint32_t from, uint32_t to) noexcept
 // Where the playhead will be at a time, from the start of the clip.
 Nanoseconds mediaAt(const AudioTick &tick, Nanoseconds time) noexcept
 {
-	const Nanoseconds ahead = saturatingSub(time, tick.videoTime);
+	const Nanoseconds ahead{rescale(saturatingSub(time, tick.videoTime).count(), {tick.rate, kNormalRate}, {1, 1})};
 	return saturatingSub(saturatingAdd(tick.position, ahead), tick.clipStart);
 }
 
 bool audible(const AudioTick &tick) noexcept
 {
-	return tick.withAudio && tick.pcm && tick.playing && !tick.scrubbing && tick.rate == 1000 &&
+	const bool audibleRate = tick.rate == kNormalRate ||
+				 (tick.slowMotion && tick.rate >= kMinAudibleRate && tick.rate < kNormalRate);
+	return tick.withAudio && tick.pcm && tick.playing && !tick.scrubbing && audibleRate &&
 	       tick.position >= tick.clipStart;
+}
+
+// The rate at which a clip's frames last as long as they do on screen.
+uint32_t rateAt(uint32_t sampleRate, int32_t rate) noexcept
+{
+	return static_cast<uint32_t>(rescale(sampleRate, {rate, kNormalRate}, {1, 1}));
 }
 
 bool playable(const PcmFormat &format) noexcept
@@ -93,7 +106,8 @@ AudioTimeline::AudioTimeline(AudioTimelineConfig config)
 void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 {
 	const PcmFormat format = audible(tick) ? tick.pcm->format() : PcmFormat{};
-	const bool wanted = playable(format);
+	const uint32_t rate = playable(format) ? rateAt(format.sampleRate, tick.rate) : 0;
+	const bool wanted = rate != 0;
 	const int64_t clipFrames = wanted ? framesAt(saturatingSub(tick.clipEnd, tick.clipStart), format.sampleRate)
 					  : 0;
 
@@ -103,8 +117,8 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		ahead_ = 0;
 		tailDue_ = false;
 	}
-	const bool continues = wanted && tick.shown == shown_ && format == format_ && clipFrames == clipFrames_ &&
-			       follows(tick);
+	const bool continues = wanted && tick.shown == shown_ && format == format_ && rate == rate_ &&
+			       clipFrames == clipFrames_ && follows(tick);
 	if (playing() && !continues) {
 		fadeOut(sink);
 	}
@@ -112,14 +126,17 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		pushTail(sink);
 		return;
 	}
+	if (!playing() && tailDue_ && (format != format_ || rate != rate_)) {
+		pushSilence(heldFrames(), sink);
+	}
 
 	const Nanoseconds start = nextStart(tick.videoTime);
-	const bool newPiece = ranOut || format.sampleRate != format_.sampleRate;
+	const bool newPiece = ranOut || rate != rate_;
 	const Nanoseconds pieceStart = newPiece ? start : pieceStart_;
 	const int64_t pieceFrames = newPiece ? 0 : pieceFrames_;
 	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
 	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval + kLeadMargin);
-	const int64_t missing = framesAt(saturatingSub(horizon, pieceStart), format.sampleRate) - pieceFrames;
+	const int64_t missing = framesAt(saturatingSub(horizon, pieceStart), rate) - pieceFrames;
 
 	if (!playing()) {
 		const int64_t first = framesAt(mediaAt(tick, start), format.sampleRate);
@@ -134,8 +151,9 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		}
 		shown_ = tick.shown;
 		format_ = format;
+		rate_ = rate;
 		clipFrames_ = clipFrames;
-		fadeFrames_ = std::max(framesAt(fade_, format.sampleRate), int64_t{1});
+		fadeFrames_ = std::max(framesAt(fade_, rate), int64_t{1});
 		nextFrame_ = first;
 		played_ = 0;
 		pieceStart_ = pieceStart;
@@ -199,21 +217,26 @@ void AudioTimeline::pushTail(AudioSink &sink) noexcept
 	if (!tailDue_) {
 		return;
 	}
-	const uint32_t rate = format_.sampleRate;
-	int64_t frames = std::max(kMixFrames, framesAtRate(kMixFrames, outputRate_, rate));
-	if (rate != outputRate_) {
-		frames += framesAtRate(kResamplerFrames, std::min(rate, outputRate_), rate);
-	}
+	pushSilence(std::max(kMixFrames, framesAtRate(kMixFrames, outputRate_, rate_)) + heldFrames(), sink);
+	tailDue_ = false;
+}
 
+// Brings the silence after the last audio up to a number of frames.
+void AudioTimeline::pushSilence(int64_t frames, AudioSink &sink) noexcept
+{
 	for (size_t channel = 0; channel < format_.channels; ++channel) {
 		std::ranges::fill(plane(channel).first(kMaxChunkFrames), 0.0f);
 	}
-	while (frames > 0) {
-		const int64_t count = std::min(frames, static_cast<int64_t>(kMaxChunkFrames));
+	while (silentFrames_ < frames) {
+		const int64_t count = std::min(frames - silentFrames_, static_cast<int64_t>(kMaxChunkFrames));
 		push(count, sink);
-		frames -= count;
+		silentFrames_ += count;
 	}
-	tailDue_ = false;
+}
+
+int64_t AudioTimeline::heldFrames() const noexcept
+{
+	return rate_ == outputRate_ ? 0 : framesAtRate(kResamplerFrames, std::min(rate_, outputRate_), rate_);
 }
 
 // Brings the frames held up to a number, or to the end of the clip.
@@ -254,6 +277,7 @@ void AudioTimeline::pushAhead(int64_t frames, int64_t untilSilence, AudioSink &s
 	applyFades(frames, untilSilence);
 	push(frames, sink);
 	tailDue_ = true;
+	silentFrames_ = 0;
 
 	ahead_ -= frames;
 	nextFrame_ += frames;
@@ -268,7 +292,7 @@ void AudioTimeline::push(int64_t frames, AudioSink &sink) noexcept
 {
 	AudioChunk chunk;
 	chunk.time = end_;
-	chunk.sampleRate = format_.sampleRate;
+	chunk.sampleRate = rate_;
 	chunk.frames = static_cast<uint32_t>(frames);
 	chunk.channels = format_.channels;
 	chunk.layout = format_.layout;
@@ -278,7 +302,7 @@ void AudioTimeline::push(int64_t frames, AudioSink &sink) noexcept
 	sink.push(chunk);
 
 	pieceFrames_ += frames;
-	end_ = saturatingAdd(pieceStart_, timeOfFrames(pieceFrames_, format_.sampleRate));
+	end_ = saturatingAdd(pieceStart_, timeOfFrames(pieceFrames_, rate_));
 }
 
 // A raised cosine, taken at the middle of each frame so that a fade in and a fade out
