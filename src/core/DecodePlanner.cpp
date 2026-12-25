@@ -16,9 +16,12 @@ constexpr size_t kWholeGop = std::numeric_limits<size_t>::max();
 // The index of no GOP, for a kept slot between two GOPs.
 constexpr size_t kNoGop = std::numeric_limits<size_t>::max();
 constexpr size_t kNoPacket = std::numeric_limits<size_t>::max();
-// Passes over a GOP the decoder may refuse something in before the planner stops trying:
-// once may be a passing trouble of the decoder's own, twice is the GOP.
+// Passes over a GOP in a row that may fail at the same place before the planner stops
+// trying: once may be a passing trouble of the decoder's own, twice is the GOP.
 constexpr int kMostFailures = 2;
+// Passes that may fail wherever they do: what the packets of one leave in the decoder can
+// make the next fail somewhere else, and the one after that where the first did.
+constexpr int kMostFailedPasses = 4;
 
 size_t distance(size_t a, size_t b) noexcept
 {
@@ -100,11 +103,14 @@ DecodeResult DecodePlanner::frameAt(Nanoseconds t)
 		return {DecodeStatus::InvalidData, {}};
 	}
 	KeptGop *kept = find(at.gop);
-	if (kept && lastGop_ != at.gop) {
-		// Coming back to a GOP allows it another try.
+	if (kept && (lastGop_ != at.gop || lastPacket_ < kept->failedFrom)) {
+		// Coming from another GOP, or from before where its passes fail, allows it
+		// another try.
 		kept->failures = std::min(kept->failures, kMostFailures - 1);
+		kept->failedPasses = std::min(kept->failedPasses, kMostFailedPasses - 1);
 	}
 	lastGop_ = at.gop;
+	lastPacket_ = at.packet;
 
 	// A frame no pass has reached in a GOP the decoder has not given all it will give
 	// needs decoding, and so does one given back to stay within maxBytes; any other frame
@@ -195,6 +201,7 @@ DecodePlanner::KeptGop &DecodePlanner::keep(size_t gop)
 	slot->reached = 0;
 	slot->complete = false;
 	slot->failures = 0;
+	slot->failedPasses = 0;
 	const size_t count = gops_->packetCount(gop);
 	slot->frames.assign(count, std::nullopt);
 	slot->dropped.assign(count, char{0});
@@ -214,7 +221,7 @@ DecodePlanner::KeptGop *DecodePlanner::find(size_t gop) noexcept
 
 bool DecodePlanner::givenUp(const KeptGop &kept, size_t packet) noexcept
 {
-	return kept.failures >= kMostFailures && packet >= kept.failedFrom;
+	return (kept.failures >= kMostFailures || kept.failedPasses >= kMostFailedPasses) && packet >= kept.failedFrom;
 }
 
 void DecodePlanner::release(KeptGop &kept) noexcept
@@ -378,9 +385,12 @@ DecodeStatus DecodePlanner::decode(size_t gop, size_t packet)
 			status = receiveAll(kept, packet);
 		}
 		if (status != DecodeStatus::Ok) {
-			// Running out of memory or losing the device says nothing about the GOP.
+			// Running out of memory, when the decoder reports it, or losing the device
+			// says nothing about the GOP.
 			if (status == DecodeStatus::Unsupported || status == DecodeStatus::InvalidData) {
-				++kept.failures;
+				const bool again = kept.failures > 0 && kept.failedFrom == passNext_;
+				kept.failures = again ? kept.failures + 1 : 1;
+				++kept.failedPasses;
 				kept.failedFrom = passNext_;
 			}
 			return fail(status);

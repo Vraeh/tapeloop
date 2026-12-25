@@ -78,10 +78,12 @@ struct DecodeResult {
 // without a configuration carry their parameter sets in the stream, so a reset is enough
 // between them. A frame the decoder never gives is reported as InvalidData, without
 // decoding its GOP again, and so is a frame of a GOP that cannot be read, without reading
-// it again while it is kept. A GOP the decoder refuses something in is tried twice, then
-// once more each time the playhead comes back to it. A GOP is read from its source when a
-// pass over it starts and held until another starts. Once warm, deciding allocates nothing
-// unless a GOP is longer than any kept before. Everything runs on the caller's thread.
+// it again while it is kept. A GOP the decoder refuses something in is tried until two
+// passes in a row fail at the same place, or four in all, then once more each time the
+// playhead comes to that place from before it or to the GOP from another. A GOP is read
+// from its source when a pass over it starts and held until another starts. Once warm,
+// deciding allocates nothing unless a GOP is longer than any kept before. Everything runs
+// on the caller's thread.
 class DecodePlanner {
 public:
 	explicit DecodePlanner(FrameDecoder &decoder, DecodePlannerConfig config = {});
@@ -132,11 +134,13 @@ private:
 		// Every frame the decoder gives for this GOP came out: all of them, or what was
 		// left once it was flushed at the end of the GOP.
 		bool complete = false;
-		// Passes over this GOP the decoder refused something in, and the packet after the
-		// last frame the latest of them brought out. After the first the GOP is no longer
-		// decoded ahead, and after the second not for a frame from that packet on, until
-		// the playhead comes back from another GOP.
+		// Passes over this GOP the decoder refused something in: the latest ones that
+		// failed at the same place, all of them, and that place, the packet after the last
+		// frame the latest brought out. After the first the GOP is no longer decoded
+		// ahead, and after too many not for a frame from that packet on, until the
+		// playhead comes there from before it or from another GOP.
 		int failures = 0;
+		int failedPasses = 0;
 		size_t failedFrom = 0;
 		// Bounds on the frames held, so that making room does not walk again over the
 		// ones it gave back: none is held from `high` on, and none before `low` but maybe
@@ -202,7 +206,9 @@ private:
 	std::vector<std::pair<int64_t, size_t>> packetsByPts_;
 	bool flushed_ = false;
 	bool fresh_ = true;
+	// The GOP and the packet last asked for.
 	std::optional<size_t> lastGop_;
+	size_t lastPacket_ = 0;
 };
 
 } // namespace tapeloop
