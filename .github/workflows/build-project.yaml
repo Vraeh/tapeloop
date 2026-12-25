@@ -123,13 +123,18 @@ jobs:
           print "pluginName=${product_name}" >> $GITHUB_OUTPUT
           print "pluginVersion=${product_version}" >> $GITHUB_OUTPUT
 
+      # A cache is never written again once saved, so each run saves its own and starts from
+      # the newest of its configuration. Another attempt of a run finds the one it saved.
+      # The compiler launcher has ccache overlook changes in system headers, which libobs's
+      # are here, under a path that does not name the version: only the key tells a new OBS.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ccache-cache
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ${{ runner.os }}-ccache-${{ needs.check-event.outputs.config }}
+          key: ${{ runner.os }}-ccache-${{ hashFiles('buildspec.json') }}-${{ needs.check-event.outputs.config }}-${{ github.run_id }}
           restore-keys: |
-            ${{ runner.os }}-ccache-
+            ${{ runner.os }}-ccache-${{ hashFiles('buildspec.json') }}-${{ needs.check-event.outputs.config }}-
+            ${{ runner.os }}-ccache-${{ hashFiles('buildspec.json') }}-
 
       - name: Set Up Codesigning 🔑
         uses: ./.github/actions/setup-macos-codesigning
@@ -184,7 +189,7 @@ jobs:
         if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ${{ runner.os }}-ccache-${{ needs.check-event.outputs.config }}
+          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
   ubuntu-build:
     name: Build for Ubuntu 🐧
@@ -219,8 +224,9 @@ jobs:
         id: ccache-cache
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}
+          key: ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}-${{ github.run_id }}
           restore-keys: |
+            ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}
             ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-
 
       # FFmpeg is built at configure time into .deps, keyed on its build script and the
@@ -288,7 +294,7 @@ jobs:
         if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}
+          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
   windows-build:
     name: Build for Windows 🪟

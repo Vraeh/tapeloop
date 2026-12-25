@@ -104,6 +104,7 @@ runs:
         } else {
           ccache_data=("${(fA)$(ccache -s)}")
         }
+        print -l ${ccache_data}
 
         print '### ${{ runner.os }} Ccache Stats (${{ inputs.target }})' >> $GITHUB_STEP_SUMMARY
         print '```' >> $GITHUB_STEP_SUMMARY
@@ -111,3 +112,15 @@ runs:
           print ${line} >> $GITHUB_STEP_SUMMARY
         }
         print '```' >> $GITHUB_STEP_SUMMARY
+
+    # Saved as it is, the cache would keep every object of every run before this one, and
+    # their statistics. What this build used was touched within the hour.
+    - name: Trim Compiler Cache
+      if: contains(fromJSON('["Linux", "macOS"]'),runner.os)
+      shell: bash
+      env:
+        CCACHE_DIR: ${{ inputs.workingDirectory }}/.ccache
+      run: |
+        ccache --evict-older-than 3600s
+        ccache --zero-stats
+        du -sh "${CCACHE_DIR}"
