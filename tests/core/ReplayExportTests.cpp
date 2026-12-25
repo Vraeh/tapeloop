@@ -794,11 +794,26 @@ TEST_CASE("a poll that runs out of memory leaves the finished exports to the nex
 	const uint64_t first = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
 	const uint64_t second = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
 	exporter.waitUntilIdle();
-	{
-		const tapeloop::test::AllocationFailure failure;
-		CHECK_THROWS_AS(exporter.poll(), std::bad_alloc);
+	// Fails in turn each allocation of a poll, until one gets by without reaching the one
+	// that would fail.
+	std::vector<ExportResult> results;
+	bool failed = true;
+	for (size_t skip = 0; failed; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 100);
+		bool threw = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				results = exporter.poll();
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			failed = failure.triggered();
+		}
+		CHECK(threw == failed);
 	}
-	const std::vector<ExportResult> results = exporter.poll();
+	// A result moved out by a poll that failed would still be there, but empty.
 	REQUIRE(results.size() == 2);
 	CHECK(results[0].ticket == first);
 	CHECK(results[0].files.size() == 1);

@@ -761,6 +761,40 @@ TEST_CASE("a folder that cannot be flushed is warned of for every broadcast in i
 	CHECK(writer.write(captureOf(dir.path() / "Elsewhere", {source})).warning.empty());
 }
 
+TEST_CASE("a folder that gains several broadcasts is named once in a warning")
+{
+	TempDirectory dir;
+	const CaptureSource source = sourceOf("a", makeGops(2));
+	plan = {.unflushed = dir.path(), .flushError = EACCES};
+	const ClaimHookScope hook(planHook);
+	ReplayWriter writer;
+	const WrittenReplay first = writer.write(captureOf(dir.path() / "Liga 2026-10-09 21-00", {source}));
+	CHECK(names(first.warning, dir.path()));
+	const WrittenReplay second = writer.write(captureOf(dir.path() / "Copa 2026-10-10 21-00", {source}));
+	CHECK(second.warning == first.warning);
+}
+
+TEST_CASE("folders made for a capture that could not make them all are flushed by the next")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const fs::path base = recordings / "Tapeloop";
+	const CaptureSource source = sourceOf("a", makeGops(2));
+	plan = {};
+	const ClaimHookScope hook(recordFlush);
+	ReplayWriter writer;
+
+	flushedFolders.clear();
+	// Longer than a file system takes, so only the base folder can be made.
+	CHECK_THROWS_AS(writer.write(captureOf(base / std::string(300, 'x'), {source})), std::system_error);
+	REQUIRE(fs::is_directory(base));
+	CHECK_FALSE(wasFlushed(recordings));
+
+	CHECK(writer.write(captureOf(base / "Liga 2026-10-09 21-00", {source})).warning.empty());
+	CHECK(wasFlushed(recordings));
+}
+
 TEST_CASE("the warning of a capture that fails later goes to the next")
 {
 	TempDirectory dir;

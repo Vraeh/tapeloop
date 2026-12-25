@@ -115,19 +115,37 @@ TEST_CASE("a poll that runs out of memory leaves the finished jobs to the next")
 	}
 	TempDirectory dir;
 	ReplayStore store;
-	const uint64_t capture = store.write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "one"));
+	const uint64_t capture = store.write(captureOf(dir.path() / "Liga", {sourceOf("a", makeGops(2))}, "one"));
 	const uint64_t scan = store.scan(dir.path());
 	store.waitUntilIdle();
-	{
-		const tapeloop::test::AllocationFailure failure;
-		CHECK_THROWS_AS(store.poll(), std::bad_alloc);
+	// Fails in turn each allocation of a poll, until one gets by without reaching the one
+	// that would fail.
+	std::vector<StoreResult> results;
+	bool failed = true;
+	for (size_t skip = 0; failed; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 100);
+		bool threw = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				results = store.poll();
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			failed = failure.triggered();
+		}
+		CHECK(threw == failed);
 	}
-	const std::vector<StoreResult> results = store.poll();
+	// A result moved out by a poll that failed would still be there, but empty.
 	REQUIRE(results.size() == 2);
 	CHECK(results[0].ticket == capture);
-	CHECK(results[0].written);
+	REQUIRE(results[0].written);
+	CHECK(results[0].written->manifest == dir.path() / "Liga" / "one.tplp");
+	CHECK(results[0].written->index.sources.size() == 1);
 	CHECK(results[1].ticket == scan);
-	CHECK(results[1].scan);
+	REQUIRE(results[1].scan);
+	CHECK(results[1].scan->replays.size() == 1);
 	CHECK(store.poll().empty());
 }
 

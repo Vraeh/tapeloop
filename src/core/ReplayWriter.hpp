@@ -65,7 +65,9 @@ struct WrittenReplay {
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
 	// Why losing power can still lose the replay, though it is there like any other: which
-	// of its folders could not be flushed, and the error. Empty when they all were.
+	// of its folders could not be flushed, and the error. A folder is named with every
+	// replay in it until it is flushed or forgotten: a capture into another recording
+	// folder forgets it, and so does closing OBS. Empty when there is none to name.
 	std::string warning;
 };
 
