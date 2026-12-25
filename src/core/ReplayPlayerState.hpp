@@ -27,6 +27,8 @@ enum class AirRefusal {
 	CannotPlay,
 	// Another press while a replay is on air.
 	AlreadyOnAir,
+	// Its index is still being read from disk.
+	NotReady,
 };
 
 struct AirConfig {

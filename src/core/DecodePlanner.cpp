@@ -51,7 +51,7 @@ static_assert(sizeof(size_t) >= 8, "the decoded cache needs 64-bit sizes");
 
 DecodedCacheBounds decodedCacheBounds(FrameMemory where, MemorySizes sizes) noexcept
 {
-	constexpr uint64_t kLeastMiB = 128;
+	constexpr uint64_t kLeastMiB = kLeastDecodedCacheMiB;
 	constexpr uint64_t kMostMiB = 4096;
 	const uint64_t memory = where == FrameMemory::Video ? sizes.dedicatedVideo : sizes.system;
 	return {kLeastMiB, std::clamp((memory / 4) >> 20, kLeastMiB, kMostMiB)};

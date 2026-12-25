@@ -256,12 +256,15 @@ on as it was. The sound of an intro or outro video, or of a stinger transition w
 "Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
 been tried yet.
 
-Only one replay can be on air at a time. A replay does not go on air if another
-source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources can play. In each case the dock says why, for instance
-"Another source is on the replay's channel, so the replay did not go on air." When a
-replay is already on air, it goes on undisturbed and the dock says so until it goes back
-to live. With no replay to put on air, nothing happens.
+Only one replay can be on air at a time. A replay does not go on air if another source
+is already on the channel, if the replay cannot be read or is damaged, or if none of its
+shown sources can play. In each case the dock says why, for instance "Another source is
+on the replay's channel, so the replay did not go on air." A saved replay older than
+the buffer length, or from an earlier session, is read from disk when you select it,
+which a slow disk or network folder can delay: until it is read it does not go on air
+either, and you ask again once the dock stops saying so. When a replay is already on
+air, it goes on undisturbed and the dock says so until it goes back to live. With no
+replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -300,6 +303,10 @@ program showing for up to 5 seconds, before the replay or before going back to l
 and an image does the same for its time. Check a new file by putting a replay on air
 before the match. These settings are saved with the scene collection.
 
+Once a missing file is back, save the on-air settings again to use it from the next
+replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
+the first replay after the file is back may still go without it.
+
 ## Export
 
 Both buttons work on the selected replay, once it is saved on disk, and write to an
@@ -320,7 +327,7 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows four more settings:
+"Advanced settings" shows five more settings:
 
 | Setting | What it does |
 |---|---|
@@ -328,6 +335,7 @@ replays are listed when the buffers next start.
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
+| Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The

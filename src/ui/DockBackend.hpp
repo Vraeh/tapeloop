@@ -159,6 +159,8 @@ public:
 	virtual bool writesDropped() const = 0;
 	// Whether the current replay leaves the buffers less than the memory set for them.
 	virtual bool replayTakesMemory() const = 0;
+	// The sizes the memory for decoded frames may be set to on this computer.
+	virtual DecodedCacheBounds decodedCacheBounds() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;

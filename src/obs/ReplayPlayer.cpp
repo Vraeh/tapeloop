@@ -104,10 +104,13 @@ ScrubDirection scrubDirectionOf(int64_t value) noexcept
 
 } // namespace
 
-ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
+ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu,
+			   Nanoseconds (*clock)() noexcept)
 	: decoders_(std::move(decoders)),
-	  plannerConfig_(planner),
-	  gpu_(gpu)
+	  memory_(memory),
+	  gpu_(gpu),
+	  clock_(clock),
+	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
 }
 
@@ -172,11 +175,23 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 		pendingTimes_.swap(times);
 		gopsPending_ = true;
 		superseded = std::exchange(pendingGops_, std::move(gops));
+		loadedCacheMiB_ = cacheMiB_;
 		++requests_;
 		ahead_.load({});
 	}
 	wake_.notify_one();
 	return clip;
+}
+
+void ReplayPlayer::setCacheSize(int64_t mib) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	cacheMiB_ = mib;
+}
+
+DecodedCacheBounds ReplayPlayer::cacheBounds() const noexcept
+{
+	return decodedCacheBounds(framesIn_, memory_.sizes);
 }
 
 void ReplayPlayer::play() noexcept
@@ -514,11 +529,11 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 {
 	std::unique_lock lock(mutex_);
 	const auto asked = [this] {
-		return stopping_ || requests_ != handled_ || (retryAt_ && plannerConfig_.clock() >= *retryAt_);
+		return stopping_ || requests_ != handled_ || (retryAt_ && clock_() >= *retryAt_);
 	};
 	while (wait && !asked()) {
 		if (retryAt_) {
-			wake_.wait_for(lock, saturatingSub(*retryAt_, plannerConfig_.clock()));
+			wake_.wait_for(lock, saturatingSub(*retryAt_, clock_()));
 		} else {
 			wake_.wait(lock);
 		}
@@ -531,6 +546,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
+	request.cacheMiB = loadedCacheMiB_;
 	request.newClip = std::exchange(gopsPending_, false);
 	if (request.newClip) {
 		request.clip = loads_;
@@ -575,13 +591,24 @@ void ReplayPlayer::decode(Request &request) noexcept
 				decoder_ = decoders_(decoderOnGpu_);
 			}
 			if (decoder_) {
-				planner_ = std::make_unique<DecodePlanner>(*decoder_, plannerConfig_);
+				DecodePlannerConfig config;
+				config.clock = clock_;
+				planner_ = std::make_unique<DecodePlanner>(*decoder_, config);
 			}
 		}
 		if (opening && planner_) {
-			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_,
-									    plannerConfig_.clock)
-					     : nullptr);
+			// A decoder asked for the GPU may answer in memory, which only its pictures
+			// tell. Until the first one the frames fit in either, since lowering the cap
+			// later would give none back at once.
+			size_t bytes = decodedCacheBytes(request.cacheMiB, FrameMemory::System, memory_.sizes);
+			if (decoderOnGpu_) {
+				bytes = std::min(bytes,
+						 decodedCacheBytes(request.cacheMiB, memory_.onGpu, memory_.sizes));
+			}
+			setCacheBytes(bytes);
+			planner_->load(
+				gops_ ? std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_, clock_)
+				      : nullptr);
 		}
 		loading = false;
 
@@ -596,9 +623,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 		const DecodeResult result = planner_->frameAt(wanted.time);
 		// A frame that cannot be decoded leaves the one before on screen.
 		if (result.status == DecodeStatus::Ok && !(handedOff_ && handedOff_->frame == wanted.frame)) {
-			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame);
-			    picture && handOff(*picture, wanted)) {
-				handedOff_ = wanted;
+			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame)) {
+				framesIn_ = picture->texture ? memory_.onGpu : FrameMemory::System;
+				setCacheBytes(decodedCacheBytes(request.cacheMiB, framesIn_, memory_.sizes));
+				if (handOff(*picture, wanted)) {
+					handedOff_ = wanted;
+				}
 			}
 		}
 		if (result.status == DecodeStatus::OutOfMemory) {
@@ -625,7 +655,13 @@ void ReplayPlayer::decode(Request &request) noexcept
 void ReplayPlayer::askAgainSoon() noexcept
 {
 	decoded_.reset();
-	retryAt_ = saturatingAdd(plannerConfig_.clock(), kGopRetryInterval);
+	retryAt_ = saturatingAdd(clock_(), kGopRetryInterval);
+}
+
+void ReplayPlayer::setCacheBytes(size_t bytes) noexcept
+{
+	planner_->setMaxBytes(bytes);
+	cacheBytes_ = bytes;
 }
 
 bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
