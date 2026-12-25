@@ -93,6 +93,12 @@ on it:
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
 
+The replay source can also be drawn on another thread, one of a plugin that takes a
+screenshot of it for instance, inside the graphics context and while the source ticks.
+`render()` shares what it needs with `tick()` under the player's lock. What draws the
+pictures relies on the graphics context, which lets in one thread at a time, and not on
+which thread entered it.
+
 ### Encoder threads
 
 Each buffered source has its own encoder, fed from an `obs_view` of its own. libobs
@@ -115,14 +121,18 @@ is used only on this thread.
 
 ### Each player's decoding thread
 
-Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on
-it, so whatever device the decoder opens is opened there, and the decode planner and
-the GopReader that reads GOPs from disk belong to it. Controls and `load()` may come
-from any thread. Controls go into a fixed array of commands under a mutex. A load
-waits beside the array, under the same mutex, with its place among the commands, and
-replaces a load still waiting. The next tick applies them all to the playhead in that
-order. Pictures in memory come back through three buffers (one being filled, one being
-drawn, one ready); pictures on the GPU go through GpuPictures.
+Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on it,
+so whatever device the decoder opens is opened there, and the decode planner and the
+GopReader that reads GOPs from disk belong to it. Controls and `load()` may come from
+any thread. Controls go into a fixed array of commands under a mutex. Seeks measured
+from the start of the clip, as the dock's are, share one place when they come in a row:
+the last one replaces the one before, unless a load came between them. A control that
+finds the array full, as when OBS does not tick for a while, is dropped, and the log
+says so at most once a minute. A load waits beside the array, under the same mutex, with
+its place among the commands, and replaces a load still waiting. The next tick applies
+them all to the playhead in that order. Pictures in memory come back through three
+buffers (one being filled, one being drawn, one ready); pictures on the GPU go through
+GpuPictures.
 
 ### The export thread
 
@@ -178,6 +188,18 @@ All buffers share one budget, by default a quarter of physical memory, which the
 can set in MiB. When what the buffers need for their windows exceeds the budget, each
 gets a share in proportion to its need. The user guide has the details under [Settings
 and the RAM budget](user-guide.md#settings-and-the-ram-budget).
+
+The replay loaded in the player, cued or on air, takes its part first. Once a second
+the UI thread's poll works out the most compressed video that playing it may hold
+besides the buffers: its GOPs no longer in memory, up to the size of the read cache,
+the chunk they are read through, and one more GOP, which the player may keep after its
+buffer drops it. The figure does not follow what the cache holds at each moment, so
+scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
+taken without looking at the disk. A replay copied from elsewhere may give any size, so
+each GOP counts for at most the size of the cache, and the buffers always keep at least
+half of the budget. Both bound what is set aside, not what the replay holds: one with
+GOPs larger than the cache, or one that needs more than half of a small budget, can take
+the total over the budget. Decoded pictures are not counted.
 
 ### Capturing a replay
 
@@ -248,8 +270,9 @@ cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame thr
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
 source's decoders decode there. Their pictures go to SharedPictures: two NV12 textures
 shared between the decoder's device and OBS's, with a keyed mutex. The decoding thread
-publishes into them, and the graphics thread latches the newest and draws it. When OBS
-rebuilds its device, the player hands the frame on screen over again.
+publishes into them, and whichever thread draws the source latches the newest and draws
+it, inside the graphics context. When OBS rebuilds its device, the player hands the
+frame on screen over again.
 
 If the shared textures cannot be prepared for the decoder's pictures, the player makes
 a new decoder that gives pictures in memory, picks the clip up at the frame the
@@ -270,9 +293,10 @@ source that has a clip, in the order of the sequence, then the outro, then live.
 next part starts once the clip played forward to its end. Each source starts from the
 first frame of its clip at the speed the one before had, and the first one at real
 time. The first source of a cued replay instead goes on from where its playhead stands,
-forward at the speed it has. With nothing on air, the current replay is cued: the
-replay source holds its first clip paused on its first frame, for the dock's player and
-the controls, and nothing goes on the channel.
+or from its first frame when the playhead stands on the last, forward at the speed it
+has. With nothing on air, the current replay is cued: the replay source holds its first
+clip paused on its first frame, for the dock's player and the controls, and nothing goes
+on the channel.
 
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one
@@ -286,8 +310,8 @@ What the sequence answers, all on the UI thread:
 | Event | What happens |
 |---|---|
 | Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
-| Scene collection changed | The sequence opens and cues the current replay |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
 | Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
@@ -302,6 +326,7 @@ profile change loads the bindings again.
 | Suite | Folder | What it covers | Runs in CI as |
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
+| Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
@@ -313,11 +338,13 @@ the fuzzers, the libobs harness on Linux and clang-tidy over the core. What it d
 cover follows.
 
 The core tests, the libobs harness and the dock tests are each a CMake project of their
-own with their own presets; the fuzzers and coverage are presets of the core tests. All
-build into `build_tests/<preset>` at the top of the checkout. The core tests build
-`src/core` with counters and a file hook that the tests read, so their library is not
-the one the plugin links. The fuzz preset is the only core preset that builds FFmpeg
-and `src/decode`, for the decode and export fuzzers.
+own with their own presets; the fuzzers and coverage are presets of the core tests. The
+plugin tests are part of the core tests' project, and every preset that runs the core
+tests runs them too; the fuzz preset leaves them out. All build into
+`build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
+counters and a file hook that the tests read, so their library is not the one the plugin
+links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
+the decode and export fuzzers.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That

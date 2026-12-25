@@ -3,6 +3,7 @@
 
 #include "obs/ManagerDockBackend.hpp"
 
+#include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
 
 #include "obs/ObsEncoders.hpp"
@@ -121,7 +122,11 @@ bool ManagerDockBackend::setShown(const std::string &uuid, bool shown)
 		return false;
 	}
 	enlist(sources());
-	return sequence_->setShown(uuid, shown);
+	if (!sequence_->setShown(uuid, shown)) {
+		return false;
+	}
+	keepSequence();
+	return true;
 }
 
 bool ManagerDockBackend::moveSource(const std::string &uuid, const std::string &target)
@@ -135,7 +140,17 @@ bool ManagerDockBackend::moveSource(const std::string &uuid, const std::string &
 	const ReplaySequence &order = sequence_->state().sequence();
 	const std::optional<size_t> moving = order.indexOf(uuid);
 	const std::optional<size_t> place = order.indexOf(target);
-	return moving && place && sequence_->move(*moving, *place);
+	if (!moving || !place || !sequence_->move(*moving, *place)) {
+		return false;
+	}
+	keepSequence();
+	return true;
+}
+
+void ManagerDockBackend::keepSequence()
+{
+	const std::span<const SequenceEntry> entries = sequence_->state().sequence().entries();
+	manager_.setSequence({entries.begin(), entries.end()});
 }
 
 void ManagerDockBackend::enlist(const std::vector<ui::DockSource> &listed)
@@ -232,6 +247,11 @@ void ManagerDockBackend::seekPlayer(Nanoseconds position)
 	}
 }
 
+void ManagerDockBackend::log(const std::string &message)
+{
+	blog(LOG_WARNING, "[tapeloop] %s", message.c_str());
+}
+
 std::vector<ui::DockExport> ManagerDockBackend::exports() const
 {
 	std::vector<ui::DockExport> exports;
@@ -266,15 +286,12 @@ std::vector<ui::DockExport> ManagerDockBackend::exports() const
 
 std::vector<ui::DockReplay> ManagerDockBackend::replays(const std::string &tag) const
 {
-	const ReplayLibrary &library = manager_.library();
+	const std::vector<const Replay *> listed = replaysByBroadcast(manager_.library(), tag);
 	std::vector<ui::DockReplay> replays;
-	for (const uint64_t id : library.list(tag)) {
-		const Replay *found = library.find(id);
-		if (!found) {
-			continue;
-		}
+	replays.reserve(listed.size());
+	for (const Replay *found : listed) {
 		ui::DockReplay replay;
-		replay.id = id;
+		replay.id = found->id;
 		replay.capturedAt = found->capturedAt;
 		replay.sources = found->sources.size();
 		replay.tags = found->tags;
@@ -283,18 +300,6 @@ std::vector<ui::DockReplay> ManagerDockBackend::replays(const std::string &tag) 
 		replay.fileName = utf8FromPath(found->manifest.stem());
 		replays.push_back(std::move(replay));
 	}
-	// A broadcast's replays together, the broadcast with the newest replay first; the
-	// order within each stays newest first.
-	std::vector<std::string> order;
-	for (const ui::DockReplay &replay : replays) {
-		if (std::find(order.begin(), order.end(), replay.broadcast) == order.end()) {
-			order.push_back(replay.broadcast);
-		}
-	}
-	std::stable_sort(replays.begin(), replays.end(), [&](const ui::DockReplay &a, const ui::DockReplay &b) {
-		return std::find(order.begin(), order.end(), a.broadcast) <
-		       std::find(order.begin(), order.end(), b.broadcast);
-	});
 	return replays;
 }
 
