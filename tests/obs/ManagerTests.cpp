@@ -246,7 +246,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air goes back to live when the buffers
 	BufferSettings settings = selecting(uuid);
 	settings.startWithOutputs = false;
 	manager.setSettings(settings);
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	REQUIRE(sequence->player());
 	host.onStop = [&] {
 		tapeloop::obs::handleAirEvent(tapeloop::obs::AirEvent::BuffersStopped, *sequence, manager);
@@ -979,7 +979,7 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing writes the replays before it stops the
 	});
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	id = manager.captureReplay();
 	REQUIRE(id != 0);
 	closing = &manager;

@@ -235,6 +235,9 @@ struct SegmentFile {
 // lookups can be more than the files that exist.
 std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index);
 
+// Whether every file that holds GOPs of the replay is there.
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index);
+
 #ifdef TAPELOOP_COUNT_LOOKUPS
 // The segment files scans have looked up so far, so that a test can bound what a scan
 // costs without timing it. Only the core tests and fuzzers build it.

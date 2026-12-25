@@ -3025,6 +3025,12 @@ TEST_CASE("the dock says why a replay did not go on air")
 	CHECK(status->isVisible());
 	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
 
+	backend.refusal = AirRefusal::NotReady;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() ==
+	      "That replay is still being read from disk, so it did not go on air. Try again in a moment.");
+
 	backend.refusal = AirRefusal::None;
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());

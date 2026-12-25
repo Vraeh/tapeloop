@@ -1442,6 +1442,9 @@ void TapeloopDock::updateAirStatus()
 	case AirRefusal::AlreadyOnAir:
 		lines << text_("Dock.Air.AlreadyOnAir");
 		break;
+	case AirRefusal::NotReady:
+		lines << text_("Dock.Air.NotReady");
+		break;
 	}
 	const auto fileName = [](const std::string &path) {
 		return QFileInfo(shownName(path)).fileName();

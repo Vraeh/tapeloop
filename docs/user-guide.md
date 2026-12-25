@@ -256,12 +256,15 @@ on as it was. The sound of an intro or outro video, or of a stinger transition w
 "Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
 been tried yet.
 
-Only one replay can be on air at a time. A replay does not go on air if another
-source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources can play. In each case the dock says why, for instance
-"Another source is on the replay's channel, so the replay did not go on air." When a
-replay is already on air, it goes on undisturbed and the dock says so until it goes back
-to live. With no replay to put on air, nothing happens.
+Only one replay can be on air at a time. A replay does not go on air if another source
+is already on the channel, if the replay cannot be read or is damaged, or if none of its
+shown sources can play. In each case the dock says why, for instance "Another source is
+on the replay's channel, so the replay did not go on air." A saved replay older than
+the buffer length, or from an earlier session, is read from disk when you select it,
+which a slow disk or network folder can delay: until it is read it does not go on air
+either, and you ask again once the dock stops saying so. When a replay is already on
+air, it goes on undisturbed and the dock says so until it goes back to live. With no
+replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -299,6 +302,10 @@ so. A file that is there but cannot be played is not detected: a video leaves th
 program showing for up to 5 seconds, before the replay or before going back to live,
 and an image does the same for its time. Check a new file by putting a replay on air
 before the match. These settings are saved with the scene collection.
+
+Once a missing file is back, save the on-air settings again to use it from the next
+replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
+the first replay after the file is back may still go without it.
 
 ## Export
 
