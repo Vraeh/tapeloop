@@ -45,6 +45,8 @@ jobs:
     needs: [build-project, run-tests, analyze]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -98,7 +100,8 @@ jobs:
 
           # Only what is listed here goes with the release. The macOS and Ubuntu packages
           # are not ready for one and stay workflow artifacts. To bring the Ubuntu ones
-          # back, add 'ubuntu-24.04-x86_64;deb|ddeb' and name them in the FFmpeg note below.
+          # back, add 'ubuntu-24.04-x86_64;deb|ddeb', their patterns to the checksums, the
+          # attestation and the release, and their name to the FFmpeg note below.
           variants=(
             'windows-x64;zip'
             'sources;tar.xz'
@@ -120,17 +123,26 @@ jobs:
         if: fromJSON(steps.check.outputs.validTag)
         run: cmake -DDOWNLOAD_SOURCE="${GITHUB_WORKSPACE}" -P cmake/ffmpeg/BuildFFmpeg.cmake
 
+      # A pattern without a file stays as it is and sha256sum fails on it, so a release
+      # that lacks one of its files stops here. The files take the name in buildspec.json,
+      # tapeloop; pluginName is the display name, Tapeloop, and would match none.
       - name: Generate Checksums 🪪
         if: fromJSON(steps.check.outputs.validTag)
         run: |
           : Generate Checksums 🪪
           if [[ "${RUNNER_DEBUG}" ]]; then set -x; fi
-          shopt -s extglob
 
-          echo "### Checksums" > ${{ github.workspace }}/CHECKSUMS.txt
-          for file in ${{ github.workspace }}/@(*.exe|*.deb|*.ddeb|*.pkg|*.tar.xz|*.zip); do
-            echo "    ${file##*/}: $(sha256sum "${file}" | cut -d " " -f 1)" >> ${{ github.workspace }}/CHECKSUMS.txt
-          done
+          cd "${GITHUB_WORKSPACE}"
+          sha256sum tapeloop-*-windows-x64.zip tapeloop-*-source.tar.xz ffmpeg-*.tar.xz > SHA256SUMS
+          cat SHA256SUMS
+
+          {
+            echo "### Checking a download"
+            echo
+            echo "- In PowerShell, \`(Get-FileHash <file>).Hash\` gives a file's SHA-256, to compare with its line in \`SHA256SUMS\`. Upper or lower case does not matter."
+            echo "- Elsewhere, with \`SHA256SUMS\` in the same folder, \`sha256sum -c --ignore-missing SHA256SUMS\` checks the file against it."
+            echo "- With a recent GitHub CLI, logged in, \`gh attestation verify <file> -R ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/push.yaml\` checks that this repository's release workflow attested the file."
+          } > RELEASE_NOTES.md
 
       # The Windows package links FFmpeg statically; the notes say which and where its
       # source is.
@@ -144,7 +156,19 @@ jobs:
             echo "### Third-party code"
             echo
             echo "The Windows package includes FFmpeg ${version}, linked statically, under the LGPL 2.1 or later. Its source, the tarball it was built from (${url}), is attached as ffmpeg-${version}.tar.xz; with it and Tapeloop's own source, Tapeloop can be built again against a modified FFmpeg. FFmpeg's license and notices, among them the READMEs the Independent JPEG Group's license asks to go with three of FFmpeg's files, come with the package and with Tapeloop's source."
-          } >> "${GITHUB_WORKSPACE}/CHECKSUMS.txt"
+          } >> "${GITHUB_WORKSPACE}/RELEASE_NOTES.md"
+
+      # The files of a published release cannot be changed, so they are attested before the
+      # draft.
+      - name: Attest the release files
+        if: fromJSON(steps.check.outputs.validTag)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ github.workspace }}/tapeloop-*-windows-x64.zip
+            ${{ github.workspace }}/tapeloop-*-source.tar.xz
+            ${{ github.workspace }}/ffmpeg-*.tar.xz
+            ${{ github.workspace }}/SHA256SUMS
 
       - name: Create Release 🛫
         if: fromJSON(steps.check.outputs.validTag)
@@ -155,11 +179,10 @@ jobs:
           prerelease: ${{ fromJSON(steps.check.outputs.prerelease) }}
           tag_name: ${{ steps.check.outputs.version }}
           name: ${{ needs.build-project.outputs.pluginName }} ${{ steps.check.outputs.version }}
-          body_path: ${{ github.workspace }}/CHECKSUMS.txt
+          body_path: ${{ github.workspace }}/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
           files: |
-            ${{ github.workspace }}/*.exe
-            ${{ github.workspace }}/*.zip
-            ${{ github.workspace }}/*.pkg
-            ${{ github.workspace }}/*.deb
-            ${{ github.workspace }}/*.ddeb
-            ${{ github.workspace }}/*.tar.xz
+            ${{ github.workspace }}/tapeloop-*-windows-x64.zip
+            ${{ github.workspace }}/tapeloop-*-source.tar.xz
+            ${{ github.workspace }}/ffmpeg-*.tar.xz
+            ${{ github.workspace }}/SHA256SUMS

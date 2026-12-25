@@ -20,6 +20,11 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs tapeloop-core tapeloop-obs)
 
+# Tapeloop's own license goes with every package, named so that it is not taken for
+# FFmpeg's, which is installed beside it.
+configure_file(LICENSE "${CMAKE_CURRENT_BINARY_DIR}/Tapeloop-LICENSE.txt" COPYONLY)
+target_add_resource(${CMAKE_PROJECT_NAME} "${CMAKE_CURRENT_BINARY_DIR}/Tapeloop-LICENSE.txt")
+
 # Decoding uses a private, static FFmpeg; macOS will decode with VideoToolbox instead.
 if(NOT APPLE)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ffmpeg/ffmpeg.cmake")
