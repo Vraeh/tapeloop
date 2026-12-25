@@ -1206,6 +1206,37 @@ TEST_CASE_METHOD(ObsFixture, "a source with no size until it is shown starts onc
 	CHECK_FALSE(obs_source_showing(display));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a start from inside the graphics is tried again once outside them", "[obs][manager]")
+{
+	OBSSourceAutoRelease display = createHiddenPattern("Display");
+	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuidOf(display));
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(manager.status(uuidOf(display)).stats.state == CaptureState::Waiting);
+
+	const LogCounter refused("inside OBS's graphics");
+	settings.sources[uuidOf(camera)].selected = true;
+	obs_enter_graphics();
+	manager.poll();
+	const int refusedByPoll = refused.lines;
+	manager.setSettings(settings);
+	manager.poll();
+	manager.poll();
+	obs_leave_graphics();
+	CHECK(refusedByPoll == 0);
+	CHECK(refused.lines == 2);
+	CHECK(manager.status(uuidOf(display)).stats.state == CaptureState::Waiting);
+
+	manager.poll();
+	CHECK(manager.status(uuidOf(display)).stats.state == CaptureState::Running);
+	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
+	CHECK(refused.lines == 2);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a source waiting for its size is let go of whenever its capture would stop",
 		 "[obs][manager]")
 {
@@ -2485,6 +2516,49 @@ TEST_CASE_METHOD(ObsFixture, "captures waiting on a slow disk drop the oldest pa
 	disk.finish();
 	CHECK(disk.state(newest) == ReplayState::Stored);
 	CHECK(dropped.lines == 1);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay in the player leaves the captures waiting their part of the budget",
+		 "[obs][manager][replay]")
+{
+	SlowDisk disk;
+	CaptureManager &manager = disk.manager;
+	const uint64_t older = manager.captureReplay();
+	REQUIRE(older != 0);
+	// What it keeps beyond the buffers once the second source goes: that footage, and its
+	// own copy of the GOP the first one was building.
+	uint64_t beyond = 0;
+	const Replay *waiting = manager.library().find(older);
+	REQUIRE(waiting->sources.size() == waiting->live.size());
+	for (size_t i = 0; i < waiting->live.size(); ++i) {
+		const auto &gops = waiting->live[i];
+		REQUIRE_FALSE(gops.empty());
+		const bool freed = waiting->sources[i].key == disk.freedUuid;
+		for (size_t gop = freed ? 0 : gops.size() - 1; gop < gops.size(); ++gop) {
+			const std::shared_ptr<const tapeloop::Gop> held = gops[gop].lock();
+			REQUIRE(held);
+			beyond += held->byteSize();
+		}
+	}
+	// Within a quarter of this budget, but not of the half that playback leaves the buffers.
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	disk.settings.bufferMemoryMiB = static_cast<int64_t>((4 * beyond + kMiB - 1) / kMiB);
+	disk.deselectFreed();
+	const uint64_t budget = manager.memoryBudget();
+	manager.setPlaybackBytes(uint64_t{1} << 40);
+	REQUIRE(manager.memoryBudget() == budget / 2);
+	REQUIRE(beyond > manager.memoryBudget() / 4);
+	REQUIRE(beyond <= budget / 4);
+
+	const uint64_t newer = manager.captureReplay();
+	REQUIRE(newer != 0);
+	manager.poll();
+	CHECK(disk.state(older) == ReplayState::Writing);
+	CHECK_FALSE(manager.writesDropped());
+
+	disk.finish();
+	CHECK(disk.state(older) == ReplayState::Stored);
 	manager.manualStop();
 }
 

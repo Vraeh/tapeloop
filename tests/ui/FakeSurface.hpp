@@ -16,8 +16,9 @@ struct SurfaceLog {
 	bool refuse = false;
 	int attaches = 0;
 	int resizes = 0;
+	int colorSpaceUpdates = 0;
 	int detaches = 0;
-	// Calls out of order: resizing or enabling with no window, attaching with one.
+	// Calls out of order: attaching with a window, any other but detaching with none.
 	int misuses = 0;
 	bool attached = false;
 	bool enabled = false;
@@ -66,6 +67,14 @@ public:
 		}
 		log_.width = width;
 		log_.height = height;
+	}
+
+	void updateColorSpace() override
+	{
+		++log_.colorSpaceUpdates;
+		if (!log_.attached) {
+			++log_.misuses;
+		}
 	}
 
 	void setEnabled(bool enabled) override

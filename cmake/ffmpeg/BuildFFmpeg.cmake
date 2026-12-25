@@ -10,15 +10,17 @@
 # and nasm of MSYS2 (C:/msys64, or MSYS2_ROOT). nasm is needed everywhere. On Windows,
 # -DVISUAL_STUDIO=<installation>, -DWINDOWS_SDK=<version> and -DVC_TOOLSET=<version>
 # pick the compiler the plugin uses; without them, the newest Visual Studio and its
-# defaults. The version and the options below are the build's identity:
-# cmake/ffmpeg/ffmpeg.cmake keys the install directory on this file's hash.
+# defaults. Elsewhere -DC_COMPILER=<command>, -DCXX_COMPILER=<command> and
+# -DARCHIVER=<path> name the tools; without them, FFmpeg's configure picks its own. The
+# version and the options below are the build's identity: cmake/ffmpeg/ffmpeg.cmake keys
+# the install directory on this file's hash.
 cmake_minimum_required(VERSION 3.28)
 
-set(version 8.1.3)
+set(version 8.1.4)
 set(url "https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz")
 # The tarball's GPG signature was checked against FFmpeg's release signing key
 # (FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8) when this version was pinned.
-set(sha256 7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3)
+set(sha256 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac)
 
 # --disable-autodetect turns threads off too, so each platform names its own.
 set(
@@ -40,7 +42,7 @@ set(
   # bitstream types holds only the types libavcodec has enabled, and an empty table is
   # not valid C: MSVC fails on it with an internal compiler error. The APV parser, the
   # smallest component that enables one, fills it. FFmpeg's master fixes this in
-  # configure (6a59c847b5); 8.1.3 does not have it.
+  # configure (6a59c847b5); 8.1.4 does not have it.
   --enable-parser=apv
   --enable-static
   --disable-shared
@@ -62,6 +64,26 @@ if(CMAKE_HOST_WIN32)
 else()
   # -fPIC: the static libraries end up in a shared object.
   list(APPEND options --enable-pthreads --enable-pic)
+  # Quoted for the shell, as a compiler may come with arguments ("ccache gcc").
+  if(C_COMPILER)
+    list(APPEND options "--cc='${C_COMPILER}'")
+  endif()
+  if(CXX_COMPILER)
+    list(APPEND options "--cxx='${CXX_COMPILER}'")
+  endif()
+  if(ARCHIVER)
+    list(APPEND options "--ar='${ARCHIVER}'")
+  endif()
+endif()
+if(CMAKE_HOST_LINUX)
+  # The plugin's own hardening (cmake/linux/compilerconfig.cmake). Static libraries are not
+  # linked, so what the linker adds comes with the plugin's.
+  set(hardening "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection")
+  cmake_host_system_information(RESULT processor QUERY OS_PLATFORM)
+  if(processor MATCHES "^(x86_64|i[3-6]86)$")
+    string(APPEND hardening " -fcf-protection=full")
+  endif()
+  list(APPEND options "--extra-cflags='${hardening}'")
 endif()
 
 # Files of FFmpeg that carry a license other than the LGPL, alone or next to it, among

@@ -250,11 +250,7 @@ void FrontendBridge::handleTick(void *data, float seconds) noexcept
 		return;
 	}
 	bridge.sincePoll_ = 0.0f;
-	bridge.onUiThread([](FrontendBridge &self) {
-		self.manager_->poll();
-		// What the poll changed may change the current replay.
-		self.sequence_->cueCurrent();
-	});
+	bridge.onUiThread([](FrontendBridge &self) { pollReplays(*self.sequence_, *self.manager_); });
 }
 
 void FrontendBridge::onUiThread(void (*work)(FrontendBridge &)) noexcept

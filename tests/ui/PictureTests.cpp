@@ -123,6 +123,55 @@ TEST_CASE("the picture follows its window to another screen and a new resolution
 	CHECK(log.misuses == 0);
 }
 
+TEST_CASE("the picture takes the color space of the screen it is on", "[ui][picture]")
+{
+	SurfaceLog log;
+	QWidget first;
+	first.resize(400, 300);
+	auto *dock = new QWidget(&first);
+	dock->resize(400, 300);
+	auto *picture = new PlayerPicture(std::make_unique<FakeSurface>(log), dock);
+	picture->setGeometry(0, 0, 320, 180);
+	showOnScreen(first);
+	REQUIRE(log.attached);
+
+	// The offscreen platform has one screen, so only that it is asked for again can be
+	// checked.
+	int updates = log.colorSpaceUpdates;
+	first.move(first.pos() + QPoint(50, 40));
+	QApplication::processEvents();
+	CHECK(log.colorSpaceUpdates > updates);
+
+	updates = log.colorSpaceUpdates;
+	Q_EMIT picture->windowHandle()->screenChanged(picture->windowHandle()->screen());
+	CHECK(log.colorSpaceUpdates > updates);
+
+	// Floated, a dock is a window of its own, and docked again it is in another one.
+	QWidget second;
+	second.resize(400, 300);
+	showOnScreen(second);
+	for (QWidget *parent : {static_cast<QWidget *>(nullptr), &second}) {
+		dock->setParent(parent);
+		dock->show();
+		QApplication::processEvents();
+		REQUIRE(log.attached);
+		QWidget *host = picture->window();
+		CHECK(host != &first);
+
+		updates = log.colorSpaceUpdates;
+		host->move(host->pos() + QPoint(50, 40));
+		QApplication::processEvents();
+		CHECK(log.colorSpaceUpdates > updates);
+	}
+
+	// The window it left is not its own any more.
+	updates = log.colorSpaceUpdates;
+	first.move(first.pos() + QPoint(50, 40));
+	QApplication::processEvents();
+	CHECK(log.colorSpaceUpdates == updates);
+	CHECK(log.misuses == 0);
+}
+
 TEST_CASE("the picture waits for its window to be on screen", "[ui][picture]")
 {
 	SurfaceLog log;

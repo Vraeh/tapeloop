@@ -100,15 +100,17 @@ private:
 
 // Records what an MP4 export hands over, and writes a byte so the file exists. The
 // packet at failAt, counted over every file of the export, fails, and the GOP starting at
-// pts splitAt does not fit the file before it.
+// pts splitAt does not fit the file before it. After each GOP it takes gopTime.
 class RecordingWriter final : public tapeloop::VideoFileWriter {
 public:
-	RecordingWriter(std::vector<WrittenFile> &files, int &written, int failAt, Pause *pause, int64_t splitAt)
+	RecordingWriter(std::vector<WrittenFile> &files, int &written, int failAt, Pause *pause, int64_t splitAt,
+			std::chrono::milliseconds gopTime)
 		: files_(files),
 		  written_(written),
 		  failAt_(failAt),
 		  pause_(pause),
-		  splitAt_(splitAt)
+		  splitAt_(splitAt),
+		  gopTime_(gopTime)
 	{
 	}
 
@@ -129,6 +131,9 @@ public:
 		}
 		files_.back().pts.push_back(gop.packets()[packet].pts);
 		files_.back().times.push_back(time);
+		if (packet + 1 == gop.packets().size()) {
+			std::this_thread::sleep_for(gopTime_);
+		}
 	}
 	void finish() override { files_.back().finished = true; }
 
@@ -138,6 +143,7 @@ private:
 	int failAt_;
 	Pause *pause_;
 	int64_t splitAt_;
+	std::chrono::milliseconds gopTime_;
 };
 
 // Writes a byte, and when the file is done takes the name it is meant for, as another
@@ -178,13 +184,18 @@ public:
 };
 
 ReplayExporter::WriterFactory recording(std::vector<WrittenFile> &files, int failAt = -1, Pause *pause = nullptr,
-					int64_t splitAt = -1)
+					int64_t splitAt = -1, std::chrono::milliseconds gopTime = {})
 {
 	auto written = std::make_shared<int>(0);
-	return [&files, written, failAt, pause, splitAt] {
-		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt);
+	return [&files, written, failAt, pause, splitAt, gopTime] {
+		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt, gopTime);
 	};
 }
+
+// For an export of 20 GOPs that a test stops. Nothing outside the exporter shows when the
+// export running can see the request, but it looks for it before each GOP. At this pace it
+// keeps looking for almost five seconds, and ends once it sees it.
+constexpr std::chrono::milliseconds kStoppedGopTime{250};
 
 ExportResult exportOnce(ReplayExporter &exporter, ExportRequest request)
 {
@@ -616,14 +627,11 @@ TEST_CASE("an exporter that goes during an export stops it and leaves no file")
 	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(20))}));
 	std::vector<WrittenFile> files;
 	Pause pause(0);
-	auto exporter = std::make_unique<ReplayExporter>(recording(files, -1, &pause));
+	auto exporter = std::make_unique<ReplayExporter>(recording(files, -1, &pause, -1, kStoppedGopTime));
 	exporter->exportReplay(requestFor(written, ExportFormat::Mp4));
 	pause.waitUntilReached();
-	std::thread closing([&exporter] { exporter.reset(); });
-	// Time for the exporter to ask the export to stop before the export goes on.
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	pause.release();
-	closing.join();
+	exporter.reset();
 	REQUIRE(files.size() == 1);
 	CHECK(files.front().times.size() < static_cast<size_t>(20 * tapeloop::test::kGopLength));
 	CHECK_FALSE(files.front().finished);
@@ -636,15 +644,12 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(20))}));
 	std::vector<WrittenFile> files;
 	Pause pause(0);
-	ReplayExporter exporter(recording(files, -1, &pause));
+	ReplayExporter exporter(recording(files, -1, &pause, -1, kStoppedGopTime));
 	const uint64_t running = exporter.exportReplay(requestFor(written, ExportFormat::Mp4));
 	exporter.exportReplay(requestFor(written, ExportFormat::Replay));
 	pause.waitUntilReached();
-	std::thread stopping([&exporter] { exporter.stop(); });
-	// Time for the exporter to ask the export to stop before the export goes on.
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	pause.release();
-	stopping.join();
+	exporter.stop();
 	const std::vector<ExportResult> results = exporter.poll();
 	REQUIRE(results.size() == 1);
 	CHECK(results.front().ticket == running);

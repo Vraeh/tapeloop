@@ -38,8 +38,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <utility>
@@ -72,6 +75,26 @@ const char *readbackNote(ReadbackReason reason)
 		break;
 	}
 	return "Dock.Status.Readback.Tooltip";
+}
+
+// Why a buffer that should run has not started.
+const char *notStartedNote(SourceState state)
+{
+	switch (state) {
+	case SourceState::Waiting:
+		return "Dock.Status.Waiting.Tooltip";
+	case SourceState::WaitingForVideoMemory:
+		return "Dock.Status.WaitingForVideoMemory.Tooltip";
+	case SourceState::NoVideoMemory:
+		return "Dock.Status.NoVideoMemory.Tooltip";
+	case SourceState::TooLarge:
+		return "Dock.Status.TooLarge.Tooltip";
+	case SourceState::Stopped:
+	case SourceState::Running:
+	case SourceState::Failed:
+		break;
+	}
+	return nullptr;
 }
 
 // Qt cannot let an exception through its event loop; a failed change is dropped and the
@@ -168,6 +191,25 @@ private:
 	std::function<void(int from, int to)> moved_;
 };
 
+// A wheel turned over the dock does not change a setting that lacks the focus, nor give it
+// the focus: it could cut the buffers short in the middle of a match.
+class WheelGuard : public QObject {
+public:
+	using QObject::QObject;
+
+	void guard(QWidget &setting)
+	{
+		setting.setFocusPolicy(Qt::StrongFocus);
+		setting.installEventFilter(this);
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		return event->type() == QEvent::Wheel && !static_cast<QWidget *>(watched)->hasFocus();
+	}
+};
+
 } // namespace
 
 TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainWindow, QWidget *parent)
@@ -254,9 +296,6 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	bufferMemory_->setSuffix(text_("Dock.MiBSuffix"));
 	bufferMemory_->setKeyboardTracking(false);
 	bufferMemory_->setSingleStep(kMinBufferMemoryMiB);
-	// A wheel turned over the dock does not cut the buffers short in the middle of a match.
-	bufferMemory_->setFocusPolicy(Qt::StrongFocus);
-	bufferMemory_->installEventFilter(this);
 	memoryWarning_->setObjectName("memoryWarning");
 	memoryWarning_->setWordWrap(true);
 	memoryWarning_->hide();
@@ -321,6 +360,12 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	followsOutputs_->setObjectName("followsOutputs");
 	followsOutputs_->setWordWrap(true);
 	followsOutputs_->hide();
+
+	auto *wheelGuard = new WheelGuard(this);
+	for (QWidget *setting : std::initializer_list<QWidget *>{length_, resolution_, playerPlace_, playerShows_,
+								 replayEncoder_, bufferMemory_}) {
+		wheelGuard->guard(*setting);
+	}
 
 	auto *form = new QFormLayout;
 	form->addRow(text_("Dock.Length"), length_);
@@ -564,7 +609,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	connect(timer, &QTimer::timeout, this, [this] {
 		if (isVisible()) {
 			refresh();
-		} else if (playerWindow_ && playerWindow_->isVisible()) {
+		} else if ((playerWindow_ && playerWindow_->isVisible()) ||
+			   (mainWindow_ && mainWindow_->isVisible() &&
+			    backend_.collectionsOpened() != collectionsSeen_)) {
 			guarded([this] { updatePlayer(backend_.settings()); });
 		}
 	});
@@ -574,7 +621,10 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 
 void TapeloopDock::refresh()
 {
-	guarded([this] {
+	// What the operator acts on during a match comes first.
+	refreshPart(Part::StartStop, [this] { updateStartStop(); });
+	refreshPart(Part::AirStatus, [this] { updateAirStatus(); });
+	refreshPart(Part::Sources, [this] {
 		const std::vector<DockSource> sources = backend_.sources();
 		std::vector<std::string> uuids;
 		std::vector<std::string> names;
@@ -589,7 +639,8 @@ void TapeloopDock::refresh()
 		} else {
 			updateSources(sources);
 		}
-
+	});
+	refreshPart(Part::Settings, [this] {
 		const BufferSettings settings = backend_.settings();
 		const QSignalBlocker blockLength(length_);
 		const QSignalBlocker blockResolution(resolution_);
@@ -616,29 +667,85 @@ void TapeloopDock::refresh()
 		advanced_->setChecked(settings.showAdvanced);
 		playerPlace_->setCurrentIndex(settings.playerPlace == PlayerPlace::Window ? 1 : 0);
 		playerShows_->setCurrentIndex(indexOfShows(settings.playerShows));
-		updatePlayer(settings);
+		refreshPart(Part::Player, [&] { updatePlayer(settings); });
 		advancedSettings_->setVisible(settings.showAdvanced);
-		updateMemory(settings.bufferMemoryMiB);
+		refreshPart(Part::Memory, [&] { updateMemory(settings.bufferMemoryMiB); });
 		// The encoders are looked up only while the advanced settings show them.
 		if (settings.showAdvanced) {
-			updateEncoders(settings.replayEncoder);
+			refreshPart(Part::Encoders, [&] { updateEncoders(settings.replayEncoder); });
 		}
-
-		updateReplays();
-		updateExports();
-		updateAirStatus();
-
-		startStop_->setText(backend_.running() ? text_("Dock.Stop") : text_("Dock.Start"));
-		const bool enabled = backend_.manualControlEnabled();
-		startStop_->setEnabled(enabled);
-		startStop_->setToolTip(enabled ? QString() : text_("Dock.FollowsOutputs"));
-		followsOutputs_->setVisible(!enabled);
 	});
+	refreshPart(Part::Replays, [this] { updateReplays(); });
+	refreshPart(Part::Exports, [this] { updateExports(); });
+}
+
+template<typename Update> void TapeloopDock::refreshPart(Part part, Update &&update) noexcept
+{
+	try {
+		update();
+		reported_[static_cast<size_t>(part)] = false;
+	} catch (const std::exception &error) {
+		reportFailure(part, error.what());
+	} catch (...) {
+		reportFailure(part, "unknown error");
+	}
+}
+
+const char *TapeloopDock::partName(Part part)
+{
+	switch (part) {
+	case Part::StartStop:
+		return "the start and stop button";
+	case Part::AirStatus:
+		return "the air status";
+	case Part::Sources:
+		return "the sources";
+	case Part::Settings:
+		return "the settings";
+	case Part::Player:
+		return "the replay player";
+	case Part::Memory:
+		return "the memory for buffers";
+	case Part::Encoders:
+		return "the list of encoders";
+	case Part::Replays:
+		return "the replays";
+	case Part::Exports:
+		return "the exports";
+	}
+	return "one of its parts";
+}
+
+void TapeloopDock::reportFailure(Part part, const char *reason) noexcept
+{
+	bool &reported = reported_[static_cast<size_t>(part)];
+	if (reported) {
+		return;
+	}
+	guarded([&] {
+		backend_.log(std::string("The dock could not update ") + partName(part) + ": " + reason);
+		reported = true;
+	});
+}
+
+void TapeloopDock::updateStartStop()
+{
+	startStop_->setText(backend_.running() ? text_("Dock.Stop") : text_("Dock.Start"));
+	const bool enabled = backend_.manualControlEnabled();
+	startStop_->setEnabled(enabled);
+	startStop_->setToolTip(enabled ? QString() : text_("Dock.FollowsOutputs"));
+	followsOutputs_->setVisible(!enabled);
 }
 
 TapeloopDock::~TapeloopDock()
 {
 	// The main window owns the player's window and may outlive the dock.
+	deletePlayerWindow();
+}
+
+void TapeloopDock::deletePlayerWindow()
+{
+	playerMoved_->stop();
 	if (playerWindow_) {
 		playerWindow_->removeEventFilter(this);
 		delete playerWindow_.data();
@@ -649,13 +756,21 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 {
 	const bool inWindow = settings.playerPlace == PlayerPlace::Window;
 	showPlayer_->setVisible(inWindow);
-	if (!inWindow && playerWindow_) {
-		playerWindow_->hide();
-	}
 	// OBS adds docks hidden, before its main window shows. The player waits for what
 	// holds it: the dock, or for its own window the main window, which then opens it with
 	// the dock closed.
 	const QWidget *holder = inWindow && mainWindow_ ? mainWindow_ : this;
+	// Each scene collection starts with a window of its own, so it opens even if the user
+	// closed the last one, and nothing of where that one stood is kept in this collection.
+	// With OBS in the tray the last one stays until the new one can open.
+	const uint64_t collections = backend_.collectionsOpened();
+	if (collections != collectionsSeen_ && (!inWindow || holder->isVisible())) {
+		collectionsSeen_ = collections;
+		deletePlayerWindow();
+	}
+	if (!inWindow && playerWindow_) {
+		playerWindow_->hide();
+	}
 	if (!holder->isVisible()) {
 		return;
 	}
@@ -683,6 +798,9 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 	if (!playerWindow_) {
 		playerWindow_ = new QWidget(mainWindow_ ? mainWindow_ : this, Qt::Tool);
 		playerWindow_->setObjectName("playerWindow");
+		// It opens on its own after a collection change, maybe while the user types. Qt reads
+		// this when it creates the native window; showPlayerWindow() still activates it.
+		playerWindow_->setAttribute(Qt::WA_ShowWithoutActivating);
 		playerWindow_->setWindowTitle(text_("Dock.Player.Window"));
 		new QVBoxLayout(playerWindow_);
 		if (!restorePlayerGeometry(settings.playerGeometry)) {
@@ -720,8 +838,12 @@ void TapeloopDock::savePlayerGeometry()
 		return;
 	}
 	guarded([this] {
+		// The window is still the last collection's; updatePlayer() replaces it.
+		if (backend_.collectionsOpened() != collectionsSeen_) {
+			return;
+		}
 		BufferSettings settings = backend_.settings();
-		// The collection changed since the dock last looked: its place is not this one's.
+		// Another collection is still loading: its place is not this window's.
 		if (settings.playerGeometry != playerGeometry_) {
 			restorePlayerGeometry(settings.playerGeometry);
 			return;
@@ -767,9 +889,6 @@ bool TapeloopDock::eventFilter(QObject *watched, QEvent *event)
 			break;
 		}
 		return QWidget::eventFilter(watched, event);
-	}
-	if (watched == bufferMemory_ && event->type() == QEvent::Wheel && !bufferMemory_->hasFocus()) {
-		return true;
 	}
 	if (watched == sources_ && event->type() == QEvent::KeyPress) {
 		const int key = static_cast<QKeyEvent *>(event)->key();
@@ -866,12 +985,15 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		sources_->item(row, kShownColumn)->setCheckState(sources[i].shown ? Qt::Checked : Qt::Unchecked);
 		QTableWidgetItem *status = sources_->item(row, kStatusColumn);
 		status->setText(statusText(sources[i]));
-		// Left out of activation explains waiting too, so it comes first.
+		// Left out of activation explains waiting for a picture too, so it takes its place,
+		// but not the memory or the size.
 		QString note;
-		if (sources[i].selected && sources[i].activationLeftOut) {
+		const char *notStarted = sources[i].selected ? notStartedNote(sources[i].state) : nullptr;
+		if (sources[i].selected && sources[i].activationLeftOut &&
+		    (!notStarted || sources[i].state == SourceState::Waiting)) {
 			note = text_("Dock.Status.NotActivated.Tooltip");
-		} else if (sources[i].selected && sources[i].state == SourceState::Waiting) {
-			note = text_("Dock.Status.Waiting.Tooltip");
+		} else if (notStarted) {
+			note = text_(notStarted);
 		}
 		const char *path = nullptr;
 		if (sources[i].selected && sources[i].state == SourceState::Running) {
@@ -902,11 +1024,20 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 		if (sources[i].selected && sources[i].state == SourceState::Running && sources[i].budgetLimited) {
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
 				text_("Dock.Status.BudgetLimited.Tooltip");
+			if (backend_.replayTakesMemory()) {
+				note += QStringLiteral(" ") + text_("Dock.ReplayTakesMemory");
+			}
 		}
 		if (sources[i].selected && sources[i].hevcFailed) {
+			// The states of a buffer that has not started say what to do themselves.
+			const bool ended = sources[i].state == SourceState::Failed ||
+					   sources[i].state == SourceState::Stopped;
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
-				text_(sources[i].state == SourceState::Running ? "Dock.Status.HevcFallback.Tooltip"
-									       : "Dock.Status.HevcFailed.Tooltip");
+				text_(ended ? "Dock.Status.HevcFailed.Tooltip" : "Dock.Status.HevcFallback.Tooltip");
+		}
+		if (sources[i].selected && sources[i].state == SourceState::Running && sources[i].lowVideoMemory) {
+			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
+				text_("Dock.Status.LowVideoMemory.Tooltip");
 		}
 		status->setIcon(note.isEmpty() ? QIcon() : style()->standardIcon(QStyle::SP_MessageBoxInformation));
 		status->setToolTip(note);
@@ -928,6 +1059,12 @@ QString TapeloopDock::statusText(const DockSource &source) const
 		return text_("Dock.Status.Failed");
 	case SourceState::Waiting:
 		return text_("Dock.Status.Waiting");
+	case SourceState::WaitingForVideoMemory:
+		return text_("Dock.Status.WaitingForVideoMemory");
+	case SourceState::NoVideoMemory:
+		return text_("Dock.Status.NoVideoMemory");
+	case SourceState::TooLarge:
+		return text_("Dock.Status.TooLarge");
 	case SourceState::Stopped:
 		break;
 	}
@@ -1090,9 +1227,13 @@ void TapeloopDock::updateMemory(int64_t settingMiB)
 	const uint64_t budget = backend_.memoryBudget();
 	memoryShort_->setVisible(needed > budget);
 	if (needed > budget) {
-		memoryShort_->setText(text_("Dock.MemoryShort")
-					      .arg(QString::number((needed + (uint64_t{1} << 20) - 1) >> 20))
-					      .arg(QString::number(budget >> 20)));
+		QString text = text_("Dock.MemoryShort")
+				       .arg(QString::number((needed + (uint64_t{1} << 20) - 1) >> 20))
+				       .arg(QString::number(budget >> 20));
+		if (backend_.replayTakesMemory()) {
+			text += QStringLiteral(" ") + text_("Dock.ReplayTakesMemory");
+		}
+		memoryShort_->setText(text);
 	}
 	writesDropped_->setVisible(backend_.writesDropped());
 }
@@ -1153,6 +1294,12 @@ void TapeloopDock::updateAirStatus()
 		break;
 	case AirRefusal::Damaged:
 		lines << text_("Dock.Air.Damaged");
+		break;
+	case AirRefusal::CannotPlay:
+		lines << text_("Dock.Air.CannotPlay");
+		break;
+	case AirRefusal::AlreadyOnAir:
+		lines << text_("Dock.Air.AlreadyOnAir");
 		break;
 	}
 	const auto fileName = [](const std::string &path) {
@@ -1244,7 +1391,7 @@ void TapeloopDock::openSourceSettings(int row)
 		dialog->setObjectName("sourceSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
 		connect(dialog, &QDialog::accepted, this,
-			[this, dialog, uuid] { applySourceSettings(uuid, dialog->result()); });
+			[this, dialog, uuid] { applySourceSettings(uuid, dialog->chosen()); });
 		dialog->open();
 	});
 }

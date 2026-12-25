@@ -52,6 +52,18 @@ function(tapeloop_add_ffmpeg)
       list(APPEND toolchain "-DVC_TOOLSET=${CMAKE_VS_PLATFORM_TOOLSET_VERSION}")
     endif()
   endif()
+  # Elsewhere FFmpeg is built with the project's own compiler, which its ID and version
+  # name in the key: the same compiler under another name (cc, gcc) shares the build.
+  set(compilers)
+  if(NOT CMAKE_HOST_WIN32)
+    list(APPEND compilers "-DC_COMPILER=${CMAKE_C_COMPILER}${CMAKE_C_COMPILER_ARG1}")
+    if(CMAKE_CXX_COMPILER)
+      list(APPEND compilers "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}${CMAKE_CXX_COMPILER_ARG1}")
+    endif()
+    if(CMAKE_AR)
+      list(APPEND compilers "-DARCHIVER=${CMAKE_AR}")
+    endif()
+  endif()
   file(SHA256 "${script}" script_hash)
   string(SHA256 key "${script_hash};${toolchain};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
   string(SUBSTRING "${key}" 0 16 key)
@@ -61,11 +73,16 @@ function(tapeloop_add_ffmpeg)
   set(prefix "${repository}/.deps/ffmpeg-${key}")
 
   if(NOT EXISTS "${prefix}/configure-line.txt")
-    message(STATUS "Building FFmpeg into ${prefix}")
+    # Several configures may find it missing at once: one builds, the others wait for it.
+    # The lock's name stays clear of the ffmpeg-* that CI caches.
+    message(STATUS "Building FFmpeg into ${prefix}, or waiting for the configure that is")
+    file(LOCK "${repository}/.deps/build-ffmpeg-${key}.lock" GUARD FUNCTION TIMEOUT 3600)
+  endif()
+  if(NOT EXISTS "${prefix}/configure-line.txt")
     execute_process(
       COMMAND
-        "${CMAKE_COMMAND}" "-DPREFIX=${prefix}" "-DWORK_DIR=${repository}/.deps/ffmpeg-${key}-work" ${toolchain} -P
-        "${script}"
+        "${CMAKE_COMMAND}" "-DPREFIX=${prefix}" "-DWORK_DIR=${repository}/.deps/ffmpeg-${key}-work" ${toolchain}
+        ${compilers} -P "${script}"
       RESULT_VARIABLE result
     )
     if(NOT result EQUAL 0)

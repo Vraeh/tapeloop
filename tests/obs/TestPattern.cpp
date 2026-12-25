@@ -28,7 +28,10 @@ struct TestPattern {
 	obs_source_t *source = nullptr;
 	std::atomic<uint32_t> width{0};
 	std::atomic<uint32_t> height{0};
+	std::atomic<uint32_t> shownWidth{0};
+	std::atomic<uint32_t> shownHeight{0};
 	std::atomic<bool> sizeOnlyWhenShown{false};
+	std::atomic<bool> sizeOfLastShown{false};
 	std::atomic<bool> sizeOnlyWhenActive{false};
 	std::atomic<bool> restartOnActivate{false};
 	std::atomic<int64_t> durationMs{0};
@@ -68,6 +71,7 @@ void update(void *data, obs_data_t *settings) noexcept
 	pattern->width = static_cast<uint32_t>(std::max<long long>(obs_data_get_int(settings, "width"), 0));
 	pattern->height = static_cast<uint32_t>(std::max<long long>(obs_data_get_int(settings, "height"), 0));
 	pattern->sizeOnlyWhenShown = obs_data_get_bool(settings, "size_only_when_shown");
+	pattern->sizeOfLastShown = obs_data_get_bool(settings, "size_of_last_shown");
 	pattern->sizeOnlyWhenActive = obs_data_get_bool(settings, "size_only_when_active");
 	pattern->restartOnActivate = obs_data_get_bool(settings, "restart_on_activate");
 	pattern->durationMs = obs_data_get_int(settings, "duration_ms");
@@ -143,19 +147,30 @@ void destroy(void *data) noexcept
 uint32_t width(void *data) noexcept
 {
 	const TestPattern &pattern = *static_cast<TestPattern *>(data);
+	if (pattern.sizeOfLastShown) {
+		return pattern.shownWidth;
+	}
 	return pattern.hidden() ? 0 : pattern.width.load();
 }
 
 uint32_t height(void *data) noexcept
 {
 	const TestPattern &pattern = *static_cast<TestPattern *>(data);
+	if (pattern.sizeOfLastShown) {
+		return pattern.shownHeight;
+	}
 	return pattern.hidden() ? 0 : pattern.height.load();
 }
 
 // Ticks run once per frame on the graphics thread, before any view renders the frame.
 void tick(void *data, float) noexcept
 {
-	++static_cast<TestPattern *>(data)->frame;
+	auto *pattern = static_cast<TestPattern *>(data);
+	++pattern->frame;
+	if (obs_source_showing(pattern->source)) {
+		pattern->shownWidth = pattern->width.load();
+		pattern->shownHeight = pattern->height.load();
+	}
 }
 
 void render(void *data, gs_effect_t *) noexcept

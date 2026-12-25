@@ -16,8 +16,9 @@ namespace tapeloop::test {
 // cell per bit, most significant first, so a decoded frame can be traced back to the
 // frame rendered. Settings: "width" and "height", which may change while it runs,
 // "size_only_when_shown", which makes it report 0x0 while nothing shows it, as display,
-// window and game captures do, and "size_only_when_active", as a media source that
-// plays only while active.
+// window and game captures do, "size_of_last_shown", which makes it report the size it had
+// when something last showed it, as window captures by BitBlt do, and
+// "size_only_when_active", as a media source that plays only while active.
 inline constexpr const char *kTestPatternId = "tapeloop_test_pattern";
 // The same pattern under the id of OBS's media source, which the harness does not load,
 // with its "restart_on_activate" setting, on by default as there, after which it says it
