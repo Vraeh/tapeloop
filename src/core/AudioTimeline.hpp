@@ -94,14 +94,20 @@ struct AudioTimelineConfig {
 	uint32_t outputRate = 48'000;
 	// How long each fade in or out lasts.
 	Nanoseconds fade = std::chrono::milliseconds(10);
+	// libobs moves audio stamped closer than this to the end of the last back onto that end.
+	Nanoseconds gap = std::chrono::milliseconds(70);
+	// Added to the gap. libobs counts that end by itself, in rounded lengths and without what
+	// its resampler holds back, which so far only makes it earlier.
+	Nanoseconds gapMargin = std::chrono::milliseconds(1);
 };
 
 // Turns the ticks of a player into the audio to push to OBS, so that each sample plays when
 // the playhead is on it. Audio that reaches OBS late delays the audio of the whole program
 // until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the sample
 // where the last one ended. What was pushed cannot be taken back, so when the audio stops
-// or moves elsewhere it first fades out from there. It never reads a clock and does not
-// allocate after construction. Used from one thread.
+// or moves elsewhere it first fades out from there. Audio that starts before the last has
+// played continues it, and any later one leaves a gap that OBS does not close. It never
+// reads a clock and does not allocate after construction. Used from one thread.
 class AudioTimeline {
 public:
 	static constexpr size_t kMaxChunkFrames = 1024;
@@ -119,6 +125,7 @@ public:
 private:
 	bool playing() const noexcept { return ahead_ > 0; }
 	bool follows(const AudioTick &tick) const noexcept;
+	Nanoseconds nextStart(Nanoseconds videoTime) const noexcept;
 	std::span<float> plane(size_t channel) noexcept
 	{
 		return std::span{samples_}.subspan(channel * planeFrames_, planeFrames_);
@@ -136,6 +143,7 @@ private:
 
 	uint32_t outputRate_;
 	Nanoseconds fade_;
+	Nanoseconds gap_;
 
 	// One plane per channel. While playing they hold the frames that follow the end of what
 	// was pushed, enough of them for a fade out unless the clip ends before.
@@ -155,7 +163,8 @@ private:
 	bool tailDue_ = false;
 
 	// The end of what was pushed. It is counted in frames from the start of a piece, because
-	// adding up the lengths of chunks, each rounded to a nanosecond, would drift.
+	// adding up the lengths of chunks, each rounded to a nanosecond, would drift. The lowest
+	// time stands for nothing pushed yet.
 	Nanoseconds pieceStart_{0};
 	int64_t pieceFrames_ = 0;
 	Nanoseconds end_ = Nanoseconds::min();

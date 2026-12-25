@@ -25,6 +25,7 @@ constexpr Nanoseconds kMaxInterval = 750ms;
 
 constexpr Nanoseconds kMinFade = 1ms;
 constexpr Nanoseconds kMaxFade = 100ms;
+constexpr Nanoseconds kMaxGap = 1s;
 constexpr uint32_t kMinOutputRate = 8'000;
 
 // libobs mixes this many frames at a time and drops what is left of a source that stops
@@ -79,6 +80,7 @@ bool playable(const PcmFormat &format) noexcept
 AudioTimeline::AudioTimeline(AudioTimelineConfig config)
 	: outputRate_(std::clamp(config.outputRate, kMinOutputRate, kMaxSampleRate)),
 	  fade_(std::clamp(config.fade, kMinFade, kMaxFade)),
+	  gap_(std::clamp(config.gap, Nanoseconds{0}, kMaxGap) + std::clamp(config.gapMargin, Nanoseconds{0}, kMaxGap)),
 	  planeFrames_(kMaxChunkFrames + static_cast<size_t>(framesAt(fade_, kMaxSampleRate))),
 	  samples_(kMaxPcmChannels * planeFrames_)
 {
@@ -107,21 +109,22 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		return;
 	}
 
+	const Nanoseconds start = nextStart(tick.videoTime);
 	const bool newPiece = ranOut || format.sampleRate != format_.sampleRate;
-	const Nanoseconds pieceStart = newPiece ? std::max(tick.videoTime, end_) : pieceStart_;
+	const Nanoseconds pieceStart = newPiece ? start : pieceStart_;
 	const int64_t pieceFrames = newPiece ? 0 : pieceFrames_;
 	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
 	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval);
 	const int64_t missing = framesAt(saturatingSub(horizon, pieceStart), format.sampleRate) - pieceFrames;
 
 	if (!playing()) {
-		const Nanoseconds start = std::max(tick.videoTime, end_);
 		const int64_t first = framesAt(mediaAt(tick, start), format.sampleRate);
 		if (first >= clipFrames) {
 			pushTail(sink);
 			return;
 		}
-		// A fade out or its tail can reach further than this tick has to.
+		// A fade out, its tail or the gap after them can reach further than this tick has
+		// to. The playhead may still move until the start is due.
 		if (missing <= 0) {
 			return;
 		}
@@ -147,6 +150,19 @@ bool AudioTimeline::follows(const AudioTick &tick) const noexcept
 	const Nanoseconds media = mediaAt(tick, end_);
 	const Nanoseconds planned = timeOfFrames(nextFrame_, format_.sampleRate);
 	return saturatingSub(media, planned) <= kMappingTolerance && saturatingSub(planned, media) <= kMappingTolerance;
+}
+
+// Audio that has not played yet is continued. Once it has, what comes next must not land
+// within the gap: libobs would move it back onto an end it may have mixed past already.
+Nanoseconds AudioTimeline::nextStart(Nanoseconds videoTime) const noexcept
+{
+	if (end_ > videoTime) {
+		return end_;
+	}
+	if (end_ == Nanoseconds::min()) {
+		return videoTime;
+	}
+	return std::max(videoTime, saturatingAdd(end_, gap_));
 }
 
 // Stops playing once the clip has no more frames.
