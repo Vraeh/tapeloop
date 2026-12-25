@@ -513,6 +513,8 @@ TEST_CASE_METHOD(ObsFixture, "a stop waits until libobs is done with an encoder 
 
 TEST_CASE_METHOD(ObsFixture, "a capture gives up on an encoder that never stops", "[obs][capture]")
 {
+	// What it waits outside the tests, which shorten it.
+	STATIC_CHECK(SourceCapture::kStopTimeout == 5s);
 	tapeloop::test::enableTestNvenc();
 	CaptureSettings settings;
 	settings.candidates = {testEncoder(tapeloop::test::kNvencH264Id)};

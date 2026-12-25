@@ -16,6 +16,7 @@
 #include <vector>
 
 struct AVBufferPool;
+struct AVCodec;
 struct AVCodecContext;
 struct AVFrame;
 struct AVPacket;
@@ -35,11 +36,13 @@ struct FFmpegDecoderConfig {
 
 // The FrameDecoder of FFmpeg, for H.264 and HEVC. The configuration given to open() and
 // parameter sets inside the packets are both accepted; the parameter sets a packet
-// repeats from the configuration are not passed on.
+// repeats from the configuration are not passed on, until the stream brings others.
 //
 // Pictures on the CPU stay in FFmpeg's buffers until released. Pictures decoded on the
 // GPU are copied out of FFmpeg's fixed pool of surfaces into textures of the decoder's
-// own, one per frame held, so the planner's budget decides how many there are.
+// own. A released frame leaves its texture for a later picture, and only close() frees
+// them, so there are as many as the most frames held at once since the last close(),
+// which the planner's budget bounds.
 class FFmpegDecoder final : public PictureDecoder {
 public:
 	explicit FFmpegDecoder(FFmpegDecoderConfig config = {});
@@ -55,6 +58,10 @@ public:
 	// rejected: H.264's, and HEVC's in Annex B form as OBS writes it, open, and the
 	// frames that need them never come out.
 	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override;
+	// A packet of no bytes is Ok and gives no frame. So is one of H.264 in Annex B without
+	// a slice, unless it has a parameter set the configuration lacks, or has any after the
+	// stream brought such a set: FFmpeg takes the sets, and the packet is InvalidData.
+	// Without a slice in the form of MP4 it is InvalidData too.
 	// InvalidData also when FFmpeg holds frames not yet received and takes no more
 	// packets until they are: receive every frame before the next send. Unsupported for
 	// pictures of more pixels than 8192x4320, refused before a hardware decoder makes
@@ -65,6 +72,10 @@ public:
 	// a capture crop.
 	DecodeStatus receive(DecodedFrame &frame) noexcept override;
 	DecodeStatus flush() noexcept override;
+	// After a picture refused for its size, opens the run again with the configuration
+	// given to open(), and so does every later reset until a frame comes out. When that
+	// fails, send, receive and flush return why, as open() would have, until a reset or
+	// an open succeeds.
 	void reset() noexcept override;
 	void release(const DecodedFrame &frame) noexcept override;
 	void close() noexcept override;
@@ -78,6 +89,16 @@ public:
 	uint64_t skippedBytes() const noexcept { return skippedBytes_; }
 
 private:
+	// Whether the next reset opens the run again, because FFmpeg may not hold the parameter
+	// sets of its configuration.
+	enum class Reopen {
+		No,
+		// A picture was refused; a frame that comes out before the reset changes nothing.
+		Yes,
+		// The last reset did, and no frame has come out yet to show it worked.
+		UntilFrame,
+	};
+
 	struct Slot;
 	struct Device;
 	struct ContextDeleter {
@@ -95,8 +116,11 @@ private:
 
 	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
 	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
+	// Puts a new context for this configuration, on the device there is, in place of the
+	// one in use. That one stays when this fails, and the configuration may be its own.
+	DecodeStatus openContext(const AVCodec &decoder, std::span<const uint8_t> config) noexcept;
 	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
-	// made; clears that for the next call.
+	// made; clears that for the next call, and has the next reset open the run again.
 	bool refusedSize() noexcept;
 	DecodeStatus statusOf(int result) const noexcept;
 	// Where the slot of frame is, while the frame is held.
@@ -119,6 +143,9 @@ private:
 	uint64_t skippedBytes_ = 0;
 	// Set by chooseFormat, through the context's opaque pointer.
 	bool sizeRefused_ = false;
+	Reopen reopen_ = Reopen::No;
+	// Not Ok when the last reset had to open the run again and could not.
+	DecodeStatus reopened_ = DecodeStatus::Ok;
 	std::vector<Slot> slots_;
 	std::vector<uint32_t> freeSlots_;
 };

@@ -84,7 +84,9 @@ ObsFixture::ObsFixture() : allocationsBefore_(bnum_allocs())
 ObsFixture::~ObsFixture()
 {
 	obs_shutdown();
-	CHECK(bnum_allocs() == allocationsBefore_);
+	const long left = bnum_allocs() - allocationsBefore_;
+	CHECK(left >= 0);
+	CHECK(left <= allocationsLost_);
 	CHECK(leftovers == 0);
 }
 

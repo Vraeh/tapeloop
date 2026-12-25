@@ -140,6 +140,11 @@ void FrontendBridge::buffersStopped()
 	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_);
 }
 
+uint64_t FrontendBridge::replayPlaying() const
+{
+	return sequence_ ? sequence_->replayPlaying() : 0;
+}
+
 std::optional<TransitionTemplate> FrontendBridge::find(const std::string &name) const
 {
 	const TransitionList transitions;
@@ -228,8 +233,7 @@ void FrontendBridge::handleSave(obs_data_t *collection, bool saving, void *data)
 		if (saving) {
 			manager.save(collection);
 		} else {
-			manager.load(collection);
-			bridge.sequence_->setAir(manager.settings().air);
+			loadCollection(collection, *bridge.sequence_, manager);
 		}
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Saving or loading the settings failed");
@@ -246,11 +250,7 @@ void FrontendBridge::handleTick(void *data, float seconds) noexcept
 		return;
 	}
 	bridge.sincePoll_ = 0.0f;
-	bridge.onUiThread([](FrontendBridge &self) {
-		self.manager_->poll();
-		// What the poll changed may change the current replay.
-		self.sequence_->cueCurrent();
-	});
+	bridge.onUiThread([](FrontendBridge &self) { pollReplays(*self.sequence_, *self.manager_); });
 }
 
 void FrontendBridge::onUiThread(void (*work)(FrontendBridge &)) noexcept

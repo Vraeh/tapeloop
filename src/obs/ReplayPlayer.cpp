@@ -4,6 +4,7 @@
 #include "obs/ReplayPlayer.hpp"
 
 #include <util/base.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <cstring>
@@ -45,6 +46,24 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 		}
 	}
 	return rate < 0 ? -next : next;
+}
+
+// A scrub hold as the value of a command: the holder in the second bit, the direction in
+// the first.
+static_assert(kScrubHolders == 2 && kScrubDirections == 2);
+int64_t scrubHoldValue(ScrubHolder holder, ScrubDirection direction) noexcept
+{
+	return (holder == ScrubHolder::Dock ? 2 : 0) + (direction == ScrubDirection::Forward ? 1 : 0);
+}
+
+ScrubHolder scrubHolderOf(int64_t value) noexcept
+{
+	return (value & 2) != 0 ? ScrubHolder::Dock : ScrubHolder::Hotkeys;
+}
+
+ScrubDirection scrubDirectionOf(int64_t value) noexcept
+{
+	return (value & 1) != 0 ? ScrubDirection::Forward : ScrubDirection::Backward;
 }
 
 } // namespace
@@ -174,27 +193,68 @@ void ReplayPlayer::seek(Nanoseconds time) noexcept
 	command(Control::Seek, time.count());
 }
 
-void ReplayPlayer::seekFromStart(Nanoseconds offset) noexcept
+void ReplayPlayer::seekFromStart(Nanoseconds offset, std::optional<uint64_t> clip) noexcept
 {
-	command(Control::SeekFromStart, offset.count());
+	command(Control::SeekFromStart, offset.count(), clip);
 }
 
-void ReplayPlayer::beginScrub(ScrubDirection direction) noexcept
+void ReplayPlayer::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::BeginScrub, direction == ScrubDirection::Forward ? 1 : -1);
+	command(Control::HoldScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::endScrub() noexcept
+void ReplayPlayer::releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::EndScrub, 0);
+	command(Control::ReleaseScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::command(Control control, int64_t value) noexcept
+void ReplayPlayer::command(Control control, int64_t value, std::optional<uint64_t> clip) noexcept
 {
-	const std::lock_guard lock(mutex_);
-	if (commandCount_ < commands_.size()) {
-		commands_[commandCount_++] = {control, value};
-		apply(ahead_, {control, value});
+	std::optional<uint64_t> unsaid;
+	{
+		const std::lock_guard lock(mutex_);
+		if (clip && *clip != loads_) {
+			return;
+		}
+		// Of the seeks given one after another only the last one counts, so it takes the
+		// place of the one before: dragging a slider while OBS does not tick then leaves
+		// room for the controls that follow. One given before a load is of another clip.
+		const bool loadedLast = timesPending_ && loadAt_ == commandCount_;
+		if (control == Control::SeekFromStart && commandCount_ > 0 && !loadedLast &&
+		    commands_[commandCount_ - 1].control == Control::SeekFromStart) {
+			--commandCount_;
+		}
+		bool taken = commandCount_ < kMaxCommands;
+		if (!taken && control == Control::ReleaseScrub) {
+			// No hold is taken past the limit, so a second release of the same one there
+			// lets go of nothing, and the room fits one of each.
+			const auto late = std::span(commands_).subspan(kMaxCommands, commandCount_ - kMaxCommands);
+			if (std::any_of(late.begin(), late.end(),
+					[value](const Command &release) { return release.value == value; })) {
+				return;
+			}
+			taken = true;
+		}
+		if (taken) {
+			commands_[commandCount_++] = {control, value};
+			apply(ahead_, {control, value});
+			return;
+		}
+		unsaid = drops_.fail(Nanoseconds{static_cast<int64_t>(os_gettime_ns())});
+	}
+	// Outside the lock, which the graphics thread takes: OBS writes the line to a file.
+	if (!unsaid) {
+		return;
+	}
+	if (*unsaid == 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame",
+		     kMaxCommands);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame, "
+		     "as they were %llu more times since this was last said",
+		     kMaxCommands, static_cast<unsigned long long>(*unsaid));
 	}
 }
 
@@ -234,11 +294,11 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 	case Control::SeekFromStart:
 		playhead.seek(saturatingAdd(playhead.firstTime(), Nanoseconds{command.value}));
 		break;
-	case Control::BeginScrub:
-		playhead.beginScrub(command.value > 0 ? ScrubDirection::Forward : ScrubDirection::Backward);
+	case Control::HoldScrub:
+		playhead.holdScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
-	case Control::EndScrub:
-		playhead.endScrub();
+	case Control::ReleaseScrub:
+		playhead.releaseScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
 	}
 }
