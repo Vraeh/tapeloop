@@ -16,11 +16,11 @@
 # the install directory on this file's hash.
 cmake_minimum_required(VERSION 3.28)
 
-set(version 8.1.3)
+set(version 8.1.4)
 set(url "https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz")
 # The tarball's GPG signature was checked against FFmpeg's release signing key
 # (FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8) when this version was pinned.
-set(sha256 7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3)
+set(sha256 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac)
 
 # --disable-autodetect turns threads off too, so each platform names its own.
 set(
@@ -42,7 +42,7 @@ set(
   # bitstream types holds only the types libavcodec has enabled, and an empty table is
   # not valid C: MSVC fails on it with an internal compiler error. The APV parser, the
   # smallest component that enables one, fills it. FFmpeg's master fixes this in
-  # configure (6a59c847b5); 8.1.3 does not have it.
+  # configure (6a59c847b5); 8.1.4 does not have it.
   --enable-parser=apv
   --enable-static
   --disable-shared
