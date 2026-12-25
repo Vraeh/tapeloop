@@ -147,7 +147,9 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 
 void ProgramMute::changedOutside(const std::string &uuid)
 {
-	if (airing_) {
+	// Also while the program is given back: a late walk could take a copy the user has just
+	// muted for one that inherited it.
+	if (airing_ || !held_.empty()) {
 		users_.insert(uuid);
 	}
 	held_.erase(uuid);

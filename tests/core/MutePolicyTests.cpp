@@ -632,6 +632,22 @@ TEST_CASE("an inherited copy met while the program is given back is given back t
 	CHECK(program.sources.calls == Calls{"+a", "+b", "-a", "-b", "-copy"});
 }
 
+TEST_CASE("a copy the user mutes while the program is given back stays theirs")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of b"));
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			program.changeOutside("copy", true);
+			program.mute.walkAgain(program.sources.walk({"copy"}));
+		}
+	};
+	program.mute.restore();
+	CHECK(program.sources.calls == Calls{"+a", "+b", "-a", "-b"});
+	CHECK(program.sources.isMuted("copy"));
+}
+
 TEST_CASE("a muted source that inherited nothing stays the user's")
 {
 	Program program;

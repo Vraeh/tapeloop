@@ -122,8 +122,8 @@ public:
 	// Something went live during the airing. Coming late, off air, it mutes nothing.
 	void walkAgain(std::span<const WalkedSource> walk);
 	// Someone else set the mute of a source, to whatever value: it is theirs until the
-	// airing ends. A change that a mute set here has overwritten since must not be told, or
-	// that mute would stay.
+	// airing ends and the program is given back. A change that a mute set here has
+	// overwritten since must not be told, or that mute would stay.
 	void changedOutside(const std::string &uuid);
 	// Ends the airing. Every way off air calls it, so it can come more than once. True
 	// while the collection's file has mutes of Tapeloop's in it, which takes a save to undo.
@@ -154,7 +154,7 @@ private:
 	bool airing_ = false;
 	// What Tapeloop muted and has not given back, by UUID.
 	std::map<std::string, HeldSource> held_;
-	// The sources that are the user's for the rest of the airing.
+	// The sources that are the user's until the program is given back.
 	std::set<std::string> users_;
 	bool mutesInFile_ = false;
 };
