@@ -28,6 +28,7 @@
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -68,6 +69,8 @@ using tapeloop::DecodeStatus;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
+using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 using tapeloop::SequenceEntry;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
@@ -77,6 +80,7 @@ using tapeloop::obs::AirEvent;
 using tapeloop::obs::AirListener;
 using tapeloop::obs::CaptureHost;
 using tapeloop::obs::CaptureManager;
+using tapeloop::obs::controlledPlayer;
 using tapeloop::obs::exitInOrder;
 using tapeloop::obs::handleAirEvent;
 using tapeloop::obs::kAirChannel;
@@ -84,6 +88,7 @@ using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::pollReplays;
 using tapeloop::obs::registerReplaySource;
+using tapeloop::obs::runScrub;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::obs::TransitionCatalog;
 using tapeloop::obs::TransitionTemplate;
@@ -3395,6 +3400,28 @@ TEST_CASE_METHOD(ObsFixture, "a replay closed during a way back lets go of its l
 	CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.loaded; }));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a scrub let go of during a way back ends", "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setup.sequence->setAir(air);
+	setup.putOnAir();
+	CHECK(playing(*setup.sequence) == "a");
+	runScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward, true, *setup.sequence);
+	REQUIRE(playerUntil(*setup.sequence, [](const PlayerState &state) { return state.scrubbing; }));
+
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	// The controls act on nothing now, but the replay's clip is still there, scrubbing.
+	CHECK_FALSE(controlledPlayer(*setup.sequence));
+	CHECK(setup.sequence->player()->state().scrubbing);
+	runScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward, false, *setup.sequence);
+	CHECK(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.scrubbing; }));
+	CHECK(setup.leaving());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay on air changes nothing in OBS's lists", "[obs][sequence][air]")
 {
 	registerFade();
@@ -3960,10 +3987,10 @@ TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of t
 	REQUIRE(waitFor([&] { return newest.load() >= 110 * tapeloop::test::kGopLength; }, 10s));
 	CHECK(runUntil([&] { return shared() == kBudget - onDisk; }));
 	// Scrubbing through it moves nothing.
-	sequence->player()->beginScrub(tapeloop::ScrubDirection::Backward);
+	sequence->player()->holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	REQUIRE(playerUntil(*sequence, [&](const PlayerState &state) { return state.scrubbing; }));
 	CHECK(shared() == kBudget - onDisk);
-	sequence->player()->endScrub();
+	sequence->player()->releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	sequence->player()->seek(start);
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.frame == 0; }));
 	CHECK(shared() == kBudget - onDisk);

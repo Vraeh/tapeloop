@@ -69,6 +69,8 @@ target_sources(
     ReplayWriter.hpp
     SourceBuffer.cpp
     SourceBuffer.hpp
+    Text.cpp
+    Text.hpp
     ViewMemory.cpp
     ViewMemory.hpp
 )

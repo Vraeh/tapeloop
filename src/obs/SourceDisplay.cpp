@@ -55,6 +55,11 @@ void SourceDisplay::resize(uint32_t width, uint32_t height)
 	obs_display_resize(display_, width, height);
 }
 
+void SourceDisplay::updateColorSpace()
+{
+	obs_display_update_color_space(display_);
+}
+
 void SourceDisplay::setEnabled(bool enabled)
 {
 	obs_display_set_enabled(display_, enabled);

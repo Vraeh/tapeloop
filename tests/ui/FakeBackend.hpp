@@ -4,6 +4,8 @@
 #pragma once
 
 #include "FakeSurface.hpp"
+
+#include "core/ReplayLibrary.hpp"
 #include "ui/DockBackend.hpp"
 
 #include <algorithm>
@@ -153,8 +155,12 @@ public:
 	bool replayTakesMemory() const override { return replayTakes; }
 	bool tagReplay(uint64_t id, const std::string &tag) override
 	{
+		// A name the library refuses, as the real backend's library would.
+		if (!tapeloop::ReplayLibrary().createTag(tag)) {
+			return false;
+		}
 		for (auto &replay : captured) {
-			if (replay.id == id && tag.find_first_not_of(' ') != std::string::npos &&
+			if (replay.id == id &&
 			    std::find(replay.tags.begin(), replay.tags.end(), tag) == replay.tags.end()) {
 				replay.tags.push_back(tag);
 				if (std::find(tags.begin(), tags.end(), tag) == tags.end()) {

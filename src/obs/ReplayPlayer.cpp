@@ -48,6 +48,24 @@ int32_t nextPreset(int32_t rate, bool up) noexcept
 	return rate < 0 ? -next : next;
 }
 
+// A scrub hold as the value of a command: the holder in the second bit, the direction in
+// the first.
+static_assert(kScrubHolders == 2 && kScrubDirections == 2);
+int64_t scrubHoldValue(ScrubHolder holder, ScrubDirection direction) noexcept
+{
+	return (holder == ScrubHolder::Dock ? 2 : 0) + (direction == ScrubDirection::Forward ? 1 : 0);
+}
+
+ScrubHolder scrubHolderOf(int64_t value) noexcept
+{
+	return (value & 2) != 0 ? ScrubHolder::Dock : ScrubHolder::Hotkeys;
+}
+
+ScrubDirection scrubDirectionOf(int64_t value) noexcept
+{
+	return (value & 1) != 0 ? ScrubDirection::Forward : ScrubDirection::Backward;
+}
+
 } // namespace
 
 ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
@@ -180,14 +198,14 @@ void ReplayPlayer::seekFromStart(Nanoseconds offset) noexcept
 	command(Control::SeekFromStart, offset.count());
 }
 
-void ReplayPlayer::beginScrub(ScrubDirection direction) noexcept
+void ReplayPlayer::holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::BeginScrub, direction == ScrubDirection::Forward ? 1 : -1);
+	command(Control::HoldScrub, scrubHoldValue(holder, direction));
 }
 
-void ReplayPlayer::endScrub() noexcept
+void ReplayPlayer::releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept
 {
-	command(Control::EndScrub, 0);
+	command(Control::ReleaseScrub, scrubHoldValue(holder, direction));
 }
 
 void ReplayPlayer::command(Control control, int64_t value) noexcept
@@ -203,7 +221,18 @@ void ReplayPlayer::command(Control control, int64_t value) noexcept
 		    commands_[commandCount_ - 1].control == Control::SeekFromStart) {
 			--commandCount_;
 		}
-		if (commandCount_ < commands_.size()) {
+		bool taken = commandCount_ < kMaxCommands;
+		if (!taken && control == Control::ReleaseScrub) {
+			// No hold is taken past the limit, so a second release of the same one there
+			// lets go of nothing, and the room fits one of each.
+			const auto late = std::span(commands_).subspan(kMaxCommands, commandCount_ - kMaxCommands);
+			if (std::any_of(late.begin(), late.end(),
+					[value](const Command &release) { return release.value == value; })) {
+				return;
+			}
+			taken = true;
+		}
+		if (taken) {
 			commands_[commandCount_++] = {control, value};
 			apply(ahead_, {control, value});
 			return;
@@ -262,11 +291,11 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 	case Control::SeekFromStart:
 		playhead.seek(saturatingAdd(playhead.firstTime(), Nanoseconds{command.value}));
 		break;
-	case Control::BeginScrub:
-		playhead.beginScrub(command.value > 0 ? ScrubDirection::Forward : ScrubDirection::Backward);
+	case Control::HoldScrub:
+		playhead.holdScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
-	case Control::EndScrub:
-		playhead.endScrub();
+	case Control::ReleaseScrub:
+		playhead.releaseScrub(scrubHolderOf(command.value), scrubDirectionOf(command.value));
 		break;
 	}
 }
