@@ -28,10 +28,12 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
 #include <libavutil/mathematics.h>
+#include <libavutil/mem.h>
 }
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -617,6 +619,22 @@ H264Picture flatH264Picture(uint32_t mbWidth, uint32_t mbHeight)
 	return picture;
 }
 
+// The keyframe with its parameter sets before it, as encoders repeat them.
+std::vector<uint8_t> withConfig(const H264Picture &picture)
+{
+	std::vector<uint8_t> packet = picture.config;
+	packet.insert(packet.end(), picture.keyframe.begin(), picture.keyframe.end());
+	return packet;
+}
+
+// While alive, every allocation FFmpeg makes fails.
+struct FFmpegWithoutMemory {
+	FFmpegWithoutMemory() { av_max_alloc(0); }
+	~FFmpegWithoutMemory() { av_max_alloc(INT_MAX); }
+	FFmpegWithoutMemory(const FFmpegWithoutMemory &) = delete;
+	FFmpegWithoutMemory &operator=(const FFmpegWithoutMemory &) = delete;
+};
+
 // Counts the lines FFmpeg logs whose format holds `text`, and passes every line on to its
 // own printer. FFmpeg has one callback and gives it no pointer of ours, so only one
 // counter can be alive at a time.
@@ -704,6 +722,80 @@ TEST_CASE("the FFmpeg decoder refuses larger pictures mid-run each time", "[deco
 	}
 	CHECK(sized.lines == 1);
 	CHECK(decoder.heldFrames() == 0);
+}
+
+TEST_CASE("the FFmpeg decoder plays a run again after refusing a larger picture in it", "[decode]")
+{
+	FFmpegDecoder decoder;
+	DecodedFrame frame;
+	const H264Picture run = flatH264Picture(120, 68);
+	const std::vector<uint8_t> keyframe = withConfig(run);
+	const auto checkPlays = [&](int64_t pts) {
+		CHECK(decoder.send(keyframe, pts, pts) == DecodeStatus::Ok);
+		REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+		CHECK(frame.pts == pts);
+		const std::optional<Picture> picture = decoder.picture(frame);
+		REQUIRE(picture);
+		CHECK(picture->width == 1920);
+		CHECK(picture->height == 1088);
+	};
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	checkPlays(0);
+	const DecodedFrame first = frame;
+
+	// Without a refusal a reset only flushes, so it needs no memory from FFmpeg.
+	{
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	}
+	checkPlays(1);
+	decoder.release(frame);
+
+	// The larger picture's parameter sets have the ids of the run's, so FFmpeg holds them
+	// in place of the run's own.
+	const std::vector<uint8_t> refused = withConfig(flatH264Picture(512, 271));
+	for (int64_t pts = 2; pts <= 4; pts += 2) {
+		REQUIRE(decoder.send(refused, pts, pts) == DecodeStatus::Unsupported);
+		decoder.reset();
+		checkPlays(pts + 1);
+		decoder.release(frame);
+	}
+
+	// A reset that cannot open the run again fails the calls after it, and the next one
+	// tries again. From then on a reset only flushes.
+	REQUIRE(decoder.send(refused, 6, 6) == DecodeStatus::Unsupported);
+	{
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	}
+	CHECK(decoder.send(keyframe, 7, 7) == DecodeStatus::OutOfMemory);
+	CHECK(decoder.receive(frame) == DecodeStatus::OutOfMemory);
+	CHECK(decoder.flush() == DecodeStatus::OutOfMemory);
+	decoder.reset();
+	checkPlays(8);
+	decoder.release(frame);
+	{
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	}
+	checkPlays(9);
+	decoder.release(frame);
+
+	// So does opening a run after a reset that failed.
+	REQUIRE(decoder.send(refused, 10, 10) == DecodeStatus::Unsupported);
+	{
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	}
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	checkPlays(11);
+	decoder.release(frame);
+
+	// Frames already received stay valid through all of it.
+	const std::optional<Picture> kept = decoder.picture(first);
+	REQUIRE(kept);
+	CHECK(kept->width == 1920);
+	CHECK(decoder.heldFrames() == 1);
 }
 
 TEST_CASE("a damaged configuration fails the frames that need it, not the decoder", "[decode]")

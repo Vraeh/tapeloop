@@ -16,6 +16,7 @@
 #include <vector>
 
 struct AVBufferPool;
+struct AVCodec;
 struct AVCodecContext;
 struct AVFrame;
 struct AVPacket;
@@ -65,6 +66,9 @@ public:
 	// a capture crop.
 	DecodeStatus receive(DecodedFrame &frame) noexcept override;
 	DecodeStatus flush() noexcept override;
+	// After a picture refused for its size, opens the run again with the configuration
+	// given to open(). When that fails, send, receive and flush return why, as open()
+	// would have, until a reset or an open succeeds.
 	void reset() noexcept override;
 	void release(const DecodedFrame &frame) noexcept override;
 	void close() noexcept override;
@@ -95,8 +99,11 @@ private:
 
 	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
 	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
+	// Puts a new context for this configuration, on the device there is, in place of the
+	// one in use. That one stays when this fails, and the configuration may be its own.
+	DecodeStatus openContext(const AVCodec &decoder, std::span<const uint8_t> config) noexcept;
 	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
-	// made; clears that for the next call.
+	// made; clears that for the next call, and has the next reset open the run again.
 	bool refusedSize() noexcept;
 	DecodeStatus statusOf(int result) const noexcept;
 	// Where the slot of frame is, while the frame is held.
@@ -119,6 +126,9 @@ private:
 	uint64_t skippedBytes_ = 0;
 	// Set by chooseFormat, through the context's opaque pointer.
 	bool sizeRefused_ = false;
+	bool reopenAtReset_ = false;
+	// Not Ok when the last reset had to open the run again and could not.
+	DecodeStatus reopened_ = DecodeStatus::Ok;
 	std::vector<Slot> slots_;
 	std::vector<uint32_t> freeSlots_;
 };
