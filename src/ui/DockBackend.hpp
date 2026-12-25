@@ -140,6 +140,9 @@ public:
 	virtual bool moveSource(const std::string &uuid, const std::string &target) = 0;
 	virtual BufferSettings settings() const = 0;
 	virtual void setSettings(const BufferSettings &settings) = 0;
+	// Rises when OBS went to another scene collection, once settings() are its own: two
+	// collections may have the same settings.
+	virtual uint64_t collectionsOpened() const = 0;
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
@@ -149,6 +152,8 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// Whether the current replay leaves the buffers less than the memory set for them.
+	virtual bool replayTakesMemory() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;

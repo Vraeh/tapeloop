@@ -4,6 +4,7 @@
 #include "obs/ReplayPlayer.hpp"
 
 #include <util/base.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <cstring>
@@ -191,10 +192,37 @@ void ReplayPlayer::endScrub() noexcept
 
 void ReplayPlayer::command(Control control, int64_t value) noexcept
 {
-	const std::lock_guard lock(mutex_);
-	if (commandCount_ < commands_.size()) {
-		commands_[commandCount_++] = {control, value};
-		apply(ahead_, {control, value});
+	std::optional<uint64_t> unsaid;
+	{
+		const std::lock_guard lock(mutex_);
+		// Of the seeks given one after another only the last one counts, so it takes the
+		// place of the one before: dragging a slider while OBS does not tick then leaves
+		// room for the controls that follow. One given before a load is of another clip.
+		const bool loadedLast = timesPending_ && loadAt_ == commandCount_;
+		if (control == Control::SeekFromStart && commandCount_ > 0 && !loadedLast &&
+		    commands_[commandCount_ - 1].control == Control::SeekFromStart) {
+			--commandCount_;
+		}
+		if (commandCount_ < commands_.size()) {
+			commands_[commandCount_++] = {control, value};
+			apply(ahead_, {control, value});
+			return;
+		}
+		unsaid = drops_.fail(Nanoseconds{static_cast<int64_t>(os_gettime_ns())});
+	}
+	// Outside the lock, which the graphics thread takes: OBS writes the line to a file.
+	if (!unsaid) {
+		return;
+	}
+	if (*unsaid == 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame",
+		     kMaxCommands);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's next frame, "
+		     "as they were %llu more times since this was last said",
+		     kMaxCommands, static_cast<unsigned long long>(*unsaid));
 	}
 }
 
@@ -277,7 +305,6 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 			playhead_.load(std::move(loadingTimes_));
 			clip_ = loaded;
 			ended_ = false;
-			onScreen_.reset();
 		}
 		if (i < count) {
 			apply(playhead_, applying_[i]);
@@ -314,7 +341,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		state_.frames = frames_;
 		state_.clip = clip_;
 		state_.ended = ended_;
-		if (!onScreen_) {
+		if (loadAt) {
 			state_.drawn.reset();
 		}
 	}
@@ -339,6 +366,17 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 		gpuWidth = gpuWidth_;
 		gpuHeight = gpuHeight_;
 	}
+	// The clip the last tick took in, which a tick on another thread may change while
+	// this render() draws. Taken after the copy, so that the copy is never of a later
+	// clip, which would be dropped.
+	uint64_t clip = 0;
+	{
+		const std::lock_guard lock(mutex_);
+		clip = state_.clip;
+	}
+	if (onScreen_ && onScreen_->clip != clip) {
+		onScreen_.reset();
+	}
 	if (gpu_) {
 		// A picture of a size the GpuPictures is not prepared for could not be published.
 		// Preparing it changes the generation, which brings that picture back; when it
@@ -359,10 +397,14 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	}
 
 	const Copy &copy = copies_[front_];
-	const bool current = took && copy.clip == clip_;
+	const bool current = took && copy.clip == clip;
 	if (current && !copy.onGpu) {
 		if (renderer.upload(copy.picture)) {
-			onScreen_ = Shown{copy.frame, copy.picture.width, copy.picture.height, false,
+			onScreen_ = Shown{clip,
+					  copy.frame,
+					  copy.picture.width,
+					  copy.picture.height,
+					  false,
 					  gpuRefused_ ? gpu_->refusal() : copy.fallback};
 		} else {
 			onScreen_.reset();
@@ -371,8 +413,8 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 		// The picture published last may be newer than the copy that said one was, but
 		// it is of the same clip or of one after it, never of one before.
 		const std::optional<GpuPictures::Tag> tag = gpu_->latch();
-		if (tag && tag->clip == clip_) {
-			onScreen_ = Shown{tag->frame, tag->width, tag->height, true};
+		if (tag && tag->clip == clip) {
+			onScreen_ = Shown{clip, tag->frame, tag->width, tag->height, true};
 		} else {
 			onScreen_.reset();
 		}
@@ -384,10 +426,12 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 
 	const std::lock_guard lock(mutex_);
 	if (drawn) {
-		state_.drawn = onScreen_->frame;
 		state_.width = onScreen_->width;
 		state_.height = onScreen_->height;
 		state_.fallback = onScreen_->fallback;
+	}
+	if (drawn && clip == state_.clip) {
+		state_.drawn = onScreen_->frame;
 	} else {
 		state_.drawn.reset();
 	}
