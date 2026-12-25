@@ -173,10 +173,11 @@ target_link_libraries(
   PRIVATE tapeloop-core tapeloop-obs tapeloop-decode OBS::libobs FFmpeg::avcodec Catch2::Catch2WithMain
 )
 # The display tests draw into windows of the X server the tests run on, and the view
-# failure tests cap the address space and the thread stacks of the process.
+# failure tests cap the address space and the thread stacks of the process. StatCounter
+# replaces libc's stat to count the looks at a file.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(X11 REQUIRED)
-  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp ViewFailureTests.cpp)
+  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp StatCounter.cpp StatCounter.hpp ViewFailureTests.cpp)
   target_link_libraries(tapeloop-obs-tests PRIVATE X11::X11)
 endif()
 # On Windows obs-deps, which libobs brings in for SIMDe, also holds the headers of OBS's

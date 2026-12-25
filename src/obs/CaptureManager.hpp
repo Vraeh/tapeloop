@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -124,6 +125,8 @@ public:
 	// activation off air reaches running captures at once; any other change reaches a
 	// capture at its next start.
 	void setSettings(BufferSettings settings);
+	// An edit of the dock's list alone, saved as setSettings() saves.
+	void setSequence(std::vector<SequenceEntry> sequence);
 
 	bool running() const noexcept { return lifecycle_.running(); }
 	bool manualControlEnabled() const noexcept { return lifecycle_.manualControlEnabled(); }
@@ -137,6 +140,18 @@ public:
 	// no source reference is kept, so that the frontend can free them all. The replays
 	// stay, but none stays picked: the pick was made for the collection that goes.
 	void onSceneCollectionCleanup();
+	// The frontend goes to another scene collection, and once it finished opening it, whose
+	// settings are in place by then. A collection renamed or duplicated opens again too,
+	// but nothing said that it would change.
+	void onSceneCollectionChanging() noexcept { collectionChanging_ = true; }
+	void onSceneCollectionChanged() noexcept
+	{
+		if (std::exchange(collectionChanging_, false)) {
+			++collectionsOpened_;
+		}
+	}
+	// How many times it went to one. It does not rise while one is still loading.
+	uint64_t collectionsOpened() const noexcept { return collectionsOpened_; }
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size
@@ -150,7 +165,8 @@ public:
 	// sources the collection no longer has. Loading finds a source whose UUID changed,
 	// as every UUID does in a duplicated collection, by its saved name (see
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
-	// settings.
+	// settings. The dock's list keeps only sources the collection has, found the same
+	// way.
 	void save(obs_data_t *collection) const;
 	void load(obs_data_t *collection);
 
@@ -171,8 +187,12 @@ public:
 	void finishWrites();
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// The memory every buffer may hold together, from the settings and the computer's
-	// memory, which is zero when it cannot be read.
+	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;
+	// What playing a replay may hold besides the buffers, which share what it leaves of the
+	// budget, never less than half.
+	void setPlaybackBytes(uint64_t bytes);
+	uint64_t playbackBytes() const noexcept { return playbackBytes_; }
 	// What the selected sources need for their lengths at their target bitrates, without
 	// the margin each buffer has for a bitrate that runs over: the need of each buffer
 	// running, and for the others what a start now would give.
@@ -303,6 +323,7 @@ private:
 	// Has the store write the replay's tags when it is stored on disk.
 	void saveTags(uint64_t id);
 	static void handleRemove(void *data, calldata_t *) noexcept;
+	void saveEdit();
 
 	CaptureHost &host_;
 	ReplayExporter exporter_;
@@ -313,7 +334,10 @@ private:
 	// By ticket, so in the order they were asked for.
 	std::map<uint64_t, ExportStatus> exports_;
 	BufferSettings settings_;
+	bool collectionChanging_ = false;
+	uint64_t collectionsOpened_ = 0;
 	uint64_t physicalMemory_ = 0;
+	uint64_t playbackBytes_ = 0;
 	mutable std::optional<Vendor> renderVendor_;
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;
