@@ -421,6 +421,83 @@ TEST_CASE_METHOD(ObsFixture, "the FFmpeg decoder follows a clip from an HEVC run
 	CHECK(planner.work().opens >= 4);
 }
 
+TEST_CASE_METHOD(ObsFixture, "packets without a picture cost no other frame of their GOP", "[decode]")
+{
+	// OBS's encoders write no such packets, but a replay file can hold them.
+	const Clip captured = captureClip(2);
+	const Gop &h264 = *captured.gops().front();
+	REQUIRE(h264.codecConfig());
+	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
+	const std::vector<Expected> numbers = expectedFrames(captured);
+	std::vector<std::vector<uint8_t>> h264Packets;
+	std::vector<uint32_t> h264Numbers;
+	for (size_t i = 0; i < h264.packets().size(); ++i) {
+		const std::span<const uint8_t> data = h264.packetData(i);
+		h264Packets.emplace_back(data.begin(), data.end());
+		h264Numbers.push_back(numbers[i].number);
+	}
+	std::vector<std::vector<uint8_t>> hevcPackets;
+	std::vector<uint32_t> hevcNumbers;
+	for (const RecordedPacket &packet : hevc.packets) {
+		if (packet.keyframe && !hevcPackets.empty()) {
+			break;
+		}
+		hevcNumbers.push_back(static_cast<uint32_t>(hevcPackets.size()));
+		hevcPackets.push_back(packet.data);
+	}
+	struct Case {
+		VideoCodec codec;
+		const CodecConfig &config;
+		const std::vector<std::vector<uint8_t>> &packets;
+		const std::vector<uint32_t> &numbers;
+		// An SEI message of user data.
+		std::vector<uint8_t> sei;
+	};
+	for (const Case &each :
+	     {Case{VideoCodec::H264, *h264.codecConfig(), h264Packets, h264Numbers, {0, 0, 0, 1, 6, 5, 1, 0xAA, 0x80}},
+	      Case{VideoCodec::Hevc, hevc.config, hevcPackets, hevcNumbers, {0, 0, 0, 1, 0x4E, 1, 5, 1, 0xAA, 0x80}}}) {
+		CAPTURE(each.codec == VideoCodec::Hevc);
+		REQUIRE(each.packets.size() >= 3);
+		SourceBuffer buffer = makeBuffer();
+		buffer.setCodecConfig(each.codec, each.config);
+		std::vector<Expected> shown;
+		std::vector<Nanoseconds> without;
+		int64_t pts = 0;
+		const auto push = [&](std::span<const uint8_t> data) {
+			EncodedPacket packet;
+			packet.data = data;
+			packet.pts = pts;
+			packet.dts = pts;
+			packet.time = 1s + kFrameInterval * pts;
+			packet.keyframe = pts == 0;
+			buffer.push(packet);
+			++pts;
+			return packet.time;
+		};
+		for (size_t i = 0; i < each.packets.size(); ++i) {
+			shown.push_back({push(each.packets[i]), each.numbers[i]});
+			if (i == 0) {
+				without.push_back(push({}));
+				without.push_back(push(each.config));
+			}
+		}
+		without.push_back(push(each.sei));
+
+		FFmpegDecoder decoder;
+		DecodePlanner planner(decoder);
+		const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+		REQUIRE(clip.gops().size() == 1);
+		planner.load(clip);
+		checkEveryWay(planner, decoder, shown);
+		for (const Nanoseconds time : without) {
+			CHECK(planner.frameAt(time).status == DecodeStatus::InvalidData);
+		}
+		// One pass gave all there is, with each packet sent once.
+		CHECK(planner.work().packetsSent == static_cast<uint64_t>(pts));
+		CHECK(planner.work().framesReceived == shown.size());
+	}
+}
+
 TEST_CASE("the FFmpeg decoder hands out each frame once and takes it back", "[decode]")
 {
 	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
@@ -747,6 +824,24 @@ TEST_CASE("a damaged configuration fails the frames that need it, not the decode
 	pushRecorded(intact, hevc, 1s, 0, false, expected);
 	planner.load(intact.clip(Nanoseconds::min(), Nanoseconds::max()));
 	checkFrame(planner, decoder, expected.back());
+}
+
+TEST_CASE("the FFmpeg decoder still refuses H.264 packets with a damaged slice or new parameter sets", "[decode]")
+{
+	const H264Picture run = flatH264Picture(20, 12);
+	FFmpegDecoder decoder;
+	DecodedFrame frame;
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	REQUIRE(decoder.send(run.keyframe, 0, 0) == DecodeStatus::Ok);
+	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+	decoder.release(frame);
+
+	const uint8_t damaged[] = {0, 0, 0, 1, 0x65, 0xFF};
+	CHECK(decoder.send(damaged, 1, 1) == DecodeStatus::InvalidData);
+	// Left out in silence, new parameter sets would have the slices after them decoded
+	// with the old ones.
+	CHECK(decoder.send(flatH264Picture(22, 12).config, 2, 2) == DecodeStatus::InvalidData);
+	CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
 }
 
 namespace {

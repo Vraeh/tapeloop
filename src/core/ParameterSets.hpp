@@ -32,6 +32,12 @@ public:
 	// Annex B, or that would be left without anything.
 	size_t copyWithout(std::span<const uint8_t> packet, std::span<uint8_t> out) const noexcept;
 
+	// Whether a decoder has nothing to take from a packet: it holds no bytes or, in H.264,
+	// no slice and no parameter set the configuration lacks. FFmpeg refuses both as
+	// damaged; an HEVC packet without a slice it takes. False for a packet that is not
+	// Annex B.
+	bool nothingToDecodeIn(std::span<const uint8_t> packet) const noexcept;
+
 #ifdef TAPELOOP_COUNT_COMPARISONS
 	// The known sets the packets so far were compared with, so that a test can bound
 	// what a lookup costs without timing it. Only the test project builds it: the core

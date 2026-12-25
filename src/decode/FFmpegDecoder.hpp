@@ -55,6 +55,8 @@ public:
 	// rejected: H.264's, and HEVC's in Annex B form as OBS writes it, open, and the
 	// frames that need them never come out.
 	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override;
+	// A packet of no bytes, or of H.264 without a slice, is Ok and gives no frame. One
+	// without a slice whose parameter sets the configuration lacks is InvalidData.
 	// InvalidData also when FFmpeg holds frames not yet received and takes no more
 	// packets until they are: receive every frame before the next send. Unsupported for
 	// pictures of more pixels than 8192x4320, refused before a hardware decoder makes

@@ -452,6 +452,33 @@ size_t KnownParameterSets::copyWithout(std::span<const uint8_t> packet, std::spa
 	return written;
 }
 
+bool KnownParameterSets::nothingToDecodeIn(std::span<const uint8_t> packet) const noexcept
+{
+	if (packet.empty()) {
+		return true;
+	}
+	// With a configuration that is not Annex B the packets are not either, and the length
+	// before a unit can read as a start code.
+	size_t length = 0;
+	const bool annexB = (config_.empty() || startsWithStartCode(config_, length)) &&
+			    startsWithStartCode(packet, length);
+	if (codec_ != VideoCodec::H264 || !annexB) {
+		return false;
+	}
+	for (size_t start = 0; start < packet.size();) {
+		const std::optional<Nal> nal = nalBeforeSlice(codec_, packet, start, length);
+		if (!nal) {
+			return false;
+		}
+		if (!nal->bytes.empty() && isParameterSet(codec_, nal->bytes.front()) && !holds(nal->bytes)) {
+			return false;
+		}
+		start = nal->next;
+		length = nal->nextLength;
+	}
+	return true;
+}
+
 bool sequenceParameterSetsAreWhole(VideoCodec codec, std::span<const uint8_t> data) noexcept
 {
 	size_t length = 0;

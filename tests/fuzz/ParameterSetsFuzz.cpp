@@ -136,6 +136,26 @@ std::vector<uint8_t> expected(VideoCodec codec, std::span<const uint8_t> config,
 	return out;
 }
 
+// Whether a packet has nothing for a decoder: no bytes or, in H.264, only units that are
+// neither a slice nor a parameter set the configuration lacks.
+bool nothingIn(VideoCodec codec, std::span<const uint8_t> config, std::span<const uint8_t> packet)
+{
+	if (packet.empty()) {
+		return true;
+	}
+	const std::vector<Unit> known = unitsOf(config);
+	const std::vector<Unit> units = unitsOf(packet);
+	if (codec != VideoCodec::H264 || units.empty() || (known.empty() && !config.empty())) {
+		return false;
+	}
+	return std::none_of(units.begin(), units.end(), [&](const Unit &unit) {
+		const bool held = std::any_of(known.begin(), known.end(), [&](const Unit &set) {
+			return std::equal(set.nal.begin(), set.nal.end(), unit.nal.begin(), unit.nal.end());
+		});
+		return slice(codec, unit.nal) || (parameterSet(codec, unit.nal) && !held);
+	});
+}
+
 std::vector<uint8_t> withStartCode(std::span<const uint8_t> nal)
 {
 	std::vector<uint8_t> out{0, 0, 0, 1};
@@ -185,6 +205,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	require(out.empty() == packet.empty());
 	// What was taken out is gone: filtering again changes nothing.
 	require(filtered(codec, config, out) == out);
+
+	tapeloop::KnownParameterSets sets;
+	sets.assign(codec, config);
+	const bool nothing = sets.nothingToDecodeIn(packet);
+	require(nothing == nothingIn(codec, config, packet));
+	// Leaving out known parameter sets does not change it.
+	require(sets.nothingToDecodeIn(out) == nothing);
 
 	checkWholeSets(codec, config);
 	checkWholeSets(codec, packet);
