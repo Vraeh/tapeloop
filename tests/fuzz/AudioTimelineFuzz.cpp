@@ -133,8 +133,8 @@ public:
 		tick_ = tick;
 		format_ = format;
 		now_ = tick.videoTime.count();
-		horizon_ = clampTime(now_ + 2 * Int128{std::clamp<Nanoseconds>(tick.interval, 1ms, 750ms).count()} +
-				     Int128{1'000'000});
+		interval_ = std::clamp<Nanoseconds>(tick.interval, 1ms, 750ms).count();
+		horizon_ = clampTime(now_ + 2 * interval_ + 1'000'000);
 		furthest_ = std::max(furthest_, horizon_);
 		started_ = false;
 		silentBefore_ = silentFrames_;
@@ -269,13 +269,15 @@ public:
 	}
 
 private:
-	// Where new audio starts: after what has not played yet, else a gap away from it.
+	// Where new audio starts: after what has not played yet, else at the next tick and a gap
+	// away from it.
 	Int128 start() const
 	{
-		if (!end_) {
-			return now_;
+		if (end_ && *end_ > now_) {
+			return *end_;
 		}
-		return *end_ > now_ ? *end_ : std::max(now_, clampTime(*end_ + gap_));
+		const Int128 nextTick = clampTime(now_ + interval_);
+		return end_ ? std::max(nextTick, clampTime(*end_ + gap_)) : nextTick;
 	}
 	// Where the playhead will be, from the clip's start, in thousandths of a nanosecond.
 	Int128 mediaAt(Int128 time) const
@@ -374,6 +376,7 @@ private:
 	AudioTick tick_;
 	PcmFormat format_;
 	Int128 now_ = 0;
+	Int128 interval_ = 0;
 	Int128 horizon_ = 0;
 	Int128 furthest_ = kMinTime;
 	// The rate audio has to declare in this tick, zero when it has to be silent.

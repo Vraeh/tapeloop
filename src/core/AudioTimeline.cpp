@@ -130,11 +130,11 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		pushSilence(heldFrames(), sink);
 	}
 
-	const Nanoseconds start = nextStart(tick.videoTime);
+	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
+	const Nanoseconds start = nextStart(tick.videoTime, interval);
 	const bool newPiece = ranOut || rate != rate_;
 	const Nanoseconds pieceStart = newPiece ? start : pieceStart_;
 	const int64_t pieceFrames = newPiece ? 0 : pieceFrames_;
-	const Nanoseconds interval = std::clamp(tick.interval, kMinInterval, kMaxInterval);
 	const Nanoseconds horizon = saturatingAdd(tick.videoTime, 2 * interval + kLeadMargin);
 	const int64_t missing = framesAt(saturatingSub(horizon, pieceStart), rate) - pieceFrames;
 
@@ -175,16 +175,16 @@ bool AudioTimeline::follows(const AudioTick &tick) const noexcept
 }
 
 // Audio that has not played yet is continued. Once it has, what comes next must not land
-// within the gap: libobs would move it back onto an end it may have mixed past already.
-Nanoseconds AudioTimeline::nextStart(Nanoseconds videoTime) const noexcept
+// within the gap: libobs would move it back onto an end it may have mixed past already. Nor
+// may it start on the tick, whose video time has passed when the audio reaches libobs, by up
+// to an interval after a late frame: a window mixed in between would find it missing.
+Nanoseconds AudioTimeline::nextStart(Nanoseconds videoTime, Nanoseconds interval) const noexcept
 {
 	if (end_ > videoTime) {
 		return end_;
 	}
-	if (end_ == Nanoseconds::min()) {
-		return videoTime;
-	}
-	return std::max(videoTime, saturatingAdd(end_, gap_));
+	const Nanoseconds nextTick = saturatingAdd(videoTime, interval);
+	return end_ == Nanoseconds::min() ? nextTick : std::max(nextTick, saturatingAdd(end_, gap_));
 }
 
 // Stops playing once the clip has no more frames.

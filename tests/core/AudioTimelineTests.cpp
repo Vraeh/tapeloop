@@ -37,10 +37,15 @@ using tapeloop::rescale;
 namespace {
 
 constexpr Nanoseconds kFirstTick = 100s;
+constexpr Nanoseconds kInterval{16'666'667};
+// Audio that does not continue starts at the tick after.
+constexpr Nanoseconds kFirstStart = kFirstTick + kInterval;
 constexpr Nanoseconds kClipStart = 40s;
 constexpr PcmFormat kStereo{48'000, 2, 2};
 // Ten milliseconds at 48 kHz.
 constexpr int64_t kFade = 480;
+// The frame at 48 kHz where a playing tick starts: half a second and an interval in.
+constexpr int64_t kFirstFrame = 24'800;
 // What libobs closes by itself, and a margin.
 constexpr Nanoseconds kGap = 71ms;
 // What goes out ahead of a tick, past the two intervals.
@@ -210,7 +215,7 @@ AudioTick playingTick(NumberedPcm &pcm)
 {
 	AudioTick tick;
 	tick.videoTime = kFirstTick;
-	tick.interval = Nanoseconds{16'666'667};
+	tick.interval = kInterval;
 	tick.withAudio = true;
 	tick.shown = 1;
 	tick.clipStart = kClipStart;
@@ -238,7 +243,7 @@ void playTicks(AudioTimeline &timeline, AudioTick &tick, Recorder &recorder, int
 // The frame a playhead at the tick's place reaches at a time.
 int64_t frameAt(const AudioTick &tick, Nanoseconds time)
 {
-	const Nanoseconds ahead{(time - tick.videoTime).count() * tick.rate / 1000};
+	const Nanoseconds ahead{rescale((time - tick.videoTime).count(), {tick.rate, 1000}, {1, 1})};
 	return rescale((tick.position + ahead - tick.clipStart).count(), tapeloop::kNanosecondTimebase,
 		       {1, static_cast<int32_t>(tick.pcm->format().sampleRate)});
 }
@@ -254,17 +259,17 @@ TEST_CASE("AudioTimeline plays a clip contiguous to the sample with each frame a
 	AudioTimeline timeline;
 	AudioTick tick = playingTick(pcm);
 
+	int64_t frame = frameAt(tick, kFirstStart);
 	for (int i = 0; i < 400; ++i) {
 		const size_t before = recorder.chunks.size();
 		timeline.tick(tick, recorder);
 		REQUIRE(recorder.chunks.size() > before);
 		playFor(tick, tick.interval);
 	}
-	CHECK(recorder.chunks.front().time == kFirstTick);
+	CHECK(recorder.chunks.front().time == kFirstStart);
 	CHECK(recorder.contiguous);
 	CHECK(recorder.intact);
 	CHECK(pcm.consecutive());
-	int64_t frame = sampleRate / 2;
 	bool inOrder = true;
 	for (const Sample &sample : recorder.samples) {
 		inOrder = inOrder && sample.frame == frame;
@@ -290,7 +295,7 @@ TEST_CASE("AudioTimeline does not drift over an hour of ticks")
 	// The playhead adds up times that a float carried, a few nanoseconds off each.
 	Nanoseconds noise{0};
 	Nanoseconds furthest{0};
-	const int64_t firstFrame = sampleRate / 2;
+	const int64_t firstFrame = frameAt(tick, kFirstStart);
 	const int64_t fade = sampleRate / 100;
 	const int64_t ticks = rescale(3600, {1, 1}, frameTime);
 	for (int64_t i = 0; i < ticks; ++i) {
@@ -309,7 +314,7 @@ TEST_CASE("AudioTimeline does not drift over an hour of ticks")
 	CHECK(pcm.readEnd() == firstFrame + recorder.frames + fade);
 	CHECK(furthest < 1ms);
 	const Nanoseconds horizon = tick.videoTime + 2 * tick.interval + kLeadMargin;
-	CHECK(distance(kFirstTick + timeOf(recorder.frames, sampleRate), horizon) <= timeOf(1, sampleRate));
+	CHECK(distance(kFirstStart + timeOf(recorder.frames, sampleRate), horizon) <= timeOf(1, sampleRate));
 }
 
 TEST_CASE("AudioTimeline pushes up to two intervals and a margin after the video time")
@@ -346,7 +351,7 @@ TEST_CASE("AudioTimeline reads each frame once and one fade further than it push
 	AudioTimeline timeline;
 	AudioTick tick = playingTick(pcm);
 
-	const int64_t first = format.sampleRate / 2;
+	const int64_t first = frameAt(tick, kFirstTick + 20ms);
 	for (int i = 0; i < 30; ++i) {
 		// A shorter interval leaves some ticks with nothing to push.
 		tick.interval = i < 15 ? 20ms : 5ms;
@@ -393,12 +398,12 @@ TEST_CASE("AudioTimeline splits what it pushes into bounded chunks")
 	tick.interval = 500ms;
 
 	timeline.tick(tick, recorder);
-	CHECK(recorder.frames == format.sampleRate + format.sampleRate / 1000);
+	CHECK(recorder.frames == format.sampleRate / 2 + format.sampleRate / 1000);
 	// The fade out and the silence of a stop are bounded too.
 	tick.playing = false;
 	timeline.tick(tick, recorder);
-	CHECK(recorder.frames >= format.sampleRate + format.sampleRate / 100 + 1024);
-	CHECK(recorder.chunks.front().time == kFirstTick);
+	CHECK(recorder.frames >= format.sampleRate / 2 + format.sampleRate / 100 + 1024);
+	CHECK(recorder.chunks.front().time == kFirstTick + 500ms);
 	CHECK(recorder.contiguous);
 	CHECK(recorder.intact);
 	for (const AudioChunk &chunk : recorder.chunks) {
@@ -574,7 +579,7 @@ TEST_CASE("AudioTimeline fades out after what it pushed when the audio stops, th
 	for (int64_t i = 0; i < kFade; ++i) {
 		const Sample &sample = recorder.samples[static_cast<size_t>(before + i)];
 		shaped = shaped && std::abs(sample.gain - fadeLevel(kFade - 1 - i, kFade)) < 1e-6;
-		inOrder = inOrder && sample.frame == 24'000 + before + i;
+		inOrder = inOrder && sample.frame == kFirstFrame + before + i;
 	}
 	CHECK(shaped);
 	CHECK(inOrder);
@@ -661,7 +666,7 @@ TEST_CASE("AudioTimeline fades over a frame at least")
 	playTicks(timeline, tick, recorder, 5);
 	CHECK(recorder.tail() == 0);
 	CHECK(pcm.consecutive());
-	CHECK(pcm.readEnd() == 10 + recorder.frames + 1);
+	CHECK(pcm.readEnd() == 12 + recorder.frames + 1);
 	tick.playing = false;
 	timeline.tick(tick, recorder);
 	CHECK(recorder.tail() >= 1024);
@@ -675,7 +680,8 @@ TEST_CASE("AudioTimeline fades out to the end of the clip and then pushes silenc
 	AudioTick tick = playingTick(pcm);
 	tick.position = tick.clipEnd - 100ms;
 
-	const int64_t sounding = 4'800;
+	// The audio starts an interval into the last 100 ms.
+	const int64_t sounding = 4'000;
 	for (int i = 0; i < 10; ++i) {
 		const int64_t before = recorder.frames;
 		timeline.tick(tick, recorder);
@@ -755,7 +761,7 @@ TEST_CASE("AudioTimeline follows the playhead when it jumps and not when it wave
 		timeline.tick(tick, recorder);
 		CHECK(pcm.consecutive());
 		CHECK(recorder.samples.back().gain == 1.0f);
-		CHECK(recorder.samples.back().frame == 24'000 + recorder.frames - 1);
+		CHECK(recorder.samples.back().frame == kFirstFrame + recorder.frames - 1);
 	}
 	SECTION("past it the audio fades out and comes in from where the playhead will be")
 	{
@@ -775,7 +781,7 @@ TEST_CASE("AudioTimeline follows the playhead when it jumps and not when it wave
 			const Sample &in = recorder.samples[turn + static_cast<size_t>(i)];
 			shaped = shaped && std::abs(out.gain - fadeLevel(kFade - 1 - i, kFade)) < 1e-6 &&
 				 std::abs(in.gain - fadeLevel(i, kFade)) < 1e-6;
-			inOrder = inOrder && out.frame == 24'000 + before + i &&
+			inOrder = inOrder && out.frame == kFirstFrame + before + i &&
 				  in.frame == recorder.samples[turn].frame + i;
 		}
 		CHECK(shaped);
@@ -844,7 +850,7 @@ TEST_CASE("AudioTimeline fades what is shown next in where the last audio faded 
 	bool faded = true;
 	for (int64_t i = 0; i < kFade; ++i) {
 		const Sample &sample = recorder.samples[static_cast<size_t>(before + i)];
-		faded = faded && sample.frame == 24'000 + before + i &&
+		faded = faded && sample.frame == kFirstFrame + before + i &&
 			std::abs(sample.gain - fadeLevel(kFade - 1 - i, kFade)) < 1e-6;
 	}
 	CHECK(faded);
@@ -867,7 +873,7 @@ TEST_CASE("AudioTimeline does not need a provider once the audio changes")
 	tick.shown = 2;
 	timeline.tick(tick, recorder);
 	CHECK(recorder.frames > before + kFade);
-	CHECK(recorder.samples[static_cast<size_t>(before)].frame == 24'000 + before);
+	CHECK(recorder.samples[static_cast<size_t>(before)].frame == kFirstFrame + before);
 }
 
 TEST_CASE("AudioTimeline never steps the gain when fades overlap")
@@ -930,11 +936,12 @@ TEST_CASE("AudioTimeline plays a clip shorter than two fades without a step")
 	Recorder recorder;
 	AudioTimeline timeline;
 	AudioTick tick = playingTick(pcm);
+	tick.interval = 1ms;
 	tick.position = tick.clipStart;
-	tick.clipEnd = tick.clipStart + length;
+	tick.clipEnd = tick.clipStart + tick.interval + length;
 
 	const int64_t frames = length / 1ms * 48;
-	playTicks(timeline, tick, recorder, 3);
+	playTicks(timeline, tick, recorder, 20);
 	REQUIRE(recorder.frames == frames + 1024);
 	bool shaped = true;
 	for (int64_t i = 0; i < frames; ++i) {
@@ -1007,7 +1014,7 @@ TEST_CASE("AudioTimeline ends the audio when it stops before what follows a jump
 	CHECK(recorder.contiguous);
 }
 
-TEST_CASE("AudioTimeline starts again on its tick and never goes back in time")
+TEST_CASE("AudioTimeline starts again at the next tick and never goes back in time")
 {
 	NumberedPcm pcm(kStereo);
 	Recorder recorder;
@@ -1043,14 +1050,14 @@ TEST_CASE("AudioTimeline starts again on its tick and never goes back in time")
 		tick.videoTime += 1s;
 		tick.playing = true;
 		timeline.tick(tick, recorder);
-		start = tick.videoTime;
+		start = tick.videoTime + tick.interval;
 	}
 	SECTION("a stall while playing")
 	{
 		recorder.clear();
 		playFor(tick, 1s);
 		timeline.tick(tick, recorder);
-		start = tick.videoTime;
+		start = tick.videoTime + tick.interval;
 	}
 	REQUIRE_FALSE(recorder.samples.empty());
 	const Sample &first = recorder.samples.front();
@@ -1145,7 +1152,7 @@ TEST_CASE("AudioTimeline continues audio that has not played yet and leaves a ga
 	}
 	REQUIRE_FALSE(recorder.samples.empty());
 
-	const Nanoseconds start = late < 0ns ? end : std::max(end + late, end + kGap);
+	const Nanoseconds start = late < 0ns ? end : std::max(end + late + tick.interval, end + kGap);
 	const Sample &first = recorder.samples.front();
 	CHECK(first.time == start);
 	CHECK(std::abs(first.frame - frameAt(tick, start)) <= 1);
@@ -1180,6 +1187,7 @@ TEST_CASE("AudioTimeline keeps its bounds through repeated stalls")
 
 	int64_t mostFrames = 0;
 	bool behind = false;
+	bool late = false;
 	bool farAhead = false;
 	int starts = 0;
 	for (size_t i = 0; i < 1'000; ++i) {
@@ -1194,18 +1202,22 @@ TEST_CASE("AudioTimeline keeps its bounds through repeated stalls")
 			behind = behind || time < tick.videoTime;
 			const Nanoseconds furthest = tick.videoTime + 2 * tick.interval + kLeadMargin + ending + frame;
 			farAhead = farAhead || recorder.end() > furthest;
-			starts += time != end ? 1 : 0;
+			if (time != end) {
+				++starts;
+				late = late || time < tick.videoTime + tick.interval;
+			}
 		}
 		playFor(tick, steps[i % steps.size()] * tick.interval);
 	}
 	CHECK_FALSE(behind);
+	CHECK_FALSE(late);
 	CHECK_FALSE(farAhead);
 	CHECK(mostFrames <= 1'649 + (pauses ? kFade + 1024 : 0));
 	CHECK(starts > 50);
 	CHECK(recorder.shortestGap >= kGap);
 }
 
-TEST_CASE("AudioTimeline starts its first audio on the tick")
+TEST_CASE("AudioTimeline starts its first audio at the next tick")
 {
 	const Nanoseconds videoTime =
 		GENERATE(Nanoseconds::min(), Nanoseconds::min() + 1ns, Nanoseconds{-1}, Nanoseconds{0}, kFirstTick);
@@ -1221,8 +1233,8 @@ TEST_CASE("AudioTimeline starts its first audio on the tick")
 	tick.playing = true;
 	timeline.tick(tick, recorder);
 	REQUIRE_FALSE(recorder.chunks.empty());
-	CHECK(recorder.chunks.front().time == videoTime);
-	CHECK(recorder.samples.front().frame == 24'000);
+	CHECK(recorder.chunks.front().time == videoTime + kInterval);
+	CHECK(recorder.samples.front().frame == kFirstFrame);
 }
 
 TEST_CASE("AudioTimeline pushes nothing when the gap reaches past the last time of the clock")
@@ -1302,7 +1314,7 @@ TEST_CASE("AudioTimeline leaves the gap it is configured with")
 		Nanoseconds margin;
 		Nanoseconds expected;
 	};
-	const Case gaps = GENERATE(Case{0ns, 0ns, 0ns}, Case{0ns, 3ms, 3ms}, Case{200ms, 0ns, 200ms},
+	const Case gaps = GENERATE(Case{0ns, 0ns, 1ms}, Case{0ns, 3ms, 3ms}, Case{200ms, 0ns, 200ms},
 				   Case{200ms, 5ms, 205ms}, Case{Nanoseconds::min(), 3ms, 3ms},
 				   Case{3ms, Nanoseconds::min(), 3ms}, Case{Nanoseconds::max(), 0ns, 1s},
 				   Case{0ns, Nanoseconds::max(), 1s}, Case{Nanoseconds::max(), Nanoseconds::max(), 2s});
@@ -1314,11 +1326,13 @@ TEST_CASE("AudioTimeline leaves the gap it is configured with")
 	config.gapMargin = gaps.margin;
 	AudioTimeline timeline(config);
 	AudioTick tick = playingTick(pcm);
+	// No start is sooner than the next tick.
+	tick.interval = 1ms;
 	playTicks(timeline, tick, recorder, 5);
 	const Nanoseconds end = recorder.end();
 	playFor(tick, end - tick.videoTime);
 	Recorder after;
-	for (int i = 0; after.chunks.empty() && i < 200; ++i) {
+	for (int i = 0; after.chunks.empty() && i < 2'100; ++i) {
 		timeline.tick(tick, after);
 		playFor(tick, tick.interval);
 	}
@@ -1361,8 +1375,8 @@ TEST_CASE("AudioTimeline passes on samples that are not numbers")
 	timeline.tick(tick, count);
 	tick.playing = false;
 	timeline.tick(tick, count);
-	CHECK(count.infinite == 1'968 + kFade);
-	CHECK(count.invalid == 1'968 + kFade);
+	CHECK(count.infinite == 1'008 + kFade);
+	CHECK(count.invalid == 1'008 + kFade);
 	// None of it stays behind in the silence.
 	CHECK(count.silent == 1024);
 }
@@ -1386,7 +1400,7 @@ TEST_CASE("AudioTimeline plays slowed down at a lower rate with each frame at it
 	tick.rate = slow.rate;
 	const AudioTick start = tick;
 
-	const int64_t first = slow.sampleRate / 2;
+	const int64_t first = frameAt(tick, kFirstStart);
 	const int64_t fade = rescale(slow.declared, {1, 100}, {1, 1});
 	for (int i = 0; i < 100; ++i) {
 		timeline.tick(tick, recorder);
@@ -1398,7 +1412,7 @@ TEST_CASE("AudioTimeline plays slowed down at a lower rate with each frame at it
 	}
 	CHECK(std::ranges::all_of(recorder.chunks,
 				  [&](const AudioChunk &chunk) { return chunk.sampleRate == slow.declared; }));
-	CHECK(recorder.chunks.front().time == kFirstTick);
+	CHECK(recorder.chunks.front().time == kFirstStart);
 	CHECK(recorder.contiguous);
 	CHECK(recorder.intact);
 	CHECK(pcm.consecutive());
@@ -1436,7 +1450,7 @@ TEST_CASE("AudioTimeline fades out to the end of a clip slowed down")
 	AudioTick tick = playingTick(pcm);
 	tick.slowMotion = true;
 	tick.rate = slow.rate;
-	tick.position = tick.clipEnd - 50ms;
+	tick.position = tick.clipEnd - 50ms - kInterval * slow.rate / 1000;
 	for (int i = 0; i < 20; ++i) {
 		timeline.tick(tick, recorder);
 		playFor(tick, tick.interval);
@@ -1448,7 +1462,7 @@ TEST_CASE("AudioTimeline fades out to the end of a clip slowed down")
 	CHECK(recorder.contiguous);
 	const Sample &last = recorder.samples[static_cast<size_t>(slow.frames - 1)];
 	CHECK(last.frame == 10 * int64_t{slow.sampleRate} - 1);
-	CHECK(distance(last.time, kFirstTick + slow.heard) <= 2 * timeOf(1, recorder.chunks.front().sampleRate));
+	CHECK(distance(last.time, kFirstStart + slow.heard) <= 2 * timeOf(1, recorder.chunks.front().sampleRate));
 	bool shaped = true;
 	for (int64_t i = 0; i < slow.frames; ++i) {
 		const double gain = fadeLevel(i, slow.fade) * fadeLevel(slow.frames - 1 - i, slow.fade);
@@ -1574,7 +1588,7 @@ TEST_CASE("AudioTimeline stops and starts when slow motion loses and gets its au
 	playTicks(timeline, tick, recorder, 5);
 	REQUIRE(recorder.chunks.empty());
 	tick.slowMotion = true;
-	const Nanoseconds first = tick.videoTime;
+	const Nanoseconds first = tick.videoTime + tick.interval;
 	playTicks(timeline, tick, recorder, 10);
 	REQUIRE_FALSE(recorder.chunks.empty());
 	CHECK(recorder.chunks.front().time == first);
@@ -1595,7 +1609,7 @@ TEST_CASE("AudioTimeline stops and starts when slow motion loses and gets its au
 	// The silence is over whatever the rate that follows it.
 	tick.slowMotion = true;
 	tick.rate = GENERATE(500, 750);
-	const Nanoseconds start = atOnce ? end : tick.videoTime;
+	const Nanoseconds start = atOnce ? end : tick.videoTime + tick.interval;
 	const AudioTick again = tick;
 	playTicks(timeline, tick, recorder, 10);
 	REQUIRE(recorder.frames > stopped);

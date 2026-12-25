@@ -108,9 +108,10 @@ struct AudioTimelineConfig {
 // until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the sample
 // where the last one ended. What was pushed cannot be taken back, so when the audio stops
 // or moves elsewhere it first fades out from there. Audio that starts before the last has
-// played continues it, and any later one leaves a gap that OBS does not close. Slowed down,
-// the frames of a clip stay as they are and only declare a lower rate, which OBS resamples.
-// It never reads a clock and does not allocate after construction. Used from one thread.
+// played continues it. Any later one starts at the next tick, or further on to leave a gap
+// that OBS does not close. Slowed down, the frames of a clip stay as they are and only
+// declare a lower rate, which OBS resamples. It never reads a clock and does not allocate
+// after construction. Used from one thread.
 class AudioTimeline {
 public:
 	static constexpr size_t kMaxChunkFrames = 1024;
@@ -129,7 +130,7 @@ public:
 private:
 	bool playing() const noexcept { return ahead_ > 0; }
 	bool follows(const AudioTick &tick) const noexcept;
-	Nanoseconds nextStart(Nanoseconds videoTime) const noexcept;
+	Nanoseconds nextStart(Nanoseconds videoTime, Nanoseconds interval) const noexcept;
 	std::span<float> plane(size_t channel) noexcept
 	{
 		return std::span{samples_}.subspan(channel * planeFrames_, planeFrames_);
