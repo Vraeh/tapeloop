@@ -22,7 +22,8 @@ can still change from one version to the next.
   a hotkey.
 - A limit on the memory that the buffers and the current replay share, a quarter of the
   computer's memory by default. When the sources need more than the replay leaves them,
-  every buffer is shortened by the same share and the dock says so.
+  every buffer is shortened by the same share and the dock says so. Replays waiting for a
+  slow disk can take more on top of it.
 - An option, off by default, to keep the selected sources active while they are off air,
   for sources that only run while active. Its tooltip lists the sources it leaves out.
 - Automatic choice of the replay encoder: the hardware encoders of the graphics card
@@ -42,7 +43,8 @@ can still change from one version to the next.
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
   recording folder, with one folder per broadcast. They are listed again after a
-  restart.
+  restart. When the disk cannot keep up, some older replays still waiting may be left
+  unsaved, so that they do not fill the memory, and the dock then says so.
 - A list of the replays of every broadcast, newest first. They are checked when the list
   is read from disk, and one whose file is damaged, or whose footage files are missing,
   is marked and cannot be selected. Damage inside the footage is only found when it is

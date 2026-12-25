@@ -102,9 +102,14 @@ Each source's clip reaches back as far as its own buffer holds, so the replay is
 long as the longest buffer. A source whose buffer holds nothing is left out.
 
 Replays are written to a folder named after the scene collection and the start time
-of the broadcast, inside a `Tapeloop` folder in the recording folder of OBS. Without
-a recording folder in OBS the replay is not saved, it is listed as "not saved", and it
-plays only while the buffers still hold it. Replays stay on disk across restarts.
+of the broadcast, inside a `Tapeloop` folder in the recording folder of OBS. They stay
+on disk across restarts.
+
+Without a recording folder in OBS the replay is not saved. When the disk cannot keep up,
+some older replays still waiting to be written may be left unsaved too, so that they do
+not fill the memory. The dock says when that happens; see "Capture and saving" in
+[troubleshooting](troubleshooting.md#capture-and-saving). A replay that was not saved is
+listed as "not saved" and plays only while the buffers still hold it.
 
 The dock cannot delete a replay, and Tapeloop never deletes old ones. To free the
 space, close OBS and delete the folder of a whole broadcast, which takes the exports
@@ -349,7 +354,9 @@ its video at first and, as the video leaves the buffers and has to be read from 
 to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
 says that the current replay takes part of it. The buffers always keep at least half of
 the memory you set. A replay that needs more than the other half still plays, and then
-the total goes over it.
+the total goes over it. It can also go over it when the disk cannot keep up: the replays
+waiting to be saved can keep up to a quarter of the memory you set on top of it, and more
+while the disk stalls.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.
