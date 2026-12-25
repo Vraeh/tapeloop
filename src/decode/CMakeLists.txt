@@ -10,6 +10,8 @@ target_sources(
     FFmpegDecoder.cpp
     FFmpegDecoder.hpp
     FFmpegHeaders.hpp
+    FFmpegLog.cpp
+    FFmpegLog.hpp
     FFmpegVersion.cpp
     FFmpegVersion.hpp
     Mp4Writer.cpp

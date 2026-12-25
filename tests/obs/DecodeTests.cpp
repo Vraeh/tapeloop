@@ -6,6 +6,7 @@
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
 #include "ClipDecoder.hpp"
+#include "LogCounter.hpp"
 #include "Mp4Reader.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -17,8 +18,10 @@
 #include "core/SourceBuffer.hpp"
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/FFmpegHeaders.hpp"
+#include "decode/FFmpegLog.hpp"
 #include "decode/FFmpegVersion.hpp"
 #include "decode/Mp4Writer.hpp"
+#include "obs/DecoderLog.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -27,6 +30,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+#include <libavutil/log.h>
 #include <libavutil/mathematics.h>
 }
 
@@ -54,6 +58,7 @@ extern "C" {
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -81,6 +86,7 @@ using tapeloop::obs::SourceCapture;
 using tapeloop::obs::StartResult;
 using tapeloop::test::annexBUnits;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::LogCounter;
 using tapeloop::test::Mp4Edit;
 using tapeloop::test::Mp4Sample;
 using tapeloop::test::Mp4Track;
@@ -658,6 +664,30 @@ struct FFmpegLogCounter {
 	static inline FFmpegLogCounter *active = nullptr;
 };
 
+// FFmpeg's log in OBS's while alive, as the plugin has it.
+struct FFmpegLogInObs {
+	explicit FFmpegLogInObs(Nanoseconds interval)
+	{
+		tapeloop::decode::sendFFmpegLog(tapeloop::obs::logFFmpegLine, interval);
+	}
+	~FFmpegLogInObs() { av_log_set_callback(av_log_default_callback); }
+	FFmpegLogInObs(const FFmpegLogInObs &) = delete;
+	FFmpegLogInObs &operator=(const FFmpegLogInObs &) = delete;
+};
+
+// A slice that names a picture parameter set the stream does not have.
+std::vector<uint8_t> sliceWithoutParameters()
+{
+	tapeloop::test::NalUnitWriter slice({0x65});
+	slice.ue(0);
+	slice.ue(7);
+	slice.ue(9);
+	slice.bits(0x5a5a, 16);
+	std::vector<uint8_t> packet;
+	appendUnit(packet, slice.finish());
+	return packet;
+}
+
 } // namespace
 
 #ifdef _WIN32
@@ -702,6 +732,78 @@ TEST_CASE("the FFmpeg decoder says why its pictures are not on the GPU", "[decod
 	}
 }
 #endif
+
+TEST_CASE("FFmpeg's errors reach OBS's log once per interval", "[decode]")
+{
+	const std::vector<uint8_t> damaged = sliceWithoutParameters();
+	const H264Picture source = flatH264Picture(20, 15);
+	FFmpegDecoder decoder;
+	REQUIRE(decoder.open(VideoCodec::H264, source.config) == DecodeStatus::Ok);
+	const auto sendDamaged = [&](int packets) {
+		DecodedFrame frame;
+		for (int i = 0; i < packets; ++i) {
+			decoder.send(damaged, i, i);
+			while (decoder.receive(frame) == DecodeStatus::Ok) {
+				decoder.release(frame);
+			}
+		}
+	};
+	LogCounter said("[tapeloop] FFmpeg: ");
+	{
+		const FFmpegLogInObs log(1h);
+		sendDamaged(100);
+		CHECK(said.lines == 1);
+		CHECK(said.last.find("[h264 @ ") != std::string::npos);
+		CHECK(said.last.find("non-existing PPS 9 referenced") != std::string::npos);
+	}
+	{
+		const FFmpegLogInObs log(0ns);
+		sendDamaged(5);
+		CHECK(said.lines >= 6);
+	}
+	// What the module leaves when it is unloaded.
+	const int before = said.lines;
+	tapeloop::decode::sendFFmpegLog(nullptr);
+	sendDamaged(5);
+	av_log_set_callback(av_log_default_callback);
+	CHECK(said.lines == before);
+}
+
+TEST_CASE("FFmpeg's lines in OBS's log are paced by severity and hold only text", "[decode]")
+{
+	LogCounter said("[tapeloop] FFmpeg: ");
+	{
+		const FFmpegLogInObs log(1h);
+		av_log(nullptr, AV_LOG_INFO, "nothing to worry about\n");
+		av_log(nullptr, AV_LOG_VERBOSE, "nor this\n");
+		CHECK(said.lines == 0);
+		// A warning does not keep an error out, from whichever thread it comes.
+		av_log(nullptr, AV_LOG_WARNING, "a warning\n");
+		CHECK(said.last == "[tapeloop] FFmpeg: a warning");
+		std::vector<std::thread> threads;
+		for (int i = 0; i < 4; ++i) {
+			threads.emplace_back([] {
+				for (int line = 0; line < 250; ++line) {
+					av_log(nullptr, AV_LOG_ERROR, "an error\n");
+				}
+			});
+		}
+		for (std::thread &thread : threads) {
+			thread.join();
+		}
+		CHECK(said.lines == 2);
+		CHECK(said.last == "[tapeloop] FFmpeg: an error");
+	}
+	{
+		const FFmpegLogInObs log(0ns);
+		av_log(nullptr, AV_LOG_ERROR, "%s", "of a file: %s%n \x1b[31m\r\n12:00 a line of its own\xc3\xb1\n");
+		CHECK(said.last == "[tapeloop] FFmpeg: of a file: %s%n ?[31m??12:00 a line of its own??");
+		av_log(nullptr, AV_LOG_ERROR, "%s\n", std::string(100'000, 'x').c_str());
+		CHECK(said.last == "[tapeloop] FFmpeg: " + std::string(511, 'x'));
+	}
+	tapeloop::obs::logFFmpegLine("an error", 3);
+	CHECK(said.last == "[tapeloop] FFmpeg: an error (3 more since this was last said)");
+}
 
 TEST_CASE("the FFmpeg decoder takes pictures up to 8K and refuses larger ones", "[decode]")
 {

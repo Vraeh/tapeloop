@@ -3,9 +3,11 @@
 
 #ifdef TAPELOOP_FFMPEG
 #include "decode/FFmpegDecoder.hpp"
+#include "decode/FFmpegLog.hpp"
 #include "decode/FFmpegVersion.hpp"
 #endif
 #include "obs/CaptureOutput.hpp"
+#include "obs/DecoderLog.hpp"
 #include "obs/FrontendBridge.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/RenderAdapter.hpp"
@@ -80,6 +82,9 @@ const char *obs_module_description()
 
 bool obs_module_load()
 {
+#ifdef TAPELOOP_FFMPEG
+	tapeloop::decode::sendFFmpegLog(tapeloop::obs::logFFmpegLine);
+#endif
 	try {
 		tapeloop::obs::registerCaptureOutput();
 		tapeloop::obs::registerReplaySource(replayDecoders());
@@ -108,5 +113,8 @@ void obs_module_unload()
 	} catch (...) {
 		obs_log(LOG_ERROR, "could not stop cleanly");
 	}
+#ifdef TAPELOOP_FFMPEG
+	tapeloop::decode::sendFFmpegLog(nullptr);
+#endif
 	obs_log(LOG_INFO, "plugin unloaded");
 }
