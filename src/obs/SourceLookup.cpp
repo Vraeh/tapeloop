@@ -3,6 +3,8 @@
 
 #include "obs/SourceLookup.hpp"
 
+#include "obs/ReplayView.hpp"
+
 #include <util/platform.h>
 
 #include <cstring>
@@ -20,6 +22,11 @@ OBSSourceAutoRelease sourceByUuid(const char *uuid)
 bool showable(obs_source_t *source)
 {
 	if (!source || obs_source_removed(source) || obs_obj_is_private(source) || obs_source_is_group(source)) {
+		return false;
+	}
+	// A replay view as an overlay would draw the replay a second time, inside its box.
+	const char *id = obs_source_get_unversioned_id(source);
+	if (id && std::strcmp(id, kReplayViewId) == 0) {
 		return false;
 	}
 	const obs_source_type type = obs_source_get_type(source);

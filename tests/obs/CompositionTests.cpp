@@ -12,6 +12,7 @@
 #include "obs/CaptureManager.hpp"
 #include "obs/Composition.hpp"
 #include "obs/OverlayOpacity.hpp"
+#include "obs/ReplayView.hpp"
 #include "obs/SettingsData.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -33,8 +34,10 @@ using tapeloop::OverlaySettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::Composition;
 using tapeloop::obs::kOverlayOpacityId;
+using tapeloop::obs::kReplayViewId;
 using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
+using tapeloop::obs::registerReplayView;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
@@ -338,6 +341,9 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
 	OBSSourceAutoRelease silence = obs_source_create(tapeloop::test::kSilenceId, "Silence", nullptr, nullptr);
 	REQUIRE(silence);
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
 	Composition composition(replay);
 	const tapeloop::test::LogCounter said("is not in this scene collection");
 
@@ -346,7 +352,8 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	OverlayItem gone;
 	gone.uuid = "9f1c0a7e-0000-4000-8000-000000000002";
 	gone.name = "Gone";
-	// Neither the composition itself nor a source without video can be an overlay.
+	// Neither the composition itself, a source without video nor a replay view can be an
+	// overlay.
 	OverlayItem itself;
 	itself.uuid = obs_source_get_uuid(composition.source());
 	// libobs alone would read past an empty key and take the longer one for the logo.
@@ -354,15 +361,15 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	empty.name = "Empty";
 	OverlayItem longer = overlayOf(logo);
 	longer.uuid += "0";
-	overlays.items = {gone, overlayOf(silence), itself, empty, longer, overlayOf(logo)};
+	overlays.items = {gone, overlayOf(silence), itself, empty, longer, overlayOf(view), overlayOf(logo)};
 	composition.setOverlays(overlays);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
-	CHECK(said.lines == 5);
+	CHECK(said.lines == 6);
 
 	// Nothing changed, so nothing is built or said again.
 	composition.apply();
-	CHECK(said.lines == 5);
+	CHECK(said.lines == 6);
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of", "[obs][composition]")
@@ -593,6 +600,27 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source whose plugin did not load i
 	scoreboard = obs_load_source(saved);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, scoreboard});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a loaded overlay is found again by its name, but never as a replay view",
+		 "[obs][composition]")
+{
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+	const OBSDataAutoRelease collection = obs_data_create_from_json(R"({"tapeloop": {"version": 1,
+		"overlays": {"items": [{"uuid": "9f1c0a7e-0000-4000-8000-000000000007", "name": "Logo"},
+		{"uuid": "9f1c0a7e-0000-4000-8000-000000000008", "name": "View"}]}}})");
+	REQUIRE(collection);
+
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	const OverlaySettings &got = manager.settings().overlays;
+	REQUIRE(got.items.size() == 2);
+	CHECK(got.items[0].uuid == obs_source_get_uuid(logo));
+	CHECK(got.items[1].uuid == "9f1c0a7e-0000-4000-8000-000000000008");
 }
 
 TEST_CASE_METHOD(ObsFixture, "a damaged saved overlay keeps the defaults of what it got wrong", "[obs][composition]")
