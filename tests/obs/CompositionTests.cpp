@@ -790,13 +790,20 @@ TEST_CASE_METHOD(ObsFixture, "a composition takes the first kMaxOverlays overlay
 		 "[obs][composition]")
 {
 	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
-	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	std::vector<OBSSourceAutoRelease> logos;
 	OverlaySettings overlays;
-	overlays.items.assign(kMaxOverlays + 8, overlayOf(logo));
+	std::vector<obs_source_t *> kept{replay};
+	for (size_t i = 0; i < kMaxOverlays + 8; ++i) {
+		logos.push_back(createTestPattern(16, 16, ("Logo " + std::to_string(i)).c_str()));
+		overlays.items.push_back(overlayOf(logos.back()));
+		if (i < kMaxOverlays) {
+			kept.push_back(logos.back());
+		}
+	}
 	Composition composition(replay);
 	composition.setOverlays(overlays);
 	composition.apply();
-	CHECK(itemsOf(composition.source()).size() == kMaxOverlays + 1);
+	CHECK(sourcesOf(composition.source()) == kept);
 
 	composition.setOverlays({});
 	composition.apply();
