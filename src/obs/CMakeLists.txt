@@ -24,6 +24,8 @@ target_sources(
     PictureRenderer.hpp
     ProfileHotkeys.cpp
     ProfileHotkeys.hpp
+    ProgramWalk.cpp
+    ProgramWalk.hpp
     RenderAdapter.cpp
     RenderAdapter.hpp
     ReplayHotkeys.cpp
