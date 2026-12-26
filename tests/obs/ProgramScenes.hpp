@@ -66,4 +66,7 @@ private:
 // An input with audio only and no samples.
 OBSSourceAutoRelease silence(const char *name);
 
+// A transition without sound, in place of OBS's, which the harness does not load.
+OBSSourceAutoRelease plainTransition(const char *name);
+
 } // namespace tapeloop::test

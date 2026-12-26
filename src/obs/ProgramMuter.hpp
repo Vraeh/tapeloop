@@ -54,6 +54,9 @@ public:
 	// Gives the program back. Every way off air calls it, so it can come more than once,
 	// and with nothing muted.
 	void restore() noexcept;
+	// Walks the program again if a replay with sound is on air, and does nothing at any
+	// other time. For what OBS says that can come with a source going live.
+	void programChanged() noexcept;
 	// Called every second or so. Between replays it only tells the changes that wait, reads
 	// again what load() could not and asks for the save that takes the mutes made here out
 	// of the collection's file.
@@ -98,6 +101,8 @@ private:
 	bool readJournal() noexcept;
 	void askForSave() noexcept;
 
+	void hearProgram() noexcept;
+	void stopHearingProgram() noexcept;
 	std::vector<WalkedSource> walk() noexcept;
 	std::vector<WalkedSource> listenAndLook(const std::vector<OBSSourceAutoRelease> &sources);
 	void listenTo(obs_source_t *source);
@@ -107,6 +112,9 @@ private:
 	void logChanges() noexcept;
 
 	static void muteChanged(void *param, calldata_t *data) noexcept;
+	static void channelChanged(void *param, calldata_t *data) noexcept;
+	static void transitionStarted(void *param, calldata_t *data) noexcept;
+	void askForWalk() noexcept;
 	void askForPass() noexcept;
 	static void toUiThread(void *param) noexcept;
 	static void runPass(void *param) noexcept;
@@ -124,6 +132,14 @@ private:
 	// The names of what was muted and unmuted here since the last line in the log.
 	std::string mutedNames_;
 	std::string unmutedNames_;
+
+	// Connected while the replay is on air: to every channel, and to the transition on the
+	// program's, which OBS changes for one of the scene's own. As with the sources, no
+	// reference is kept.
+	bool hearsChannels_ = false;
+	OBSSignal channels_;
+	signal_handler_t *transitionSignals_ = nullptr;
+	OBSSignal transition_;
 
 	// Held only to write or take a notice. libobs calls the handler with the lock of the
 	// signal held, which connecting and disconnecting wait for.

@@ -154,11 +154,19 @@ void ProgramMuter::restore() noexcept
 	// A walk is for the copies made during the replay, so one is enough.
 	std::vector<WalkedSource> walked;
 	if (std::exchange(onAir_, false)) {
+		stopHearingProgram();
 		walked = walk();
 	}
 	tellNotices();
 	saveNeeded_ = policy_.restore(walked) || saveNeeded_;
 	logChanges();
+}
+
+void ProgramMuter::programChanged() noexcept
+{
+	if (onAir_) {
+		walkAgain();
+	}
 }
 
 void ProgramMuter::poll() noexcept
@@ -215,7 +223,8 @@ void ProgramMuter::release() noexcept
 	onAir_ = false;
 	unread_ = nullptr;
 	saveNeeded_ = false;
-	// This waits for a handler that is running, and none runs after it.
+	// Each waits for a handler that is running, and none runs after it.
+	stopHearingProgram();
 	for (auto &[uuid, listener] : listeners_) {
 		listener.connection.Disconnect();
 		listener.signals = nullptr;
@@ -296,6 +305,33 @@ void ProgramMuter::askForSave() noexcept
 	}
 }
 
+// The transition is looked at again on each walk, and the change of the channel it came
+// with asked for one, which runs once whoever changed it has also started it.
+void ProgramMuter::hearProgram() noexcept
+{
+	if (!std::exchange(hearsChannels_, true)) {
+		channels_.Connect(obs_get_signal_handler(), "channel_change", channelChanged, this);
+	}
+	const OBSSourceAutoRelease program = obs_get_output_source(0);
+	signal_handler_t *signals = program ? obs_source_get_signal_handler(program) : nullptr;
+	if (signals == transitionSignals_) {
+		return;
+	}
+	transition_.Disconnect();
+	if (signals) {
+		transition_.Connect(signals, "transition_start", transitionStarted, this);
+	}
+	transitionSignals_ = signals;
+}
+
+void ProgramMuter::stopHearingProgram() noexcept
+{
+	channels_.Disconnect();
+	hearsChannels_ = false;
+	transition_.Disconnect();
+	transitionSignals_ = nullptr;
+}
+
 // Without memory for it the walk is empty, and what is held is still given back.
 std::vector<WalkedSource> ProgramMuter::walk() noexcept
 {
@@ -303,6 +339,9 @@ std::vector<WalkedSource> ProgramMuter::walk() noexcept
 	// Nothing was muted since the collection came.
 	if (!onAir_ && listeners_.empty()) {
 		return {};
+	}
+	if (onAir_) {
+		hearProgram();
 	}
 	try {
 		return listenAndLook(programSources(airChannel_));
@@ -439,6 +478,33 @@ void ProgramMuter::muteChanged(void *param, calldata_t *data) noexcept
 	}
 }
 
+// Any thread, with the lock of the channels held and before the channel has its new source.
+void ProgramMuter::channelChanged(void *param, calldata_t *data) noexcept
+{
+	auto &muter = *static_cast<ProgramMuter *>(param);
+	if (calldata_int(data, "channel") != muter.airChannel_) {
+		muter.askForWalk();
+	}
+}
+
+// Any thread, once both sides of the transition are live.
+void ProgramMuter::transitionStarted(void *param, calldata_t *) noexcept
+{
+	static_cast<ProgramMuter *>(param)->askForWalk();
+}
+
+void ProgramMuter::askForWalk() noexcept
+{
+	bool ask = false;
+	{
+		const std::lock_guard lock(mutex_);
+		ask = !std::exchange(passAsked_, true);
+	}
+	if (ask) {
+		askForPass();
+	}
+}
+
 // By way of the destruction thread: a UI task asked for on the UI thread runs at once,
 // inside whatever is changing the mute, and a graphics one with a lock held that another
 // can wait for with the signal's. Without memory for it, the next poll tells.
@@ -458,9 +524,20 @@ void ProgramMuter::toUiThread(void *param) noexcept
 void ProgramMuter::runPass(void *param) noexcept
 {
 	const std::unique_ptr<Pass> pass(static_cast<Pass *>(param));
-	if (!pass->alive.expired()) {
-		pass->muter->tellNotices();
-		pass->muter->logChanges();
+	if (pass->alive.expired()) {
+		return;
+	}
+	ProgramMuter &muter = *pass->muter;
+	{
+		// First, so that what goes live during the walk asks for another.
+		const std::lock_guard lock(muter.mutex_);
+		muter.passAsked_ = false;
+	}
+	if (muter.onAir_) {
+		muter.walkAgain();
+	} else {
+		muter.tellNotices();
+		muter.logChanges();
 	}
 }
 

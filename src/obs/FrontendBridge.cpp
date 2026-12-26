@@ -197,6 +197,11 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 		case OBS_FRONTEND_EVENT_TRANSITION_STOPPED:
 			handleAirEvent(AirEvent::ProgramTransitionStopped, *bridge.sequence_, manager, bridge.muter_);
 			break;
+		case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+		case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+		case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
+			handleAirEvent(AirEvent::ProgramChanged, *bridge.sequence_, manager, bridge.muter_);
+			break;
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
 			handleAirEvent(AirEvent::CollectionChanging, *bridge.sequence_, manager, bridge.muter_);
 			break;

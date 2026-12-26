@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <thread>
 #include <utility>
 
@@ -52,6 +53,30 @@ void walkWatched(void *data, obs_source_enum_proc_t, void *) noexcept
 }
 
 void renderWatched(void *, gs_effect_t *) noexcept {}
+
+constexpr const char *kTransitionId = "tapeloop_test_transition";
+
+const char *transitionName(void *) noexcept
+{
+	return "Tapeloop test transition";
+}
+
+void *createTransition(obs_data_t *, obs_source_t *source) noexcept
+{
+	return source;
+}
+
+void destroyTransition(void *) noexcept {}
+
+void renderTransition(void *data, gs_effect_t *) noexcept
+{
+	obs_transition_video_render(static_cast<obs_source_t *>(data), nullptr);
+}
+
+bool renderTransitionAudio(void *, uint64_t *, obs_source_audio_mix *, uint32_t, size_t, size_t) noexcept
+{
+	return false;
+}
 
 } // namespace
 
@@ -116,6 +141,23 @@ OBSSourceAutoRelease silence(const char *name)
 	OBSSourceAutoRelease source = obs_source_create(kSilenceId, name, nullptr, nullptr);
 	REQUIRE(source);
 	return source;
+}
+
+OBSSourceAutoRelease plainTransition(const char *name)
+{
+	obs_source_info info = {};
+	info.id = kTransitionId;
+	info.type = OBS_SOURCE_TYPE_TRANSITION;
+	info.get_name = transitionName;
+	info.create = createTransition;
+	info.destroy = destroyTransition;
+	info.video_render = renderTransition;
+	info.audio_render = renderTransitionAudio;
+	obs_register_source(&info);
+
+	OBSSourceAutoRelease transition = obs_source_create_private(kTransitionId, name, nullptr);
+	REQUIRE(transition);
+	return transition;
 }
 
 } // namespace tapeloop::test

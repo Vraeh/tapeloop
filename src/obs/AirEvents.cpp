@@ -82,7 +82,12 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 	case AirEvent::ProgramTransitionStopped:
 		if (programIsBlack()) {
 			sequence.programWentBlack();
+		} else {
+			muter.programChanged();
 		}
+		break;
+	case AirEvent::ProgramChanged:
+		muter.programChanged();
 		break;
 	}
 }

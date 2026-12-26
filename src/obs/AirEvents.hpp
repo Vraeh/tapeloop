@@ -22,6 +22,9 @@ enum class AirEvent {
 	Exit,
 	BuffersStopped,
 	ProgramTransitionStopped,
+	// Another scene is on the program, or the frontend put copies of its own there, as
+	// studio mode does.
+	ProgramChanged,
 };
 
 // Answers the event, on the UI thread. Apart from the frontend bridge because the libobs

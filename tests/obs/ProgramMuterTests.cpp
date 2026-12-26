@@ -49,10 +49,12 @@ using tapeloop::test::kToneId;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::OnChannel;
+using tapeloop::test::plainTransition;
 using tapeloop::test::Scene;
 using tapeloop::test::silence;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
+using tapeloop::test::WalkWatch;
 
 namespace {
 
@@ -105,6 +107,22 @@ struct Match {
 		scene.add(nested.source());
 	}
 };
+
+// The channel of a device that the user turns on in the settings of OBS.
+constexpr uint32_t kOtherDevice = 5;
+
+// Has the program show its scene through a transition, as the frontend does.
+void showThrough(obs_source_t *transition, const Scene &scene)
+{
+	obs_transition_set(transition, scene.source());
+	obs_set_output_source(0, transition);
+}
+
+// Starts one that is not over before the test is.
+void goTo(const Scene &scene, obs_source_t *transition)
+{
+	CHECK(obs_transition_start(transition, OBS_TRANSITION_MODE_AUTO, 3600000, scene.source()));
+}
 
 // Every source of the scene collection that OBS shows as muted.
 Names muted()
@@ -460,6 +478,196 @@ TEST_CASE_METHOD(ObsFixture, "what goes live during a replay with sound is muted
 	CHECK(muted() == Names{});
 }
 
+TEST_CASE_METHOD(ObsFixture, "what a transition brings during a replay with sound is muted as it starts", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	const Match match;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease music = silence("Music");
+	interval.add(music);
+	const Scene studio("Studio");
+	const OBSSourceAutoRelease commentator = silence("Commentator");
+	studio.add(commentator);
+	const OBSSourceAutoRelease users = plainTransition("User's");
+	showThrough(users, match.scene);
+	const OBSSourceAutoRelease scenesOwn = plainTransition("Scene's own");
+	const LogCounter mutedLines("Muted %s");
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+
+	obs_source_t *running = nullptr;
+	SECTION("the transition that the program has")
+	{
+		running = users;
+		doOn(anotherThread, [&] { goTo(interval, users); });
+	}
+	SECTION("one that takes its place for a scene of its own")
+	{
+		running = scenesOwn;
+		doOn(anotherThread, [&] {
+			showThrough(scenesOwn, match.scene);
+			goTo(interval, scenesOwn);
+		});
+	}
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Music"});
+
+	doOn(anotherThread, [&] { goTo(studio, running); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Commentator", "Desktop", "Guest", "Music"});
+	CHECK(obs_transition_get_time(running) < 0.5f);
+	muter.poll();
+	muter.poll();
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(mutedLines.lines == 3);
+
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what comes on a channel of its own during a replay with sound is muted", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	const OBSSourceAutoRelease before = silence("Before");
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	doOn(anotherThread, [&] {
+		obs_set_output_source(kOtherDevice, before);
+		obs_set_output_source(kOtherDevice, microphone);
+	});
+	const OnChannel other(kOtherDevice, microphone);
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Microphone"});
+
+	// The replay changes its own at each of its parts.
+	const OBSSourceAutoRelease outro = silence("Outro");
+	doOn(anotherThread, [&] { obs_set_output_source(kAirChannel, outro); });
+	CHECK(UiThread::pendingPasses() == 0);
+	muter.poll();
+	CHECK_FALSE(obs_source_muted(outro));
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what goes live as the program is looked at is muted too", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	const OBSSourceAutoRelease other = silence("Other");
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	// On a channel that the walk has been through when it comes to this one.
+	bool turnOn = false;
+	const WalkWatch watch(kOtherDevice + 1, [&] {
+		if (std::exchange(turnOn, false)) {
+			obs_set_output_source(kOtherDevice, microphone);
+		}
+	});
+	UiThread::runPasses();
+	obs_set_output_source(kOtherDevice, other);
+	REQUIRE(UiThread::pendingPasses() == 1);
+	turnOn = true;
+	UiThread::runPasses();
+	REQUIRE_FALSE(turnOn);
+	// The pass it asked for may have come in time to run with the first.
+	UiThread::runPasses();
+	CHECK(obs_source_muted(microphone));
+	CHECK(UiThread::pendingPasses() == 0);
+	muter.restore();
+	CHECK(muted() == Names{});
+	obs_set_output_source(kOtherDevice, nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS says what else goes live during a replay with sound", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	const Match match;
+	const OBSSourceAutoRelease late = silence("Late");
+	Plugin plugin;
+	int walks = 0;
+	const WalkWatch watch(kOtherDevice, [&] { ++walks; });
+	const AirEvent event = GENERATE(AirEvent::ProgramTransitionStopped, AirEvent::ProgramChanged);
+	CAPTURE(static_cast<int>(event));
+	plugin.answer(event);
+	CHECK(walks == 0);
+
+	plugin.muter.start();
+	match.scene.add(late);
+	REQUIRE_FALSE(obs_source_muted(late));
+	plugin.answer(event);
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Late"});
+	plugin.muter.restore();
+	CHECK(muted() == Names{});
+
+	walks = 0;
+	plugin.answer(event);
+	CHECK(walks == 0);
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay with sound", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	OBSWeakSourceAutoRelease transition;
+	{
+		const Match match;
+		const Scene interval("Interval");
+		const OBSSourceAutoRelease users = plainTransition("User's");
+		transition = obs_source_get_weak_source(users);
+		showThrough(users, match.scene);
+		const OBSSourceAutoRelease microphone = silence("Microphone");
+		const auto passesAfterStart = [&] {
+			goTo(interval, users);
+			return UiThread::pendingPasses();
+		};
+		const auto passesAfterChange = [&] {
+			const OnChannel other(kOtherDevice, microphone);
+			return UiThread::pendingPasses();
+		};
+		CHECK(passesAfterStart() == 0);
+		CHECK(passesAfterChange() == 0);
+		for (const bool again : {false, true}) {
+			CAPTURE(again);
+			plugin.muter.start();
+			CHECK(passesAfterStart() == 1);
+			UiThread::runPasses();
+			CHECK(passesAfterChange() == 1);
+			UiThread::runPasses();
+			if (!again) {
+				plugin.muter.restore();
+				CHECK(passesAfterStart() == 0);
+				CHECK(passesAfterChange() == 0);
+			}
+		}
+		const bool released = GENERATE(false, true);
+		CAPTURE(released);
+		if (released) {
+			plugin.muter.release();
+		} else {
+			plugin.answer(GENERATE(AirEvent::CollectionChanging, AirEvent::ScriptingShutdown,
+					       AirEvent::CollectionCleanup, AirEvent::Exit));
+		}
+		CHECK(passesAfterStart() == 0);
+		CHECK(passesAfterChange() == 0);
+	}
+	obs_wait_for_destroy_queue();
+	CHECK(obs_weak_source_expired(transition));
+}
+
 TEST_CASE_METHOD(ObsFixture, "a copy made during the replay is given back too", "[obs][mute]")
 {
 	const UiThread ui;
@@ -644,6 +852,89 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread whose signal it wa
 		script.join();
 		CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
 	}
+}
+
+// The same of what OBS signals of the program, for which it can hold the lock of the
+// channels too.
+TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the program", "[obs][mute]")
+{
+	const bool byTransition = GENERATE(false, true);
+	CAPTURE(byTransition);
+	const UiThread ui;
+	const Match match;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease music = silence("Music");
+	interval.add(music);
+	const OBSSourceAutoRelease users = plainTransition("User's");
+	showThrough(users, match.scene);
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	ProgramMuter muter(kAirChannel, [] {});
+
+	// Listens before the muter does, which is told once this returns.
+	std::atomic<bool> signaling{false};
+	const OBSSignal slow(
+		byTransition ? obs_source_get_signal_handler(users) : obs_get_signal_handler(),
+		byTransition ? "transition_start" : "channel_change",
+		[](void *param, calldata_t *) noexcept {
+			if (!static_cast<std::atomic<bool> *>(param)->exchange(true)) {
+				// Enough for the UI thread to come to wait for the signal.
+				std::this_thread::sleep_for(100ms);
+			}
+		},
+		&signaling);
+	std::thread script;
+	const auto changeMeanwhile = [&] {
+		script = std::thread([&] {
+			if (byTransition) {
+				goTo(interval, users);
+			} else {
+				obs_set_output_source(kOtherDevice, microphone);
+			}
+		});
+		CHECK(waitFor([&] { return signaling.load(); }, 10s));
+	};
+	const std::string brought = byTransition ? "Music" : "Microphone";
+
+	SECTION("as it begins to listen")
+	{
+		changeMeanwhile();
+		muter.start();
+		script.join();
+		UiThread::runPasses();
+		CHECK(muted() == Names{"Camera", "Desktop", "Guest", brought});
+		muter.restore();
+		CHECK(muted() == Names{});
+	}
+	SECTION("as it looks at the program")
+	{
+		muter.start();
+		changeMeanwhile();
+		muter.poll();
+		script.join();
+		UiThread::runPasses();
+		CHECK(muted() == Names{"Camera", "Desktop", "Guest", brought});
+		muter.restore();
+		CHECK(muted() == Names{});
+	}
+	SECTION("as the program is given back")
+	{
+		muter.start();
+		changeMeanwhile();
+		muter.restore();
+		script.join();
+		UiThread::runPasses();
+		CHECK(muted() == Names{});
+	}
+	SECTION("as it lets go of the scene collection")
+	{
+		muter.start();
+		changeMeanwhile();
+		muter.release();
+		script.join();
+		UiThread::runPasses();
+		CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	}
+	obs_set_output_source(kOtherDevice, nullptr);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a change made on hearing a mute of ours stands", "[obs][mute]")
@@ -1045,10 +1336,14 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	const Match match;
 	const OBSSourceAutoRelease users = silence("User's");
 	match.scene.add(users);
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease transition = plainTransition("Program");
+	showThrough(transition, match.scene);
+	const OBSSourceAutoRelease microphone = silence("Microphone");
 	ProgramMuter muter(kAirChannel, [] {});
 
 	std::atomic<bool> stop{false};
-	std::atomic<int> running{3};
+	std::atomic<int> running{5};
 	std::thread mutes([&] {
 		for (bool mute = true; !stop; mute = !mute) {
 			obs_source_set_muted(users, mute);
@@ -1078,6 +1373,22 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 		--running;
 	});
 
+	std::thread devices([&] {
+		while (!stop) {
+			const OnChannel device(kOtherDevice, microphone);
+			std::this_thread::sleep_for(500us);
+		}
+		--running;
+	});
+	std::thread cuts([&] {
+		for (bool away = true; !stop; away = !away) {
+			obs_transition_start(transition, OBS_TRANSITION_MODE_AUTO, 3600000,
+					     away ? interval.source() : match.scene.source());
+			std::this_thread::sleep_for(2ms);
+		}
+		--running;
+	});
+
 	const auto end = std::chrono::steady_clock::now() + 1s;
 	int airings = 0;
 	bool allMuted = true;
@@ -1099,6 +1410,8 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	mutes.join();
 	renames.join();
 	comesAndGoes.join();
+	devices.join();
+	cuts.join();
 	CHECK(airings > 10);
 	CHECK(allMuted);
 	muter.poll();

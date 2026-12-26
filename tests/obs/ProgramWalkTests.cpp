@@ -30,6 +30,7 @@ using tapeloop::test::kTestPatternId;
 using tapeloop::test::kToneId;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::OnChannel;
+using tapeloop::test::plainTransition;
 using tapeloop::test::Scene;
 using tapeloop::test::silence;
 using tapeloop::test::waitFor;
@@ -37,44 +38,6 @@ using tapeloop::test::waitFor;
 namespace {
 
 using Names = std::vector<std::string>;
-
-constexpr const char *kTransitionId = "tapeloop_test_transition";
-
-const char *transitionName(void *) noexcept
-{
-	return "Tapeloop test transition";
-}
-
-void *createTransition(obs_data_t *, obs_source_t *source) noexcept
-{
-	return source;
-}
-
-void destroyTransition(void *) noexcept {}
-
-void renderTransition(void *data, gs_effect_t *) noexcept
-{
-	obs_transition_video_render(static_cast<obs_source_t *>(data), nullptr);
-}
-
-bool renderTransitionAudio(void *, uint64_t *, obs_source_audio_mix *, uint32_t, size_t, size_t) noexcept
-{
-	return false;
-}
-
-// Stands in for OBS's transitions, which the harness does not load.
-void registerTransition()
-{
-	obs_source_info info = {};
-	info.id = kTransitionId;
-	info.type = OBS_SOURCE_TYPE_TRANSITION;
-	info.get_name = transitionName;
-	info.create = createTransition;
-	info.destroy = destroyTransition;
-	info.video_render = renderTransition;
-	info.audio_render = renderTransitionAudio;
-	obs_register_source(&info);
-}
 
 // Holds a source active, as a capture does with a source that nothing shows.
 class HeldActive {
@@ -130,7 +93,6 @@ bool contains(const Names &names, const char *name)
 
 TEST_CASE_METHOD(ObsFixture, "the walk finds what OBS mixes into the program", "[obs][mute]")
 {
-	registerTransition();
 	const Scene match("Match");
 	const Scene nested("Nested");
 	const OBSSourceAutoRelease camera = silence("Camera");
@@ -154,8 +116,7 @@ TEST_CASE_METHOD(ObsFixture, "the walk finds what OBS mixes into the program", "
 	match.add(trackless);
 	obs_sceneitem_t *hiddenItem = match.add(hidden);
 
-	const OBSSourceAutoRelease transition = obs_source_create_private(kTransitionId, "Program", nullptr);
-	REQUIRE(transition);
+	const OBSSourceAutoRelease transition = plainTransition("Program");
 	obs_transition_set(transition, match.source());
 	const OnChannel program(0, transition);
 	const OnChannel globalDevice(3, desktop);
