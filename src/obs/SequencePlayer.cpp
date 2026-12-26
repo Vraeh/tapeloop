@@ -5,6 +5,7 @@
 
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/Text.hpp"
 #include "obs/ReplaySource.hpp"
 
 #include <util/base.h>
@@ -14,17 +15,18 @@
 #include <cstdlib>
 #include <new>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace tapeloop::obs {
 namespace {
 
-bool nameBefore(const std::string &a, const std::string &b)
+std::string lowered(std::string_view name)
 {
-	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-					    [](unsigned char x, unsigned char y) {
-						    return std::tolower(x) < std::tolower(y);
-					    });
+	std::string lower(name);
+	std::transform(lower.begin(), lower.end(), lower.begin(),
+		       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return lower;
 }
 
 std::shared_ptr<const ReplayFiles> filesOf(const Replay &replay, const std::shared_ptr<const ReplayIndex> &index)
@@ -52,6 +54,34 @@ size_t framesOf(const StoredSource &source)
 	return static_cast<size_t>(
 		std::count_if(source.frameTimes.begin(), source.frameTimes.end(),
 			      [&](Nanoseconds time) { return time >= source.in && time <= source.out; }));
+}
+
+// The sources with at least two frames, by name. One without a key cannot be in the
+// sequence, and of several with one key load() plays the first. A damaged or crafted file
+// can have longer names than the writer stores, too long to compare on every refresh of
+// the dock, and so many sources that lowering their names at each comparison of the sort
+// would hold up the UI for seconds.
+std::vector<ReplaySource> playableOf(const ReplayIndex &index)
+{
+	struct Named {
+		std::string lower;
+		ReplaySource source;
+	};
+	std::vector<Named> named;
+	std::unordered_set<std::string_view> keys;
+	for (const StoredSource &source : index.sources) {
+		if (!source.key.empty() && keys.insert(source.key).second && framesOf(source) >= 2) {
+			const std::string_view name = utf8Prefix(source.name, kMaxSourceNameBytes);
+			named.push_back({lowered(name), {source.key, std::string(name)}});
+		}
+	}
+	std::stable_sort(named.begin(), named.end(), [](const Named &a, const Named &b) { return a.lower < b.lower; });
+	std::vector<ReplaySource> playable;
+	playable.reserve(named.size());
+	for (Named &entry : named) {
+		playable.push_back(std::move(entry.source));
+	}
+	return playable;
 }
 
 } // namespace
@@ -169,26 +199,19 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
 
+	std::vector<ReplaySource> playable = playableOf(*index);
 	std::vector<std::string> sources;
-	std::vector<const StoredSource *> joining;
-	for (const StoredSource &source : index->sources) {
-		if (framesOf(source) < 2) {
-			continue;
-		}
+	std::vector<SequenceEntry> joining;
+	for (const ReplaySource &source : playable) {
 		sources.push_back(source.key);
 		if (!state_.sequence().indexOf(source.key)) {
-			joining.push_back(&source);
+			joining.push_back({source.key, true});
 		}
 	}
 	if (!joining.empty()) {
-		std::stable_sort(joining.begin(), joining.end(), [](const StoredSource *a, const StoredSource *b) {
-			return nameBefore(a->name, b->name);
-		});
 		const std::span<const SequenceEntry> listed = state_.sequence().entries();
 		std::vector<SequenceEntry> entries(listed.begin(), listed.end());
-		for (const StoredSource *source : joining) {
-			entries.push_back({source->key, true});
-		}
+		entries.insert(entries.end(), joining.begin(), joining.end());
 		state_.setEntries(std::move(entries));
 	}
 	air_.prepare();
@@ -212,6 +235,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	files_ = std::move(files);
 	index_ = std::move(index);
 	live_ = std::move(live);
+	playable_ = std::move(playable);
 	anyLoaded_ = false;
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
@@ -434,6 +458,7 @@ void SequencePlayer::cueCurrent()
 		live_ = ahead_.live;
 		files_ = ahead_.files;
 		index_ = ahead_.index;
+		playable_ = playableOf(*index_);
 		// Last, so that a replay is looked at again after a failure on the way.
 		replay_ = id;
 	}
@@ -458,6 +483,16 @@ void SequencePlayer::cueCurrent()
 	watching_.store(true, std::memory_order_relaxed);
 }
 
+std::span<const ReplaySource> SequencePlayer::replaySources() const noexcept
+{
+	// One that was not saved stays cued once the buffers let go of it, though it can no longer
+	// go on air.
+	if (state_.phase() == AirPhase::Live && !air_.leaving() && replay_ != ahead_.replay) {
+		return {};
+	}
+	return playable_;
+}
+
 void SequencePlayer::unloadCue() noexcept
 {
 	if (cued_ != 0) {
@@ -476,18 +511,16 @@ void SequencePlayer::uncue() noexcept
 	files_.reset();
 	index_.reset();
 	live_.clear();
+	playable_.clear();
 }
 
 std::optional<std::string> SequencePlayer::firstShown() const
 {
 	std::vector<std::string> available;
-	const StoredSource *joining = nullptr;
-	for (const StoredSource &source : index_->sources) {
-		if (framesOf(source) < 2) {
-			continue;
-		}
+	const ReplaySource *joining = nullptr;
+	for (const ReplaySource &source : playable_) {
 		available.push_back(source.key);
-		if (!state_.sequence().indexOf(source.key) && (!joining || nameBefore(source.name, joining->name))) {
+		if (!joining && !state_.sequence().indexOf(source.key)) {
 			joining = &source;
 		}
 	}
