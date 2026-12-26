@@ -68,6 +68,8 @@ can still change from one version to the next.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live. The dock says when the file of one is
   missing, or when a video could not be played.
+- A setting for the source the sound of replays will come from. For now the choice is
+  only saved: replays have no sound yet.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,

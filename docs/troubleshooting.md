@@ -62,6 +62,8 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
   The stored settings are left untouched and the defaults are used meanwhile.
 - `[tapeloop] Found the saved source '%s' again by its name` is informational: a
   selected source whose identity changed was matched by its name.
+- `[tapeloop] Found the replay audio source '%s' again by its name` is informational:
+  the same, for the source chosen in "Replay audio from".
 - `[tapeloop] The selected source '%s' is not in this scene collection` is
   informational: a source you selected earlier was deleted, and no other source has
   its name. Select its replacement if you still want a buffer for it. Renaming a
@@ -71,6 +73,13 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
 
 Dock texts:
 
+- "%1 (not found)" in "Replay audio from", in the on-air settings: the source you chose
+  is not in OBS, or its plugin did not load. This happens for instance when you disable
+  an audio device in OBS's audio settings and enable it again: OBS makes a new source
+  with the same name, and the list shows both. Tapeloop keeps the choice. If exactly one
+  source with audio has that name when the scene collection is next loaded, as when OBS
+  starts, Tapeloop takes that one. You can also pick it yourself, or another source or
+  "None". Replays have no sound yet, so nothing else is affected.
 - "This is more than half of this computer's memory: OBS and the other programs may
   run short of it." appears under "Memory for buffers" when the value is too high.
   Lower it. See "Settings and the RAM budget" in the
@@ -405,6 +414,10 @@ In the log:
 
 Dock messages:
 
+- "No replay audio source is chosen in the on-air settings." Nothing is wrong. Replays
+  have no sound yet, whether you choose a source or not. The message goes away when you
+  pick one in "Replay audio from". See "Replay audio" in the
+  [user guide](user-guide.md#replay-audio).
 - "Another source is on the replay's channel, so the replay did not go on air."
   Log: `Another source is on the replay's channel, so replay %llu cannot go on air`.
   Something else uses the output channel the replay needs. See "Putting a replay on

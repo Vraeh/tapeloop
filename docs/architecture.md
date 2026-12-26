@@ -422,7 +422,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |

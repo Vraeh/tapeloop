@@ -27,6 +27,13 @@
 
 namespace tapeloop::obs {
 
+// Replay audio needs FFmpeg, which the plugin is built without on macOS.
+#ifdef __APPLE__
+inline constexpr bool kReplayAudioSupported = false;
+#else
+inline constexpr bool kReplayAudioSupported = true;
+#endif
+
 // What the manager asks the OBS frontend. The plugin implements it with
 // obs-frontend-api; tests replace it.
 class CaptureHost {
@@ -128,7 +135,8 @@ public:
 	// holds settings of another version, kept as they came. Sources selected while the
 	// buffers run start at once and unselected ones stop and free their buffer, and
 	// activation off air reaches running captures at once; any other change reaches a
-	// capture at its next start.
+	// capture at its next start. The source replay audio comes from is no capture's
+	// setting: changing it leaves them all as they are.
 	void setSettings(BufferSettings settings);
 	// An edit of the dock's list alone, saved as setSettings() saves.
 	void setSequence(std::vector<SequenceEntry> sequence);
@@ -165,13 +173,15 @@ public:
 	// Stops the captures of removed sources, restarts captures whose source changed size
 	// keeping their buffers, retries selected sources that had no size, were not found,
 	// were too large or wait for video memory, catches up with output changes the frontend
-	// did not report, takes in what the store did, and lets the library forget the frames
-	// of replays the buffers no longer hold. Meant to run every second or so.
+	// did not report, takes in what the store did, follows a new name of the replay audio
+	// source, and lets the library forget the frames of replays the buffers no longer hold.
+	// Meant to run every second or so.
 	void poll();
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
-	// sources the collection no longer has. Loading finds a source whose UUID changed,
-	// as every UUID does in a duplicated collection, by its saved name (see
+	// sources the collection no longer has, except the one chosen for replay audio.
+	// Loading finds a source whose UUID changed, as every UUID does in a duplicated
+	// collection, by its saved name (see matchReplayAudioByName and
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
 	// settings. The dock's list keeps only sources the collection has, found the same
 	// way.

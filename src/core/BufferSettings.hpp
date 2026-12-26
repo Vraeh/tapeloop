@@ -79,6 +79,17 @@ struct SourceSettings {
 	bool operator==(const SourceSettings &) const = default;
 };
 
+// The source replay audio comes from; an empty UUID is none.
+struct ReplayAudioSource {
+	std::string uuid;
+	// Its name when OBS last had it, which finds it again when its UUID is gone and shows
+	// it while OBS does not have it.
+	std::string name;
+
+	bool chosen() const noexcept { return !uuid.empty(); }
+	bool operator==(const ReplayAudioSource &) const = default;
+};
+
 // Where the dock's player stands, and what of it shows.
 enum class PlayerPlace { Dock, Window };
 enum class PlayerShows { Both, Controls, Picture };
@@ -104,6 +115,7 @@ struct BufferSettings {
 	// Where the player's own window was last, as Qt saves a window's geometry, in
 	// Base64; empty before it was first shown.
 	std::string playerGeometry;
+	ReplayAudioSource replayAudio;
 	// The memory every buffer may hold together, in MiB; zero for the automatic budget.
 	int64_t bufferMemoryMiB = 0;
 	// The memory the replay player may keep decoded frames in, in MiB. It may be more than
@@ -178,6 +190,9 @@ struct SavedSettings {
 	std::string playerPlace = "dock";
 	std::string playerShows = "both";
 	std::string playerGeometry;
+	// Empty for none.
+	std::string replayAudioSource;
+	std::string replayAudioSourceName;
 	int64_t bufferMemoryMiB = 0;
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
@@ -202,7 +217,15 @@ struct SourceIdentity {
 	std::string name;
 	// Whether it can be captured, as the dock lists it: an input with video.
 	bool capturable = true;
+	// Whether replay audio can come from it: an input with audio.
+	bool audio = false;
 };
+
+// The same source again for replay audio: when `sources` does not have the UUID chosen,
+// the one input with audio that has its name is chosen instead. When none has it, or more
+// than one does, the choice stays as it is, so that it can be shown as missing and found
+// at a later load. Returns whether it changed.
+bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources);
 
 // A duplicated scene collection gives every source a new UUID. The settings saved for a
 // UUID that `sources` does not have move to the capturable source with the name saved

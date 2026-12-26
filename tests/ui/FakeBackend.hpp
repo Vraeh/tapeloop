@@ -25,6 +25,8 @@ public:
 	uint64_t collections = 0;
 	mutable int settingsReads = 0;
 	std::vector<std::string> transitionNames;
+	std::vector<tapeloop::ui::AudioSourceChoice> audioChoices;
+	bool audioSupported = true;
 	bool isRunning = false;
 	bool manualEnabled = true;
 	int toggles = 0;
@@ -125,6 +127,8 @@ public:
 
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override { return choices; }
 	std::vector<std::string> transitions() const override { return transitionNames; }
+	std::vector<tapeloop::ui::AudioSourceChoice> audioSources() const override { return audioChoices; }
+	bool replayAudioSupported() const override { return audioSupported; }
 
 	bool running() const override { return isRunning; }
 	bool manualControlEnabled() const override { return manualEnabled; }

@@ -346,6 +346,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
+	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
 {
@@ -466,6 +467,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// It may name a file.
 	airStatus_->setTextFormat(Qt::PlainText);
 	airStatus_->hide();
+	noAudioSource_->setObjectName("noAudioSource");
+	noAudioSource_->setWordWrap(true);
+	noAudioSource_->hide();
 	playerPlace_->setObjectName("playerPlace");
 	playerPlace_->addItem(text_("Dock.Player.InDock"));
 	playerPlace_->addItem(text_("Dock.Player.InWindow"));
@@ -544,6 +548,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(playerSlot_);
 	layout->addWidget(decodeNote_);
 	layout->addWidget(airStatus_);
+	layout->addWidget(noAudioSource_);
 	layout->addWidget(exportStatus_);
 
 	connect(sources_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
@@ -800,6 +805,7 @@ void TapeloopDock::refresh()
 		resolution_->setCurrentIndex(indexOfResolution(settings.resolution));
 		startWithOutputs_->setChecked(settings.startWithOutputs);
 		activateOffAir_->setChecked(settings.activateOffAir);
+		noAudioSource_->setVisible(backend_.replayAudioSupported() && !settings.replayAudio.chosen());
 		forceH264_->setChecked(settings.forceH264);
 		// A chosen encoder decides the codec itself.
 		forceH264_->setEnabled(settings.replayEncoder.empty());
@@ -1631,15 +1637,45 @@ void TapeloopDock::applySourceSettings(const std::string &uuid, const SourceSett
 	refresh();
 }
 
+bool TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &chosen)
+{
+	BufferSettings settings = backend_.settings();
+	// The scene collection can change while the dialog is open. Of the audio source only
+	// the UUID tells, as a rename changes its name.
+	if (settings.air != opened.air || settings.replayAudio.uuid != opened.replayAudio.uuid) {
+		return false;
+	}
+	if (chosen == opened.replayAudio) {
+		return true;
+	}
+	// A source picked just now can be gone already, or be another collection's.
+	const std::vector<AudioSourceChoice> sources = backend_.audioSources();
+	if (chosen.chosen() && std::none_of(sources.begin(), sources.end(),
+					    [&](const auto &source) { return source.uuid == chosen.uuid; })) {
+		return true;
+	}
+	settings.replayAudio = chosen;
+	backend_.setSettings(settings);
+	refresh();
+	return true;
+}
+
 void TapeloopDock::openAirSettings()
 {
 	guarded([&] {
-		const AirSettings opened = backend_.settings().air;
-		auto *dialog = new AirSettingsDialog(opened, backend_.transitions(), text_, this);
+		const BufferSettings opened = backend_.settings();
+		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
+					       backend_.replayAudioSupported()};
+		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
-		connect(dialog, &QDialog::accepted, this,
-			[this, dialog, opened] { guarded([&] { applyAirSettings(opened, dialog->chosen()); }); });
+		connect(dialog, &QDialog::accepted, this, [this, dialog, opened] {
+			guarded([&] {
+				if (applyReplayAudio(opened, dialog->chosenAudio())) {
+					applyAirSettings(opened.air, dialog->chosen());
+				}
+			});
+		});
 		dialog->open();
 	});
 }

@@ -99,6 +99,14 @@ struct EncoderChoice {
 	std::string name;
 };
 
+// A source replay audio can come from.
+struct AudioSourceChoice {
+	std::string uuid;
+	std::string name;
+	// The one chosen, which OBS does not have now; its name is the one it had last.
+	bool missing = false;
+};
+
 // The controls of the replay player, as its hotkeys have them.
 enum class PlayerControl {
 	PlayPause,
@@ -157,6 +165,12 @@ public:
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
+	// The sources replay audio can come from: OBS's global audio devices in OBS's order,
+	// then every other input with audio, by name regardless of case. The one chosen in the
+	// settings comes last when it is missing.
+	virtual std::vector<AudioSourceChoice> audioSources() const = 0;
+	// Whether replays can have audio on this system.
+	virtual bool replayAudioSupported() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

@@ -3,6 +3,7 @@
 
 #include "ui/AirSettingsDialog.hpp"
 
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -14,6 +15,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -32,6 +35,27 @@ constexpr auto kImagePatterns = "*.bmp *.tga *.png *.jpeg *.jpg *.gif *.psd *.we
 #endif
 // As OBS's own transition duration box.
 constexpr int kDurationStep = 50;
+// The longest name OBS lets a user type. Only a script or a damaged collection goes past it.
+constexpr int kLongestName = 170;
+// Shows the names OBS gives its audio sources, marked as not found, to the end.
+constexpr int kAudioSourceWidth = 40;
+
+// Opens as wide as its entries, up to the screen. Qt does that by itself only in some styles,
+// and not in the ones of Windows.
+class WideList : public QComboBox {
+public:
+	using QComboBox::QComboBox;
+
+	void showPopup() override
+	{
+		QWidget *opened = view()->window();
+		const QMargins frame = opened->contentsMargins();
+		const int width = view()->sizeHintForColumn(0) + 2 * view()->frameWidth() +
+				  view()->verticalScrollBar()->sizeHint().width() + frame.left() + frame.right();
+		opened->setMinimumWidth(std::min(width, screen()->availableGeometry().width()));
+		QComboBox::showPopup();
+	}
+};
 
 QString filter(const QString &label, const char *patterns)
 {
@@ -64,10 +88,28 @@ void addTransitions(QComboBox &combo, const std::string &picked, const std::vect
 	combo.setCurrentIndex(combo.findData(name));
 }
 
+// Laying out a name of a megabyte would hold OBS for a second or more.
+QString cutName(const std::string &name)
+{
+	const QString whole = QString::fromStdString(name);
+	if (whole.size() <= kLongestName) {
+		return whole;
+	}
+	const bool splits = whole[kLongestName - 1].isHighSurrogate();
+	return whole.left(splits ? kLongestName - 1 : kLongestName) + QChar(0x2026);
+}
+
+// Rich text, for Qt to wrap a long name, and escaped, for a name with markup to show as it is.
+QString toolTipOf(const QString &shown)
+{
+	return shown.isEmpty() ? QString()
+			       : "<p style=\"white-space: pre-wrap\">" + breakLongWords(shown).toHtmlEscaped() + "</p>";
+}
+
 } // namespace
 
 AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,
-				     const TextLookup &text, QWidget *parent)
+				     const TextLookup &text, const ReplayAudioOptions &audio, QWidget *parent)
 	: QDialog(parent),
 	  videoFilters_{filter(text("AirSettings.VideoFiles"), kVideoPatterns),
 			filter(text("AirSettings.AllFiles"), "*")},
@@ -81,6 +123,7 @@ AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vect
 				  current.intro, current.into, transitions, text));
 	layout->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
 				  text("AirSettings.Outro"), current.outro, current.back, transitions, text));
+	layout->addWidget(addReplayAudio(audio, text));
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -163,6 +206,45 @@ QGroupBox *AirSettingsDialog::addPart(Part &part, const QString &name, const QSt
 	return box;
 }
 
+QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, const TextLookup &text)
+{
+	auto *box = new QGroupBox(text("AirSettings.ReplayAudio"), this);
+	audioSource_ = new WideList(box);
+	audioSource_->setObjectName("replayAudioSource");
+	// Any input can be here, so one long name must not widen the dialog past the screen.
+	audioSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	audioSource_->setMinimumContentsLength(kAudioSourceWidth);
+	audioSource_->addItem(text("AirSettings.None"), QString());
+	for (const AudioSourceChoice &source : audio.sources) {
+		const QString name = cutName(source.name);
+		audioSource_->addItem(source.missing ? text("AirSettings.MissingAudioSource").arg(name) : name,
+				      QString::fromStdString(source.uuid));
+	}
+	audioSource_->setCurrentIndex(audioSource_->findData(QString::fromStdString(audio.current.uuid)));
+	audioSource_->setEnabled(audio.supported);
+	audioSources_ = audio.sources;
+	currentAudio_ = audio.current;
+	currentAudioIndex_ = audioSource_->currentIndex();
+	// The closed list cuts a longer name, and with it the mark of a missing source.
+	const auto followSource = [this] {
+		const QString shown = audioSource_->currentText();
+		audioSource_->setToolTip(toolTipOf(shown));
+		// Or a screen reader gets the tooltip, with its markup.
+		audioSource_->setAccessibleDescription(shown);
+	};
+	followSource();
+	connect(audioSource_, &QComboBox::currentIndexChanged, this, followSource);
+
+	auto *form = new QFormLayout(box);
+	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);
+	if (!audio.supported) {
+		auto *reason = new QLabel(text("AirSettings.NoReplayAudio"), box);
+		reason->setObjectName("replayAudioReason");
+		form->addRow(reason);
+	}
+	return box;
+}
+
 void AirSettingsDialog::browse(const Part &part)
 {
 	// Not run with exec(): its nested event loop could outlive this dialog. As a child,
@@ -208,6 +290,20 @@ AirSettings AirSettingsDialog::chosen() const
 	settings.outro = mediaOf(outro_);
 	settings.back = transitionOf(outro_);
 	return settings;
+}
+
+ReplayAudioSource AirSettingsDialog::chosenAudio() const
+{
+	const int index = audioSource_->currentIndex();
+	if (index == currentAudioIndex_) {
+		return currentAudio_;
+	}
+	if (index <= 0) {
+		return {};
+	}
+	// The text of an entry is not always the name of its source.
+	const AudioSourceChoice &source = audioSources_[static_cast<size_t>(index) - 1];
+	return {source.uuid, source.name};
 }
 
 } // namespace tapeloop::ui
