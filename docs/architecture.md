@@ -361,8 +361,8 @@ shared between the decoder's device and OBS's, with a keyed mutex. The decoding 
 publishes into them, and whichever thread draws the source latches the newest and draws
 it, inside the graphics context. The textures are of one picture size. For another they
 are made again, and the picture on screen is set aside and drawn until a new one can
-take its place. Once they are, as after OBS rebuilds its device, the player hands over
-again the frame the playhead is on.
+take its place. Each time they are made, also after OBS rebuilds its device, the player
+hands over again the frame the playhead is on.
 
 If the shared textures cannot be prepared for the decoder's pictures, the player makes
 a new decoder that gives pictures in memory, picks the clip up at the frame the
@@ -370,7 +370,7 @@ playhead is on, logs the change once and does not try the GPU again. On other
 platforms there is no GpuPictures, and decoders give pictures in memory from the
 start.
 
-Where there is a GpuPictures, a picture decoded in memory carries the reason, a
+Where there is a GpuPictures, a picture decoded in memory is drawn with the reason, a
 `DecodeFallback`. The player's state has the reason of the picture drawn last, whatever
 is loaded since, and the dock reads it through `ui::DockBackend` and shows it as a note.
 

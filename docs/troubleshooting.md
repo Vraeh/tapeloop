@@ -232,13 +232,14 @@ Other reasons a buffer does not start:
 - `[tapeloop] A captured source changed size, restarting its capture` is
   informational.
 - `[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source
-  can be kept until one arrives`: a replay can only start at a keyframe, and the encoder
-  stopped making them. What it sent since its last keyframe is lost, and so is what it
-  sends before the next. The line is said once and not again while this lasts, and at most
+  can be kept until one arrives`, and the same with `, as happened %llu more times since
+  this was last said`: a replay can only start at a keyframe, and the encoder stopped
+  making them. What it sent since its last keyframe is lost, and so is what it sends
+  before the next. The line is said once and not again while this lasts, and at most
   once a minute when keyframes come and stop again. Once the length of the buffer has
-  passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
-  do not go up again, or the line comes back, pick another encoder, then stop and start the
-  buffers, and send the log.
+  passed, the dock shows 0.0 s for the source and new replays leave it out. If the
+  seconds do not go up again, or the line comes back, pick another encoder, then stop
+  and start the buffers, and send the log.
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
@@ -379,7 +380,8 @@ In the log:
   it at a limited rate. If playback stutters or freezes, send the log.
 - `[tapeloop] Part of a replay cannot be read, so its pictures do not show until it
   can: %s` and `[tapeloop] Part of a replay is damaged, so its pictures do not show:
-  %s`: the reason follows, with the name of the file when it is about one. The picture
+  %s`, and the same with `. Reading replays failed %llu more times since this was last
+  said`: the reason follows, with the name of the file when it is about one. The picture
   before, if there is one, stays on screen meanwhile. Tapeloop reads the first kind
   again by itself, a few times a second, or up to 30 seconds apart when the disk takes
   long to answer: check that the disk with the recording folder is connected. `it has no

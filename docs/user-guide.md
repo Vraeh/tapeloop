@@ -215,10 +215,11 @@ replay is left out.
 
 Each source after the first starts at its first frame at the speed the last one had.
 The next one follows when a clip plays forward to its end, and after the last the replay
-goes back to live. The last picture of a source stays on screen until the next one has
-its first, so with a slow disk you may see it stand still. Changing the order or the
-Shown boxes while a replay plays affects what has not played yet. Unticking the source
-on air ends its part at once.
+goes back to live. The last picture of a source stays on screen until there is one of
+the next to show, so with a slow disk you may see it stand still. Changing the order or
+the Shown boxes while a replay plays affects what comes next: a source that already
+played can play again if you drag it below the one on air. Unticking the source on air
+ends its part at once.
 
 When you drag a row or change a Shown box, the whole list is saved with the scene
 collection as it then stands, without the missing sources. Sources that are not in the
@@ -377,10 +378,10 @@ warning, since OBS and other programs may run short.
 The replay on air, or with none on air the one cued, takes part of the memory for
 buffers: a moment of its video at first and, as the video leaves the buffers and has to
 be read from disk, up to about 64 MiB. The memory for smooth reverse is counted apart.
-The buffers share the rest, so the dock can show less than you set, and says that the
-current replay takes part of it. The buffers always keep at least half of the memory you
-set. A replay that needs more than the other half still plays, and then the total goes
-over it.
+The buffers share the rest, so the dock can show less than you set, and says so: "The
+current replay takes part of the memory for buffers." The buffers always keep at least
+half of the memory you set. A replay that needs more than the other half still plays,
+and then the total goes over it.
 
 The total can also go over the memory you set while replays wait for a slow disk. The
 older ones take at most a quarter of that memory on top. The one being written, the
