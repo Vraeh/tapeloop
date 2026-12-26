@@ -61,6 +61,8 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 	std::vector<Chosen> chosen;
 	size_t settled = 0;
 	const AudioRun *lastRun = nullptr;
+	// Whether the last packet was priming of a run that starts in the span.
+	bool priming = false;
 
 	for (size_t b = 0; b < blocks.size(); ++b) {
 		const AudioBlock &block = *blocks[b];
@@ -77,8 +79,9 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 
 			// One that is heard needs just the one before it, but for the priming of a
 			// run that starts in the span.
-			const bool priming = packet.preroll && run.start >= from;
-			if (!follows || !(heard || priming)) {
+			const bool afterPriming = priming;
+			priming = packet.preroll && run.start >= from;
+			if (!follows || !(heard || (priming && afterPriming))) {
 				chosen.resize(settled);
 			}
 			if (!heard) {

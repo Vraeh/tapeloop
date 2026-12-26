@@ -338,6 +338,15 @@ TEST_CASE("an audio slice brings the priming of a run that starts in it", "[audi
 	}
 	unflagged.seal();
 	CHECK(placesIn(sliceAudio(unflagged.blocks, kStart - 1s, to), 3) == preroll(run, -1, -1) + heard(run, 0, 2));
+
+	// Nor do they come with the priming when they are before it.
+	Recorder mixed;
+	mixed.start(run);
+	for (int64_t i = -5; i < 3; ++i) {
+		mixed.take(packetAt(run->timeOf(i * kPacket), kPacket, i >= -3 && i < 0));
+	}
+	mixed.seal();
+	CHECK(placesIn(sliceAudio(mixed.blocks, kStart - 1s, to), 5) == preroll(run, -3, -1) + heard(run, 0, 2));
 }
 
 TEST_CASE("an audio slice hears a packet across the start of its run from there on", "[audio]")
