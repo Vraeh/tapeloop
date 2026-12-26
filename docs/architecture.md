@@ -225,9 +225,16 @@ A GopBuilder groups packets into GOPs, each starting at a keyframe. A finished G
 immutable and carries its codec, H.264 or HEVC, and a shared copy of the codec
 configuration. The SourceBuffer keeps a ring of them, bounded by a time window and a
 byte limit, and evicts at keyframes; the newest GOP stays even when it alone is over
-the limit. While its capture is not running, the UI thread's poll evicts by age
-instead, down to an empty buffer. In steady state, adding a packet to the builder
-allocates nothing; each finished GOP is copied into a new Gop of exactly its size.
+the limit. The GOP being built does not count towards the limit: one that passes 20
+seconds is dropped, and the buffer waits for the next keyframe. While its capture is not
+running, or once all it holds is older than the window because its encoder sends no
+keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. While
+GOPs keep about the same size, adding a packet to the builder allocates nothing; each
+finished GOP is copied into a new Gop of exactly its size.
+
+The buffer refuses the packets that the reader of replay files would refuse for their
+`pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
+the next keyframe. Otherwise a replay could play from the buffer and not from disk.
 
 ### The memory budget
 
@@ -335,7 +342,10 @@ player and is used from one thread.
 FFmpegDecoder is the implementation. Given the LUID of a graphics adapter, it decodes
 with D3D11VA on its own device on that adapter, and copies each frame it holds into a
 texture of its own. Without one, on other platforms, or for a stream that adapter
-cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame threads.
+cannot decode, FFmpeg decodes on the CPU. Without a device it uses two frame threads,
+since encoders write H.264 pictures as one slice and slice threads have nothing to
+share. A frame then comes out one packet later, or when its GOP ends. With a device
+one thread decodes, without that delay.
 
 ### The GPU path and its fallback
 
@@ -396,8 +406,13 @@ air, so one of sound alone is heard from its start. The transitions are private 
 of the ones the user picked, made ahead of their first use. The intro and outro are
 private media or image sources, made once the store has found their files. A replay
 never waits for that: it goes on air without a part whose file is missing or still
-being looked for. If another source takes the channel, the composition leaves it and
-goes off air.
+being looked for. A video that had its time on air without showing a picture is
+reported to the dock. If OBS gave up on its file, or found no picture in it, the source
+is made again for the next replay, since OBS opens a file only when its source is made.
+One still opening, or that opened too late, is kept: made again, it would start over
+each time. The store looks for its file again too, so one deleted since counts as
+missing. If another source takes the channel, the composition leaves it and goes off
+air.
 
 What the sequence answers, all on the UI thread:
 

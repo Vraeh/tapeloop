@@ -108,6 +108,7 @@ using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
 using tapeloop::test::HeldWrites;
 using tapeloop::test::kMediaStandInId;
+using tapeloop::test::kUnopenedFile;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::sourceOf;
@@ -1116,6 +1117,26 @@ std::string fileIn(const TempDirectory &folder, const char *name)
 	const std::filesystem::path path = folder.path() / name;
 	std::ofstream(path) << "unread";
 	return path.string();
+}
+
+// A video that is there and that the stand-in of OBS's media source cannot play. Put in
+// place of a file already made, it counts from the next time its source is made.
+std::string unplayableFileIn(const TempDirectory &folder, const char *name)
+{
+	const std::filesystem::path path = folder.path() / name;
+	std::ofstream(path) << tapeloop::test::kUnplayableFile;
+	return path.string();
+}
+
+// How long until the stand-in of OBS's media source has its file open, waited for when it
+// is no time.
+void openAfter(obs_source_t *media, int64_t milliseconds)
+{
+	const OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "open_after_ms", milliseconds);
+	obs_source_update(media, settings);
+	const bool open = milliseconds == 0;
+	REQUIRE(runUntil([&] { return (obs_source_media_get_time(media) > 0) == open; }));
 }
 
 // The length the stand-in of OBS's media source gives.
@@ -2880,6 +2901,137 @@ TEST_CASE_METHOD(ObsFixture, "a replay that cannot be loaded after its intro goe
 	CHECK(logged.lines == before);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay whose first source cannot be loaded after its intro plays the next one",
+		 "[obs][sequence][air]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	const Captured pair(setup.library, {"a", "b"}, 120);
+	// Cued instead of the replay put on air, so that this one loads its clip during the intro.
+	const Captured newer(setup.library, {"z"}, 2);
+	setAir(*setup.sequence, air);
+	const tapeloop::test::LogCounter logged("could be loaded");
+	bool nextPlayed = false;
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(setup.sequence->putOnAir(pair.id()));
+		REQUIRE(setup.phase() == AirPhase::Intro);
+		setup.sequence->setShown("a", false);
+		{
+			const tapeloop::test::AllocationFailure failure;
+			setup.sequence->setShown("a", true);
+		}
+		// Another try waits for the end of the intro.
+		REQUIRE(setup.sequence->playbackBytes() == 0);
+		REQUIRE(setup.phase() == AirPhase::Intro);
+		bool triggered = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			setup.sequence->skip();
+			triggered = failure.triggered();
+		}
+		REQUIRE(setup.phase() == AirPhase::Source);
+		CHECK(setup.sequence->air().shown() == AirPhase::Source);
+		CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+		if (setup.sequence->state().source() == "b") {
+			nextPlayed = true;
+			CHECK(playing(*setup.sequence) == "b");
+		}
+		setup.sequence->programWentBlack();
+		if (!triggered) {
+			break;
+		}
+	}
+	CHECK(nextPlayed);
+	CHECK(logged.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a part that ends as memory runs out never stays on air", "[obs][sequence][air]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	AirSetup setup;
+	// As long as the UUID of a source, so that every copy of one allocates.
+	const std::string first = "1b1c7a52-3f0e-4a0b-9a53-0c4de2f1a7b8";
+	const std::string second = "2b1c7a52-3f0e-4a0b-9a53-0c4de2f1a7b8";
+	const Captured replay(setup.library, {first, second}, 2);
+	AirSettings air;
+	air.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
+	setAir(*setup.sequence, air);
+	obs_source_t *intro = setup.sequence->air().partSource(AirPhase::Intro);
+	REQUIRE(intro);
+	setLength(intro, 60000);
+	bool fromIntro = true;
+	bool skipped = true;
+	SECTION("an intro skipped") {}
+	SECTION("an intro that played out")
+	{
+		skipped = false;
+	}
+	SECTION("a source skipped")
+	{
+		fromIntro = false;
+	}
+	SECTION("a source that played out")
+	{
+		fromIntro = false;
+		skipped = false;
+	}
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		const SignalCount started(intro, "media_started");
+		REQUIRE(setup.sequence->putOnAir(replay.id()));
+		REQUIRE(runUntil([&] { return started.value() > 0; }));
+		if (!fromIntro) {
+			setup.sequence->skip();
+			REQUIRE(playing(*setup.sequence) == first);
+		} else if (!skipped) {
+			obs_source_media_ended(intro);
+		}
+		const uint64_t part = setup.sequence->state().token();
+		const auto giveUp = std::chrono::steady_clock::now() + 10s;
+		bool threw = false;
+		bool triggered = false;
+		{
+			// Nothing of the test's own may allocate in here.
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				if (skipped) {
+					setup.sequence->skip();
+				}
+				while (setup.sequence->state().token() == part &&
+				       std::chrono::steady_clock::now() < giveUp) {
+					UiTasks::run();
+					std::this_thread::sleep_for(1ms);
+				}
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK_FALSE(threw);
+		REQUIRE(setup.sequence->state().token() != part);
+		// Only what loads the next clip can fail: then the source after it plays, or the
+		// replay is over.
+		const bool live = setup.phase() == AirPhase::Live;
+		CHECK((live || setup.phase() == AirPhase::Source));
+		CHECK_FALSE((live && fromIntro));
+		CHECK(setup.sequence->air().shown() == setup.phase());
+		CHECK(setup.sequence->air().onAir() == !live);
+		CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+		setup.sequence->programWentBlack();
+		if (!triggered) {
+			CHECK_FALSE(live);
+			break;
+		}
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "a closed sequence goes back to live and forgets its list until opened", "[obs][sequence]")
 {
 	registerReplaySource({});
@@ -3358,10 +3510,11 @@ TEST_CASE_METHOD(ObsFixture, "a video intro or outro ends by its length when its
 
 	AirSettings air;
 	air.intro = {AirMediaKind::Video, fileIn(folder, "intro.mp4")};
-	air.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
+	air.outro = {AirMediaKind::Video, unplayableFileIn(folder, "outro.mp4")};
 	setAir(*sequence, air);
 	REQUIRE(sequence->air().partSource(AirPhase::Intro));
 	REQUIRE(sequence->air().partSource(AirPhase::Outro));
+	const tapeloop::test::LogCounter unplayable("could not be played");
 	setLength(sequence->air().partSource(AirPhase::Intro), 300);
 
 	const Captured captured(library, {"a"}, 2);
@@ -3372,6 +3525,7 @@ TEST_CASE_METHOD(ObsFixture, "a video intro or outro ends by its length when its
 	const auto introTime = std::chrono::steady_clock::now() - start;
 	CHECK(introTime >= 2300ms);
 	CHECK(introTime < 4500ms);
+	CHECK(sequence->air().unplayableIntro().empty());
 
 	// One without a length, which says nothing of its time either, gets five seconds.
 	REQUIRE(runUntil([&] { return sequence->state().phase() == AirPhase::Outro; }));
@@ -3379,6 +3533,9 @@ TEST_CASE_METHOD(ObsFixture, "a video intro or outro ends by its length when its
 	REQUIRE(runUntil([&] { return sequence->state().phase() != AirPhase::Outro; }));
 	CHECK(std::chrono::steady_clock::now() - outroShown >= 4900ms);
 	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(sequence->air().unplayableOutro() == air.outro.path);
+	CHECK(sequence->air().unplayableIntro().empty());
+	CHECK(unplayable.lines == 1);
 
 	sequence.reset();
 	obs_wait_for_destroy_queue();
@@ -4354,6 +4511,332 @@ TEST_CASE_METHOD(ObsFixture, "a video intro that never says it started gives way
 	REQUIRE(runUntil([&] { return setup.phase() != AirPhase::Intro; }));
 	CHECK(std::chrono::steady_clock::now() - start < 8s);
 	CHECK(setup.phase() == AirPhase::Source);
+}
+
+// A replay with a video intro, which the media source can or cannot play.
+struct IntroFileSetup : AirSetup {
+	explicit IntroFileSetup(bool playable)
+	{
+		air.intro = {AirMediaKind::Video,
+			     playable ? fileIn(folder, "intro.mp4") : unplayableFileIn(folder, "intro.mp4")};
+		air.back.duration = 100ms;
+		setAir(*sequence, air);
+		REQUIRE(sequence->air().hasIntro());
+	}
+
+	obs_source_t *intro() const { return sequence->air().partSource(AirPhase::Intro); }
+	std::string unplayable() const { return sequence->air().unplayableIntro(); }
+
+	// Has the intro say it ended until the replay follows it: an end before it started
+	// counts for nothing.
+	void endIntro()
+	{
+		REQUIRE(phase() == AirPhase::Intro);
+		REQUIRE(runUntil([&] {
+			if (phase() == AirPhase::Intro) {
+				obs_source_media_ended(intro());
+			}
+			return phase() == AirPhase::Source;
+		}));
+	}
+
+	void goLive()
+	{
+		sequence->takeOffAir();
+		REQUIRE(runUntil([&] { return !sequence->air().onAir(); }));
+	}
+
+	AirSettings air;
+	const tapeloop::test::LogCounter logged{"could not be played"};
+};
+
+TEST_CASE_METHOD(ObsFixture, "a video intro that could not be played is told of until it plays", "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(false);
+	const std::string path = setup.air.intro.path;
+	CHECK(setup.unplayable().empty());
+	setup.putOnAir();
+	CHECK(setup.unplayable().empty());
+	setup.endIntro();
+	CHECK(setup.unplayable() == path);
+	CHECK(setup.logged.lines == 1);
+	// It is there, and the outro is another matter.
+	CHECK(setup.sequence->air().missingIntro().empty());
+	CHECK(setup.sequence->air().unplayableOutro().empty());
+	setup.goLive();
+	CHECK(setup.unplayable() == path);
+
+	SECTION("again at the next replay, with a line of its own in the log")
+	{
+		setup.putOnAir();
+		CHECK(setup.unplayable() == path);
+		setup.endIntro();
+		CHECK(setup.unplayable() == path);
+		CHECK(setup.logged.lines == 2);
+	}
+	SECTION("and skipped at the next replay, which tells nothing new")
+	{
+		setup.putOnAir();
+		setup.sequence->skip();
+		CHECK(setup.phase() == AirPhase::Source);
+		CHECK(setup.unplayable() == path);
+		CHECK(setup.logged.lines == 1);
+	}
+	SECTION("mended, and played out at the next replay")
+	{
+		CHECK(fileIn(setup.folder, "intro.mp4") == path);
+		setup.putOnAir();
+		CHECK(setup.unplayable() == path);
+		setup.endIntro();
+		CHECK(setup.unplayable().empty());
+		CHECK(setup.logged.lines == 1);
+	}
+	SECTION("mended, and cut short at the next replay")
+	{
+		CHECK(fileIn(setup.folder, "intro.mp4") == path);
+		setup.putOnAir();
+		setup.goLive();
+		CHECK(setup.unplayable().empty());
+		CHECK(setup.logged.lines == 1);
+	}
+	SECTION("deleted, after which replays go on air without it")
+	{
+		// Looked for with the settings, and again as the replay went off air.
+		REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
+		CHECK(std::filesystem::remove(path));
+		// The settings, saved as they were, have it looked for at once.
+		setAir(*setup.sequence, setup.air);
+		REQUIRE(runUntil([&] { return setup.sequence->air().missingIntro() == path; }));
+		CHECK(setup.unplayable().empty());
+		CHECK_FALSE(setup.sequence->air().hasIntro());
+		setup.putOnAir();
+		CHECK(setup.phase() == AirPhase::Source);
+		CHECK(setup.logged.lines == 1);
+	}
+	SECTION("deleted, and found missing as the next replay goes off air")
+	{
+		REQUIRE(runUntil([&] { return setup.store.readsDone() == 2; }));
+		CHECK(std::filesystem::remove(path));
+		setup.putOnAir();
+		setup.goLive();
+		CHECK(runUntil([&] { return setup.sequence->air().missingIntro() == path; }));
+		CHECK(setup.unplayable().empty());
+	}
+	SECTION("until another one is picked")
+	{
+		setup.air.intro.path = fileIn(setup.folder, "other.mp4");
+		setAir(*setup.sequence, setup.air);
+		CHECK(setup.unplayable().empty());
+	}
+	SECTION("until none is")
+	{
+		setup.air.intro = {};
+		setAir(*setup.sequence, setup.air);
+		CHECK(setup.unplayable().empty());
+	}
+	SECTION("until OBS exits")
+	{
+		setup.sequence->destroyAir();
+		CHECK(setup.unplayable().empty());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro that opened too late is kept for the next replay", "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(true);
+	openAfter(setup.intro(), 600000);
+	setup.putOnAir();
+	// OBS's source says nothing while it opens its file, so its five seconds have to run out.
+	REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	setup.goLive();
+	// Held, so that another source cannot be given its address.
+	const OBSSourceAutoRelease first = obs_source_get_ref(setup.intro());
+
+	SECTION("open by then")
+	{
+		openAfter(first, 0);
+		// Taken off air as it opened, OBS's source says it ended.
+		obs_source_media_ended(first);
+		setup.putOnAir();
+		CHECK(setup.intro() == first);
+	}
+	SECTION("still opening then, and open before its time is over")
+	{
+		setup.putOnAir();
+		CHECK(setup.intro() == first);
+		CHECK(setup.unplayable() == setup.air.intro.path);
+		openAfter(first, 0);
+	}
+	setup.endIntro();
+	CHECK(setup.unplayable().empty());
+	CHECK(setup.logged.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro that failed as it was made is made again for the next replay",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(false);
+	setup.putOnAir();
+	// OBS's source says it ended when it fails to open its file, and nothing once on air.
+	REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	setup.goLive();
+	const OBSSourceAutoRelease first = obs_source_get_ref(setup.intro());
+	setup.putOnAir();
+	CHECK(setup.intro() != first);
+	CHECK(setup.unplayable() == setup.air.intro.path);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro that ended with nothing decoded is made again for the next replay",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(true);
+	openAfter(setup.intro(), 600000);
+	setup.putOnAir();
+	setup.endIntro();
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	setup.goLive();
+	const OBSSourceAutoRelease first = obs_source_get_ref(setup.intro());
+	setup.putOnAir();
+	CHECK(setup.intro() != first);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro of sound alone is told of until a picture is shown", "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(true);
+	setup.air.intro.path = (setup.folder.path() / "sound.mp4").string();
+	std::ofstream(setup.air.intro.path) << tapeloop::test::kSoundOnlyFile;
+	setAir(*setup.sequence, setup.air);
+	REQUIRE(setup.sequence->air().hasIntro());
+	setup.putOnAir();
+	REQUIRE(obs_source_media_get_time(setup.intro()) > 0);
+	setup.endIntro();
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	CHECK(setup.logged.lines == 1);
+	setup.goLive();
+
+	SECTION("again at the next replay")
+	{
+		setup.putOnAir();
+		setup.endIntro();
+		CHECK(setup.unplayable() == setup.air.intro.path);
+		CHECK(setup.logged.lines == 2);
+	}
+	SECTION("mended, and played out at the next replay")
+	{
+		CHECK(fileIn(setup.folder, "sound.mp4") == setup.air.intro.path);
+		setup.putOnAir();
+		setup.endIntro();
+		CHECK(setup.unplayable().empty());
+		CHECK(setup.logged.lines == 1);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro whose length is known but shows nothing is told of once it is over",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(false);
+	setLength(setup.intro(), 1);
+	REQUIRE(runUntil([&] { return obs_source_media_get_duration(setup.intro()) == 1; }));
+	setup.putOnAir();
+	REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	CHECK(setup.logged.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro cut short is not said to be unplayable", "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(false);
+	const SignalCount started(setup.intro(), "media_started");
+	setup.putOnAir();
+
+	SECTION("skipped before it started")
+	{
+		setup.sequence->skip();
+		CHECK(setup.phase() == AirPhase::Source);
+	}
+	SECTION("skipped")
+	{
+		REQUIRE(runUntil([&] { return started.value() == 1; }));
+		setup.sequence->skip();
+		CHECK(setup.phase() == AirPhase::Source);
+	}
+	SECTION("skipped as it ended, before the UI thread heard of it")
+	{
+		REQUIRE(runUntil([&] { return started.value() == 1; }));
+		obs_source_media_ended(setup.intro());
+		REQUIRE(tapeloop::test::waitFor([] { return UiTasks::pending() > 0; }, std::chrono::seconds(5)));
+		setup.sequence->skip();
+	}
+	SECTION("taken off air")
+	{
+		REQUIRE(runUntil([&] { return started.value() == 1; }));
+		setup.sequence->takeOffAir();
+	}
+	SECTION("off air as another source takes the channel")
+	{
+		REQUIRE(runUntil([&] { return started.value() == 1; }));
+		const OBSSourceAutoRelease other = createTestPattern(320, 180, "other");
+		obs_set_output_source(kAirChannel, other);
+		REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+		obs_set_output_source(kAirChannel, nullptr);
+	}
+	SECTION("closed as the scene collection changes")
+	{
+		REQUIRE(runUntil([&] { return started.value() == 1; }));
+		setup.sequence->close();
+	}
+	// OBS's source says it ended from a thread of its own, which may come late.
+	obs_source_media_ended(setup.intro());
+	CHECK(holdsFor(500ms, [&] { return setup.unplayable().empty(); }));
+	CHECK(setup.logged.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro that ended at once is not said to be unplayable", "[obs][sequence][air]")
+{
+	registerFade();
+	IntroFileSetup setup(true);
+	setup.putOnAir();
+	setup.endIntro();
+	CHECK(setup.unplayable().empty());
+	CHECK(setup.logged.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video intro with a length that ended at once and showed nothing is told of",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	// As OBS plays a file whose header is whole and whose pictures are damaged.
+	IntroFileSetup setup(false);
+	setLength(setup.intro(), 60000);
+	REQUIRE(runUntil([&] { return obs_source_media_get_duration(setup.intro()) == 60000; }));
+	setup.putOnAir();
+	setup.endIntro();
+	CHECK(setup.unplayable() == setup.air.intro.path);
+	CHECK(setup.logged.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an image intro is never said to be unplayable", "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, unplayableFileIn(setup.folder, "intro.png"), 500ms};
+	setAir(*setup.sequence, air);
+	const tapeloop::test::LogCounter logged("could not be played");
+	setup.putOnAir();
+	CHECK(setup.phase() == AirPhase::Intro);
+	REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+	CHECK(setup.sequence->air().unplayableIntro().empty());
+	CHECK(logged.lines == 0);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a video intro that says it started again keeps to its first start",
@@ -5577,6 +6060,8 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro with no frame takes over all 
 	CHECK(sinceStart() >= 4900ms);
 	CHECK(sinceStart() < 5900ms);
 	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	setup.outro().open();
+	REQUIRE(runUntil([&] { return !setup.outro().playing(); }));
 	setup.checkLetGo(1);
 }
 
@@ -5699,7 +6184,8 @@ struct CompositionSetup {
 	};
 
 	explicit CompositionSetup(std::chrono::milliseconds outroWait = 60s,
-				  const char *replayId = tapeloop::test::kTestPatternId)
+				  const char *replayId = tapeloop::test::kTestPatternId,
+				  const char *outroHolds = "unread")
 		: replay(obs_source_create_private(replayId, "A replay", nullptr))
 	{
 		registerFade();
@@ -5708,6 +6194,7 @@ struct CompositionSetup {
 		AirSettings settings;
 		settings.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 20000ms};
 		settings.outro = {AirMediaKind::Video, fileIn(folder, "outro.mp4")};
+		std::ofstream(settings.outro.path) << outroHolds;
 		settings.back.duration = 20000ms;
 		air->setSettings(settings);
 		REQUIRE(waitFor(
@@ -5839,6 +6326,113 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro on air before its file is ope
 	const auto end = std::chrono::steady_clock::now();
 	REQUIRE(runUntil([&] { return setup.listener.ends == 1; }));
 	CHECK(std::chrono::steady_clock::now() - end < 1500ms);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro still opening its file is stopped once it has",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup(100ms, tapeloop::test::kTestPatternId, kUnopenedFile);
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	const auto playing = [&] {
+		return outro.playing();
+	};
+	SECTION("never shown") {}
+	SECTION("skipped")
+	{
+		air.show(AirPhase::Outro);
+		REQUIRE(runUntil([&] { return outro.starts() == 1; }));
+		SECTION("back to the replay")
+		{
+			air.show(AirPhase::Source);
+		}
+		SECTION("off air")
+		{
+			air.cut();
+		}
+	}
+	SECTION("on air by then")
+	{
+		air.show(AirPhase::Outro);
+		CHECK(holdsFor(300ms, playing));
+		outro.open();
+		CHECK(holdsFor(500ms, playing));
+		return;
+	}
+	CHECK(holdsFor(500ms, playing));
+	outro.open();
+	CHECK(runUntil([&] { return !outro.playing(); }));
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is made again only when OBS gave up on its file",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup(100ms, tapeloop::test::kTestPatternId, kUnopenedFile);
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	const auto playOut = [&] {
+		const int ends = setup.listener.ends;
+		air.show(AirPhase::Outro);
+		REQUIRE(runUntil([&] { return setup.listener.ends > ends; }));
+		air.cut();
+	};
+	const auto made = [&] {
+		air.prepare();
+		return air.partSource(AirPhase::Outro);
+	};
+	// Any stop would have been asked for by the end of it.
+	const auto rest = [] {
+		holdsFor(300ms, [] { return true; });
+	};
+	SECTION("before its time on air")
+	{
+		rest();
+		REQUIRE(outro.finish());
+		playOut();
+	}
+	SECTION("after it")
+	{
+		playOut();
+		rest();
+		CHECK(made() == setup.source);
+		REQUIRE(outro.finish());
+	}
+	SECTION("which it had not")
+	{
+		playOut();
+		outro.open();
+		REQUIRE(runUntil([&] { return !outro.playing(); }));
+		CHECK(made() == setup.source);
+		// Stopped and started in the same tick, it says the end of that stop.
+		air.show(AirPhase::Outro);
+		REQUIRE(runUntil([&] { return outro.starts() == 2; }));
+		air.cut();
+		air.show(AirPhase::Outro);
+		REQUIRE(runUntil([&] { return outro.starts() == 3; }));
+		REQUIRE(outro.finishStopped());
+		air.cut();
+		CHECK_FALSE(air.unplayableOutro().empty());
+		CHECK(made() == setup.source);
+		return;
+	}
+	CHECK_FALSE(air.unplayableOutro().empty());
+	const OBSSourceAutoRelease again = obs_source_get_ref(made());
+	REQUIRE(again);
+	CHECK(again != setup.source);
+
+	// Its file is right by now.
+	AsyncMedia &right = AsyncMedia::of(again);
+	right.open();
+	air.show(AirPhase::Outro);
+	REQUIRE(runUntil([&] { return right.starts() == 1; }));
+	REQUIRE(right.give(kFirstColor));
+	REQUIRE(runUntil([&] { return obs_source_get_width(again) != 0; }));
+	const int ends = setup.listener.ends;
+	REQUIRE(right.finish());
+	REQUIRE(runUntil([&] { return setup.listener.ends > ends; }));
+	air.cut();
+	CHECK(air.unplayableOutro().empty());
+	CHECK(made() == again);
 }
 
 TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it is shown", "[obs][sequence][air]")

@@ -143,6 +143,7 @@ target_sources(
     ManagerTests.cpp
     Mp4Reader.cpp
     Mp4Reader.hpp
+    NoNewThreads.hpp
     ObsFixture.cpp
     ObsFixture.hpp
     PictureTests.cpp

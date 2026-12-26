@@ -10,11 +10,14 @@
 #include "UiTasks.hpp"
 #include "ViewComputer.hpp"
 
+#include "core/DecodeFallback.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/ViewMemory.hpp"
+#include "decode/FFmpegDecoder.hpp"
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/GpuPictures.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplaySource.hpp"
@@ -37,6 +40,7 @@
 #include <vector>
 
 using tapeloop::AirMediaKind;
+using tapeloop::AirPhase;
 using tapeloop::AirRefusal;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
@@ -435,6 +439,69 @@ TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches th
 	CHECK(backend.missingOutro().empty());
 }
 
+TEST_CASE_METHOD(ObsFixture, "an intro or outro that could not be played reaches the dock", "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OfflineHost host;
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const std::filesystem::path intro = host.dir.path() / "intro.mp4";
+	const std::filesystem::path outro = host.dir.path() / "outro.mp4";
+	std::ofstream(intro) << tapeloop::test::kUnplayableFile;
+	std::ofstream(outro) << tapeloop::test::kUnplayableFile;
+	BufferSettings settings = backend.settings();
+	settings.startWithOutputs = false;
+	settings.sources[obs_source_get_uuid(camera)].selected = true;
+	settings.air.intro.kind = AirMediaKind::Video;
+	settings.air.intro.path = tapeloop::utf8FromPath(intro);
+	settings.air.outro.kind = AirMediaKind::Video;
+	settings.air.outro.path = tapeloop::utf8FromPath(outro);
+	backend.setSettings(settings);
+	REQUIRE(runUntil([&] { return sequence.air().hasIntro() && sequence.air().hasOutro(); }));
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(tapeloop::test::waitFor(
+		[&] {
+			const tapeloop::SourceBuffer *buffer = manager.buffer(obs_source_get_uuid(camera));
+			return buffer && buffer->stats().gopCount >= 2;
+		},
+		std::chrono::seconds(60)));
+	const uint64_t replay = backend.captureReplay();
+	REQUIRE(replay != 0);
+	CHECK(backend.unplayableIntro().empty());
+	CHECK(backend.unplayableOutro().empty());
+
+	// An end before the video started counts for nothing.
+	const auto endPart = [&](AirPhase part) {
+		return runUntil([&] {
+			if (sequence.state().phase() == part) {
+				obs_source_media_ended(sequence.air().partSource(part));
+			}
+			return sequence.state().phase() != part;
+		});
+	};
+	REQUIRE(sequence.putOnAir(replay));
+	REQUIRE(sequence.state().phase() == AirPhase::Intro);
+	REQUIRE(endPart(AirPhase::Intro));
+	CHECK(backend.unplayableIntro() == settings.air.intro.path);
+	CHECK(backend.unplayableOutro().empty());
+	sequence.takeOffAir();
+	REQUIRE(sequence.state().phase() == AirPhase::Outro);
+	REQUIRE(endPart(AirPhase::Outro));
+	CHECK(backend.unplayableIntro() == settings.air.intro.path);
+	CHECK(backend.unplayableOutro() == settings.air.outro.path);
+	// Without a sequence nothing goes on air, so nothing failed to play.
+	CHECK(ManagerDockBackend(manager).unplayableIntro().empty());
+	CHECK(ManagerDockBackend(manager).unplayableOutro().empty());
+
+	// With the composition gone, nothing goes on air any more.
+	sequence.destroyAir();
+	CHECK(backend.unplayableIntro().empty());
+	CHECK(backend.unplayableOutro().empty());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a dock edit waits for the replay on air to go off air", "[obs][dock][air]")
 {
 	tapeloop::obs::registerReplaySource({});
@@ -732,11 +799,29 @@ TEST_CASE_METHOD(ObsFixture, "the dock gets a picture of the replay player when 
 	picture.reset();
 }
 
+namespace {
+
+// Never given a picture on the GPU, for a decoder that has none.
+class UnusedGpuPictures final : public tapeloop::obs::GpuPictures {
+public:
+	bool prepare(uint32_t, uint32_t) noexcept override { return false; }
+	tapeloop::DecodeFallback refusal() const noexcept override { return tapeloop::DecodeFallback::None; }
+	bool publish(const tapeloop::decode::Picture &, Tag) noexcept override { return false; }
+	std::optional<Tag> latch() noexcept override { return std::nullopt; }
+	bool draw(tapeloop::obs::PictureRenderer &, uint32_t, uint32_t) noexcept override { return false; }
+	uint64_t generation() const noexcept override { return 0; }
+};
+
+} // namespace
+
 TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay and on air", "[obs][dock][replay]")
 {
+	using tapeloop::DecodeFallback;
 	using tapeloop::ui::DockPlayer;
 	using tapeloop::ui::PlayerControl;
-	tapeloop::obs::registerReplaySource({});
+	tapeloop::obs::registerReplaySource(
+		[](bool) { return std::make_unique<tapeloop::decode::FFmpegDecoder>(); }, std::nullopt,
+		[]() -> std::unique_ptr<tapeloop::obs::GpuPictures> { return std::make_unique<UnusedGpuPictures>(); });
 	const tapeloop::test::UiTasks ui;
 	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
 	OfflineHost host;
@@ -769,6 +854,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	CHECK_FALSE(player.onAir);
 	CHECK_FALSE(player.playing);
 	CHECK(player.position.count() == 0);
+	CHECK(player.fallback == DecodeFallback::None);
 	CHECK(player.clip != 0);
 	CHECK(player.clip == sequence.player()->state().clip);
 
@@ -800,6 +886,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::ScrubForward, false);
 	REQUIRE(tapeloop::test::waitFor([&] { return !sequence.player()->state().scrubbing; },
 					std::chrono::seconds(10)));
+	REQUIRE(playerUntil([](const DockPlayer &state) { return state.fallback == DecodeFallback::NotDecodedOnGpu; }));
 
 	// The keys and the dock each let go of their own hold only, and the scrub goes on the
 	// way of the one still held.
@@ -827,6 +914,14 @@ TEST_CASE_METHOD(ObsFixture, "the dock's player controls act on the cued replay 
 	backend.controlPlayer(PlayerControl::ScrubBackward, false);
 	REQUIRE(tapeloop::test::waitFor([&] { return !scrubbing(); }, std::chrono::seconds(10)));
 	sequence.takeOffAir();
+
+	// Why it was decoded in memory stays with no replay loaded.
+	REQUIRE(sequence.setShown(obs_source_get_uuid(camera), false));
+	player = backend.player();
+	CHECK_FALSE(player.loaded);
+	CHECK(player.fallback == DecodeFallback::NotDecodedOnGpu);
+	sequence.close();
+	CHECK(backend.player().fallback == DecodeFallback::None);
 
 	REQUIRE(backend.toggleRunning());
 	manager.finishWrites();

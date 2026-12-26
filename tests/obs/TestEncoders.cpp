@@ -21,6 +21,10 @@ int av1Initializations = 0;
 std::atomic<bool> nvencEnabled{false};
 std::atomic<bool> nvencFails{false};
 std::atomic<bool> nvencStoreFails{false};
+std::atomic<bool> nvencKeyframesHeld{false};
+// How many frames later than the one before a frame comes while keyframes are held, about
+// a second at the 60 fps of the fixture.
+constexpr int64_t kHeldFrameSpan = 60;
 std::atomic<bool> nvencDestroyHeld{false};
 // Not a real HEVC frame; nothing decodes what the HEVC test encoder makes.
 const uint8_t kHevcFrame[] = {0, 0, 0, 1, 0x26, 0x01, 0xaf};
@@ -70,6 +74,9 @@ const char *nvencName(void *) noexcept
 
 struct NvencState {
 	int64_t frames = 0;
+	int64_t lastPts = 0;
+	// How far ahead of OBS's clock the packets are, in its timebase.
+	int64_t ahead = 0;
 };
 
 void *createNvenc(obs_data_t *, obs_encoder_t *) noexcept
@@ -89,11 +96,16 @@ bool encodeNvenc(void *data, encoder_frame *frame, encoder_packet *packet, bool 
 		return false;
 	}
 	auto &state = *static_cast<NvencState *>(data);
+	const bool held = nvencKeyframesHeld;
+	if (held) {
+		state.ahead += kHeldFrameSpan * (frame->pts - state.lastPts);
+	}
+	state.lastPts = frame->pts;
 	packet->data = const_cast<uint8_t *>(kHevcFrame);
 	packet->size = sizeof(kHevcFrame);
-	packet->pts = frame->pts;
-	packet->dts = frame->pts;
-	packet->keyframe = state.frames++ % 30 == 0;
+	packet->pts = frame->pts + state.ahead;
+	packet->dts = packet->pts;
+	packet->keyframe = state.frames++ % 30 == 0 && !held;
 	packet->type = OBS_ENCODER_VIDEO;
 	*received = true;
 	// Storing a keyframe after the first seals a GOP, which allocates.
@@ -176,6 +188,7 @@ void registerTestEncoders()
 	nvencEnabled = false;
 	nvencFails = false;
 	nvencStoreFails = false;
+	nvencKeyframesHeld = false;
 	nvencDestroyHeld = false;
 	for (const auto &[id, codec] : {std::pair{kNvencHevcId, "hevc"}, std::pair{kNvencH264Id, "h264"}}) {
 		obs_encoder_info nvenc = videoEncoder(id, codec);
@@ -195,6 +208,11 @@ void enableTestNvenc()
 void failTestNvenc(bool fail)
 {
 	nvencFails = fail;
+}
+
+void holdTestNvencKeyframes(bool hold)
+{
+	nvencKeyframesHeld = hold;
 }
 
 void holdTestNvencDestroy(bool hold)

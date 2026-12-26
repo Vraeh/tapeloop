@@ -11,7 +11,9 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <fstream>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -208,7 +210,14 @@ void AsyncMedia::update(obs_data_t *settings)
 		if (ticks_ < kOpeningTicks) {
 			++updatedEarly;
 		}
-	} else if (!restartOnActivate_) {
+		return;
+	}
+	std::string held;
+	std::ifstream(obs_data_get_string(settings, "local_file")) >> held;
+	if (held == kUnopenedFile) {
+		delayOpening();
+	}
+	if (!restartOnActivate_) {
 		play();
 	}
 }

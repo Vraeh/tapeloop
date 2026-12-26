@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/BufferSettings.hpp"
+#include "core/DecodeFallback.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayPlayerState.hpp"
@@ -118,6 +119,8 @@ struct DockPlayer {
 	Nanoseconds length{0};
 	// A number that changes with the clip the player holds.
 	uint64_t clip = 0;
+	// Why the replay drawn last was decoded in memory, kept while none is loaded.
+	DecodeFallback fallback = DecodeFallback::None;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture
@@ -193,6 +196,10 @@ public:
 	// empty when there is none.
 	virtual std::string missingIntro() const = 0;
 	virtual std::string missingOutro() const = 0;
+	// The file of an intro or outro that showed nothing the last time it had its time on
+	// air, empty when there is none.
+	virtual std::string unplayableIntro() const = 0;
+	virtual std::string unplayableOutro() const = 0;
 
 	virtual bool canExport(ExportFormat format) const = 0;
 	// Exports a stored replay in the background. False when refused.

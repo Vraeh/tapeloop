@@ -13,6 +13,9 @@
 
 namespace tapeloop::test {
 
+// Made with a file that holds this, it has yet to open it.
+inline constexpr const char *kUnopenedFile = "unopened";
+
 // Stands in for OBS's media source as registerMediaStandIn()'s does, under the same id, with
 // the video of obs-ffmpeg's: asynchronous, so a frame shows once a tick took it in, and
 // output from a thread of the source's own. For a file it plays once and neither closes nor
@@ -57,7 +60,8 @@ public:
 	// with nothing output, when it is not playing.
 	bool give(uint32_t color, Size size);
 	bool give(uint32_t color) { return give(color, Size{}); }
-	// Ends the play. False when it is not playing.
+	// Ends the play. False when it is not playing. With its file still to open, that is how it
+	// says that it cannot, which it does not when it was stopped before.
 	bool finish();
 	// Says that end of the play before, once. False when there is none to say.
 	bool finishStopped();

@@ -106,8 +106,10 @@ public:
 	// Brings the transitions, intro and outro up to date before a replay starts, when
 	// nothing is on air: a transition edited in OBS is made again, and an intro or outro
 	// whose file was missing is looked for again, for the next replay, as this one does
-	// not wait for the look. Blocks for a moment only when a transition was just made and
-	// is not ready.
+	// not wait for the look. One that could not be played is looked for in the same way, and
+	// made again for this one if OBS gave up on its file, which it opens only when the
+	// source is made. One still opening, or that opened too late, is kept. Blocks for a
+	// moment only when a transition was just made and is not ready.
 	void prepare();
 	// Makes the intro and outro whose files the store found since. Not on air, where they
 	// wait until the replay is off.
@@ -120,6 +122,11 @@ public:
 	// off, unless that was by closing.
 	std::string missingIntro() const;
 	std::string missingOutro() const;
+	// The file of an intro or outro that had its time on air and showed nothing, empty when
+	// there is none. Until it plays, it is found missing, or the settings ask for another.
+	// Only a video tells: an image source does not say whether it could read its file.
+	std::string unplayableIntro() const;
+	std::string unplayableOutro() const;
 	// Whether the channel is empty or holds the composition.
 	bool channelFree() const;
 
@@ -161,6 +168,11 @@ private:
 		// Until what the store found is taken.
 		std::shared_ptr<const StoreRead> look{};
 		bool missing = false;
+		bool unplayable = false;
+		// It had its time on air with its file open, and no picture came of it.
+		bool pictureless = false;
+		// The source said it ended since it was made. Written by its signal.
+		std::atomic<bool> ended{false};
 	};
 
 	struct Task {
@@ -184,11 +196,17 @@ private:
 	void applyTransitions();
 	bool transitionReady(obs_source_t *transition) const;
 	void awaitTransitions();
-	// Has the store look again for a file that was missing, when asked to.
+	// Has the store look again for a file that was missing or could not be played, when
+	// asked to.
 	void updateMedia(Media &media, const AirMedia &wanted, bool again);
 	void makeMedia(Media &media);
 	void releaseMedia(Media &media);
 	void applyMedia(bool again);
+	void remakeUnplayable(Media &media);
+	// The intro or outro on air if it is a video, or null.
+	Media *videoOnAir() noexcept;
+	// Notes whether the video on air, whose time is over, showed anything.
+	void judgeVideo();
 	bool holdsChannel() const;
 	// Whether the channel holds anything but what the composition put there, in which case
 	// the composition goes off air and leaves it. Checked before each write, so that the
@@ -201,7 +219,7 @@ private:
 	void endTransition(obs_source_t *transition, obs_source_t *showing);
 	// Starts a new watch, which makes whatever the last one saw stale: the end of this
 	// media, the stop of this transition, or the deadline, whichever comes first. Zero
-	// for no deadline.
+	// for no deadline. Every way for a part to leave the air comes through here first.
 	void watch(obs_source_t *media, obs_source_t *transition, uint64_t deadline);
 	// From the part before to this source, on the channel or in the transition there.
 	void cutTo(obs_source_t *target);
@@ -213,7 +231,8 @@ private:
 	void endHold();
 	// Starts the outro's video, which is showing, from the beginning.
 	void startOutro();
-	// Once nothing shows the outro any more, as a stopped video loses its picture.
+	// Once nothing shows the outro any more, as a stopped video loses its picture. One whose
+	// file is still to open is stopped once it has, which the tick asks for.
 	void stopOutro();
 	// Empties the channel too when asked and it still holds what the composition put
 	// there.
@@ -238,6 +257,7 @@ private:
 	static void handleChannelChange(void *data, calldata_t *call) noexcept;
 	static void handleMediaStarted(void *data, calldata_t *call) noexcept;
 	static void handleMediaEnded(void *data, calldata_t *call) noexcept;
+	static void noteMediaEnded(void *data, calldata_t *call) noexcept;
 	static void handleTransitionStop(void *data, calldata_t *call) noexcept;
 
 	obs_source_t *replay_ = nullptr;
@@ -303,6 +323,8 @@ private:
 	// tick's delay, or a look that finds nothing to do.
 	std::atomic<bool> armed_{false};
 	std::atomic<uint64_t> ticks_{0};
+	// The outro is stopped once its file is open. Set by the UI thread alone.
+	std::atomic<bool> stopOwed_{false};
 	// Set while held_ is, for the render as armed_ is for the tick.
 	std::atomic<bool> holding_{false};
 	// Where the outro held back is drawn: the graphics thread only, until destroy().

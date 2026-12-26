@@ -325,7 +325,7 @@ void SequencePlayer::follow()
 				state_.cutShort();
 				refusal_ = AirRefusal::CannotPlay;
 				blog(LOG_WARNING,
-				     "[tapeloop] No shown source of replay %llu could be loaded, so it cannot go on air",
+				     "[tapeloop] No shown source of replay %llu could be loaded, so it was not shown",
 				     static_cast<unsigned long long>(replay_));
 			}
 			continue;
