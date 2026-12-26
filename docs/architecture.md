@@ -42,7 +42,7 @@ The rules between them:
 
 `obs_module_load` registers the capture output and the replay source type, creates the
 FrontendBridge and adds the dock. The FrontendBridge owns the CaptureManager, the
-SequencePlayer and the hotkeys, and answers OBS's frontend events.
+SequencePlayer, the ProgramMuter and the hotkeys, and answers OBS's frontend events.
 
 No exception crosses into libobs. Every callback the plugin registers is `noexcept`
 and catches what it calls, and the module exports, which `obs-module.h` declares
@@ -63,6 +63,7 @@ OBS's main thread, where Qt runs. Almost everything that changes state runs here
   replay library, the store and the exporter;
 - SequencePlayer and AirComposition, which own the replay source, the private
   transitions, the intro and outro, and the output channel;
+- ProgramMuter, which mutes the program while a replay sounds;
 - the frontend events, the save callback and the hotkey actions.
 
 ReplayLibrary is not thread-safe and is only touched here. Work reaches the UI thread
@@ -178,7 +179,9 @@ The AirComposition listens to the `channel_change`, `media_started`, `media_ende
 handlers only note what they saw, under a mutex, and the composition queues a task to
 the UI thread for it from the graphics thread. The handlers make no libobs call while
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
-source's `remove` signal sets an atomic flag that the next poll acts on.
+source's `remove` signal sets an atomic flag that the next poll acts on. The ProgramMuter
+listens to the `mute` signal of the sources it has met, and its handler notes the change
+and queues a task to the UI thread.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -416,17 +419,25 @@ is made. One still opening, or that opened too late, is kept: made again, it wou
 over each time. The store looks for its file again too, so one deleted since counts as
 missing. If another source takes the channel, the composition leaves it and goes off air.
 
+A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
+into the program from the other channels. Nothing in the dock or the hotkeys asks for one
+yet. The AirComposition says when the program returns, as the way back starts or as the
+replay is cut for any reason, and the muter then gives back what it muted, but for what
+someone else muted or unmuted meanwhile. OBS saves the sources muted here as muted, so
+the scene collection says which ones they are, under `tapeloop_muted`, and loading it
+gives back what a crash left muted.
+
 What the sequence answers, all on the UI thread:
 
 | Event | What happens |
 |---|---|
-| Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection changing | The program is given back before OBS saves the collection for the last time, and the sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scripting shutdown, the first event of OBS closing | The program is given back and the sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
+| Scene collection cleanup | The muter lets go of the sources, the sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
+| Exit | The program is given back if it was not yet, the composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's

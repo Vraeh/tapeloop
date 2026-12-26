@@ -6,6 +6,7 @@
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/Text.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplaySource.hpp"
 
 #include <util/base.h>
@@ -264,6 +265,13 @@ void SequencePlayer::refuseChannel(uint64_t id)
 	refusal_ = AirRefusal::ChannelBusy;
 	blog(LOG_WARNING, "[tapeloop] Another source is on the replay's channel, so replay %llu cannot go on air",
 	     static_cast<unsigned long long>(id));
+}
+
+void SequencePlayer::muteProgram() noexcept
+{
+	if (muter_ && air_.onAir() && !air_.leaving()) {
+		muter_->start();
+	}
 }
 
 void SequencePlayer::takeOffAir()
@@ -653,6 +661,13 @@ void SequencePlayer::partEnded()
 {
 	state_.ended(token_);
 	follow();
+}
+
+void SequencePlayer::programReturns() noexcept
+{
+	if (muter_) {
+		muter_->restore();
+	}
 }
 
 void SequencePlayer::wentOffAir()

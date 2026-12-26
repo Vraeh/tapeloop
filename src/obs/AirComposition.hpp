@@ -60,6 +60,10 @@ public:
 
 	// The intro or outro on air played out.
 	virtual void partEnded() = 0;
+	// The program is seen and heard again from here on: the way back starts, or the
+	// composition goes off air at once, whoever asked. Comes before anything of that can
+	// fail, more than once for a replay, and with nothing on air too.
+	virtual void programReturns() noexcept = 0;
 	// The composition is off air: the way back finished, or another source took the
 	// channel, which show() can find as well, so this may come from inside that call.
 	virtual void wentOffAir() = 0;
@@ -126,12 +130,14 @@ public:
 	// another source took the channel the composition goes off air instead, and the
 	// listener hears wentOffAir().
 	void show(AirPhase part);
-	// Starts the way back to live, after which the listener hears wentOffAir(). False when
-	// nothing is on air, and when there is no transition to go back with or another source
-	// took the channel, in which case the composition is taken off at once.
+	// Starts the way back to live: the listener hears programReturns() now and wentOffAir()
+	// once it is over. False when nothing is on air, and when there is no transition to go
+	// back with or another source took the channel, in which case the composition is taken
+	// off at once.
 	bool leave();
-	// Takes the composition off air at once. The listener hears nothing. A missing intro or
-	// outro is looked for again for the next replay, which none is when closing.
+	// Takes the composition off air at once. The listener hears programReturns() and no
+	// wentOffAir(). A missing intro or outro is looked for again for the next replay, which
+	// none is when closing.
 	void cut(bool closing = false);
 	// Takes the composition off air and releases everything it made, for good. Before
 	// libobs shuts down, as the sources it made belong to other modules.

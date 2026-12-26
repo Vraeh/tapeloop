@@ -343,6 +343,8 @@ public:
 
 // What the plugin has in OBS, but for the frontend.
 struct Plugin {
+	Plugin() { sequence.setMuter(&muter); }
+
 	OfflineHost host;
 	CaptureManager manager{host};
 	ProgramMuter muter{kAirChannel, [] {
@@ -1347,6 +1349,49 @@ TEST_CASE_METHOD(ObsFixture, "a change of collection takes no mutes from one to 
 	plugin.load(match.data());
 	plugin.answer(AirEvent::CollectionChanged);
 	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the last save of a collection has the program given back", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	CollectionFile match;
+	{
+		const Match onAir;
+		plugin.muter.start();
+		REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+		plugin.answer(AirEvent::CollectionChanging);
+		plugin.save(match);
+		plugin.answer(AirEvent::CollectionCleanup);
+	}
+	CHECK(journalIn(match.data()) == Names{});
+	const std::vector<OBSSourceAutoRelease> sources = match.open();
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "nothing is left on the sources of a collection that ends", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	const AirEvent event = GENERATE(AirEvent::CollectionCleanup, AirEvent::Exit);
+	CAPTURE(static_cast<int>(event));
+	OBSWeakSourceAutoRelease camera;
+	{
+		const Match onAir;
+		camera = obs_source_get_weak_source(onAir.camera);
+		plugin.muter.start();
+		plugin.answer(event);
+		UiThread::runPasses();
+		CHECK(muted() == Names{});
+		for (obs_source_t *source : {onAir.camera.Get(), onAir.guest.Get(), onAir.desktop.Get()}) {
+			obs_source_set_muted(source, true);
+		}
+		CHECK(UiThread::pendingPasses() == 0);
+	}
+	obs_wait_for_destroy_queue();
+	CHECK(obs_weak_source_expired(camera));
 }
 
 TEST_CASE_METHOD(ObsFixture, "settings that cannot be read leave nothing muted", "[obs][mute]")

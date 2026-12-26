@@ -10,6 +10,7 @@
 #include "../core/TempDirectory.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
+#include "ProgramScenes.hpp"
 #ifdef __linux__
 #include "StatCounter.hpp"
 #endif
@@ -36,6 +37,7 @@
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.h>
 #include <obs.hpp>
 
@@ -106,6 +108,8 @@ using tapeloop::test::HeldWrites;
 using tapeloop::test::kMediaStandInId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::OnChannel;
+using tapeloop::test::silence;
 using tapeloop::test::sourceOf;
 #ifdef __linux__
 using tapeloop::test::StatCounter;
@@ -113,6 +117,7 @@ using tapeloop::test::StatCounter;
 using tapeloop::test::TempDirectory;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
+using tapeloop::test::WalkWatch;
 
 namespace {
 
@@ -1018,6 +1023,28 @@ struct AirSetup {
 	std::optional<SequencePlayer> sequence;
 };
 
+// A sound of the program, and the muter that keeps it silent while a replay with its own is
+// on air. The sequence goes first, as it gives the program back to the last.
+struct MutableProgram {
+	bool muted() const { return obs_source_muted(desktop); }
+
+	const OBSSourceAutoRelease desktop = silence("Desktop");
+	const OnChannel channel{3, desktop};
+	ProgramMuter muter{kAirChannel, [] {
+			   }};
+};
+
+struct SoundSetup : MutableProgram, AirSetup {
+	SoundSetup() { sequence->setMuter(&muter); }
+
+	void putOnAirWithSound()
+	{
+		putOnAir();
+		sequence->muteProgram();
+		REQUIRE(muted());
+	}
+};
+
 // Stores a replay with these sources, changes its index as a file made by hand could have it,
 // and cues it.
 void pickEdited(AirSetup &setup, const std::vector<std::string> &keys,
@@ -1089,7 +1116,7 @@ public:
 };
 
 // A replay with an outro on air, and a manager with no buffers, to answer an event.
-struct EventSetup : AirSetup {
+struct EventSetup : SoundSetup {
 	EventSetup()
 	{
 		settings.air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 20000ms};
@@ -1115,8 +1142,6 @@ struct EventSetup : AirSetup {
 	tapeloop::BufferSettings settings;
 	EventHost host;
 	CaptureManager manager{host};
-	ProgramMuter muter{kAirChannel, [] {
-			   }};
 };
 
 // A sequence, and a replay found on disk as a server that does not answer leaves it: whoever
@@ -4973,6 +4998,7 @@ TEST_CASE_METHOD(ObsFixture, "a first part leaves a source that took the channel
 	// sequence offers no way into, so the composition is driven on its own here.
 	struct Listener final : AirListener {
 		void partEnded() override {}
+		void programReturns() noexcept override {}
 		void wentOffAir() override { ++off; }
 		int off = 0;
 	};
@@ -5477,6 +5503,325 @@ TEST_CASE_METHOD(ObsFixture, "a program with no transition is not black", "[obs]
 	obs_set_output_source(0, nullptr);
 	setup.answer(AirEvent::ProgramTransitionStopped);
 	setup.checkStillOn();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay with sound keeps the program silent until its way back starts",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	const Captured two(setup.library, {"a", "b"}, 120);
+	REQUIRE(setup.sequence->putOnAir(two.id()));
+	CHECK_FALSE(setup.muted());
+	setup.sequence->muteProgram();
+
+	for (const AirPhase part : {AirPhase::Intro, AirPhase::Source, AirPhase::Source, AirPhase::Outro}) {
+		REQUIRE(setup.phase() == part);
+		CHECK(setup.muted());
+		setup.sequence->skip();
+	}
+	CHECK(setup.leaving());
+	CHECK_FALSE(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay with sound that plays out gives the program back", "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 200ms};
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	const Captured quick(setup.library, {"a", "b"}, 2);
+	REQUIRE(setup.sequence->putOnAir(quick.id()));
+	setup.sequence->muteProgram();
+
+	bool silent = true;
+	REQUIRE(runUntil([&] {
+		silent = silent && setup.muted() != setup.leaving();
+		return setup.leaving();
+	}));
+	CHECK(silent);
+}
+
+TEST_CASE_METHOD(ObsFixture, "whatever cuts a replay with sound gives the program back", "[obs][sequence][mute]")
+{
+	// Without the fade, there is nothing to go back with.
+	SoundSetup setup;
+	AirSettings air;
+	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
+	setAir(*setup.sequence, air);
+	const OBSSourceAutoRelease other =
+		obs_source_create_private(tapeloop::test::kTestPatternId, "Another plugin", nullptr);
+	setup.putOnAirWithSound();
+	SECTION("the user, with no way back")
+	{
+		setup.sequence->takeOffAir();
+		REQUIRE(setup.phase() == AirPhase::Outro);
+		CHECK(setup.muted());
+		setup.sequence->takeOffAir();
+	}
+	SECTION("the program gone black")
+	{
+		setup.sequence->programWentBlack();
+	}
+	SECTION("closing")
+	{
+		setup.sequence->close();
+	}
+	SECTION("OBS exiting")
+	{
+		setup.sequence->destroyAir();
+	}
+	SECTION("the sequence going")
+	{
+		setup.sequence.reset();
+	}
+	SECTION("a source that takes the channel")
+	{
+		obs_set_output_source(kAirChannel, other);
+		REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	}
+	SECTION("a source that took the channel, found by the next part")
+	{
+		obs_set_output_source(kAirChannel, other);
+		setup.sequence->takeOffAir();
+	}
+	SECTION("a source that took the channel, found by the way back")
+	{
+		setup.sequence->takeOffAir();
+		obs_set_output_source(kAirChannel, other);
+		setup.sequence->takeOffAir();
+	}
+	SECTION("a channel that someone empties")
+	{
+		obs_set_output_source(kAirChannel, nullptr);
+		REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	}
+	if (setup.sequence) {
+		CHECK(setup.phase() == AirPhase::Live);
+		CHECK_FALSE(setup.sequence->air().onAir());
+	}
+	CHECK_FALSE(setup.muted());
+	obs_set_output_source(kAirChannel, nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back of another mutes for itself",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.back = {"", 300ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAirWithSound();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	REQUIRE_FALSE(setup.muted());
+
+	const bool withSound = GENERATE(false, true);
+	CAPTURE(withSound);
+	if (withSound) {
+		setup.putOnAirWithSound();
+	} else {
+		setup.putOnAir();
+	}
+	REQUIRE_FALSE(setup.leaving());
+	// Past the end that the first way back would have had.
+	CHECK(holdsFor(600ms, [&] { return setup.phase() == AirPhase::Source && setup.muted() == withSound; }));
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	CHECK_FALSE(setup.muted());
+	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	CHECK_FALSE(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a way back that is cut leaves the program as it was given back", "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAirWithSound();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	// The user's from here on, as is every change after it.
+	obs_source_set_muted(setup.desktop, true);
+	setup.sequence->programWentBlack();
+	CHECK_FALSE(setup.sequence->air().onAir());
+	CHECK(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a silent replay leaves the program alone, one after another with sound too",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	int walks = 0;
+	const WalkWatch watch(4, [&] { ++walks; });
+	SECTION("the first") {}
+	SECTION("after one with sound")
+	{
+		setup.putOnAirWithSound();
+		CHECK(walks == 1);
+		setup.sequence->programWentBlack();
+		// The copies made during the replay are looked for once.
+		CHECK(walks == 2);
+	}
+	const int before = walks;
+
+	setup.putOnAir();
+	setup.muter.poll();
+	CHECK_FALSE(setup.muted());
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	setup.sequence->programWentBlack();
+	CHECK_FALSE(setup.muted());
+	CHECK(walks == before);
+}
+
+TEST_CASE_METHOD(ObsFixture, "only a replay on air mutes the program", "[obs][sequence][mute]")
+{
+	registerFade();
+	SoundSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	SECTION("not one that is not") {}
+	SECTION("not one on its way back")
+	{
+		setup.putOnAir();
+		setup.sequence->takeOffAir();
+		REQUIRE(setup.leaving());
+	}
+	SECTION("not one that another source keeps off air")
+	{
+		const OBSSourceAutoRelease other =
+			obs_source_create_private(tapeloop::test::kTestPatternId, "Another plugin", nullptr);
+		obs_set_output_source(kAirChannel, other);
+		REQUIRE_FALSE(setup.sequence->putOnAir(setup.captured.id()));
+		obs_set_output_source(kAirChannel, nullptr);
+	}
+	SECTION("not one with no muter")
+	{
+		setup.sequence->setMuter(nullptr);
+		setup.putOnAir();
+	}
+	setup.sequence->muteProgram();
+	setup.muter.poll();
+	CHECK_FALSE(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay out of memory as it leaves the air still gives the program back",
+		 "[obs][sequence][mute]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const bool hasWayBack = GENERATE(false, true);
+	CAPTURE(hasWayBack);
+	if (hasWayBack) {
+		registerFade();
+	}
+	using Leave = void (*)(SequencePlayer &sequence);
+	const std::vector<Leave> ways = {
+		[](SequencePlayer &sequence) { sequence.takeOffAir(); },
+		[](SequencePlayer &sequence) { sequence.programWentBlack(); },
+		[](SequencePlayer &sequence) { sequence.close(); },
+		[](SequencePlayer &sequence) { sequence.destroyAir(); },
+	};
+	for (size_t way = 0; way < ways.size(); ++way) {
+		CAPTURE(way);
+		bool threwOnce = false;
+		bool triggered = true;
+		for (size_t skip = 0; triggered; ++skip) {
+			CAPTURE(skip);
+			SoundSetup setup;
+			setup.putOnAirWithSound();
+			// Waits for the replay to go off air, where looking for it can run out of memory.
+			AirSettings air;
+			air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+			setup.sequence->setAir(air);
+			{
+				const tapeloop::test::AllocationFailure failure(skip);
+				try {
+					ways[way](*setup.sequence);
+				} catch (const std::bad_alloc &) {
+					threwOnce = true;
+				}
+				triggered = failure.triggered();
+			}
+			CHECK_FALSE(setup.muted());
+		}
+		// A way back leaves what can fail for its end.
+		CHECK((threwOnce || (hasWayBack && way == 0)));
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a collection that ends gives the program back, whatever fails", "[obs][sequence][mute]")
+{
+	registerFade();
+	const AirEvent event = GENERATE(AirEvent::CollectionChanging, AirEvent::ScriptingShutdown,
+					AirEvent::CollectionCleanup, AirEvent::Exit);
+	CAPTURE(static_cast<int>(event));
+	// Once with nothing failing in a build where memory cannot run out.
+	bool triggered = true;
+	for (size_t skip = 0; triggered; ++skip) {
+		CAPTURE(skip);
+		EventSetup setup;
+		setup.sequence->muteProgram();
+		REQUIRE(setup.muted());
+		// A sequence that fails before it says that the program returns, in what waits for
+		// the replay to go off air.
+		AirSettings air;
+		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+		setup.sequence->setAir(air);
+		setup.sequence->setMuter(nullptr);
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				setup.answer(event);
+			} catch (const std::bad_alloc &) {
+				CHECK(tapeloop::test::kAllocationFailures);
+			}
+			triggered = failure.triggered();
+		}
+		CHECK_FALSE(setup.muted());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "buffers stopping gives the program back once the outro is over", "[obs][sequence][mute]")
+{
+	registerFade();
+	EventSetup setup;
+	setup.sequence->muteProgram();
+	setup.answer(AirEvent::BuffersStopped);
+	REQUIRE(setup.phase() == AirPhase::Outro);
+	CHECK(setup.muted());
+	setup.sequence->skip();
+	CHECK_FALSE(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay with sound gives the program back as it fades to black", "[obs][sequence][mute]")
+{
+	registerFade();
+	ProgramSetup setup;
+	setup.sequence->muteProgram();
+	const OBSSourceAutoRelease other = obs_source_create_private(tapeloop::test::kTestPatternId, "Other", nullptr);
+	setup.runTo(other);
+	CHECK(setup.muted());
+	setup.runTo(nullptr);
+	setup.checkCut();
+	CHECK_FALSE(setup.muted());
 }
 
 TEST_CASE_METHOD(ObsFixture, "with nothing on air the current replay is cued on the first source it shows",

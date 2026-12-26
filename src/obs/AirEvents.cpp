@@ -31,18 +31,23 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 {
 	switch (event) {
 	case AirEvent::CollectionChanging:
+		// Before OBS saves the collection for the last time, and before anything that can
+		// fail.
+		muter.restore();
 		manager.onSceneCollectionChanging();
 		// The last the frontend says before it empties every channel, which would look
 		// like another source taking the replay's.
 		sequence.close();
 		break;
 	case AirEvent::ScriptingShutdown:
+		muter.restore();
 		// Closing OBS says this first, once nothing can keep it open, and then clears the
 		// scene collection as a change of collection does, which would stop the captures
 		// with replays still to write.
 		exitInOrder([&sequence] { sequence.close(); }, [&manager] { manager.onExit(); });
 		break;
 	case AirEvent::CollectionCleanup:
+		muter.restore();
 		// A collection with no file yet loads nothing, and what this one left to read would
 		// be saved with it.
 		muter.release();
@@ -62,6 +67,8 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		sequence.cueCurrent();
 		break;
 	case AirEvent::Exit:
+		muter.restore();
+		muter.release();
 		// OBS unloads its modules before it destroys the sources still held, so those
 		// the composition made from other modules go now. The manager has ended already,
 		// unless the frontend had saving off, when it leaves out the shutdown of scripting.

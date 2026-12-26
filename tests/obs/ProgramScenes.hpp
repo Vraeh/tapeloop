@@ -6,6 +6,7 @@
 #include <obs.hpp>
 
 #include <cstdint>
+#include <functional>
 
 namespace tapeloop::test {
 
@@ -43,6 +44,23 @@ public:
 
 private:
 	uint32_t channel_;
+};
+
+// Puts a source on the channel that calls back each time this thread looks at what is live
+// there.
+class WalkWatch {
+public:
+	WalkWatch(uint32_t channel, std::function<void()> walked);
+	~WalkWatch();
+
+	WalkWatch(const WalkWatch &) = delete;
+	WalkWatch &operator=(const WalkWatch &) = delete;
+	WalkWatch(WalkWatch &&) = delete;
+	WalkWatch &operator=(WalkWatch &&) = delete;
+
+private:
+	uint32_t channel_;
+	OBSSourceAutoRelease source_;
 };
 
 // An input with audio only and no samples.

@@ -7,7 +7,53 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <thread>
+#include <utility>
+
 namespace tapeloop::test {
+namespace {
+
+constexpr const char *kWatchedId = "tapeloop_test_watched";
+
+struct Watched {
+	std::function<void()> walked;
+	// Whose looks count, none while the source goes on its channel and off it. libobs looks
+	// on every tick of the audio, on a thread of its own.
+	std::atomic<std::thread::id> thread;
+};
+
+Watched &watchedOf(obs_source_t *source)
+{
+	return *static_cast<Watched *>(obs_obj_get_data(source));
+}
+
+const char *watchedName(void *) noexcept
+{
+	return "Tapeloop test watched";
+}
+
+void *createWatched(obs_data_t *, obs_source_t *) noexcept
+{
+	return new Watched;
+}
+
+void destroyWatched(void *data) noexcept
+{
+	delete static_cast<Watched *>(data);
+}
+
+void walkWatched(void *data, obs_source_enum_proc_t, void *) noexcept
+{
+	const Watched &watched = *static_cast<Watched *>(data);
+	if (watched.thread == std::this_thread::get_id()) {
+		watched.walked();
+	}
+}
+
+void renderWatched(void *, gs_effect_t *) noexcept {}
+
+} // namespace
 
 Scene::Scene(const char *name) : scene_(obs_scene_create(name))
 {
@@ -31,6 +77,37 @@ OnChannel::OnChannel(uint32_t channel, obs_source_t *source) : channel_(channel)
 
 OnChannel::~OnChannel()
 {
+	obs_set_output_source(channel_, nullptr);
+}
+
+WalkWatch::WalkWatch(uint32_t channel, std::function<void()> walked) : channel_(channel)
+{
+	obs_source_info info = {};
+	info.id = kWatchedId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO;
+	info.get_name = watchedName;
+	info.create = createWatched;
+	info.destroy = destroyWatched;
+	info.get_width = [](void *) {
+		return 1U;
+	};
+	info.get_height = info.get_width;
+	info.video_render = renderWatched;
+	info.enum_active_sources = walkWatched;
+	obs_register_source(&info);
+
+	source_ = obs_source_create_private(kWatchedId, "Watched", nullptr);
+	REQUIRE(source_);
+	Watched &watched = watchedOf(source_);
+	watched.walked = std::move(walked);
+	obs_set_output_source(channel_, source_);
+	watched.thread = std::this_thread::get_id();
+}
+
+WalkWatch::~WalkWatch()
+{
+	watchedOf(source_).thread = std::thread::id();
 	obs_set_output_source(channel_, nullptr);
 }
 

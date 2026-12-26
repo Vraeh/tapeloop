@@ -28,6 +28,8 @@
 
 namespace tapeloop::obs {
 
+class ProgramMuter;
+
 // Plays the shown sources of one replay after another through a replay source of its
 // own, as a ReplayPlayerState decides: each source from the first frame of its clip at
 // the speed the last one had, the next one once the clip played forward to its end, and
@@ -76,6 +78,9 @@ public:
 	void setAir(const AirSettings &settings) { air_.setSettings(settings); }
 	// The user's transitions; null, or one that outlives the sequence player.
 	void setTransitions(const TransitionCatalog *catalog) noexcept { air_.setCatalog(catalog); }
+	// Gives the program back whenever a replay leaves the air; null, or one that outlives
+	// the sequence player.
+	void setMuter(ProgramMuter *muter) noexcept { muter_ = muter; }
 
 	// As ReplayPlayerState's, live while a replay plays. Off air, the cue follows the
 	// first source shown.
@@ -95,6 +100,10 @@ public:
 	// asked for. The replay cued goes on from where the playhead of its first source stands,
 	// forward at the speed it has.
 	bool putOnAir(uint64_t replay);
+	// Mutes the program until the replay on air starts its way back or is cut, for one that
+	// goes on air with its own sound: called right after the putOnAir() that put it there,
+	// which mutes nothing. With nothing on air, or on the way back, it does nothing.
+	void muteProgram() noexcept;
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
 	// One that throws leaves the replay live with CannotPlay, as does a replay with nothing
@@ -209,6 +218,7 @@ private:
 	void onEnded(uint64_t clip);
 	void onRead();
 	void partEnded() override;
+	void programReturns() noexcept override;
 	void wentOffAir() override;
 	static void handleTick(void *data, float seconds) noexcept;
 	static void handleRendered(void *data) noexcept;
@@ -222,6 +232,8 @@ private:
 	obs_source_t *source_ = nullptr;
 	ReplayPlayer *player_ = nullptr;
 	ReplayPlayerState state_;
+	// Before the composition, which goes off air as it is destroyed.
+	ProgramMuter *muter_ = nullptr;
 	AirComposition air_;
 	bool closed_ = false;
 	bool destroyed_ = false;

@@ -151,8 +151,11 @@ void ProgramMuter::walkAgain() noexcept
 
 void ProgramMuter::restore() noexcept
 {
-	onAir_ = false;
-	const std::vector<WalkedSource> walked = walk();
+	// A walk is for the copies made during the replay, so one is enough.
+	std::vector<WalkedSource> walked;
+	if (std::exchange(onAir_, false)) {
+		walked = walk();
+	}
 	tellNotices();
 	saveNeeded_ = policy_.restore(walked) || saveNeeded_;
 	logChanges();

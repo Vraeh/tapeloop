@@ -216,6 +216,7 @@ bool AirComposition::leave()
 	}
 	shown_ = AirPhase::Live;
 	leaving_ = true;
+	listener_.programReturns();
 	return true;
 }
 
@@ -577,6 +578,7 @@ void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64
 
 void AirComposition::offAir(bool emptyChannel, bool closing)
 {
+	listener_.programReturns();
 	const bool wasOnAir = onChannel_ != nullptr;
 	watch(nullptr, nullptr, 0);
 	{

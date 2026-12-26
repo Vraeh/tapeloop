@@ -79,6 +79,7 @@ FrontendBridge::FrontendBridge()
 		  obs_module_text))
 {
 	sequence_->setTransitions(this);
+	sequence_->setMuter(&muter_);
 	obs_frontend_add_event_callback(handleEvent, this);
 	obs_frontend_add_save_callback(handleSave, this);
 	obs_add_tick_callback(handleTick, this);
