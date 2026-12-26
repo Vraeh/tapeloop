@@ -152,6 +152,7 @@ target_sources(
     PlayerClips.hpp
     PlayerTests.cpp
     ProfileHotkeyTests.cpp
+    ProgramAudioTests.cpp
     ReplaySourceTests.cpp
     SequencePlayerTests.cpp
     SmokeTests.cpp
