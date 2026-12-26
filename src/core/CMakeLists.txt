@@ -23,6 +23,8 @@ target_sources(
     AudioRing.hpp
     AudioRun.cpp
     AudioRun.hpp
+    AudioSlice.cpp
+    AudioSlice.hpp
     BroadcastGroups.cpp
     BroadcastGroups.hpp
     BufferBudget.cpp
