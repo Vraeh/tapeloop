@@ -92,7 +92,9 @@ on it:
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
   its end and for the store to end a read. The AirComposition's, while it is on the
   channel, watches for what its signals noted, the deadline of a part and the first
-  frame of a video outro;
+  frame of a video outro. On the channel or off it, it also asks the UI thread every
+  few ticks to stop a video outro that could not be stopped yet, as its file was still
+  opening;
 - the AirComposition's render callback, which draws a video outro off air while the cut
   to it waits, so that the cut never shows the last picture of the play before;
 - a callback of each of those two after libobs has drawn the program, which hands what
