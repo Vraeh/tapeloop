@@ -50,10 +50,12 @@ struct AudioSlice {
 // A slice has one codec, format and configuration. If what is heard has several, only the
 // packets of the last are in it.
 //
-// It throws nothing but std::bad_alloc. It looks at every packet of the blocks.
+// The blocks far from the span cost little, so a long clip can be gone through a little at a
+// time. It throws nothing but std::bad_alloc.
 AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from, Nanoseconds to);
 
-// The audio of a GOP, from its first frame to the end of its last one.
+// The audio of a GOP, from its first frame to the end of its last one. If the next GOP starts
+// later than that, what is only heard between the two is in the slice of neither.
 AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, const Gop &gop);
 
 // Whether the slice of [from, to), or of any part of it, can need one of these packets, some
@@ -72,8 +74,7 @@ struct AudioRead {
 	bool unavailable = false;
 };
 
-// sliceAudio for whoever goes through a long clip a little at a time: the blocks far from the
-// span cost little, and it does not throw.
+// sliceAudio for whoever cannot let it throw.
 AudioRead readAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from,
 		    Nanoseconds to) noexcept;
 

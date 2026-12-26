@@ -455,6 +455,28 @@ TEST_CASE("an audio slice copes with gaps and overlaps in a run", "[audio]")
 	CHECK(sliceAudio(recorder.blocks, kStart, kStart + 100ms).endTime == kStart + 110ms);
 }
 
+TEST_CASE("an audio slice has what is heard on both sides of a block that is not", "[audio]")
+{
+	Recorder recorder;
+	const std::shared_ptr<const AudioRun> run = runAt(kStart);
+	recorder.start(run);
+	// The second packet still plays when the next run starts, long after those of another block.
+	recorder.take(packetAt(kStart, 480));
+	recorder.take(packetAt(kStart + 10ms, 4800));
+	recorder.seal();
+	recorder.take(packetAt(kStart + 20ms, 480));
+	recorder.take(packetAt(kStart + 30ms, 480));
+	const std::shared_ptr<const AudioRun> next = runAt(kStart + 90ms);
+	recorder.start(next);
+	recorder.take(packetAt(kStart + 90ms, 480));
+	recorder.seal();
+	REQUIRE(recorder.blocks.size() == 3);
+
+	const AudioSlice slice = sliceAudio(recorder.blocks, kStart + 60ms, kStart + 200ms);
+	CHECK(placesIn(slice, 0) == preroll(run, 0, 0) + heard(run, 1, 1) + heard(next, 0, 0));
+	CHECK(slice.blocks.size() == 2);
+}
+
 TEST_CASE("an audio slice has one configuration", "[audio]")
 {
 	const std::shared_ptr<const AudioRun> first = runAt(kStart);

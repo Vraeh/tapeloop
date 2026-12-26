@@ -55,6 +55,7 @@ neededBlocks(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseco
 AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from, Nanoseconds to)
 {
 	AudioSlice slice;
+	blocks = neededBlocks(blocks, from, to);
 
 	// The first `settled` are up to the last one heard. Those after them wait for one that
 	// needs them.
@@ -147,7 +148,7 @@ AudioRead readAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, N
 {
 	AudioRead read;
 	try {
-		read.slice = sliceAudio(neededBlocks(blocks, from, to), from, to);
+		read.slice = sliceAudio(blocks, from, to);
 	} catch (const std::bad_alloc &) {
 		read.unavailable = true;
 	}
