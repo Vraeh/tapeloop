@@ -39,7 +39,10 @@ public:
 
 	virtual PcmFormat format() const noexcept = 0;
 	// Fills `frames` samples of one plane per channel, from the frame `first`, which counts
-	// from the clip's first time. Where it has no audio it writes silence.
+	// from the clip's first time. Where it has no audio it writes silence, with a fade out
+	// before it and a fade in after it: the timeline only fades where it starts and stops the
+	// audio itself. A frame is not asked for again while the audio goes on, so silence given
+	// for audio that arrives later is what plays.
 	virtual void read(int64_t first, size_t frames, float *const *planes) noexcept = 0;
 };
 
@@ -87,7 +90,11 @@ struct AudioTick {
 	int32_t rate = 1000;
 	bool playing = false;
 	bool scrubbing = false;
-	// Null without audio to play. Only used during the tick.
+	// Null without audio to play, or while any of what it may be asked for is still missing:
+	// the media of the clip from 5 ms before the position to 5 ms and a fade past where the
+	// playhead will be two intervals and a millisecond later. When it becomes null the audio
+	// fades out, and once it is back the audio fades in again, behind the silence that ended
+	// it or after the gap. Only used during the tick.
 	PcmProvider *pcm = nullptr;
 };
 
@@ -115,6 +122,10 @@ struct AudioTimelineConfig {
 // leave a gap that OBS does not close. Slowed down, the frames of a clip stay as they are and
 // only declare a lower rate, which OBS resamples. It never reads a clock and does not
 // allocate after construction. Used from one thread.
+//
+// Each OBS source that plays replays has one, kept as long as the source and made anew only
+// when the audio of OBS is reset: a new one does not know where the last audio of the source
+// ends, and could start within the gap.
 class AudioTimeline {
 public:
 	static constexpr size_t kMaxChunkFrames = 1024;

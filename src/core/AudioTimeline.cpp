@@ -147,7 +147,10 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 			return;
 		}
 		// A fade out, its tail or the gap after them can reach further than this tick has
-		// to. The playhead may still move until the start is due.
+		// to. The playhead may still move until the start is due. If the ticks stall until the
+		// audio runs out, that fade out never gets its silence and may end in a click. It takes
+		// a stall right after a jump or a change of speed, at about 100 fps or more, and the
+		// silence pushed here would delay the audio after every such jump.
 		if (missing <= 0) {
 			return;
 		}
