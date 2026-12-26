@@ -178,6 +178,7 @@ void ProgramMute::hold(const std::string &uuid, const std::string &name, bool is
 	}
 	MutedSource &source = muted_[uuid];
 	source.isPrivate = isPrivate;
+	source.setSince.reset();
 	source.names.merge(names);
 	held_.merge(held);
 }
@@ -194,12 +195,31 @@ void ProgramMute::handToUser(const std::string &uuid)
 
 void ProgramMute::changedOutside(const std::string &uuid, bool muted)
 {
-	if (!muted && muted_.contains(uuid) && (airing_ || held_.contains(uuid))) {
+	const auto found = muted_.find(uuid);
+	if (found == muted_.end()) {
+		handToUser(uuid);
+		return;
+	}
+
+	std::optional<bool> &setSince = found->second.setSince;
+	if (setSince) {
+		const std::optional<SourceState> state = sources_.state(uuid);
+		if (state && state->muted != *setSince) {
+			// They changed it after that, and what they set last is in place.
+			setSince.reset();
+		} else if (state && state->muted != muted) {
+			// It was given back over their change, or this undoes the one put back here.
+			handToUser(uuid);
+			setSince = muted;
+			sources_.setMuted(uuid, muted);
+			return;
+		}
+	} else if (!muted && (airing_ || held_.contains(uuid))) {
+		// A mute set here can have overwritten theirs. An earlier notice, of a mute that
+		// this one undid, can have handed the source over. One that is gone would come
+		// back as it went, and that is looked at then.
 		const std::optional<SourceState> state = sources_.state(uuid);
 		if (!state || state->muted) {
-			// The mute set here overwrote theirs. An earlier notice, of a mute that this
-			// one undid, can have handed the source over. One that is gone would come back
-			// as it went, and that is looked at then.
 			held_.insert(users_.extract(uuid));
 			if (held_.contains(uuid)) {
 				return;
@@ -231,6 +251,7 @@ void ProgramMute::giveBack()
 		const auto uuid = held_.extract(held_.begin());
 		const std::optional<SourceState> state = sources_.state(uuid.value());
 		if (state && state->muted) {
+			muted_.at(uuid.value()).setSince = false;
 			sources_.setMuted(uuid.value(), false);
 		}
 	}

@@ -66,12 +66,23 @@ struct Source {
 	Answer theirs = Answer::No;
 	// The names it had when the policy could look at them, since it is held.
 	std::set<std::string> names;
+	// What the user last set its mute to, if they ever did.
+	std::optional<bool> wanted;
+	// Whether they were the last to set it.
+	bool setByUser = false;
 };
 
 // A change by the user whose notice is still on its way.
 struct Notice {
 	std::string uuid;
 	bool muted;
+};
+
+// What the policy was last told of a source.
+struct Reading {
+	std::string uuid;
+	bool muted = false;
+	bool setByUser = false;
 };
 
 // What all the meetings of one source in a walk say of it.
@@ -153,6 +164,10 @@ public:
 		save();
 		restore();
 		require(!mutesInFile_);
+		for (const Source &source : sources_) {
+			require(!source.there || source.facts.isPrivate || source.facts.uuid.empty() ||
+				source.facts.muted == source.wanted.value_or(source.facts.muted));
+		}
 	}
 
 	std::optional<SourceState> state(const std::string &uuid) noexcept override
@@ -162,7 +177,8 @@ public:
 			state = {.name = source->facts.name, .muted = source->facts.muted};
 		}
 		if (!checking_) {
-			lastRead_ = {uuid, state && state->muted};
+			const bool setByUser = state && find(uuid)->setByUser;
+			lastRead_ = {.uuid = uuid, .muted = state && state->muted, .setByUser = setByUser};
 			changeMeanwhile();
 		}
 		return state;
@@ -170,11 +186,19 @@ public:
 
 	void setMuted(const std::string &uuid, bool muted) noexcept override
 	{
-		require(!calls_.empty() && !uuid.empty());
+		require(!uuid.empty());
 		Source *source = find(uuid);
 		// What it was just found to be, although it can have changed since.
 		require(source && source->there && lastRead_.uuid == uuid && lastRead_.muted != muted);
-		if (muted) {
+		// Told of a change that it had overwritten, the policy makes it again.
+		const bool again = telling_ && calls_.size() == callsBeforeTelling_;
+		if (again) {
+			require(telling_->uuid == uuid && telling_->muted == muted);
+			// Over another change of theirs only when that one is still to be told.
+			require(!lastRead_.setByUser || untold(*source));
+			source->origin = {.airing = 0, .uuid = uuid};
+		} else if (muted) {
+			require(!calls_.empty());
 			const Meeting *met = metUnmuted(uuid);
 			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
 			require(met && sounds(met->first));
@@ -182,10 +206,13 @@ public:
 			source->everHeld = Answer::Yes;
 			source->names.insert(source->facts.name);
 		} else {
-			require(!airing_ && source->held != Answer::No);
+			require(!calls_.empty() && !airing_ && source->held != Answer::No);
+			// The user's own only if they set it too late for the policy to know.
+			require(source->origin.airing != 0 || source->held == Answer::Maybe || untold(*source));
 		}
-		source->held = muted ? Answer::Yes : Answer::No;
-		source->theirs = Answer::No;
+		source->held = muted && !again ? Answer::Yes : Answer::No;
+		source->theirs = again ? Answer::Yes : Answer::No;
+		source->setByUser = false;
 		// Before the mute is in place, as a save could come at any moment after it.
 		checkJournal();
 		source->facts.muted = muted;
@@ -367,6 +394,10 @@ private:
 		if (!source.there && !source.facts.isPrivate) {
 			source.there = true;
 			source.since = ++clock_;
+			if (source.facts.muted && source.origin.airing != 0) {
+				// It can come back too late to be given back.
+				source.wanted.reset();
+			}
 		}
 	}
 
@@ -374,6 +405,8 @@ private:
 	{
 		source.facts.muted = muted;
 		source.origin = {.airing = 0, .uuid = source.facts.uuid};
+		source.wanted = muted;
+		source.setByUser = true;
 		notices_.push_back({source.facts.uuid, muted});
 	}
 
@@ -416,7 +449,11 @@ private:
 			if (Source *source = find(notice.uuid)) {
 				hear(*source, notice.muted);
 			}
+			const Notice *before = std::exchange(telling_, &notice);
+			const size_t callsBefore = std::exchange(callsBeforeTelling_, calls_.size());
 			mute_->changedOutside(notice.uuid, notice.muted);
+			telling_ = before;
+			callsBeforeTelling_ = callsBefore;
 		}
 	}
 
@@ -440,8 +477,13 @@ private:
 		} else if (canBeHeld == Answer::Yes) {
 			source.held = Answer::Yes;
 			source.theirs = Answer::No;
+			source.origin = {.airing = airings_, .uuid = source.facts.uuid};
 		} else {
 			source.held = source.theirs = Answer::Maybe;
+		}
+		if (!source.there) {
+			// Nothing can be set on it now, and it comes back as it went.
+			source.wanted.reset();
 		}
 		if (muted && source.facts.muted) {
 			source.origin = {.airing = 0, .uuid = source.facts.uuid};
@@ -457,7 +499,8 @@ private:
 	std::vector<Met> readWalk()
 	{
 		std::vector<Met> met;
-		const size_t count = input_.byte() % (kMaxMeetings + 1);
+		const uint8_t shape = input_.byte();
+		const size_t count = shape % (kMaxMeetings + 1);
 		for (size_t i = 0; i < count; ++i) {
 			Source *source = pick();
 			const uint8_t change = input_.byte();
@@ -467,6 +510,15 @@ private:
 			met.push_back({source->facts, source->origin});
 			if ((change & 1) != 0) {
 				changeByUser(*source, (change & 2) != 0);
+			}
+		}
+		// What changed during the walk is told before it is passed on, or later.
+		if ((shape & 0x80) != 0) {
+			const uint64_t loadsBefore = loads_;
+			tellAll();
+			if (loads_ != loadsBefore) {
+				// Of a collection that is no longer there.
+				met.clear();
 			}
 		}
 		return met;
@@ -622,6 +674,10 @@ private:
 			    source->since > call.begun || source->theirs != Answer::No || untold(*source)) {
 				continue;
 			}
+			if (source->facts.muted && source->setByUser) {
+				// Muted since it was met, and told before the airing started.
+				continue;
+			}
 			require(source->held == Answer::Yes && source->facts.muted);
 		}
 	}
@@ -736,6 +792,7 @@ private:
 	// The file as last saved or what is there now, with the journal of the file or any other.
 	void load()
 	{
+		++loads_;
 		const uint8_t how = input_.byte();
 		const bool ownJournal = (how & 1) == 0;
 		const bool fromFile = (how & 2) == 0;
@@ -747,7 +804,7 @@ private:
 		} else {
 			std::erase_if(sources_, [](const Source &source) { return !source.there; });
 		}
-		if (crashed && calls_.empty()) {
+		if (crashed && calls_.empty() && !telling_) {
 			mute_.emplace(*this);
 		}
 
@@ -776,6 +833,8 @@ private:
 				source.origin = {.airing = airings_, .uuid = source.facts.uuid};
 			}
 			source.since = ++clock_;
+			source.wanted.reset();
+			source.setByUser = false;
 		}
 		notices_.clear();
 		const Journal expected = expectedDecode(journal);
@@ -823,10 +882,15 @@ private:
 	std::optional<ProgramMute> mute_;
 	std::vector<Call> calls_;
 	std::deque<Notice> notices_;
-	Notice lastRead_{};
+	Reading lastRead_;
+	// The notice that the policy is being told, and the calls into it that had not returned
+	// by then.
+	const Notice *telling_ = nullptr;
+	size_t callsBeforeTelling_ = 0;
 	uint64_t clock_ = 0;
 	uint64_t uuidsMade_ = 0;
 	uint64_t airings_ = 0;
+	uint64_t loads_ = 0;
 	uint64_t endings_ = 0;
 	bool airing_ = false;
 	bool mutesInFile_ = false;

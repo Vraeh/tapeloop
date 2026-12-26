@@ -117,11 +117,15 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 //
 // Whoever uses it listens to the mute of every source in the walks it passes, not only of
 // those it is asked to mute: a copy found muted can be held too. It tells every change that
-// it did not make itself with changedOutside(), in the order they came and leaving none
-// out. The ones still to be told go before each call to start(), walkAgain() and restore(),
-// and before OBS starts to save, but not between that and saved(): OBS writes the sources
-// before it asks for the journal, and a source handed back in between would be muted in the
-// file with nothing there to say who did it.
+// was not made here with changedOutside(), in the order they came and leaving none out, as
+// soon as they reach that thread. A walk is made first, and the changes still to be told go
+// right before the start(), walkAgain() or restore() that takes it. None goes between the
+// start of a save and saved(): OBS writes the sources before it asks for the journal, and a
+// source handed back in between would be muted in the file with nothing there to say who
+// did it.
+//
+// start(), walkAgain(), load(), journal() and changedOutside() can throw std::bad_alloc.
+// What listens to a mute has to catch it, since setMuted() lets nothing through.
 class ProgramMute {
 public:
 	explicit ProgramMute(ProgramSources &sources) noexcept : sources_(sources) {}
@@ -140,7 +144,9 @@ public:
 	void walkAgain(std::span<const WalkedSource> walk);
 	// Someone else set the mute of a source, to whatever value: it is theirs until the
 	// airing ends and the program is given back. The exception is a source they unmuted that
-	// is muted now by a mute set here, which came later and has to be given back.
+	// is muted now by a mute set here, which came later and has to be given back. A change
+	// that giving the program back came over is made again with setMuted(), whose signal is
+	// not to be told either.
 	void changedOutside(const std::string &uuid, bool muted);
 	// Ends the airing. The walk is of the program as it is now, for the copies that no walk
 	// has met, and empty when there is no program to walk. Every way off air calls it, so it
@@ -153,7 +159,8 @@ public:
 	// what the journal names, the public inputs still muted are given back: the one with
 	// the UUID or, when no source has it, the only one with the name. True as restore()
 	// says it, which is whenever the file's journal had anything. Out of memory it throws
-	// before giving anything back, and can be called again.
+	// before giving anything back, and can be called again. Until it returns nothing is to
+	// be saved, since the journal would be empty with the sources still muted.
 	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
 
 	// What a save has to write: the public sources held muted now, with the names they have
@@ -169,6 +176,9 @@ private:
 		// Every name a public one was seen with, since a copy has the one of when it was
 		// made.
 		std::set<std::string> names;
+		// What its mute was last set to here since it was given back. Empty while it is
+		// held, and once the user is seen to have changed it after that.
+		std::optional<bool> setSince;
 	};
 
 	void mute(std::span<const WalkedSource> walk);
