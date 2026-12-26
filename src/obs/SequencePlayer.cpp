@@ -21,12 +21,12 @@
 namespace tapeloop::obs {
 namespace {
 
-bool nameBefore(const std::string &a, const std::string &b)
+std::string lowered(std::string_view name)
 {
-	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
-					    [](unsigned char x, unsigned char y) {
-						    return std::tolower(x) < std::tolower(y);
-					    });
+	std::string lower(name);
+	std::transform(lower.begin(), lower.end(), lower.begin(),
+		       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return lower;
 }
 
 std::shared_ptr<const ReplayFiles> filesOf(const Replay &replay, const std::shared_ptr<const ReplayIndex> &index)
@@ -59,18 +59,28 @@ size_t framesOf(const StoredSource &source)
 // The sources with at least two frames, by name. One without a key cannot be in the
 // sequence, and of several with one key load() plays the first. A damaged or crafted file
 // can have longer names than the writer stores, too long to compare on every refresh of
-// the dock.
+// the dock, and so many sources that lowering their names at each comparison of the sort
+// would hold up the UI for seconds.
 std::vector<ReplaySource> playableOf(const ReplayIndex &index)
 {
-	std::vector<ReplaySource> playable;
+	struct Named {
+		std::string lower;
+		ReplaySource source;
+	};
+	std::vector<Named> named;
 	std::unordered_set<std::string_view> keys;
 	for (const StoredSource &source : index.sources) {
 		if (!source.key.empty() && keys.insert(source.key).second && framesOf(source) >= 2) {
-			playable.push_back({source.key, std::string(utf8Prefix(source.name, kMaxSourceNameBytes))});
+			const std::string_view name = utf8Prefix(source.name, kMaxSourceNameBytes);
+			named.push_back({lowered(name), {source.key, std::string(name)}});
 		}
 	}
-	std::stable_sort(playable.begin(), playable.end(),
-			 [](const ReplaySource &a, const ReplaySource &b) { return nameBefore(a.name, b.name); });
+	std::stable_sort(named.begin(), named.end(), [](const Named &a, const Named &b) { return a.lower < b.lower; });
+	std::vector<ReplaySource> playable;
+	playable.reserve(named.size());
+	for (Named &entry : named) {
+		playable.push_back(std::move(entry.source));
+	}
 	return playable;
 }
 

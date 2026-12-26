@@ -2269,6 +2269,25 @@ TEST_CASE_METHOD(ObsFixture, "the names of a replay's sources are cut before any
 	CHECK(sources[2].name == name.substr(0, tapeloop::kMaxSourceNameBytes));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay's sources go by name regardless of case, and equal names as in the file",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	// Only ASCII letters have a case here. The underscore is between the two cases.
+	const std::vector<std::string> names = {"\xC3\xB1", "beta", "Zulu", "Beta", "_", "BETA 2", "\xC3\x91", "alpha"};
+	pickEdited(setup, {"0", "1", "2", "3", "4", "5", "6", "7"}, [&](ReplayIndex &index) {
+		for (size_t i = 0; i < names.size(); ++i) {
+			index.sources[i].name = names[i];
+		}
+	});
+	std::string order;
+	for (const tapeloop::ReplaySource &source : setup.sequence->replaySources()) {
+		order += source.key;
+		CHECK(source.name == names[std::stoul(source.key)]);
+	}
+	CHECK(order == "47135260");
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped cannot be read once the buffer lets go of it",
 		 "[obs][sequence][air]")
 {
