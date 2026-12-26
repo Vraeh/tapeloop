@@ -72,14 +72,14 @@ public:
 	// If it throws, nothing has changed: the run that was open still is.
 	void startRun(std::shared_ptr<const AudioRun> run);
 
-	// Keeps the next packet of the run. It is refused if no run in a valid format is open,
-	// if it has no data, which a decoder can take for the end of the stream, if it plays no
-	// samples or more than kMaxAudioPacketSamples, or if its time is not after that of the
-	// one before it in the run. Without it there is a hole in the run, so the ring then
-	// refuses every packet until another run starts.
+	// Keeps the next packet of the run, or returns false. It is refused if no run in a valid
+	// format is open, if it has no data, which a decoder can take for the end of the stream,
+	// if it plays no samples or more than kMaxAudioPacketSamples, or if its time is not after
+	// that of the one before it in the run. Without it there is a hole in the run, so false
+	// means that nothing else is kept until another run starts, which is up to the caller.
 	// If it throws, all that was held still is, but this packet is lost, and the ring waits
 	// for another run just the same.
-	void push(const EncodedAudioPacket &packet);
+	[[nodiscard]] bool push(const EncodedAudioPacket &packet);
 
 	// The blocks that slices of [from, to), or of any part of it, need, in order: a slice of
 	// them is the one of all the ring holds. The one being filled is a copy. Blocks are whole,
@@ -106,8 +106,9 @@ public:
 	// Any thread can call it, and it allocates nothing.
 	void evict(std::optional<Nanoseconds> oldestStart, Nanoseconds now) noexcept;
 
-	// Drops every packet and the counters. The run stays open and goes on: its next packet
-	// has the index it would have had.
+	// Drops every packet and the counters. A run that is open stays open and goes on: its
+	// next packet has the index it would have had. After a packet that was refused or lost
+	// the ring still waits for another run.
 	void clear();
 
 private:

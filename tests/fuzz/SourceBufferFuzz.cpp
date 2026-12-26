@@ -517,8 +517,8 @@ void pushAudio(FuzzInput &input, Audio &audio)
 		const EncodedAudioPacket packet{payload(audio.packetCount++, size),
 						tapeloop::saturatingAdd(time, audio.shift), samples,
 						audio.sample <= 0 || flagged};
-		audio.ring.push(packet);
-		audio.model.push(packet);
+		const bool kept = audio.ring.push(packet);
+		require(audio.model.push(packet) == kept);
 	}
 }
 

@@ -99,13 +99,14 @@ public:
 		}
 	}
 
-	void push(const EncodedAudioPacket &packet)
+	// True when the ring must keep the packet.
+	bool push(const EncodedAudioPacket &packet)
 	{
 		if (!open_ || packet.data.empty() || packet.samples == 0 || packet.samples > kMaxAudioPacketSamples ||
 		    (lastTime_ && packet.time <= *lastTime_)) {
 			open_ = false;
 			++refused_;
-			return;
+			return false;
 		}
 		if (filling_ == 0 || filling_ == kAudioBlockPackets) {
 			++block_;
@@ -123,6 +124,7 @@ public:
 		}
 		packets_.push_back({packet, std::max(packet.time, run.object->start), end, runs_.size() - 1,
 				    run.packetCount++, block_});
+		return true;
 	}
 
 	void clear()

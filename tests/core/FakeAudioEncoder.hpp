@@ -159,12 +159,20 @@ public:
 	std::vector<Packet> packets;
 };
 
-// Puts every packet of an encoder in a ring that has the memory for them.
+// Puts every packet of an encoder in a ring that has the memory for them, and counts those
+// the ring does not keep.
 class RingSink final : public AudioPacketSink {
 public:
 	explicit RingSink(AudioRing &ring) : ring_(ring) {}
 
-	void take(const EncodedAudioPacket &packet) noexcept override { ring_.push(packet); }
+	void take(const EncodedAudioPacket &packet) noexcept override
+	{
+		if (!ring_.push(packet)) {
+			++refused;
+		}
+	}
+
+	size_t refused = 0;
 
 private:
 	AudioRing &ring_;

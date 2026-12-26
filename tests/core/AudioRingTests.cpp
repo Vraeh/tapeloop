@@ -81,8 +81,16 @@ public:
 		ring_.startRun(encoder.run());
 		return encoder.run();
 	}
-	void encode(uint32_t frames) { REQUIRE(encodeSilence(encoder, frames, sink_) == AudioEncodeStatus::Ok); }
-	void finish() { REQUIRE(encoder.finish(sink_) == AudioEncodeStatus::Ok); }
+	void encode(uint32_t frames)
+	{
+		REQUIRE(encodeSilence(encoder, frames, sink_) == AudioEncodeStatus::Ok);
+		REQUIRE(sink_.refused == 0);
+	}
+	void finish()
+	{
+		REQUIRE(encoder.finish(sink_) == AudioEncodeStatus::Ok);
+		REQUIRE(sink_.refused == 0);
+	}
 
 	// A whole run: its priming and a packet for every 1024 frames.
 	std::shared_ptr<const AudioRun> record(Nanoseconds time, uint32_t frames, const AudioFormat &format = kStereo)
@@ -376,7 +384,7 @@ private:
 					    run.timeOf(sample),
 					    run.timeOf(sample + samples),
 					    i < 0});
-			ring_.push(packetAt(run.timeOf(sample), samples, i < 0));
+			REQUIRE(ring_.push(packetAt(run.timeOf(sample), samples, i < 0)));
 			sample += samples;
 		}
 	}
@@ -484,7 +492,7 @@ TEST_CASE("AudioRing clips a block whose end was rounded down")
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	ring.startRun(run);
 	const Nanoseconds next = run->timeOf(3 * kPacket);
-	ring.push(packetAt(run->timeOf(2 * kPacket)));
+	REQUIRE(ring.push(packetAt(run->timeOf(2 * kPacket))));
 	REQUIRE(allBlocks(ring).front()->endTime() == next - 1ns);
 
 	CHECK(ring.clip(next - 1ns, next).size() == 1);
@@ -515,9 +523,9 @@ TEST_CASE("AudioRing clips a packet that outlasts the ones after it")
 	AudioRing ring;
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	ring.startRun(run);
-	ring.push(packetAt(kStart, 48000));
+	REQUIRE(ring.push(packetAt(kStart, 48000)));
 	for (int i = 1; i <= 60; ++i) {
-		ring.push(packetAt(kStart + i * 1ms, 480));
+		REQUIRE(ring.push(packetAt(kStart + i * 1ms, 480)));
 	}
 	REQUIRE(sizesOf(allBlocks(ring)) == std::vector<size_t>{24, 24, 13});
 
@@ -758,7 +766,7 @@ TEST_CASE("AudioRing takes a packet across the start of its run as heard from th
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	ring.startRun(run);
 	for (int64_t packet = 0; packet < 5; ++packet) {
-		ring.push(packetAt(run->timeOf(packet * kPacket - 2112), kPacket, packet < 2));
+		REQUIRE(ring.push(packetAt(run->timeOf(packet * kPacket - 2112), kPacket, packet < 2)));
 	}
 	const auto times = [&] {
 		std::vector<Nanoseconds> result;
@@ -796,7 +804,7 @@ TEST_CASE("AudioRing takes a run that starts again as a new one")
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	const auto pushFive = [&](const AudioRun &of) {
 		for (int64_t packet = -1; packet < 4; ++packet) {
-			ring.push(packetAt(of.timeOf(packet * kPacket), kPacket, packet < 0));
+			REQUIRE(ring.push(packetAt(of.timeOf(packet * kPacket), kPacket, packet < 0)));
 		}
 	};
 	ring.startRun(run);
@@ -822,8 +830,8 @@ TEST_CASE("AudioRing refuses the packets no reader could use")
 	AudioRing ring;
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	ring.startRun(run);
-	ring.push(packetAt(kStart, 65'535));
-	ring.push(packetAt(kStart + 2s, 1));
+	REQUIRE(ring.push(packetAt(kStart, 65'535)));
+	REQUIRE(ring.push(packetAt(kStart + 2s, 1)));
 	REQUIRE(held(ring).size() == 2);
 	REQUIRE(ring.stats().refusedPackets == 0);
 
@@ -833,12 +841,12 @@ TEST_CASE("AudioRing refuses the packets no reader could use")
 						packetAt(Nanoseconds::min()),
 						EncodedAudioPacket{{}, kStart + 3s, kPacket, false});
 	CAPTURE(bad.time, bad.samples, bad.data.size());
-	ring.push(bad);
+	CHECK_FALSE(ring.push(bad));
 	CHECK(held(ring).size() == 2);
 	CHECK(ring.stats().refusedPackets == 1);
 
 	// A good one would leave a hole behind it.
-	ring.push(packetAt(kStart + 4s));
+	CHECK_FALSE(ring.push(packetAt(kStart + 4s)));
 	CHECK(held(ring).size() == 2);
 	CHECK(ring.stats().refusedPackets == 2);
 	CHECK(ring.stats().runs == 1);
@@ -846,8 +854,8 @@ TEST_CASE("AudioRing refuses the packets no reader could use")
 	// The times of another run have nothing to do with those of the last.
 	const std::shared_ptr<const AudioRun> next = runAt(kStart + 3s);
 	ring.startRun(next);
-	ring.push(packetAt(kStart + 1s, kPacket, true));
-	ring.push(packetAt(kStart + 3s));
+	CHECK(ring.push(packetAt(kStart + 1s, kPacket, true)));
+	CHECK(ring.push(packetAt(kStart + 3s)));
 	CHECK(held(ring) == places(*run, -1, 0) + places(*next, -1, 0));
 	CHECK(ring.stats().refusedPackets == 2);
 	CHECK(ring.stats().runs == 2);
@@ -856,12 +864,12 @@ TEST_CASE("AudioRing refuses the packets no reader could use")
 TEST_CASE("AudioRing refuses packets while no run is open")
 {
 	AudioRing ring;
-	ring.push(packetAt(kStart));
+	CHECK_FALSE(ring.push(packetAt(kStart)));
 	CHECK(ring.stats().refusedPackets == 1);
 
 	const std::shared_ptr<const AudioRun> run = runAt(kStart);
 	ring.startRun(run);
-	ring.push(packetAt(kStart));
+	CHECK(ring.push(packetAt(kStart)));
 	CHECK(held(ring).size() == 1);
 
 	SECTION("no run")
@@ -875,13 +883,13 @@ TEST_CASE("AudioRing refuses packets while no run is open")
 			runAt(kStart + 1s, GENERATE(AudioFormat{0, 2, 2}, AudioFormat{48000, 2, 1}, AudioFormat{})));
 		CHECK(ring.stats().runs == 2);
 	}
-	ring.push(packetAt(kStart + 1s));
+	CHECK_FALSE(ring.push(packetAt(kStart + 1s)));
 	CHECK(held(ring) == places(*run, -1, -1));
 	CHECK(ring.stats().refusedPackets == 2);
 
 	const std::shared_ptr<const AudioRun> next = runAt(kStart + 1s);
 	ring.startRun(next);
-	ring.push(packetAt(kStart + 1s));
+	CHECK(ring.push(packetAt(kStart + 1s)));
 	CHECK(held(ring) == places(*run, -1, -1) + places(*next, -1, -1));
 	CHECK(ring.stats().refusedPackets == 2);
 }
@@ -913,11 +921,11 @@ TEST_CASE("AudioRing goes on with its run after a clear")
 
 	// It also remembers how far the run got, and that it waits for another one.
 	ring.clear();
-	ring.push(packetAt(run->timeOf(69 * kPacket)));
+	CHECK_FALSE(ring.push(packetAt(run->timeOf(69 * kPacket))));
 	CHECK(ring.stats().refusedPackets == 1);
 	ring.clear();
 	CHECK(ring.stats().refusedPackets == 0);
-	ring.push(packetAt(run->timeOf(70 * kPacket)));
+	CHECK_FALSE(ring.push(packetAt(run->timeOf(70 * kPacket))));
 	CHECK(held(ring).empty());
 	CHECK(ring.stats().refusedPackets == 1);
 }
@@ -956,7 +964,9 @@ TEST_CASE("AudioRing does not allocate per packet in steady state")
 		void take(const EncodedAudioPacket &packet) noexcept override
 		{
 			AllocationCounter counter;
-			ring_.push(packet);
+			if (!ring_.push(packet)) {
+				++refused;
+			}
 			// The first packet of a block seals the one before it.
 			size_t &most = packets_++ % kAudioBlockPackets == 0 ? sealing : appending;
 			most = std::max(most, counter.count());
@@ -964,6 +974,7 @@ TEST_CASE("AudioRing does not allocate per packet in steady state")
 
 		size_t sealing = 0;
 		size_t appending = 0;
+		size_t refused = 0;
 
 	private:
 		AudioRing &ring_;
@@ -980,6 +991,7 @@ TEST_CASE("AudioRing does not allocate per packet in steady state")
 	sink.appending = 0;
 
 	REQUIRE(encodeSilence(encoder, 5000 * kPacket, sink) == AudioEncodeStatus::Ok);
+	CHECK(sink.refused == 0);
 	CHECK(ring.stats().packetCount == 5049);
 	CHECK(sink.appending == 0);
 	// The block, its bytes, its packet table, and now and then a new node and map for the
@@ -1135,7 +1147,7 @@ TEST_CASE("AudioRing keeps the block being filled while its run can go on")
 	// it are rounded down.
 	const int64_t count = GENERATE(1, 2, 24);
 	for (int64_t packet = -priming; packet < count - priming; ++packet) {
-		ring.push(packetAt(run->timeOf(packet * kPacket), kPacket, packet < 0));
+		REQUIRE(ring.push(packetAt(run->timeOf(packet * kPacket), kPacket, packet < 0)));
 	}
 	const std::vector<Place> all = places(*run, -1, count - 2);
 	REQUIRE(held(ring) == all);
@@ -1145,7 +1157,7 @@ TEST_CASE("AudioRing keeps the block being filled while its run can go on")
 	SECTION("a packet of any length can come, and needs the one before it")
 	{
 		CHECK(heldAfter(ring, longest - 1ns) == all);
-		ring.push(packetAt(run->timeOf(end), 65'535));
+		CHECK(ring.push(packetAt(run->timeOf(end), 65'535)));
 		CHECK(heldAfter(ring, longest - 1ns).size() >= 2);
 		CHECK(goneBefore(ring) == 0);
 	}
@@ -1159,16 +1171,16 @@ TEST_CASE("AudioRing keeps the block being filled while its run can go on")
 		CHECK(stats.runs == 1);
 
 		// Its times and its count do too.
-		ring.push(packetAt(run->timeOf(end)));
+		CHECK(ring.push(packetAt(run->timeOf(end))));
 		CHECK(held(ring) == places(*run, count - 1, count - 1));
 		CHECK(goneBefore(ring) == count);
 		CHECK(heldAfter(ring, longest + 1s).empty());
-		ring.push(packetAt(run->timeOf(end)));
+		CHECK_FALSE(ring.push(packetAt(run->timeOf(end))));
 		CHECK(ring.stats().refusedPackets == 1);
 	}
 	SECTION("no other packet of the run is taken")
 	{
-		ring.push(packetAt(kStart - 1h));
+		REQUIRE_FALSE(ring.push(packetAt(kStart - 1h)));
 		REQUIRE(ring.stats().refusedPackets == 1);
 		CHECK(heldAfter(ring, std::max(run->timeOf(end) - 1ns, kStart)) == all);
 		CHECK(heldAfter(ring, std::max(run->timeOf(end), kStart) + 1ns).empty());
@@ -1225,7 +1237,7 @@ TEST_CASE("AudioRing keeps the last seconds of audio whatever the buffers hold")
 		// The longest packet after this one would end past the last time there is.
 		const std::shared_ptr<const AudioRun> last = runAt(Nanoseconds::max() - 6s, {8000, 2, 2});
 		ring.startRun(last);
-		ring.push(packetAt(last->start));
+		REQUIRE(ring.push(packetAt(last->start)));
 		ring.evict(std::nullopt, Nanoseconds::max());
 		CHECK(held(ring).size() == 1);
 	}
@@ -1384,7 +1396,7 @@ TEST_CASE("AudioRing frees what it lets go of once others can use it again")
 			});
 		ring.startRun(run);
 		for (int64_t packet = 0; packet < 30; ++packet) {
-			ring.push(packetAt(run->timeOf(packet * kPacket)));
+			REQUIRE(ring.push(packetAt(run->timeOf(packet * kPacket))));
 		}
 	};
 	start(kStart);
@@ -1453,17 +1465,19 @@ TEST_CASE("AudioRing loses only the packet when an allocation fails")
 		const int64_t next = static_cast<int64_t>(scenario.before) - 1;
 		const std::vector<uint8_t> data(scenario.size);
 		const EncodedAudioPacket packet{data, run->timeOf(next * kPacket), kPacket, next < 0};
+		bool kept = false;
 		bool failed = false;
 		{
 			AllocationFailure failure(failures);
 			try {
-				ring.push(packet);
+				kept = ring.push(packet);
 			} catch (const std::bad_alloc &) {
 				failed = true;
 			}
 			triggered = failure.triggered();
 		}
 		REQUIRE(failed == triggered);
+		CHECK(kept != failed);
 		if (!failed) {
 			CHECK(ring.stats().packetCount == scenario.before + 1);
 			break;
@@ -1475,7 +1489,7 @@ TEST_CASE("AudioRing loses only the packet when an allocation fails")
 		CHECK(ring.stats().blockCount == old.blockCount);
 		CHECK(ring.stats().refusedPackets == 0);
 		// Whatever comes next of the run would follow a hole.
-		ring.push(packet);
+		CHECK_FALSE(ring.push(packet));
 		CHECK(held(ring) == before);
 		CHECK(ring.stats().refusedPackets == 1);
 
@@ -1563,6 +1577,7 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 {
 	AudioRing ring;
 	std::atomic<bool> done{false};
+	std::atomic<size_t> refused{0};
 	std::atomic<int> failures{0};
 	std::atomic<int> clipsRead{0};
 
@@ -1615,6 +1630,7 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 				ring.clear();
 			}
 		}
+		refused += sink.refused;
 		done = true;
 	});
 	std::thread whole([&] {
@@ -1638,6 +1654,7 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 
 	CHECK(failures == 0);
 	CHECK(clipsRead > 0);
+	CHECK(refused == 0);
 	CHECK(ring.stats().refusedPackets == 0);
 	CHECK(ring.stats().runs == 100);
 }

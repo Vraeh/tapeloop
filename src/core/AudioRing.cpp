@@ -93,7 +93,7 @@ void AudioRing::startRun(std::shared_ptr<const AudioRun> run)
 	releasedRun = builder_.setRun(std::move(run));
 }
 
-void AudioRing::push(const EncodedAudioPacket &packet)
+bool AudioRing::push(const EncodedAudioPacket &packet)
 {
 	// Freed after unlocking, so a capture does not wait for it.
 	std::vector<uint8_t> releasedBytes;
@@ -103,7 +103,7 @@ void AudioRing::push(const EncodedAudioPacket &packet)
 	    (lastTime_ && packet.time <= *lastTime_)) {
 		open_ = false;
 		++refusedPackets_;
-		return;
+		return false;
 	}
 
 	// Until the packet is stored, the ring counts as waiting for a run, so a failed
@@ -116,6 +116,7 @@ void AudioRing::push(const EncodedAudioPacket &packet)
 	builder_.append(packet);
 	lastTime_ = packet.time;
 	open_ = true;
+	return true;
 }
 
 std::vector<std::shared_ptr<const AudioBlock>> AudioRing::clip(Nanoseconds from, Nanoseconds to) const

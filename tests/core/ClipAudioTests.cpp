@@ -87,6 +87,7 @@ void record(AudioRing &ring, int64_t first, int64_t packets, const AudioFormat &
 	const auto frames = static_cast<uint32_t>(packets * FakeAudioEncoder::kPacketSamples);
 	REQUIRE(encodeSilence(encoder, frames, sink) == AudioEncodeStatus::Ok);
 	REQUIRE(encoder.finish(sink) == AudioEncodeStatus::Ok);
+	REQUIRE(sink.refused == 0);
 }
 
 // A buffer of frames as long as the packets of the audio, six to a GOP and so four GOPs to a
