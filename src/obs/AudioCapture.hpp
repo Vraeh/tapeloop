@@ -10,8 +10,8 @@
 
 #include <obs.hpp>
 
-#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace tapeloop::obs {
@@ -49,21 +49,33 @@ public:
 	// next call.
 	void follow(obs_source_t *source) noexcept;
 	// Takes the callback off, ends the thread and forgets the source, in that order. The
-	// callback never runs again once this returns.
+	// callback never runs again once this returns, and a source on its way out is not waited
+	// for.
 	void stop() noexcept;
 
 	// Of all the sources since the last stop(). Empty while nothing has been captured.
 	std::optional<AudioIntakeStats> stats() const noexcept;
 
 private:
-	bool leave() noexcept;
+	// What the source's destroy signal touches. libobs destroys sources one after another on a
+	// thread of its own, so the signal can come long after the capture left the source, or is
+	// gone itself.
+	struct Attachment {
+		std::mutex mutex;
+		// Null once the source is destroyed.
+		obs_source_t *source = nullptr;
+		// Keeps this for the signal, until it comes or is disconnected.
+		std::shared_ptr<Attachment> self;
+	};
+
+	bool isOn(const obs_source_t *source) const noexcept;
+	void leave() noexcept;
 	static void handleDestroy(void *data, calldata_t *) noexcept;
 
 	std::unique_ptr<AudioThread> thread_;
-	// The source the callback is on, null if none.
+	// The source the callback is on, both null if none.
+	std::shared_ptr<Attachment> attachment_;
 	OBSWeakSourceAutoRelease source_;
-	// Set from libobs's destruction thread, once the source runs no callback any more.
-	std::atomic<bool> destroyed_{false};
 	bool failureLogged_ = false;
 };
 

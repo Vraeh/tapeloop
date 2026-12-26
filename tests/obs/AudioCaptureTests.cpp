@@ -24,8 +24,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,6 +43,7 @@ using tapeloop::obs::AudioCapture;
 using tapeloop::obs::captureAudio;
 using tapeloop::obs::mixFormat;
 using tapeloop::test::AudioFeed;
+using tapeloop::test::LiveBytes;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -72,16 +76,33 @@ bool counts(const AudioCapture &capture, uint64_t packets)
 	return reached && capture.stats()->packets == packets;
 }
 
-// Holds up the thread libobs destroys sources on, so that one that lost its last reference
-// stays on its way out.
+// A source on its way out whose own destroy does not come back, as a capture card's that is
+// slow to close, or one that waits for the UI thread. libobs destroys one source after
+// another, so those let go of after it stay on their way out.
 class HeldDestruction {
 public:
 	HeldDestruction()
 	{
-		obs_queue_task(
-			OBS_TASK_DESTROY,
-			[](void *param) { static_cast<HeldDestruction *>(param)->released_.get_future().wait(); }, this,
-			false);
+		obs_source_info info = {};
+		info.id = "tapeloop_test_held";
+		info.type = OBS_SOURCE_TYPE_INPUT;
+		info.output_flags = OBS_SOURCE_AUDIO;
+		info.get_name = [](void *) {
+			return "Tapeloop test held";
+		};
+		info.create = [](obs_data_t *, obs_source_t *) -> void * {
+			return creating_;
+		};
+		info.destroy = [](void *data) {
+			static_cast<HeldDestruction *>(data)->wait();
+		};
+		obs_register_source(&info);
+		creating_ = this;
+		OBSSourceAutoRelease held = obs_source_create(info.id, "Held", nullptr, nullptr);
+		held = nullptr;
+		if (!waitFor([this] { return started_.load(); }, 20s)) {
+			throw std::runtime_error("libobs does not destroy the source");
+		}
 	}
 	~HeldDestruction()
 	{
@@ -94,16 +115,65 @@ public:
 
 	void release()
 	{
-		if (!done_) {
-			done_ = true;
-			released_.set_value();
+		if (!released_) {
+			released_ = true;
+			release_.set_value();
 		}
 	}
+	// Whether nothing waited for it so far.
+	bool holding() const { return !released_ && !gaveUp_; }
 
 private:
-	std::promise<void> released_;
-	bool done_ = false;
+	// With a limit, so that what waits for it fails its test and does not hang.
+	void wait()
+	{
+		started_ = true;
+		gaveUp_ = release_.get_future().wait_for(60s) == std::future_status::timeout;
+	}
+
+	static inline HeldDestruction *creating_ = nullptr;
+	std::promise<void> release_;
+	bool released_ = false;
+	std::atomic<bool> started_{false};
+	std::atomic<bool> gaveUp_{false};
 };
+
+// A capture callback that holds up the thread it runs on, with every callback of the source
+// that was there before it still to run.
+class HeldCallback {
+public:
+	explicit HeldCallback(obs_source_t *source) { obs_source_add_audio_capture_callback(source, hold, this); }
+
+	HeldCallback(const HeldCallback &) = delete;
+	HeldCallback &operator=(const HeldCallback &) = delete;
+
+	bool running() const { return running_; }
+	void release() { release_.set_value(); }
+
+private:
+	static void hold(void *param, obs_source_t *, const audio_data *, bool)
+	{
+		auto *held = static_cast<HeldCallback *>(param);
+		held->running_ = true;
+		held->release_.get_future().wait();
+	}
+
+	std::promise<void> release_;
+	std::atomic<bool> running_{false};
+};
+
+// On the thread libobs destroys sources on, after those already on their way out.
+void runWhereSourcesEnd(std::function<void()> task)
+{
+	obs_queue_task(
+		OBS_TASK_DESTROY, [](void *param) { (*static_cast<std::function<void()> *>(param))(); }, &task, true);
+}
+
+// The graphics thread holds every source while it ticks them, for up to a frame.
+bool expires(obs_weak_source_t *weak)
+{
+	return waitFor([&] { return obs_weak_source_expired(weak); }, 20s);
+}
 
 } // namespace
 
@@ -322,40 +392,140 @@ TEST_CASE_METHOD(ObsFixture, "the audio capture keeps no source alive", "[obs][a
 	CHECK_FALSE(capture.stats());
 }
 
-TEST_CASE_METHOD(ObsFixture, "the audio capture waits for a source on its way out", "[obs][audio]")
+TEST_CASE_METHOD(ObsFixture, "the audio capture does not wait for a source on its way out", "[obs][audio]")
 {
 	OBSSourceAutoRelease mic = createMic();
 	OBSSourceAutoRelease next = createMic("Next");
-	const LogCounter started(kStarted);
-	AudioCapture capture;
-	capture.follow(mic);
 	HeldDestruction held;
+	auto capture = std::make_unique<AudioCapture>();
+	capture->follow(mic);
+	AudioFeed(mic).push();
+	REQUIRE(counts(*capture, 1));
 	mic = nullptr;
 
-	SECTION("the next one is left for a later call")
+	SECTION("to stop")
 	{
-		capture.follow(next);
-		CHECK(started.lines == 1);
-		held.release();
-		obs_wait_for_destroy_queue();
-		capture.follow(next);
-		CHECK(started.lines == 2);
+		capture->stop();
+		CHECK_FALSE(capture->stats());
+		// Nor does what is left of it get in the way of the next run.
+		capture->follow(next);
 		AudioFeed(next).push();
-		CHECK(counts(capture, 1));
+		CHECK(counts(*capture, 1));
 	}
-	SECTION("stopping ends once it is gone")
+	SECTION("to go")
 	{
-		std::atomic<bool> released{false};
-		std::thread releaser([&] {
-			os_sleep_ms(50);
-			released = true;
-			held.release();
-		});
-		capture.stop();
-		CHECK(released.load());
-		CHECK_FALSE(capture.stats());
-		releaser.join();
+		capture.reset();
 	}
+	SECTION("to move to the next")
+	{
+		capture->follow(next);
+		AudioFeed(next).push(2);
+		CHECK(counts(*capture, 3));
+		CHECK(capture->stats()->runs == 2);
+	}
+	SECTION("to be on none")
+	{
+		capture->follow(nullptr);
+		CHECK(capture->stats()->packets == 1);
+	}
+	CHECK(held.holding());
+
+	// The end of the source, when it comes, does not reach the capture either.
+	held.release();
+	obs_wait_for_destroy_queue();
+	if (capture) {
+		const uint64_t before = capture->stats() ? capture->stats()->packets : 0;
+		capture->follow(next);
+		AudioFeed(next).push();
+		CHECK(counts(*capture, before + 1));
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a callback under way on a source on its way out ends before the capture stops",
+		 "[obs][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(mic);
+	HeldDestruction destruction;
+	AudioCapture capture;
+	capture.follow(mic);
+	HeldCallback callback(mic);
+	std::thread sending([source = mic.Get()] { AudioFeed(source).push(); });
+	REQUIRE(waitFor([&] { return callback.running(); }, 20s));
+	// Nothing left to ask a reference of, and libobs cannot get to the callbacks either.
+	std::thread releasing([&] { mic = nullptr; });
+	REQUIRE(expires(weak));
+
+	std::atomic<bool> released{false};
+	std::thread releaser([&] {
+		os_sleep_ms(50);
+		released = true;
+		callback.release();
+	});
+	capture.stop();
+	CHECK(released);
+	CHECK(destruction.holding());
+	releaser.join();
+	sending.join();
+	releasing.join();
+}
+
+TEST_CASE_METHOD(ObsFixture, "nothing is kept for a source left once it is destroyed", "[obs][audio]")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("allocations cannot be counted in this build");
+	}
+	OBSSourceAutoRelease mic = createMic();
+	AudioCapture capture;
+	// The thread is there from the first source on.
+	capture.follow(mic);
+	capture.follow(nullptr);
+
+	std::function<void()> comeAndGo;
+	SECTION("before its end")
+	{
+		comeAndGo = [&] {
+			capture.follow(mic);
+			capture.follow(nullptr);
+			mic = nullptr;
+		};
+	}
+	SECTION("on its way out")
+	{
+		comeAndGo = [&] {
+			const HeldDestruction held;
+			capture.follow(mic);
+			mic = nullptr;
+			capture.follow(nullptr);
+		};
+	}
+	SECTION("after its end")
+	{
+		comeAndGo = [&] {
+			capture.follow(mic);
+			mic = nullptr;
+			obs_wait_for_destroy_queue();
+			capture.follow(nullptr);
+		};
+	}
+
+	// What is allocated on this thread may be freed on the other.
+	std::optional<LiveBytes> there;
+	runWhereSourcesEnd([&] { there.emplace(); });
+	int64_t kept = 0;
+	{
+		const LiveBytes here;
+		comeAndGo();
+		kept = here.bytes();
+	}
+	CHECK(waitFor(
+		[&] {
+			int64_t bytes = 0;
+			runWhereSourcesEnd([&] { bytes = there->bytes(); });
+			return kept + bytes == 0;
+		},
+		20s));
+	runWhereSourcesEnd([&] { there.reset(); });
 }
 
 TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once and tries again", "[obs][audio]")
@@ -385,8 +555,8 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 		if (!tapeloop::test::kAllocationFailures) {
 			SKIP("allocations cannot be made to fail in this build");
 		}
-		for (int i = 0; i < 3; ++i) {
-			const tapeloop::test::AllocationFailure failure;
+		for (size_t i = 0; i < 3; ++i) {
+			const tapeloop::test::AllocationFailure failure(i);
 			follow(1);
 			CHECK(failure.triggered());
 		}

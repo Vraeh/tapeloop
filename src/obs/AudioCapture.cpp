@@ -12,7 +12,10 @@
 
 #include <cstdint>
 #include <exception>
+#include <memory>
+#include <mutex>
 #include <span>
+#include <utility>
 
 namespace tapeloop::obs {
 
@@ -46,16 +49,18 @@ void AudioCapture::follow(obs_source_t *source) noexcept
 	if (source && obs_source_removed(source)) {
 		source = nullptr;
 	}
-	// Once the source is destroyed another can have its address.
-	if (source && !destroyed_ && obs_weak_source_references_source(source_, source)) {
+	if (source && isOn(source)) {
 		return;
 	}
-	if (!leave() || !source) {
+	leave();
+	if (!source) {
 		return;
 	}
 
 	const char *name = obs_source_get_name(source);
+	std::shared_ptr<Attachment> attachment;
 	try {
+		attachment = std::make_shared<Attachment>();
 		if (!thread_) {
 			// The ring refuses a format that is not valid().
 			thread_ = std::make_unique<AudioThread>(mixFormat());
@@ -69,19 +74,19 @@ void AudioCapture::follow(obs_source_t *source) noexcept
 		return;
 	}
 
+	attachment->source = source;
+	attachment->self = attachment;
+	signal_handler_connect(obs_source_get_signal_handler(source), "destroy", handleDestroy, attachment.get());
+	attachment_ = std::move(attachment);
 	source_ = obs_source_get_weak_source(source);
-	destroyed_ = false;
 	thread_->ring().startSource();
-	signal_handler_connect(obs_source_get_signal_handler(source), "destroy", handleDestroy, &destroyed_);
 	obs_source_add_audio_capture_callback(source, captureAudio, &thread_->ring());
 	blog(LOG_INFO, "[tapeloop] Capturing the audio of '%s' for the replays", name);
 }
 
 void AudioCapture::stop() noexcept
 {
-	while (!leave()) {
-		os_sleep_ms(1);
-	}
+	leave();
 	thread_.reset();
 	failureLogged_ = false;
 }
@@ -94,29 +99,47 @@ std::optional<AudioIntakeStats> AudioCapture::stats() const noexcept
 	return thread_->stats();
 }
 
-// Takes the callback off the source. False while the source is on its way out: its last
-// reference is gone, so nothing can be asked of it, but its callback can still run until
-// libobs says that it is destroyed.
-bool AudioCapture::leave() noexcept
+bool AudioCapture::isOn(const obs_source_t *source) const noexcept
 {
-	if (!source_) {
-		return true;
+	if (!attachment_) {
+		return false;
 	}
-	if (!destroyed_) {
-		OBSSourceAutoRelease source = obs_weak_source_get_source(source_);
-		if (!source) {
-			return false;
+	// Once the source is destroyed another can have its address.
+	const std::lock_guard lock(attachment_->mutex);
+	return attachment_->source == source;
+}
+
+void AudioCapture::leave() noexcept
+{
+	if (!attachment_) {
+		return;
+	}
+	{
+		// Without a reference left the source can still be running its callbacks. It is
+		// whole until its destroy signal comes back, which needs this lock.
+		const std::lock_guard lock(attachment_->mutex);
+		if (attachment_->source) {
+			obs_source_remove_audio_capture_callback(attachment_->source, captureAudio, &thread_->ring());
 		}
-		signal_handler_disconnect(obs_source_get_signal_handler(source), "destroy", handleDestroy, &destroyed_);
-		obs_source_remove_audio_capture_callback(source, captureAudio, &thread_->ring());
 	}
+	// With a reference held the signal cannot come. Without one it is on its way or has come,
+	// and the attachment is left to it.
+	if (const OBSSourceAutoRelease source = obs_weak_source_get_source(source_)) {
+		signal_handler_disconnect(obs_source_get_signal_handler(source), "destroy", handleDestroy,
+					  attachment_.get());
+		attachment_->self.reset();
+	}
+	attachment_.reset();
 	source_ = nullptr;
-	return true;
 }
 
 void AudioCapture::handleDestroy(void *data, calldata_t *) noexcept
 {
-	*static_cast<std::atomic<bool> *>(data) = true;
+	auto *attachment = static_cast<Attachment *>(data);
+	// Goes after the lock does, and may be the last to hold the attachment.
+	const std::shared_ptr<Attachment> self = std::move(attachment->self);
+	const std::lock_guard lock(attachment->mutex);
+	attachment->source = nullptr;
 }
 
 } // namespace tapeloop::obs

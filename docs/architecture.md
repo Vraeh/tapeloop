@@ -143,8 +143,16 @@ The callback is put on and taken off on the UI thread, and taking it off waits f
 that is running. Everything ends in the same order: the callback comes off, the thread
 ends, and the source is forgotten. AudioCapture keeps only a weak reference, because OBS
 lets go of a global audio device that is switched off without removing it, and a strong
-one would keep the device open. The source's `destroy` signal, which comes on a thread
-of libobs, sets an atomic flag to say that its callback cannot run any more.
+one would keep the device open.
+
+So a source can be on its way out while the callback is on it. libobs destroys sources
+one after another on a thread of its own, and one that is slow to close holds up those
+behind it: the UI thread never waits for that. AudioCapture and the source's `destroy`
+signal share a small block with the pointer to the source and a mutex. libobs frees
+nothing of a source before its signal comes back, and the signal clears the pointer under
+the mutex, so with the mutex held and the pointer set the callback can come off a source
+that has no reference left. The ring and the thread then end at once. The block stays
+until the signal has come, which can be after AudioCapture is gone.
 
 ### The store's two threads
 
