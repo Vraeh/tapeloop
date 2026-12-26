@@ -1399,6 +1399,70 @@ struct UserScene {
 	OBSSourceAutoRelease view;
 };
 
+// A live scene with a view of the replay in it, and a sequence that puts replays on air over
+// it in a scene without any, so that the view is all there is to see. No intro nor outro is
+// given a picture.
+struct LiveViewSetup {
+	LiveViewSetup()
+	{
+		registerReplaySource([this](bool) { return std::make_unique<ColorDecoder>(gate); });
+		registerFade();
+		REQUIRE(empty);
+		sequence.emplace(library, store);
+		REQUIRE(sequence->player());
+		tapeloop::OverlaySettings overlays;
+		overlays.mode = tapeloop::OverlayMode::Scene;
+		overlays.scene = {obs_source_get_uuid(obs_scene_get_source(empty)), "Empty scene"};
+		sequence->setOverlays(overlays);
+		obs_set_output_source(0, live.source());
+		passes.emplace(*sequence);
+	}
+
+	~LiveViewSetup()
+	{
+		passes.reset();
+		obs_set_output_source(0, nullptr);
+		sequence.reset();
+		obs_source_remove(obs_scene_get_source(empty));
+		obs_wait_for_destroy_queue();
+	}
+
+	LiveViewSetup(const LiveViewSetup &) = delete;
+	LiveViewSetup &operator=(const LiveViewSetup &) = delete;
+	LiveViewSetup(LiveViewSetup &&) = delete;
+	LiveViewSetup &operator=(LiveViewSetup &&) = delete;
+
+	// Moves through the clip loaded, as the operator does, with a picture there to draw.
+	void lookThrough()
+	{
+		REQUIRE(playerUntil(*sequence,
+				    [](const PlayerState &state) { return state.loaded && state.width > 0; }));
+		waitForPasses(2);
+		sequence->player()->step(5);
+		REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.frame >= 5; }));
+		waitForPasses(2);
+	}
+
+	// What the passes so far drew, each run of the same as one letter.
+	std::string drawnInTurn() const
+	{
+		std::string drawn = passes->drawn();
+		drawn.erase(std::unique(drawn.begin(), drawn.end()), drawn.end());
+		return drawn;
+	}
+
+	DecodeGate gate;
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	ReplayStore store;
+	const Captured captured{library, {"a", "b"}, 120, kColorApart};
+	const UserScene live;
+	const OBSSceneAutoRelease empty = obs_scene_create("Empty scene");
+	std::optional<SequencePlayer> sequence;
+	std::optional<PassWatch> passes;
+};
+
 // Removes the scene a replay is on air in, which ends the replay as another source taking
 // its channel does, and leaves the next one with its overlays.
 void checkSceneRemovedOnAir()
@@ -1757,6 +1821,108 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 	passes.reset();
 	sequence.reset();
 	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene shows a replay from its first source to the way back",
+		 "[obs][sequence][air][view]")
+{
+	LiveViewSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 60000ms};
+	air.back.duration = 1000ms;
+	setAir(sequence, air);
+	sequence.cueCurrent();
+	REQUIRE(sequence.cuedReplay() == setup.captured.id());
+	setup.lookThrough();
+
+	REQUIRE(sequence.putOnAir(setup.captured.id()));
+	REQUIRE(sequence.state().phase() == AirPhase::Intro);
+	waitForPasses(3);
+	CHECK(setup.drawnInTurn() == "-");
+	sequence.skip();
+	REQUIRE(sequence.state().phase() == AirPhase::Source);
+	REQUIRE(setup.passes->untilDrawn('1'));
+	// Held on air, it stays.
+	sequence.player()->pause();
+	waitForPasses(3);
+	sequence.skip();
+	REQUIRE(setup.passes->untilDrawn('2'));
+
+	const size_t before = setup.passes->drawn().size();
+	sequence.takeOffAir();
+	REQUIRE(sequence.air().leaving());
+	waitForPasses(3);
+	const std::string leaving = setup.passes->drawn().substr(before);
+	CHECK(leaving == std::string(std::max<size_t>(leaving.size(), 3), '2'));
+	REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+	REQUIRE(sequence.cuedSource() == "a");
+	setup.lookThrough();
+	CHECK(setup.drawnInTurn() == "-12-");
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene is empty however the replay goes off air",
+		 "[obs][sequence][air][view]")
+{
+	LiveViewSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	AirSettings air;
+	air.back.duration = 100ms;
+	const OBSSourceAutoRelease other =
+		obs_source_create_private(tapeloop::test::kSilenceId, "Another source", nullptr);
+	const auto play = [&] {
+		setAir(sequence, air);
+		REQUIRE(sequence.putOnAir(setup.captured.id()));
+		if (sequence.state().phase() == AirPhase::Intro) {
+			sequence.skip();
+		}
+		REQUIRE(sequence.state().source() == "a");
+		REQUIRE(setup.passes->untilDrawn('1'));
+	};
+
+	SECTION("for its outro")
+	{
+		air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 60000ms};
+		play();
+		sequence.takeOffAir();
+		REQUIRE(sequence.state().phase() == AirPhase::Outro);
+		REQUIRE(setup.passes->untilDrawn('-'));
+		sequence.takeOffAir();
+		REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+	}
+	SECTION("as the sequence closes")
+	{
+		play();
+		sequence.close();
+		REQUIRE(setup.passes->untilDrawn('-'));
+		sequence.open();
+		sequence.cueCurrent();
+	}
+	SECTION("as the program goes black")
+	{
+		play();
+		sequence.programWentBlack();
+	}
+	SECTION("as another source takes its channel")
+	{
+		play();
+		obs_set_output_source(kAirChannel, other);
+		REQUIRE(runUntil([&] { return sequence.state().phase() == AirPhase::Live; }));
+	}
+	SECTION("for the intro of another, during its way back")
+	{
+		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 60000ms};
+		air.back.duration = 60000ms;
+		play();
+		sequence.takeOffAir();
+		REQUIRE(sequence.air().leaving());
+		REQUIRE(sequence.putOnAir(setup.captured.id()));
+		REQUIRE(sequence.state().phase() == AirPhase::Intro);
+	}
+	REQUIRE(setup.passes->untilDrawn('-'));
+	setup.lookThrough();
+	CHECK(setup.drawnInTurn() == "-1-");
+	obs_set_output_source(kAirChannel, nullptr);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a part that plays out reaches the UI thread once, after a pass is drawn",

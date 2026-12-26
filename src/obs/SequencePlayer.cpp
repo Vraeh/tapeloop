@@ -342,6 +342,8 @@ void SequencePlayer::follow()
 			if (clip_ != 0) {
 				anyLoaded_ = true;
 				watching_.store(true, std::memory_order_relaxed);
+				// First, as the scene that goes on air may show it in a view.
+				setViewedReplayOnAir(source_, true);
 				air_.show(phase);
 				return;
 			}
@@ -380,6 +382,8 @@ void SequencePlayer::follow()
 			continue;
 		}
 		if (phase == AirPhase::Intro) {
+			// The replay before may still have been on its way back.
+			setViewedReplayOnAir(source_, false);
 			continue;
 		}
 		carriedClip_ = 0;
@@ -598,6 +602,8 @@ uint64_t SequencePlayer::load(std::string_view sourceKey, UntilReady untilReady)
 
 void SequencePlayer::unloadClip() noexcept
 {
+	// Nothing of the replay is on air any more, so what is loaded next is not for the views.
+	setViewedReplayOnAir(source_, false);
 	if (player_) {
 		player_->load(nullptr);
 	}

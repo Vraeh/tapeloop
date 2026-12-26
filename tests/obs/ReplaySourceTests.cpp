@@ -69,6 +69,7 @@ using tapeloop::obs::registerReplayView;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::replayPlayer;
 using tapeloop::obs::setViewedReplay;
+using tapeloop::obs::setViewedReplayOnAir;
 using tapeloop::obs::unsetViewedReplay;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::captureClip;
@@ -755,7 +756,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay source without a decoder moves its playhe
 	CHECK(obs_source_get_width(run.source()) == 0);
 }
 
-TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay being played in the middle of the canvas",
+TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay on air in the middle of the canvas, and nothing off air",
 		 "[obs][player][source][view]")
 {
 	const Clip clip = captureClip(1);
@@ -786,11 +787,21 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay being played in the
 	CHECK(screen.drewNothing());
 	// Nothing while the replay has nothing loaded either.
 	setViewedReplay(run.source());
+	setViewedReplayOnAir(run.source(), true);
 	screen.draw(true);
 	CHECK(screen.drewNothing());
 
 	REQUIRE(run.control().load(gopsOf(clip)));
 	run.control().play();
+	setViewedReplayOnAir(run.source(), false);
+	run.frame();
+	screen.draw(true);
+	CHECK(screen.drewNothing());
+	// Another source is not the one viewed.
+	setViewedReplayOnAir(view, true);
+	screen.draw(true);
+	CHECK(screen.drewNothing());
+	setViewedReplayOnAir(run.source(), true);
 	for (int tick = 0; tick < 5; ++tick) {
 		const PlayerState state = run.frame();
 		CHECK(screen.draw(true) == expected[state.frame].number);
@@ -806,6 +817,9 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay being played in the
 	screen.draw(true);
 	CHECK(screen.drewNothing());
 	setViewedReplay(run.source());
+	screen.draw(true);
+	CHECK(screen.drewNothing());
+	setViewedReplayOnAir(run.source(), true);
 	unsetViewedReplay(other);
 	screen.draw(true);
 	CHECK_FALSE(screen.drewNothing());
@@ -829,6 +843,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay when nothing else d
 	SourceRun run(expected);
 	SourceScreen screen(view, kCanvasWidth, kLeft);
 	setViewedReplay(run.source());
+	setViewedReplayOnAir(run.source(), true);
 	REQUIRE(run.control().load(gopsOf(clip)));
 	run.control().play();
 	// Frames go by through the gate alone: a frame of the run would draw the replay itself.

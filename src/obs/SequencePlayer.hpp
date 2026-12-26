@@ -38,13 +38,14 @@ namespace tapeloop::obs {
 // and the way back. With nothing on air, the library's current replay is cued: the replay
 // source holds the clip of the first source it would show, paused on its first frame at
 // real time, for a look at it off air and for the controls, and nothing of it goes on the
-// channel. Once the way back is over the current replay is cued again, and with none
-// nothing is loaded. What it needs from disk, the index of a replay whose footage is not in
-// the buffers any more, the store reads ahead once the replay is the library's current one,
-// on air or not. Everything here runs on the UI thread, which never waits for a read,
-// except the player's controls, which may come from anywhere. A clip's end is seen on the
-// graphics thread and handed to the UI thread, which ignores it once the source it was for
-// is no longer on air or someone moved the playhead off the end.
+// channel or into the user's replay views. Once the way back is over the current replay is
+// cued again, and with none nothing is loaded. What it needs from disk, the index of a
+// replay whose footage is not in the buffers any more, the store reads ahead once the
+// replay is the library's current one, on air or not. Everything here runs on the UI
+// thread, which never waits for a read, except the player's controls, which may come from
+// anywhere. A clip's end is seen on the graphics thread and handed to the UI thread, which
+// ignores it once the source it was for is no longer on air or someone moved the playhead
+// off the end.
 class SequencePlayer : private AirListener {
 public:
 	// Plays the library's replays, read by the store, and both outlive it. Creates the
@@ -197,6 +198,7 @@ private:
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
 	uint64_t load(std::string_view sourceKey, UntilReady untilReady = UntilReady::DrawNothing);
+	// Only with none of the replay on air, whose picture it takes from the views too.
 	void unloadClip() noexcept;
 	// Loads the source's clip and plays it; zero when it cannot be loaded.
 	uint64_t play(std::string_view sourceKey);

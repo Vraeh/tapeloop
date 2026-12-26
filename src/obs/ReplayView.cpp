@@ -21,6 +21,7 @@ struct Viewed {
 	std::mutex mutex;
 	obs_source_t *replay = nullptr;
 	ReplayPlayer *player = nullptr;
+	bool onAir = false;
 };
 
 Viewed &viewed()
@@ -56,7 +57,7 @@ void render(void *, gs_effect_t *) noexcept
 {
 	Viewed &shared = viewed();
 	const std::lock_guard lock(shared.mutex);
-	if (!shared.player) {
+	if (!shared.player || !shared.onAir) {
 		return;
 	}
 	const PlayerState state = shared.player->state();
@@ -129,6 +130,17 @@ void setViewedReplay(obs_source_t *replay)
 	const std::lock_guard lock(shared.mutex);
 	shared.replay = player ? replay : nullptr;
 	shared.player = player;
+	shared.onAir = false;
+}
+
+void setViewedReplayOnAir(obs_source_t *replay, bool onAir)
+{
+	Viewed &shared = viewed();
+	// Waits for a view being drawn, so that what the caller loads next is not drawn.
+	const std::lock_guard lock(shared.mutex);
+	if (replay && shared.replay == replay) {
+		shared.onAir = onAir;
+	}
 }
 
 void unsetViewedReplay(obs_source_t *replay)
@@ -138,6 +150,7 @@ void unsetViewedReplay(obs_source_t *replay)
 	if (replay && shared.replay == replay) {
 		shared.replay = nullptr;
 		shared.player = nullptr;
+		shared.onAir = false;
 	}
 }
 
