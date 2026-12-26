@@ -5,6 +5,7 @@
 
 #include <util/base.h>
 
+#include <array>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -18,10 +19,11 @@ namespace tapeloop::test {
 struct LogCounter {
 	const char *text;
 	int lines = 0;
+	mutable std::mutex lastMutex;
+	// Not a string: a line may be logged where a test allows no allocation.
+	std::array<char, 1024> last{};
 	log_handler_t previous = nullptr;
 	void *previousParam = nullptr;
-	std::mutex lastMutex;
-	std::string last;
 
 	explicit LogCounter(const char *counted) : text(counted)
 	{
@@ -32,10 +34,15 @@ struct LogCounter {
 	LogCounter(const LogCounter &) = delete;
 	LogCounter &operator=(const LogCounter &) = delete;
 
-	std::string lastLine()
+	bool lastHolds(const char *part) const noexcept
 	{
 		const std::lock_guard lock(lastMutex);
-		return last;
+		return std::strstr(last.data(), part) != nullptr;
+	}
+	std::string lastLine() const
+	{
+		const std::lock_guard lock(lastMutex);
+		return last.data();
 	}
 
 	static void count(int level, const char *format, va_list args, void *param)
@@ -43,13 +50,11 @@ struct LogCounter {
 		auto *counter = static_cast<LogCounter *>(param);
 		if (std::strstr(format, counter->text)) {
 			++counter->lines;
-			char line[1024];
+			const std::lock_guard lock(counter->lastMutex);
 			va_list copy;
 			va_copy(copy, args);
-			std::vsnprintf(line, sizeof(line), format, copy);
+			std::vsnprintf(counter->last.data(), counter->last.size(), format, copy);
 			va_end(copy);
-			const std::lock_guard lock(counter->lastMutex);
-			counter->last = line;
 		}
 		counter->previous(level, format, args, counter->previousParam);
 	}

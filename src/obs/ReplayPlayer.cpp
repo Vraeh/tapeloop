@@ -3,6 +3,7 @@
 
 #include "obs/ReplayPlayer.hpp"
 
+#include <obs.h>
 #include <util/base.h>
 #include <util/platform.h>
 
@@ -15,19 +16,55 @@
 namespace tapeloop::obs {
 namespace {
 
-// Plays a clip held elsewhere as well.
+void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexcept
+{
+	const std::optional<uint64_t> unsaid = pacer.fail(now);
+	if (!unsaid) {
+		return;
+	}
+	const char *what = read.failure == GopFailure::Damaged
+				   ? "Part of a replay is damaged, so its pictures do not show"
+				   : "Part of a replay cannot be read, so its pictures do not show until it can";
+	if (*unsaid == 0) {
+		blog(LOG_WARNING, "[tapeloop] %s: %s", what, read.reason);
+	} else {
+		blog(LOG_WARNING, "[tapeloop] %s: %s. Reading replays failed %llu more times since this was last said",
+		     what, read.reason, static_cast<unsigned long long>(*unsaid));
+	}
+}
+
+// Plays a clip held elsewhere as well, and says why when a GOP of it cannot be read.
 class SharedGops final : public GopSource {
 public:
-	explicit SharedGops(std::shared_ptr<GopSource> gops) noexcept : gops_(std::move(gops)) {}
+	// The pacers outlive it.
+	SharedGops(std::shared_ptr<GopSource> gops, FailurePacer &damaged, FailurePacer &unavailable,
+		   Nanoseconds (*clock)() noexcept) noexcept
+		: gops_(std::move(gops)),
+		  damaged_(damaged),
+		  unavailable_(unavailable),
+		  clock_(clock)
+	{
+	}
 
 	size_t gopCount() const noexcept override { return gops_->gopCount(); }
 	size_t packetCount(size_t gop) const noexcept override { return gops_->packetCount(gop); }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return gops_->locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return gops_->frameTimes(); }
-	std::shared_ptr<const Gop> read(size_t gop) override { return gops_->read(gop); }
+	GopRead read(size_t gop) noexcept override
+	{
+		GopRead read = gops_->read(gop);
+		if (!read) {
+			sayUnread(read.failure == GopFailure::Damaged ? damaged_ : unavailable_, clock_(), read);
+		}
+		return read;
+	}
+	bool inMemory(size_t gop) const noexcept override { return gops_->inMemory(gop); }
 
 private:
 	std::shared_ptr<GopSource> gops_;
+	FailurePacer &damaged_;
+	FailurePacer &unavailable_;
+	Nanoseconds (*clock_)() noexcept;
 };
 
 int32_t nextPreset(int32_t rate, bool up) noexcept
@@ -68,10 +105,14 @@ ScrubDirection scrubDirectionOf(int64_t value) noexcept
 
 } // namespace
 
-ReplayPlayer::ReplayPlayer(DecoderFactory decoders, DecodePlannerConfig planner, GpuPictures *gpu)
+ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu,
+			   Nanoseconds (*clock)() noexcept)
 	: decoders_(std::move(decoders)),
-	  plannerConfig_(planner),
-	  gpu_(gpu)
+	  memory_(memory),
+	  gpu_(gpu),
+	  clock_(clock),
+	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None),
+	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
 }
 
@@ -111,7 +152,7 @@ void ReplayPlayer::stop() noexcept
 	}
 }
 
-uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
+uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops, UntilReady untilReady) noexcept
 {
 	std::vector<Nanoseconds> times;
 	try {
@@ -124,6 +165,7 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 	// In the playhead's order, so that the frame count is the playhead's.
 	std::sort(times.begin(), times.end());
 	times.erase(std::unique(times.begin(), times.end()), times.end());
+	const bool holds = untilReady == UntilReady::HoldPicture && !times.empty();
 
 	// A clip no tick or decoder took yet goes once the lock is released.
 	std::unique_ptr<GopSource> superseded;
@@ -134,13 +176,28 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops) noexcept
 		timesPending_ = true;
 		loadAt_ = commandCount_;
 		pendingTimes_.swap(times);
+		if (!holds) {
+			pendingOldest_ = clip;
+		}
 		gopsPending_ = true;
 		superseded = std::exchange(pendingGops_, std::move(gops));
+		loadedCacheMiB_ = cacheMiB_;
 		++requests_;
 		ahead_.load({});
 	}
 	wake_.notify_one();
 	return clip;
+}
+
+void ReplayPlayer::setCacheSize(int64_t mib) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	cacheMiB_ = mib;
+}
+
+DecodedCacheBounds ReplayPlayer::cacheBounds() const noexcept
+{
+	return decodedCacheBounds(framesIn_, memory_.sizes);
 }
 
 void ReplayPlayer::play() noexcept
@@ -308,6 +365,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 	size_t count = 0;
 	std::optional<size_t> loadAt;
 	uint64_t loaded = 0;
+	uint64_t oldest = 0;
 	{
 		const std::lock_guard lock(mutex_);
 		count = commandCount_;
@@ -318,6 +376,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 			loadAt = loadAt_;
 			loadingTimes_.swap(pendingTimes_);
 			loaded = loads_;
+			oldest = pendingOldest_;
 		}
 	}
 
@@ -354,6 +413,18 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		wanted = Wanted{clip_, playhead_.displayedFrame(), playhead_.position(),
 				rate < 0 ? PlayDirection::Backward : PlayDirection::Forward};
 	}
+	bool gpuSizeWaits = false;
+	uint32_t waitingWidth = 0;
+	uint32_t waitingHeight = 0;
+	{
+		const std::lock_guard lock(picturesMutex_);
+		gpuSizeWaits = gpuSizeWaits_;
+		const Copy &waiting = copies_[ready_];
+		if (fresh_ && waiting.clip == clip_) {
+			waitingWidth = waiting.onGpu ? gpuWidth_ : waiting.picture.width;
+			waitingHeight = waiting.onGpu ? gpuHeight_ : waiting.picture.height;
+		}
+	}
 	const bool post = wanted && !(posted_ && posted_->clip == wanted->clip && posted_->frame == wanted->frame &&
 				      posted_->direction == wanted->direction);
 	{
@@ -374,12 +445,56 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		state_.clip = clip_;
 		state_.ended = ended_;
 		if (loadAt) {
+			oldest_ = oldest;
 			state_.drawn.reset();
+		}
+		if (state_.width == 0) {
+			state_.width = waitingWidth;
+			state_.height = waitingHeight;
 		}
 	}
 	if (post) {
 		posted_ = wanted;
 		wake_.notify_one();
+	}
+
+	// Nothing on air draws the replay during its intro, and its first picture must be
+	// ready when that ends, so making room for it is not left to render(). Any other tick
+	// does without the graphics context.
+	if (gpu_ && gpuSizeWaits) {
+		uint32_t gpuWidth = 0;
+		uint32_t gpuHeight = 0;
+		obs_enter_graphics();
+		{
+			// The size is read in here because a render() on another thread may have
+			// prepared a newer one while this waited to enter.
+			const std::lock_guard lock(picturesMutex_);
+			gpuSizeWaits_ = false;
+			gpuWidth = gpuWidth_;
+			gpuHeight = gpuHeight_;
+		}
+		prepareGpu(gpuWidth, gpuHeight);
+		obs_leave_graphics();
+	}
+}
+
+void ReplayPlayer::prepareGpu(uint32_t width, uint32_t height) noexcept
+{
+	// A picture of a size the GpuPictures is not prepared for could not be published.
+	// Preparing it changes the generation, which brings that picture back; when it cannot
+	// be prepared, the picture comes back in memory instead.
+	if (!gpuRefused_ && width != 0 && (width != preparedWidth_ || height != preparedHeight_)) {
+		preparedWidth_ = width;
+		preparedHeight_ = height;
+		if (!gpu_->prepare(width, height)) {
+			gpuRefused_ = true;
+			decodeInMemory();
+		}
+	}
+	const uint64_t generation = gpu_->generation();
+	if (generation != gpuGeneration_) {
+		gpuGeneration_ = generation;
+		republish();
 	}
 }
 
@@ -395,6 +510,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 			fresh_ = false;
 			took = true;
 		}
+		gpuSizeWaits_ = false;
 		gpuWidth = gpuWidth_;
 		gpuHeight = gpuHeight_;
 	}
@@ -402,65 +518,83 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	// this render() draws. Taken after the copy, so that the copy is never of a later
 	// clip, which would be dropped.
 	uint64_t clip = 0;
+	uint64_t oldest = 0;
 	{
 		const std::lock_guard lock(mutex_);
 		clip = state_.clip;
+		oldest = oldest_;
 	}
-	if (onScreen_ && onScreen_->clip != clip) {
+	if (onScreen_ && onScreen_->clip < oldest) {
 		onScreen_.reset();
 	}
 	if (gpu_) {
-		// A picture of a size the GpuPictures is not prepared for could not be published.
-		// Preparing it changes the generation, which brings that picture back; when it
-		// cannot be prepared, the picture comes back in memory instead.
-		if (!gpuRefused_ && gpuWidth != 0 && (gpuWidth != preparedWidth_ || gpuHeight != preparedHeight_)) {
-			preparedWidth_ = gpuWidth;
-			preparedHeight_ = gpuHeight;
-			if (!gpu_->prepare(gpuWidth, gpuHeight)) {
-				gpuRefused_ = true;
-				decodeInMemory();
-			}
-		}
-		const uint64_t generation = gpu_->generation();
-		if (generation != gpuGeneration_) {
-			gpuGeneration_ = generation;
-			republish();
-		}
+		prepareGpu(gpuWidth, gpuHeight);
 	}
 
+	// Whatever is on screen of a clip before is held until a picture of this one is taken,
+	// so until a copy says there is one the GpuPictures is not asked to switch.
+	const bool held = onScreen_ && onScreen_->clip != clip;
 	const Copy &copy = copies_[front_];
-	const bool current = took && copy.clip == clip;
-	if (current && !copy.onGpu) {
+	const bool ofClip = copy.clip == clip;
+	if (took && ofClip && !copy.onGpu) {
 		if (renderer.upload(copy.picture)) {
-			onScreen_ = Shown{clip, copy.frame, copy.picture.width, copy.picture.height, false};
+			onScreen_ = Shown{clip,
+					  copy.frame,
+					  copy.picture.width,
+					  copy.picture.height,
+					  false,
+					  gpuRefused_ ? gpu_->refusal() : copy.fallback};
 		} else {
 			onScreen_.reset();
 		}
-	} else if (gpu_ && (current || (onScreen_ && onScreen_->onGpu))) {
-		// The picture published last may be newer than the copy that said one was, but
-		// it is of the same clip or of one after it, never of one before.
+	} else if (gpu_ && ofClip && copy.onGpu) {
+		// The picture published last may be newer than the copy that said one was, even of
+		// a later clip. When it cannot be taken yet the one on screen may be of a clip
+		// before, which goes unless it is held. One of this clip stays, also at the size
+		// the GpuPictures had room for before.
 		const std::optional<GpuPictures::Tag> tag = gpu_->latch();
-		if (tag && tag->clip == clip) {
-			onScreen_ = Shown{clip, tag->frame, tag->width, tag->height, true};
-		} else {
+		if (tag && tag->clip >= clip) {
+			onScreen_ = Shown{tag->clip, tag->frame, tag->width, tag->height, true};
+		} else if (!held) {
 			onScreen_.reset();
 		}
 	}
-	bool drawn = false;
-	if (onScreen_) {
-		drawn = onScreen_->onGpu ? gpu_->draw(renderer, width, height) : renderer.draw(width, height);
-	}
+	const bool drawn = onScreen_ && drawFitted(*onScreen_, renderer, width, height);
 
 	const std::lock_guard lock(mutex_);
 	if (drawn) {
 		state_.width = onScreen_->width;
 		state_.height = onScreen_->height;
+		state_.fallback = onScreen_->fallback;
 	}
-	if (drawn && clip == state_.clip) {
+	if (drawn && onScreen_->clip == state_.clip) {
 		state_.drawn = onScreen_->frame;
 	} else {
 		state_.drawn.reset();
 	}
+	return drawn;
+}
+
+bool ReplayPlayer::drawFitted(const Shown &shown, PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept
+{
+	uint32_t fitWidth = width;
+	uint32_t fitHeight = height;
+	const uint64_t pictureWidth = shown.width;
+	const uint64_t pictureHeight = shown.height;
+	const uint64_t across = width * pictureHeight;
+	const uint64_t down = height * pictureWidth;
+	// To the nearest pixel, so that 1920 by 1080 fills 853 by 480.
+	if (across > down) {
+		fitWidth = static_cast<uint32_t>((down + pictureHeight / 2) / pictureHeight);
+	} else if (across < down) {
+		fitHeight = static_cast<uint32_t>((across + pictureWidth / 2) / pictureWidth);
+	}
+	const uint32_t left = (width - fitWidth) / 2;
+	const uint32_t top = (height - fitHeight) / 2;
+	gs_matrix_push();
+	gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
+	const bool drawn = shown.onGpu ? gpu_->draw(renderer, fitWidth, fitHeight) : renderer.draw(fitWidth, fitHeight);
+	gs_matrix_pop();
 	return drawn;
 }
 
@@ -477,17 +611,25 @@ bool ReplayPlayer::decodeNext() noexcept
 bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 {
 	std::unique_lock lock(mutex_);
-	if (wait) {
-		wake_.wait(lock, [this] { return stopping_ || requests_ != handled_; });
+	const auto asked = [this] {
+		return stopping_ || requests_ != handled_ || (retryAt_ && clock_() >= *retryAt_);
+	};
+	while (wait && !asked()) {
+		if (retryAt_) {
+			wake_.wait_for(lock, saturatingSub(*retryAt_, clock_()));
+		} else {
+			wake_.wait(lock);
+		}
 	}
-	if (stopping_ || requests_ == handled_) {
+	if (stopping_ || !asked()) {
 		return false;
 	}
 	// Whatever happens to it, a request is handled once, so that one that fails is not
-	// tried again on every pass.
+	// tried again on every pass, but only at the time decode() sets for it, if any.
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
+	request.cacheMiB = loadedCacheMiB_;
 	request.newClip = std::exchange(gopsPending_, false);
 	if (request.newClip) {
 		request.clip = loads_;
@@ -499,6 +641,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 
 void ReplayPlayer::decode(Request &request) noexcept
 {
+	retryAt_.reset();
 	if (request.republish) {
 		decoded_.reset();
 		handedOff_.reset();
@@ -531,11 +674,24 @@ void ReplayPlayer::decode(Request &request) noexcept
 				decoder_ = decoders_(decoderOnGpu_);
 			}
 			if (decoder_) {
-				planner_ = std::make_unique<DecodePlanner>(*decoder_, plannerConfig_);
+				DecodePlannerConfig config;
+				config.clock = clock_;
+				planner_ = std::make_unique<DecodePlanner>(*decoder_, config);
 			}
 		}
 		if (opening && planner_) {
-			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
+			// A decoder asked for the GPU may answer in memory, which only its pictures
+			// tell. Until the first one the frames fit in either, since lowering the cap
+			// later would give none back at once.
+			size_t bytes = decodedCacheBytes(request.cacheMiB, FrameMemory::System, memory_.sizes);
+			if (decoderOnGpu_) {
+				bytes = std::min(bytes,
+						 decodedCacheBytes(request.cacheMiB, memory_.onGpu, memory_.sizes));
+			}
+			setCacheBytes(bytes);
+			planner_->load(
+				gops_ ? std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_, clock_)
+				      : nullptr);
 		}
 		loading = false;
 
@@ -550,10 +706,21 @@ void ReplayPlayer::decode(Request &request) noexcept
 		const DecodeResult result = planner_->frameAt(wanted.time);
 		// A frame that cannot be decoded leaves the one before on screen.
 		if (result.status == DecodeStatus::Ok && !(handedOff_ && handedOff_->frame == wanted.frame)) {
-			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame);
-			    picture && handOff(*picture, wanted)) {
-				handedOff_ = wanted;
+			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame)) {
+				framesIn_ = picture->texture ? memory_.onGpu : FrameMemory::System;
+				setCacheBytes(decodedCacheBytes(request.cacheMiB, framesIn_, memory_.sizes));
+				if (handOff(*picture, wanted)) {
+					handedOff_ = wanted;
+				}
 			}
+		}
+		if (result.status == DecodeStatus::OutOfMemory) {
+			askAgainSoon();
+			return;
+		}
+		if (result.retryAt) {
+			decoded_.reset();
+			retryAt_ = result.retryAt;
 		}
 		planner_->prefetch(wanted.direction);
 	} catch (...) {
@@ -562,8 +729,22 @@ void ReplayPlayer::decode(Request &request) noexcept
 		if (loading) {
 			planner_.reset();
 			gops_.reset();
+		} else if (planner_) {
+			askAgainSoon();
 		}
 	}
+}
+
+void ReplayPlayer::askAgainSoon() noexcept
+{
+	decoded_.reset();
+	retryAt_ = saturatingAdd(clock_(), kGopRetryInterval);
+}
+
+void ReplayPlayer::setCacheBytes(size_t bytes) noexcept
+{
+	planner_->setMaxBytes(bytes);
+	cacheBytes_ = bytes;
 }
 
 bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
@@ -573,6 +754,19 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	}
 	if (picture.texture) {
 		return handOffGpu(picture, wanted);
+	}
+	if (decoderOnGpu_ && !saidNotOnGpu_) {
+		saidNotOnGpu_ = true;
+		if (neverOnGpu_ == DecodeFallback::None) {
+			blog(LOG_WARNING,
+			     "[tapeloop] The graphics card did not decode a replay, so the CPU does. Replays work, "
+			     "but this costs CPU time: it is not the optimal path");
+		} else {
+			blog(LOG_WARNING,
+			     "[tapeloop] This graphics card or OBS's renderer cannot share pictures with the "
+			     "decoder, so the CPU decodes replays. Replays work, but this costs CPU time: it is not "
+			     "the optimal path");
+		}
 	}
 	const bool nv12 = picture.layout == decode::PixelLayout::Nv12;
 	const uint32_t chromaWidth = (picture.width + 1) / 2;
@@ -612,6 +806,10 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	copy.clip = wanted.clip;
 	copy.frame = wanted.frame;
 	copy.onGpu = false;
+	copy.fallback = neverOnGpu_;
+	if (decoderOnGpu_ && neverOnGpu_ == DecodeFallback::None) {
+		copy.fallback = DecodeFallback::NotDecodedOnGpu;
+	}
 
 	const std::lock_guard lock(picturesMutex_);
 	std::swap(back_, ready_);
@@ -626,6 +824,9 @@ bool ReplayPlayer::handOffGpu(const decode::Picture &picture, const Wanted &want
 	}
 	{
 		const std::lock_guard lock(picturesMutex_);
+		if (picture.width != gpuWidth_ || picture.height != gpuHeight_) {
+			gpuSizeWaits_ = true;
+		}
 		gpuWidth_ = picture.width;
 		gpuHeight_ = picture.height;
 	}

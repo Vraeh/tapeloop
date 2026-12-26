@@ -309,7 +309,8 @@ void CaptureManager::poll()
 	for (const auto &[uuid, entry] : entries_) {
 		const CaptureStats stats = entry->capture.stats();
 		noteHevcFailure(uuid, *entry, stats);
-		if (stats.state != CaptureState::Running) {
+		noteMissingKeyframes(uuid, *entry, stats, now);
+		if (stats.state != CaptureState::Running || entry->capture.bufferOutOfWindow(now)) {
 			entry->capture.expireBuffer(now);
 		}
 		entry->capture.settleByteNeed(now);
@@ -730,7 +731,7 @@ void CaptureManager::takeStoreResults()
 			     result.written->gopsAppended, result.written->gopsShared);
 			if (!result.written->warning.empty()) {
 				blog(LOG_WARNING,
-				     "[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss: %s",
+				     "[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s",
 				     static_cast<unsigned long long>(id), result.written->warning.c_str());
 			}
 			// Tags given while it was being written were not in the capture.
@@ -1160,6 +1161,30 @@ void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry
 	const char *name = entry.source ? obs_source_get_name(entry.source) : nullptr;
 	blog(LOG_WARNING, "[tapeloop] %s failed while capturing '%s', which tries H.264 first from its next start",
 	     stats.encoderId.c_str(), name ? name : uuid.c_str());
+}
+
+void CaptureManager::noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
+					  Nanoseconds now)
+{
+	const std::optional<uint64_t> unsaid = entry.missingKeyframes.read(stats.buffer.droppedOpenGops, now);
+	if (!unsaid) {
+		return;
+	}
+	const char *name = entry.source ? obs_source_get_name(entry.source) : nullptr;
+	const char *shown = name ? name : uuid.c_str();
+	const auto seconds =
+		static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(kMaxOpenGop).count());
+	if (*unsaid == 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source can be "
+		     "kept until one arrives",
+		     shown, seconds);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source can be "
+		     "kept until one arrives, as happened %llu more times since this was last said",
+		     shown, seconds, static_cast<unsigned long long>(*unsaid));
+	}
 }
 
 void CaptureManager::stop(const std::string &uuid, Entry &entry)

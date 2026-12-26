@@ -4,6 +4,7 @@
 #include "core/DecodePlanner.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -50,7 +51,7 @@ static_assert(sizeof(size_t) >= 8, "the decoded cache needs 64-bit sizes");
 
 DecodedCacheBounds decodedCacheBounds(FrameMemory where, MemorySizes sizes) noexcept
 {
-	constexpr uint64_t kLeastMiB = 128;
+	constexpr uint64_t kLeastMiB = kLeastDecodedCacheMiB;
 	constexpr uint64_t kMostMiB = 4096;
 	const uint64_t memory = where == FrameMemory::Video ? sizes.dedicatedVideo : sizes.system;
 	return {kLeastMiB, std::clamp((memory / 4) >> 20, kLeastMiB, kMostMiB)};
@@ -61,6 +62,11 @@ size_t decodedCacheBytes(int64_t settingMiB, FrameMemory where, MemorySizes size
 	const DecodedCacheBounds bounds = decodedCacheBounds(where, sizes);
 	const uint64_t mib = settingMiB < 0 ? 0 : static_cast<uint64_t>(settingMiB);
 	return static_cast<size_t>(std::clamp(mib, bounds.leastMiB, bounds.mostMiB) << 20);
+}
+
+Nanoseconds steadyTime() noexcept
+{
+	return std::chrono::duration_cast<Nanoseconds>(std::chrono::steady_clock::now().time_since_epoch());
 }
 
 DecodePlanner::DecodePlanner(FrameDecoder &decoder, DecodePlannerConfig config) : decoder_(decoder), config_(config)
@@ -89,6 +95,8 @@ void DecodePlanner::load(std::unique_ptr<GopSource> gops)
 	gops_ = std::move(gops);
 	streamGop_.reset();
 	lastGop_.reset();
+	unavailable_.fill({});
+	readsFreeAt_ = Nanoseconds::min();
 	lastTime_.reset();
 	heading_ = PlayDirection::Forward;
 }
@@ -125,9 +133,10 @@ DecodeResult DecodePlanner::frameAt(Nanoseconds t)
 	// not held is one the decoder does not give, or one past where its passes fail.
 	if (!kept || (!kept->frames[at.packet] && !givenUp(*kept, at.packet) &&
 		      ((!kept->complete && at.packet >= kept->reached) || kept->dropped[at.packet]))) {
+		retryAt_.reset();
 		const DecodeStatus status = decode(at.gop, at.packet);
 		if (status != DecodeStatus::Ok) {
-			return {status, {}};
+			return {status, {}, retryAt_};
 		}
 		kept = find(at.gop);
 	}
@@ -349,7 +358,13 @@ DecodeStatus DecodePlanner::decode(size_t gop, size_t packet)
 	const KeptGop *before = find(gop);
 	const bool passed = streamGop_ == gop && packet < count && packet < passNext_;
 	if (streamGop_ != gop || flushed_ || (passed && before && before->dropped[packet])) {
-		std::shared_ptr<const Gop> read = streamGop_ == gop ? started_ : gops_->read(gop);
+		GopRead given = streamGop_ == gop ? GopRead{started_} : readGop(gop);
+		// An unavailable GOP is not a pass that failed: none started, and what is kept and
+		// the pass under way stay as they are.
+		if (!given && given.failure == GopFailure::Unavailable) {
+			return DecodeStatus::InvalidData;
+		}
+		std::shared_ptr<const Gop> read = std::move(given.gop);
 		// A GOP the source cannot give, or one that is not what its index says, has no
 		// frames to show. It is kept with nothing more to come, so that it is not read again
 		// while it is kept; the slot it takes may be the one of the pass under way, which
@@ -425,6 +440,42 @@ DecodeStatus DecodePlanner::fail(DecodeStatus status) noexcept
 		fresh_ = true;
 	}
 	return status;
+}
+
+GopRead DecodePlanner::readGop(size_t gop) noexcept
+{
+	const Nanoseconds before = config_.clock();
+	Nanoseconds freeAt = readsFreeAt_;
+	bool anotherWaits = false;
+	for (const UnavailableGop &unavailable : unavailable_) {
+		if (unavailable.gop == gop) {
+			freeAt = std::max(freeAt, unavailable.freeAt);
+		}
+		anotherWaits = anotherWaits || before < unavailable.freeAt;
+	}
+	if (before < freeAt && !gops_->inMemory(gop)) {
+		retryAt_ = freeAt;
+		return {nullptr, GopFailure::Unavailable};
+	}
+	GopRead read = gops_->read(gop);
+	if (!read && read.failure == GopFailure::Unavailable) {
+		const Nanoseconds after = config_.clock();
+		const Nanoseconds took = std::min(saturatingSub(after, before), kMaxGopRetryInterval);
+		if (anotherWaits) {
+			const Nanoseconds pause = std::max(took, 2 * kGopRetryInterval);
+			readsFreeAt_ = std::max(readsFreeAt_, saturatingAdd(after, pause));
+		}
+		const Nanoseconds ownPause = std::clamp(4 * took, kGopRetryInterval, kMaxGopRetryInterval);
+		// An entry this GOP already had is over by now, unless it was read for being in
+		// memory. It may then wait in two, and the later one counts.
+		const auto soonest = std::min_element(unavailable_.begin(), unavailable_.end(),
+						      [](const UnavailableGop &a, const UnavailableGop &b) {
+							      return a.freeAt < b.freeAt;
+						      });
+		*soonest = {gop, saturatingAdd(after, ownPause)};
+		retryAt_ = std::max(soonest->freeAt, readsFreeAt_);
+	}
+	return read;
 }
 
 DecodeStatus DecodePlanner::startAt(size_t gop, std::shared_ptr<const Gop> read)

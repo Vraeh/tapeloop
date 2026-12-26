@@ -5,8 +5,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+
 using tapeloop::isLayoutControl;
 using tapeloop::utf8CodePoint;
+using tapeloop::utf8Prefix;
 using tapeloop::utf8SequenceLength;
 
 TEST_CASE("a UTF-8 sequence is measured from its lead byte")
@@ -36,6 +39,27 @@ TEST_CASE("a UTF-8 sequence decodes to its code point")
 	CHECK(utf8CodePoint("\xF0\x90\x80\x80") == 0x10000);
 	CHECK(utf8CodePoint("\xF0\x9F\x8E\xA5") == 0x1F3A5);
 	CHECK(utf8CodePoint("\xF4\x8F\xBF\xBF") == 0x10FFFF);
+}
+
+TEST_CASE("text is cut at the character boundary before the limit")
+{
+	CHECK(utf8Prefix("", 0).empty());
+	CHECK(utf8Prefix("abc", 3) == "abc");
+	CHECK(utf8Prefix("abc", 2) == "ab");
+	CHECK(utf8Prefix("abc", 0).empty());
+	// Two, three and four bytes, cut at each of them.
+	CHECK(utf8Prefix("a\xC3\xB1", 3) == "a\xC3\xB1");
+	CHECK(utf8Prefix("a\xC3\xB1", 2) == "a");
+	CHECK(utf8Prefix("a\xE2\x80\xA8z", 4) == "a\xE2\x80\xA8");
+	CHECK(utf8Prefix("a\xE2\x80\xA8z", 3) == "a");
+	CHECK(utf8Prefix("a\xE2\x80\xA8z", 2) == "a");
+	CHECK(utf8Prefix("\xF0\x9F\x8E\xA5z", 4) == "\xF0\x9F\x8E\xA5");
+	CHECK(utf8Prefix("\xF0\x9F\x8E\xA5z", 3).empty());
+	CHECK(utf8Prefix("\xF0\x9F\x8E\xA5z", 1).empty());
+	// Not UTF-8, so any place will do, but it is still cut.
+	CHECK(utf8Prefix(std::string(10, '\x80'), 6) == std::string(6, '\x80'));
+	CHECK(utf8Prefix(std::string(10, '\x80'), 2) == std::string(2, '\x80'));
+	CHECK(utf8Prefix(std::string(10, '\xFF'), 6) == std::string(6, '\xFF'));
 }
 
 TEST_CASE("the characters that change how text is laid out are told apart from their neighbors")

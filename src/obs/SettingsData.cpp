@@ -83,6 +83,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	obs_data_set_string(data, "replay_audio_source", saved.replayAudioSource.c_str());
 	obs_data_set_string(data, "replay_audio_source_name", saved.replayAudioSourceName.c_str());
 	obs_data_set_int(data, "buffer_memory_mib", saved.bufferMemoryMiB);
+	obs_data_set_int(data, "decoded_cache_mib", saved.decodedCacheMiB);
 
 	OBSDataArrayAutoRelease sources = obs_data_array_create();
 	for (const SavedSource &source : saved.sources) {
@@ -149,6 +150,7 @@ SavedSettings readSettingsData(obs_data_t *data)
 	saved.replayAudioSource = obs_data_get_string(data, "replay_audio_source");
 	saved.replayAudioSourceName = obs_data_get_string(data, "replay_audio_source_name");
 	saved.bufferMemoryMiB = obs_data_get_int(data, "buffer_memory_mib");
+	readInt(data, "decoded_cache_mib", saved.decodedCacheMiB);
 
 	OBSDataArrayAutoRelease sources = obs_data_get_array(data, "sources");
 	for (size_t i = 0; i < obs_data_array_count(sources); ++i) {

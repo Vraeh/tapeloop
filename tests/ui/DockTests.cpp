@@ -48,6 +48,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <initializer_list>
@@ -134,6 +135,7 @@ class FailingBackend : public FakeBackend {
 public:
 	bool sourcesFail = false;
 	bool settingsFail = false;
+	bool cacheFails = false;
 	bool encodersFail = false;
 	bool replaysFail = false;
 	bool runningFails = false;
@@ -148,6 +150,11 @@ public:
 	{
 		failIf(settingsFail);
 		return FakeBackend::settings();
+	}
+	tapeloop::DecodedCacheBounds decodedCacheBounds() const override
+	{
+		failIf(cacheFails);
+		return FakeBackend::decodedCacheBounds();
 	}
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override
 	{
@@ -316,7 +323,8 @@ TEST_CASE("the advanced settings choose the replay encoder and whether other car
 	CHECK(nextFocus(encoder) == "otherAdapters");
 	CHECK(nextFocus(otherAdapters) == "forceH264");
 	CHECK(nextFocus(forceH264) == "bufferMemory");
-	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "airSettings");
+	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "decodedCache");
+	CHECK(nextFocus(child<QSpinBox>(dock, "decodedCache")) == "airSettings");
 	CHECK(nextFocus(child<QPushButton>(dock, "airSettings")) == "startStop");
 }
 
@@ -518,6 +526,104 @@ TEST_CASE("a memory for buffers set on a computer with more memory shows as it i
 	dock.refresh();
 	CHECK(memory->maximum() == 16384);
 	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("the advanced settings set the memory for decoded frames within what the computer allows")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->parentWidget() == child<QWidget>(dock, "advancedSettings"));
+	CHECK(cache->isVisible());
+	CHECK(cache->minimum() == 128);
+	CHECK(cache->maximum() == 2048);
+	CHECK(cache->value() == 512);
+	CHECK(cache->text() == "512 MiB");
+	// A screen reader names the control by its label.
+	const auto labels = dock.findChildren<QLabel *>();
+	CHECK(std::any_of(labels.begin(), labels.end(), [&](const QLabel *label) {
+		return label->buddy() == cache && label->text() == localeText()("Dock.DecodedCache");
+	}));
+
+	cache->stepUp();
+	CHECK(backend.current.decodedCacheMiB == 640);
+	cache->setValue(128);
+	cache->stepDown();
+	CHECK(backend.current.decodedCacheMiB == 128);
+	cache->setValue(1500);
+	CHECK(backend.current.decodedCacheMiB == 1500);
+
+	// The settings of another scene collection.
+	backend.current.decodedCacheMiB = 768;
+	dock.refresh();
+	CHECK(cache->value() == 768);
+}
+
+TEST_CASE("a memory for decoded frames set on a larger computer shows what this one uses and is kept")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	backend.current.decodedCacheMiB = 4096;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.refresh();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->value() == 2048);
+	// The computer allows less once its graphics card cannot be used.
+	backend.cacheBounds.mostMiB = 1024;
+	dock.refresh();
+	CHECK(cache->value() == 1024);
+	CHECK(backend.current.decodedCacheMiB == 4096);
+	CHECK(backend.settingsChanges == 0);
+	cache->setValue(896);
+	CHECK(backend.current.decodedCacheMiB == 896);
+	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("a wheel or a refresh leaves the memory for decoded frames alone while it should")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.activateWindow();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	const auto turnWheel = [&] {
+		const QPointF at(cache->rect().center());
+		QWheelEvent wheel(at, cache->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+				  Qt::NoScrollPhase, false);
+		QApplication::sendEvent(cache, &wheel);
+		QApplication::processEvents();
+	};
+	CHECK((cache->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
+	child<QSpinBox>(dock, "length")->setFocus();
+	QApplication::processEvents();
+	turnWheel();
+	CHECK_FALSE(cache->hasFocus());
+	CHECK(backend.current.decodedCacheMiB == 512);
+
+	cache->setFocus();
+	QApplication::processEvents();
+	REQUIRE(cache->hasFocus());
+	turnWheel();
+	CHECK(backend.current.decodedCacheMiB == 640);
+
+	// The dock refreshes every second, also while a value is being typed.
+	cache->selectAll();
+	for (const char digit : {'1', '0', '2', '4'}) {
+		QKeyEvent key(QEvent::KeyPress, Qt::Key_0 + (digit - '0'), Qt::NoModifier, QString(QChar(digit)));
+		QApplication::sendEvent(cache, &key);
+		dock.refresh();
+	}
+	CHECK(backend.current.decodedCacheMiB == 640);
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(cache, &enter);
+	CHECK(backend.current.decodedCacheMiB == 1024);
 }
 
 TEST_CASE("the encoder list holds still while it is open")
@@ -1116,7 +1222,7 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 		return QStringLiteral("Liga") + QChar(code) + QStringLiteral("12:00:00, 3 sources");
 	};
 	std::vector<char16_t> codes = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
-				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069', u'\u061C'};
 	// The control characters, among them the newline a folder name can hold outside Windows.
 	for (char16_t code = 0; code <= 0x9F; ++code) {
 		if (code < 0x20 || code >= 0x7F) {
@@ -1177,6 +1283,10 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 	dock.refresh();
 	CHECK(child<QLabel>(dock, "airStatus")->text() ==
 	      localeText()("Dock.Air.IntroMissing").arg("intro" + mark + ".mp4"));
+	backend.introUnplayable = std::exchange(backend.introMissing, {});
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() ==
+	      localeText()("Dock.Air.IntroUnplayable").arg("intro" + mark + ".mp4"));
 }
 
 namespace {
@@ -1261,6 +1371,7 @@ TEST_CASE("a long folder or file name does not widen the dock")
 	}
 	backend.exportList.clear();
 	backend.introMissing = "/videos/" + longName + ".mp4";
+	backend.outroUnplayable = "/videos/" + longName + ".mp4";
 	dock.refresh();
 	REQUIRE(child<QLabel>(dock, "airStatus")->isVisible());
 	CHECK(dock.minimumSizeHint().width() == width);
@@ -2558,12 +2669,13 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 		}
 		widget = widget->nextInFocusChain();
 	} while (widget != first);
-	CHECK(order ==
-	      QStringList{"sources",        "sourceSettings", "length",       "resolution",   "startWithOutputs",
-			  "activateOffAir", "playerPlace",    "playerShows",  "advanced",     "replayEncoder",
-			  "otherAdapters",  "forceH264",      "bufferMemory", "airSettings",  "startStop",
-			  "captureReplay",  "tagFilter",      "deleteTag",    "replays",      "tagName",
-			  "addTag",         "removeTag",      "exportMp4",    "exportReplay", "showPlayer"});
+	CHECK(order == QStringList{"sources",          "sourceSettings", "length",        "resolution",
+				   "startWithOutputs", "activateOffAir", "playerPlace",   "playerShows",
+				   "advanced",         "replayEncoder",  "otherAdapters", "forceH264",
+				   "bufferMemory",     "decodedCache",   "airSettings",   "startStop",
+				   "captureReplay",    "tagFilter",      "deleteTag",     "replays",
+				   "tagName",          "addTag",         "removeTag",     "exportMp4",
+				   "exportReplay",     "showPlayer"});
 
 	for (const QWidget *control : dock.findChildren<QWidget *>()) {
 		if (!partOfQt(control) &&
@@ -2586,6 +2698,8 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	for (const auto &source : backend.shown) {
 		backend.current.sources[source.uuid].selected = true;
 	}
+	backend.shown.push_back({"uuid-gone", "", false, SourceState::Stopped, 0s, 0});
+	backend.shown.back().missing = true;
 	backend.manualEnabled = false;
 	backend.shown[0].budgetLimited = true;
 	backend.needed = uint64_t{8} << 30;
@@ -2660,12 +2774,28 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	tapeloop::ui::DockExport failed;
 	failed.state = tapeloop::ui::DockExport::State::Failed;
 	backend.exportList = {failed};
+	backend.playerState.fallback = tapeloop::DecodeFallback::TexturesFailed;
 	dock.refresh();
 	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
 	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
 	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(child<QLabel>(dock, "decodeNoteText")->text() == localeText()("Dock.Player.Fallback.TexturesFailed"));
 	CHECK(backend.logged.size() == 1);
+}
+
+TEST_CASE("the memory for smooth reverse failing leaves the memory for buffers updating")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	backend.cacheFails = true;
+	backend.current.bufferMemoryMiB = 3072;
+	dock.refresh();
+	CHECK(child<QSpinBox>(dock, "bufferMemory")->value() == 3072);
+	REQUIRE(backend.logged.size() == 1);
+	CHECK(backend.logged[0] == "The dock could not update the memory for smooth reverse: out of order");
 }
 
 TEST_CASE("the start and stop button failing leaves the rest of the dock working")
@@ -2874,6 +3004,189 @@ TEST_CASE("the dock shows a source in the replay apart from capturing it")
 	CHECK(table->item(2, 0)->checkState() == Qt::Checked);
 }
 
+TEST_CASE("the dock marks a source that only the replay has")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[1].missing = true;
+	backend.shown[1].name = "<b>Camera 2</b>";
+	// Settings kept from when OBS had it.
+	backend.current.sources["uuid-camera-2"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	const QTableWidgetItem *name = table->item(1, 0);
+	CHECK(name->text() == "<b>Camera 2</b>");
+	CHECK(name->toolTip().isEmpty());
+	CHECK_FALSE(name->flags().testFlag(Qt::ItemIsUserCheckable));
+	CHECK(name->data(Qt::CheckStateRole).isNull());
+	CHECK(name->flags().testFlag(Qt::ItemIsDragEnabled));
+	CHECK(table->item(1, 1)->checkState() == Qt::Checked);
+	CHECK(table->item(1, 2)->text() == "Missing");
+	CHECK_FALSE(table->item(1, 2)->icon().isNull());
+	CHECK(table->item(1, 2)->toolTip() == localeText()("Dock.Status.Missing.Tooltip"));
+	CHECK(table->item(0, 2)->text().isEmpty());
+
+	table->item(1, 1)->setCheckState(Qt::Unchecked);
+	CHECK_FALSE(backend.shown[1].shown);
+	CHECK(backend.settingsChanges == 0);
+
+	// Back in OBS under the same name, and gone again.
+	backend.shown[1].missing = false;
+	dock.refresh();
+	CHECK(table->item(1, 0)->checkState() == Qt::Checked);
+	CHECK(table->item(1, 2)->text() == "Stopped");
+	CHECK(table->item(1, 2)->icon().isNull());
+	CHECK(table->item(1, 2)->toolTip().isEmpty());
+	backend.shown[1].missing = true;
+	dock.refresh();
+	CHECK(table->item(1, 0)->data(Qt::CheckStateRole).isNull());
+	CHECK(table->item(1, 2)->text() == "Missing");
+	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("a missing source has no settings to open")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[1].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	auto *button = child<QPushButton>(dock, "sourceSettings");
+	table->setCurrentCell(0, 0);
+	CHECK(button->isEnabled());
+	table->setCurrentCell(1, 0);
+	CHECK_FALSE(button->isEnabled());
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(table, &enter);
+	CHECK_FALSE(sourceDialog(dock));
+
+	backend.shown[1].missing = false;
+	dock.refresh();
+	CHECK(button->isEnabled());
+	button->click();
+	auto *dialog = sourceDialog(dock);
+	REQUIRE(dialog);
+	child<QCheckBox>(*dialog, "ownLength")->setChecked(true);
+
+	// Deleted while its dialog is open.
+	backend.shown[1].missing = true;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK_FALSE(button->isEnabled());
+}
+
+TEST_CASE("a missing source is hidden from the keyboard")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	table->setCurrentCell(0, 0);
+
+	QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ");
+	QApplication::sendEvent(table, &space);
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.shown[0].shown);
+	CHECK(table->item(0, 0)->data(Qt::CheckStateRole).isNull());
+
+	QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+	QApplication::sendEvent(table, &right);
+	QApplication::sendEvent(table, &space);
+	CHECK_FALSE(backend.shown[0].shown);
+	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("a source's name shows a character that would change its layout as a mark")
+{
+	FakeBackend backend;
+	addSources(backend);
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
+	// Spaces and the joiner that emoji are written with stay as they are.
+	const std::string runners = "\xF0\x9F\x8F\x83\xE2\x80\x8D\xE2\x99\x82";
+	backend.shown[0].name = "one\ntwo\x7F\xE2\x80\x8F\xE2\x80\xAE!";
+	backend.shown[1].name = "Goal\xFF \xD8\x9C(2)";
+	backend.shown[1].missing = true;
+	backend.shown[2].name = "  " + runners + " ";
+	backend.shown[2].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	CHECK(table->item(0, 0)->text() == "one" + mark + "two" + mark + mark + mark + "!");
+	CHECK(table->item(1, 0)->text() == "Goal" + mark + " " + mark + "(2)");
+	CHECK(table->item(2, 0)->text() == QString::fromStdString("  " + runners + " "));
+}
+
+TEST_CASE("a source whose name shows nothing reads as one without a name")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	// Spaces, a no-break space, a zero-width space, a byte order mark, a soft hyphen, a tag
+	// outside the Basic Multilingual Plane, a variation selector, the Hangul fillers and the
+	// blank Braille pattern.
+	const std::string blanks[] = {"",
+				      "  ",
+				      "\xC2\xA0",
+				      "\xE2\x80\x8B",
+				      "\xEF\xBB\xBF",
+				      "\xC2\xAD",
+				      "\xF3\xA0\x81\x81",
+				      "\xEF\xB8\x8F",
+				      "\xE1\x85\x9F\xE1\x85\xA0",
+				      "\xE3\x85\xA4",
+				      "\xEF\xBE\xA0",
+				      "\xE2\xA0\x80",
+				      " \xE2\x80\x8B\xC2\xA0 "};
+	for (const std::string &name : blanks) {
+		CAPTURE(name);
+		backend.shown[0].name = name;
+		backend.shown[1].name = name;
+		backend.shown[1].missing = true;
+		dock.refresh();
+		CHECK(table->item(0, 0)->text() == "Unnamed source");
+		CHECK(table->item(1, 0)->text() == "Unnamed source");
+	}
+	// Whatever is seen is enough, a mark in place of something else too.
+	for (const char *name : {" . ",
+				 "\xE2\x80\x8B"
+				 "1",
+				 "\xF0\x9F\x8E\xA5", "\n", "\xFF", "\xE2\x80\x8E"}) {
+		CAPTURE(name);
+		backend.shown[1].name = name;
+		dock.refresh();
+		CHECK(table->item(1, 0)->text() != "Unnamed source");
+	}
+}
+
+TEST_CASE("a missing source without a name or a readable key can be hidden and moved")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[2].uuid = "key\xFF";
+	backend.shown[2].name.clear();
+	backend.shown[2].missing = true;
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 900);
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	CHECK(table->item(2, 0)->text() == "Unnamed source");
+	table->item(2, 1)->setCheckState(Qt::Unchecked);
+	CHECK_FALSE(backend.shown[2].shown);
+
+	table->setCurrentCell(2, 0);
+	const std::unique_ptr<QMimeData> data(table->model()->mimeData({table->model()->index(2, 0)}));
+	QDropEvent event(QPointF(5, table->rowViewportPosition(0) + 1), Qt::MoveAction, data.get(), Qt::LeftButton,
+			 Qt::NoModifier);
+	(table->*TableDrop::handler)(&event);
+	CHECK(backend.moves == std::vector<std::pair<size_t, size_t>>{{2, 0}});
+	CHECK(backend.shown[0].uuid == "key\xFF");
+	CHECK(table->item(0, 0)->text() == "Unnamed source");
+	CHECK(table->currentRow() == 0);
+}
+
 TEST_CASE("dragging a source in the dock changes the order of the replay")
 {
 	FakeBackend backend;
@@ -3015,6 +3328,13 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 		dock.resize(380, 520);
 		CHECK(dock.grab().save(out.filePath("dock-running.png")));
 	}
+	backend.shown[1].missing = true;
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.resize(380, 520);
+		CHECK(dock.grab().save(out.filePath("dock-missing.png")));
+	}
+	backend.shown[1].missing = false;
 
 	using tapeloop::ReplayState;
 	const auto at = std::chrono::system_clock::now();
@@ -3084,6 +3404,7 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 	child<QCheckBox>(dock, "advanced")->setChecked(true);
 	CHECK(writesOnce([&] { child<QComboBox>(dock, "replayEncoder")->setCurrentIndex(1); }));
 	CHECK(writesOnce([&] { child<QCheckBox>(dock, "otherAdapters")->setChecked(false); }));
+	CHECK(writesOnce([&] { child<QSpinBox>(dock, "decodedCache")->setValue(1024); }));
 	CHECK(writesOnce([&] {
 		table->setCurrentCell(0, 0);
 		child<QPushButton>(dock, "sourceSettings")->click();
@@ -3259,17 +3580,63 @@ TEST_CASE("the dock says why a replay did not go on air")
 	backend.refusal = AirRefusal::CannotPlay;
 	dock.refresh();
 	CHECK(status->isVisible());
-	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+	CHECK(status->text() == "That replay has no shown source that can play, so it was not shown.");
 
 	backend.refusal = AirRefusal::AlreadyOnAir;
 	dock.refresh();
 	CHECK(status->isVisible());
 	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
 
+	backend.refusal = AirRefusal::NotReady;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() ==
+	      "That replay is still being read from disk, so it did not go on air. Try again in a moment.");
+
 	backend.refusal = AirRefusal::None;
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says why replays are decoded on the CPU")
+{
+	using tapeloop::DecodeFallback;
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *note = child<QWidget>(dock, "decodeNote");
+	auto *text = child<QLabel>(dock, "decodeNoteText");
+	const auto *icon = child<QLabel>(dock, "decodeNoteIcon");
+	CHECK_FALSE(note->isVisible());
+
+	const std::pair<DecodeFallback, const char *> reasons[] = {
+		{DecodeFallback::NoSharedTextures, "cannot share their pictures"},
+		{DecodeFallback::TexturesFailed, "could not be made"},
+		{DecodeFallback::NotDecodedOnGpu, "the graphics card did not decode it"},
+	};
+	// With no replay loaded too, so that it does not come and go between replays.
+	for (const bool loaded : {true, false}) {
+		backend.playerState.loaded = loaded;
+		for (const auto &[reason, words] : reasons) {
+			CAPTURE(words);
+			backend.playerState.fallback = reason;
+			dock.refresh();
+			CHECK(note->isVisible());
+			CHECK(icon->isVisible());
+			CHECK_FALSE(icon->pixmap().isNull());
+			CHECK(text->text().contains(words));
+			CHECK(text->text().contains("Replays work"));
+			CHECK(text->text().contains("not the optimal path"));
+			CHECK_FALSE(text->text().contains("NV12"));
+		}
+	}
+
+	backend.playerState.fallback = DecodeFallback::None;
+	dock.refresh();
+	CHECK_FALSE(note->isVisible());
+	CHECK(text->text().isEmpty());
 }
 
 TEST_CASE("the dock says which intro or outro replays go on air without")
@@ -3361,6 +3728,44 @@ TEST_CASE("the dock says that no replay audio source is chosen")
 		dock.refresh();
 		CHECK_FALSE(line->isVisible());
 	}
+}
+
+TEST_CASE("the dock says which intro or outro could not be played")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *status = child<QLabel>(dock, "airStatus");
+	const QString busy = localeText()("Dock.Air.ChannelBusy");
+	const QString missing = localeText()("Dock.Air.OutroMissing").arg("outro.mp4");
+	const QString intro = localeText()("Dock.Air.IntroUnplayable").arg("<b>intro.mp4");
+	const QString outro = localeText()("Dock.Air.OutroUnplayable").arg("outro.mp4");
+
+	backend.introUnplayable = "/videos/<b>intro.mp4";
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == intro);
+
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.outroMissing = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == busy + "\n" + missing + "\n" + intro);
+
+	backend.refusal = AirRefusal::None;
+	backend.outroMissing.clear();
+	backend.outroUnplayable = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == intro + "\n" + outro);
+
+	backend.introUnplayable.clear();
+	dock.refresh();
+	CHECK(status->text() == outro);
+
+	backend.outroUnplayable.clear();
+	dock.refresh();
+	CHECK_FALSE(status->isVisible());
+	CHECK(status->text().isEmpty());
 }
 
 namespace {

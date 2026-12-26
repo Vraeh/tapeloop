@@ -60,8 +60,20 @@ protected:
 private:
 	// What refresh() updates on its own, so that one part that fails leaves the others
 	// following the backend.
-	enum class Part { StartStop, AirStatus, Sources, Settings, Player, Memory, Encoders, Replays, Exports };
-	static constexpr size_t kPartCount = 9;
+	enum class Part {
+		StartStop,
+		AirStatus,
+		Sources,
+		Settings,
+		Player,
+		DecodedCache,
+		Memory,
+		Encoders,
+		Replays,
+		Exports,
+		DecodeNote
+	};
+	static constexpr size_t kPartCount = 11;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -74,12 +86,18 @@ private:
 	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
+	void updateDecodeNote();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
+	void updateDecodedCache(int64_t settingMiB);
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
+	// The source of the row, as the backend named it.
+	std::string uuidAt(int row) const;
+	// False for a missing source, which has no settings to change.
+	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
 	// False when the settings are not the ones the dialog was opened with any more.
@@ -102,6 +120,7 @@ private:
 	// What the encoder list holds, as id and name pairs.
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
+	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;
@@ -116,6 +135,7 @@ private:
 	QWidget *advancedSettings_;
 	QComboBox *replayEncoder_;
 	QCheckBox *otherAdapters_;
+	QSpinBox *decodedCache_;
 	QSpinBox *bufferMemory_;
 	QLabel *memoryWarning_;
 	QLabel *memoryShort_;
@@ -135,6 +155,8 @@ private:
 	QPushButton *exportReplay_;
 	QPushButton *showPlayer_;
 	QWidget *playerSlot_;
+	QWidget *decodeNote_;
+	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QLabel *noAudioSource_;
