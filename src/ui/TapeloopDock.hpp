@@ -70,9 +70,10 @@ private:
 		Memory,
 		Encoders,
 		Replays,
-		Exports
+		Exports,
+		DecodeNote
 	};
-	static constexpr size_t kPartCount = 10;
+	static constexpr size_t kPartCount = 11;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -85,6 +86,7 @@ private:
 	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
+	void updateDecodeNote();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
@@ -92,6 +94,10 @@ private:
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
+	// The source of the row, as the backend named it.
+	std::string uuidAt(int row) const;
+	// False for a missing source, which has no settings to change.
+	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
 	void openAirSettings();
@@ -112,6 +118,7 @@ private:
 	// What the encoder list holds, as id and name pairs.
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
+	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;
@@ -146,6 +153,8 @@ private:
 	QPushButton *exportReplay_;
 	QPushButton *showPlayer_;
 	QWidget *playerSlot_;
+	QWidget *decodeNote_;
+	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QWidget *mainWindow_;

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/DecodeFallback.hpp"
 #include "core/DecodePlanner.hpp"
 #include "core/FailurePacer.hpp"
 #include "core/GopSource.hpp"
@@ -30,6 +31,14 @@ namespace tapeloop::obs {
 // The speeds faster() and slower() move between, in thousandths of real time.
 inline constexpr std::array<int32_t, 5> kSpeedPresets{250, 500, 750, 1000, 2000};
 
+// What render() draws from the tick that takes a clip in until the first picture of that
+// clip is ready.
+enum class UntilReady {
+	DrawNothing,
+	// The picture that was on screen, of whatever clip before.
+	HoldPicture
+};
+
 // What a player shows, for the source, the dock and tests.
 struct PlayerState {
 	bool loaded = false;
@@ -43,13 +52,18 @@ struct PlayerState {
 	Nanoseconds end{0};
 	// The frame the playhead is on, and the frame the last render() drew, as indexes into
 	// the clip's frames in time order. Nothing is drawn of a clip before its first frame
-	// is decoded.
+	// is decoded, and a picture held from another clip is none of its frames.
 	size_t frame = 0;
 	std::optional<size_t> drawn;
 	size_t frames = 0;
-	// The size of the picture last drawn.
+	// The size of the picture last drawn, of whatever clip, or before the first ever of the
+	// one that waits to be: whoever places the source reads it ahead of the render() that
+	// draws that one.
 	uint32_t width = 0;
 	uint32_t height = 0;
+	// Why the picture last drawn was decoded in memory. A load does not clear it, so it
+	// changes only once a picture comes another way.
+	DecodeFallback fallback = DecodeFallback::None;
 	// The number load() gave the clip the playhead holds, zero before the first.
 	uint64_t clip = 0;
 	// The clip played forward to its last frame and stopped there, and nothing moved it
@@ -85,17 +99,30 @@ struct PlayerMemory {
 // stepping and scrubbing allocate nothing on any of these threads, except what the
 // planner needs for a GOP longer than any before it.
 //
+// A clip loaded with HoldPicture is the exception: the picture on screen stays there until
+// the same render() that draws the first one of the new clip, or for good when none of
+// them can be decoded. Meanwhile state() reports no frame drawn, and the size of the
+// picture held. It goes with the next clip loaded without holding, and does not come back.
+//
 // Pictures in memory are copied into buffers of the player's own, which render() uploads
 // into the caller's renderer. Pictures on the GPU are published into the GpuPictures the
 // player was given and drawn from there; without one they are not shown, and the decoder
 // is not asked for them. Whenever its generation changes, as after a device rebuild, the
 // frame on screen is handed over again, since what was drawn from it is gone and textures
-// in OBS may have lost what they held.
+// in OBS may have lost what they held. It is prepared inside the graphics context, by
+// render() or by the first tick() that finds pictures of another size waiting, which
+// enters it for that alone and with no lock of the player held.
 //
 // When the GpuPictures cannot be prepared for the decoder's pictures, the player makes
 // another decoder, asked for pictures in memory, which picks the clip up at the frame the
 // playhead is on and decodes every clip after it. The GpuPictures is not prepared again,
 // and the change is logged once.
+//
+// A frame that cannot be shown for a reason that may pass, because its GOP could not be
+// read just then or memory ran out, is asked for again while the playhead stays on it,
+// every kGopRetryInterval, or less often when a read takes long to fail, so that a paused
+// replay shows it without anyone touching the controls. What cannot be read is logged at
+// most once a minute, and what is damaged apart from what may still be read.
 class ReplayPlayer {
 public:
 	// Makes the decoder on the decoding thread, the first time a clip needs one, so
@@ -104,8 +131,11 @@ public:
 	// or an exception, leaves the clip without pictures, and the next load() tries again.
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 
-	// The GpuPictures, if any, outlives the player.
-	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr);
+	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
+	// The clock says when to ask again for what could not be read, to the planner and to
+	// the player's wait alike.
+	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr,
+			      Nanoseconds (*clock)() noexcept = steadyTime);
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
 
@@ -123,10 +153,10 @@ public:
 	void stop() noexcept;
 
 	// Starts over with another clip, paused on its first frame at the speed the
-	// previous one had. Null leaves nothing to show. Returns the clip's number, which
-	// state() reports once a tick took the clip in, or zero, with nothing changed, when
-	// memory for the clip's frame times runs out.
-	uint64_t load(std::unique_ptr<GopSource> gops) noexcept;
+	// previous one had. Null, or a clip with no frames, leaves nothing to show and holds
+	// nothing. Returns the clip's number, which state() reports once a tick took the clip
+	// in, or zero, with nothing changed, when memory for the clip's frame times runs out.
+	uint64_t load(std::unique_ptr<GopSource> gops, UntilReady untilReady = UntilReady::DrawNothing) noexcept;
 
 	// The memory decoded frames may take, in MiB, for every clip loaded from now on; the
 	// one loaded last keeps what it had. Kept within cacheBounds(). From any thread, as
@@ -162,12 +192,16 @@ public:
 	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 	void releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 
+	// Not with a lock held that a thread inside the graphics context may wait for.
 	void tick(Nanoseconds elapsed) noexcept;
-	// Inside the graphics context. Draws at the origin of the current matrix, scaled to
-	// width by height; false when there is nothing to draw. The renderer is the same on
-	// every call.
+	// Inside the graphics context. Draws the picture as large as fits width by height,
+	// centered, at the origin of the current matrix, or at its own size when both are zero;
+	// false when there is nothing to draw. Whoever draws has placed the source by the size
+	// of the picture before, and one of another shape would be stretched to fill that. The
+	// renderer is the same on every call.
 	bool render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
-	// Decodes what changed since the last call. False when nothing had.
+	// Decodes what changed since the last call, or the frame that is due to be asked for
+	// again. False when there was nothing to do.
 	bool decodeNext() noexcept;
 
 	PlayerState state() const noexcept;
@@ -208,6 +242,7 @@ private:
 		uint32_t width = 0;
 		uint32_t height = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 	// What the decoding side takes in one go. republish asks for the frame on screen
 	// again, and inMemory for pictures in memory from now on.
@@ -229,6 +264,7 @@ private:
 		uint64_t clip = 0;
 		size_t frame = 0;
 		bool onGpu = false;
+		DecodeFallback fallback = DecodeFallback::None;
 	};
 
 	// The controls of a tick are far fewer than this. One past them, as when OBS does not
@@ -242,20 +278,30 @@ private:
 	static void apply(Playhead &playhead, const Command &command) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;
+	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
+	void askAgainSoon() noexcept;
 	void setCacheBytes(size_t bytes) noexcept;
 	// Copies a picture in memory for render(), or publishes one on the GPU; false when
 	// render() has nothing new to show.
 	bool handOff(const decode::Picture &picture, const Wanted &wanted);
 	bool handOffGpu(const decode::Picture &picture, const Wanted &wanted) noexcept;
-	// Called by render() when the GpuPictures changes generation.
+	// Inside the graphics context, with that picture on screen.
+	bool drawFitted(const Shown &shown, PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
+	// Inside the graphics context. Prepares the GpuPictures for pictures of that size, if
+	// it is not, and has the frame on screen handed over again when its generation changed.
+	void prepareGpu(uint32_t width, uint32_t height) noexcept;
+	// Called when the GpuPictures changes generation.
 	void republish() noexcept;
-	// Called by render() when the GpuPictures cannot be prepared.
+	// Called when the GpuPictures cannot be prepared.
 	void decodeInMemory() noexcept;
 	void decodeLoop() noexcept;
 
 	DecoderFactory decoders_;
 	PlayerMemory memory_;
 	GpuPictures *gpu_;
+	Nanoseconds (*clock_)() noexcept;
+	// Why the GpuPictures takes no picture at all, if it said so as the player was made.
+	const DecodeFallback neverOnGpu_;
 
 	// Under mutex_: the controls given since the last tick and the pace of the log line
 	// for those dropped, the clip loaded last, what the decoding side is asked for, and
@@ -270,6 +316,10 @@ private:
 	// How many of the commands came before the load.
 	size_t loadAt_ = 0;
 	std::vector<Nanoseconds> pendingTimes_;
+	// The last clip loaded without holding, before which no picture is drawn again: the
+	// one among all the loads, and among those a tick took in.
+	uint64_t pendingOldest_ = 0;
+	uint64_t oldest_ = 0;
 	bool gopsPending_ = false;
 	std::unique_ptr<GopSource> pendingGops_;
 	std::optional<Wanted> wanted_;
@@ -296,12 +346,20 @@ private:
 
 	// render() only. The frame the renderer or the GpuPictures holds, and its clip.
 	std::optional<Shown> onScreen_;
-	// The size the GpuPictures was last prepared for, whether it ever refused one, after
-	// which it is not prepared again, and the generation it had at the last render().
+
+	// Inside the graphics context only. The size the GpuPictures was last prepared for,
+	// whether it ever refused one, after which it is not prepared again, and the generation
+	// it had when last looked at.
 	uint32_t preparedWidth_ = 0;
 	uint32_t preparedHeight_ = 0;
 	bool gpuRefused_ = false;
 	uint64_t gpuGeneration_ = 0;
+
+	// The decoding side only, for the log lines of the planner's source, which they outlive.
+	// Two, so that a failure that passes does not keep the damage found after it, which is
+	// read only once, out of the log.
+	FailurePacer damagedReads_;
+	FailurePacer unavailableReads_;
 
 	// The decoding side only. The clip is held here as well as by the planner, so that a
 	// planner made for another decoder can take it over; the planner goes before the
@@ -309,6 +367,7 @@ private:
 	std::shared_ptr<GopSource> gops_;
 	std::unique_ptr<decode::PictureDecoder> decoder_;
 	bool decoderOnGpu_ = false;
+	bool saidNotOnGpu_ = false;
 	std::unique_ptr<DecodePlanner> planner_;
 	// Read from any thread.
 	std::atomic<size_t> cacheBytes_{0};
@@ -317,11 +376,14 @@ private:
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;
 	std::optional<Wanted> handedOff_;
+	// When to ask for the frame wanted again, on clock_. decoded_ is null while this
+	// is set.
+	std::optional<Nanoseconds> retryAt_;
 
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has
-	// not taken, and the size of the last picture on the GPU, for render() to prepare
-	// the GpuPictures for.
+	// not taken, and the size of the last picture on the GPU, for the GpuPictures to be
+	// prepared for, and whether nobody has looked at that since it changed.
 	std::array<Copy, 3> copies_;
 	size_t back_ = 0;
 	size_t front_ = 1;
@@ -330,6 +392,7 @@ private:
 	bool fresh_ = false;
 	uint32_t gpuWidth_ = 0;
 	uint32_t gpuHeight_ = 0;
+	bool gpuSizeWaits_ = false;
 
 	std::thread thread_;
 };

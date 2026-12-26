@@ -5,6 +5,7 @@
 
 #include "core/BufferSettings.hpp"
 #include "core/ReplayPlayerState.hpp"
+#include "core/ReplayStore.hpp"
 
 #include <obs.h>
 
@@ -70,13 +71,14 @@ public:
 // otherwise, and the way back to live through a transition of its own. The transitions
 // are private copies of the user's picked ones, made ahead of the first use because they
 // read their settings on a later tick and open their own video on a thread, and the intro
-// and outro private media or image sources, all made and released here. Everything runs
-// on the UI thread except the signals and the tick, which only note what they saw for the
-// UI thread to act on.
+// and outro private media or image sources, all made and released here. Whether the file
+// of an intro or outro is there is for the store to look, and its source is made once it
+// was found. Everything runs on the UI thread except the signals, the tick and what
+// follows the pass, which only note what they saw for the UI thread to act on.
 class AirComposition {
 public:
-	// Shows this source as the replay. Both outlive the composition.
-	AirComposition(obs_source_t *replay, AirListener &listener);
+	// Shows this source as the replay. All three outlive the composition.
+	AirComposition(obs_source_t *replay, ReplayStore &store, AirListener &listener);
 	~AirComposition();
 
 	AirComposition(const AirComposition &) = delete;
@@ -94,16 +96,28 @@ public:
 	void setSettings(const AirSettings &settings);
 	// Brings the transitions, intro and outro up to date before a replay starts, when
 	// nothing is on air: a transition edited in OBS is made again, and an intro or outro
-	// whose file was missing is looked for again. Blocks for a moment only when a
-	// transition was just made and is not ready.
+	// whose file was missing is looked for again, for the next replay, as this one does
+	// not wait for the look. One that could not be played is looked for in the same way, and
+	// made again for this one if OBS gave up on its file, which it opens only when the
+	// source is made. One still opening, or that opened too late, is kept. Blocks for a
+	// moment only when a transition was just made and is not ready.
 	void prepare();
-	bool hasIntro() const noexcept { return intro_ != nullptr; }
-	bool hasOutro() const noexcept { return outro_ != nullptr; }
+	// Makes the intro and outro whose files the store found since. Not on air, where they
+	// wait until the replay is off.
+	void takeLooks() { applyMedia(false); }
+	bool hasIntro() const noexcept { return intro_.source != nullptr; }
+	bool hasOutro() const noexcept { return outro_.source != nullptr; }
 	// The file of an intro or outro the settings ask for and that could not be made, empty
-	// when there is none. As of the last look at it: when the settings change, when a
-	// replay is about to go on air and when one has gone off.
+	// when there is none or the store has not looked yet. As of its last look, asked for
+	// when the settings change, when a replay is about to go on air and when one has gone
+	// off, unless that was by closing.
 	std::string missingIntro() const;
 	std::string missingOutro() const;
+	// The file of an intro or outro that had its time on air and showed nothing, empty when
+	// there is none. Until it plays, it is found missing, or the settings ask for another.
+	// Only a video tells: an image source does not say whether it could read its file.
+	std::string unplayableIntro() const;
+	std::string unplayableOutro() const;
 	// Whether the channel is empty or holds the composition.
 	bool channelFree() const;
 
@@ -116,8 +130,9 @@ public:
 	// nothing is on air, and when there is no transition to go back with or another source
 	// took the channel, in which case the composition is taken off at once.
 	bool leave();
-	// Takes the composition off air at once. The listener hears nothing.
-	void cut();
+	// Takes the composition off air at once. The listener hears nothing. A missing intro or
+	// outro is looked for again for the next replay, which none is when closing.
+	void cut(bool closing = false);
 	// Takes the composition off air and releases everything it made, for good. Before
 	// libobs shuts down, as the sources it made belong to other modules.
 	void destroy();
@@ -131,6 +146,22 @@ public:
 	obs_source_t *partSource(AirPhase part) const noexcept;
 
 private:
+	// The intro or the outro.
+	struct Media {
+		const char *name = nullptr;
+		obs_source_t *source = nullptr;
+		// The settings the source is made from, or would be.
+		AirMedia made{};
+		// Until what the store found is taken.
+		std::shared_ptr<const StoreRead> look{};
+		bool missing = false;
+		bool unplayable = false;
+		// It had its time on air with its file open, and no picture came of it.
+		bool pictureless = false;
+		// The source said it ended since it was made. Written by its signal.
+		std::atomic<bool> ended{false};
+	};
+
 	struct Task {
 		std::weak_ptr<int> alive;
 		AirComposition *composition = nullptr;
@@ -149,9 +180,17 @@ private:
 	void applyTransitions();
 	bool transitionReady(obs_source_t *transition) const;
 	void awaitTransitions();
-	void makeMedia(obs_source_t *&media, AirMedia &made, const AirMedia &wanted, const char *name);
-	void releaseMedia(obs_source_t *&media);
-	void applyMedia();
+	// Has the store look again for a file that was missing or could not be played, when
+	// asked to.
+	void updateMedia(Media &media, const AirMedia &wanted, bool again);
+	void makeMedia(Media &media);
+	void releaseMedia(Media &media);
+	void applyMedia(bool again);
+	void remakeUnplayable(Media &media);
+	// The intro or outro on air if it is a video, or null.
+	Media *videoOnAir() noexcept;
+	// Notes whether the video on air, whose time is over, showed anything.
+	void judgeVideo();
 	bool holdsChannel() const;
 	// Whether the channel holds anything but what the composition put there, in which case
 	// the composition goes off air and leaves it. Checked before each write, so that the
@@ -164,23 +203,32 @@ private:
 	void endTransition(obs_source_t *transition, obs_source_t *showing);
 	// Starts a new watch, which makes whatever the last one saw stale: the end of this
 	// media, the stop of this transition, or the deadline, whichever comes first. Zero
-	// for no deadline.
+	// for no deadline. Every way for a part to leave the air comes through here first.
 	void watch(obs_source_t *media, obs_source_t *transition, uint64_t deadline);
 	// Empties the channel too when asked and it still holds what the composition put
 	// there.
-	void offAir(bool emptyChannel);
+	void offAir(bool emptyChannel, bool closing = false);
 
+	// Gives the UI thread what the tick saw, once the pass that follows the tick is drawn. A
+	// transition places what it shows as it ticks, so a part it is set to between a tick
+	// and its pass is drawn by that pass where the part before was, or not at all. Told
+	// right after a pass, the UI thread has the time until the next tick to cut. A skip by
+	// hand comes whenever it comes, so now and then one still has a pass drawn like that.
+	void handOver() noexcept;
 	void onTask(const Task &task);
 	void probeDuration();
 
 	static void handleTick(void *data, float seconds) noexcept;
+	static void handleRendered(void *data) noexcept;
 	static void runTask(void *param) noexcept;
 	static void handleChannelChange(void *data, calldata_t *call) noexcept;
 	static void handleMediaStarted(void *data, calldata_t *call) noexcept;
 	static void handleMediaEnded(void *data, calldata_t *call) noexcept;
+	static void noteMediaEnded(void *data, calldata_t *call) noexcept;
 	static void handleTransitionStop(void *data, calldata_t *call) noexcept;
 
 	obs_source_t *replay_ = nullptr;
+	ReplayStore &store_;
 	AirListener &listener_;
 	const TransitionCatalog *catalog_ = nullptr;
 	AirSettings settings_;
@@ -191,10 +239,8 @@ private:
 	obs_source_t *out_ = nullptr;
 	TransitionTemplate inMade_;
 	TransitionTemplate outMade_;
-	obs_source_t *intro_ = nullptr;
-	obs_source_t *outro_ = nullptr;
-	AirMedia introMade_;
-	AirMedia outroMade_;
+	Media intro_{.name = "Tapeloop intro"};
+	Media outro_{.name = "Tapeloop outro"};
 	obs_source_t *onChannel_ = nullptr;
 	AirPhase shown_ = AirPhase::Live;
 	bool leaving_ = false;
@@ -228,6 +274,8 @@ private:
 	// tick's delay, or a look that finds nothing to do.
 	std::atomic<bool> armed_{false};
 	std::atomic<uint64_t> ticks_{0};
+	// The graphics thread only: what handOver() gives next.
+	std::unique_ptr<Task> seen_;
 
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

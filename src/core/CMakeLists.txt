@@ -30,6 +30,7 @@ target_sources(
     Clip.hpp
     Crc32c.cpp
     Crc32c.hpp
+    DecodeFallback.hpp
     DecodePlanner.cpp
     DecodePlanner.hpp
     EncoderPolicy.cpp
