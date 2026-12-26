@@ -154,6 +154,14 @@ the mutex, so with the mutex held and the pointer set the callback can come off 
 that has no reference left. The ring and the thread then end at once. The block stays
 until the signal has come, which can be after AudioCapture is gone.
 
+The dock says when nothing has come from the chosen source for five seconds. The
+CaptureManager keeps when it began to wait for that source: when the buffers started or,
+if later, when the source was chosen. Each packet has the time it came, on the same clock,
+and the seconds count from the later of the two. A source OBS does not have and one that
+cannot be captured are waited for in the same way, so the dock says it of them too. One
+that goes and comes back under the same UUID is still the same wait, and one found again
+under a new UUID starts another.
+
 ### The store's two threads
 
 ReplayStore runs every write of a replay or its tags and every folder scan on one

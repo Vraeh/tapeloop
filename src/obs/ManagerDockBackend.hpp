@@ -34,6 +34,7 @@ public:
 	std::vector<std::string> transitions() const override;
 	std::vector<ui::AudioSourceChoice> audioSources() const override;
 	bool replayAudioSupported() const override { return kReplayAudioSupported; }
+	bool noReplayAudioReceived() const override { return manager_.noReplayAudioReceived(); }
 
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }

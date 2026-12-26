@@ -88,6 +88,8 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
+	// Says that no source is chosen, or that no audio comes from the one that is.
+	void updateReplayAudio(const ReplayAudioSource &chosen);
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
 	void updateDecodedCache(int64_t settingMiB);
@@ -160,6 +162,8 @@ private:
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QLabel *noAudioSource_;
+	QWidget *noReplayAudio_;
+	QLabel *noReplayAudioText_;
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;

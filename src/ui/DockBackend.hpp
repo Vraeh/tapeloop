@@ -171,6 +171,9 @@ public:
 	virtual std::vector<AudioSourceChoice> audioSources() const = 0;
 	// Whether replays can have audio on this system.
 	virtual bool replayAudioSupported() const = 0;
+	// Whether the buffers run and have received nothing for a while from the source chosen
+	// for replay audio, OBS having it or not.
+	virtual bool noReplayAudioReceived() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

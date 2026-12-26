@@ -1251,7 +1251,7 @@ void CaptureManager::Activation::reset() noexcept
 
 void CaptureManager::releaseAll()
 {
-	audio_.stop();
+	stopReplayAudio();
 	for (auto &[uuid, entry] : entries_) {
 		stop(uuid, *entry);
 	}
@@ -1273,11 +1273,31 @@ void CaptureManager::followOutputs()
 void CaptureManager::followReplayAudio()
 {
 	if (!kReplayAudioSupported || !lifecycle_.running() || !settings_.replayAudio.chosen()) {
-		audio_.stop();
+		stopReplayAudio();
 		return;
 	}
-	OBSSourceAutoRelease source = sourceByUuid(settings_.replayAudio.uuid);
+	const std::string &chosen = settings_.replayAudio.uuid;
+	OBSSourceAutoRelease source = sourceByUuid(chosen);
 	audio_.follow(source);
+	// Once the callback is off the source before, so that none of its packets is later.
+	if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
+		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now()};
+	}
+}
+
+void CaptureManager::stopReplayAudio() noexcept
+{
+	audio_.stop();
+	awaitedAudio_.reset();
+}
+
+bool CaptureManager::noReplayAudioReceived() const
+{
+	if (!awaitedAudio_) {
+		return false;
+	}
+	const std::optional<AudioIntakeStats> stats = audio_.stats();
+	return noAudioReceived(conditions_.now(), awaitedAudio_->since, stats ? stats->lastArrival : std::nullopt);
 }
 
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept

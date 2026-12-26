@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -22,7 +23,9 @@ using tapeloop::AudioFormat;
 using tapeloop::AudioIntake;
 using tapeloop::AudioIntakeStats;
 using tapeloop::CapturedAudio;
+using tapeloop::kNoAudioAfter;
 using tapeloop::Nanoseconds;
+using tapeloop::noAudioReceived;
 using tapeloop::RawAudioLosses;
 using tapeloop::RawAudioRing;
 
@@ -339,6 +342,60 @@ TEST_CASE("Taking in captured audio allocates nothing and cannot throw")
 TEST_CASE("Audio cannot be taken in without a format")
 {
 	CHECK_THROWS_AS(AudioIntake(AudioFormat{}), std::invalid_argument);
+}
+
+TEST_CASE("No audio is received once five seconds pass without a packet")
+{
+	STATIC_REQUIRE(kNoAudioAfter == 5s);
+	STATIC_REQUIRE(noexcept(noAudioReceived(Nanoseconds{}, Nanoseconds{}, std::nullopt)));
+	constexpr Nanoseconds kSince = 100s;
+
+	SECTION("from the start, when none has come")
+	{
+		CHECK_FALSE(noAudioReceived(kSince, kSince, std::nullopt));
+		CHECK_FALSE(noAudioReceived(kSince + kNoAudioAfter - 1ns, kSince, std::nullopt));
+		CHECK(noAudioReceived(kSince + kNoAudioAfter, kSince, std::nullopt));
+		CHECK(noAudioReceived(kSince + 1h, kSince, std::nullopt));
+	}
+	SECTION("from the last one")
+	{
+		constexpr Nanoseconds kLast = kSince + 20s;
+		CHECK_FALSE(noAudioReceived(kLast, kSince, kLast));
+		CHECK_FALSE(noAudioReceived(kLast + kNoAudioAfter - 1ns, kSince, kLast));
+		CHECK(noAudioReceived(kLast + kNoAudioAfter, kSince, kLast));
+	}
+	SECTION("from the start, when the last one was the source before's")
+	{
+		for (const Nanoseconds last : {kSince - 1ns, kSince - kNoAudioAfter, kSince - 1h, Nanoseconds(0)}) {
+			CAPTURE(last.count());
+			CHECK_FALSE(noAudioReceived(kSince, kSince, last));
+			CHECK_FALSE(noAudioReceived(kSince + kNoAudioAfter - 1ns, kSince, last));
+			CHECK(noAudioReceived(kSince + kNoAudioAfter, kSince, last));
+		}
+	}
+	SECTION("and not before the start or the last one")
+	{
+		CHECK_FALSE(noAudioReceived(kSince - 1h, kSince, std::nullopt));
+		CHECK_FALSE(noAudioReceived(kSince + 10s, kSince, kSince + 11s));
+	}
+	SECTION("when the clock starts at zero")
+	{
+		CHECK_FALSE(noAudioReceived(0ns, 0ns, std::nullopt));
+		CHECK_FALSE(noAudioReceived(0ns, 0ns, 0ns));
+		CHECK_FALSE(noAudioReceived(kNoAudioAfter - 1ns, 0ns, 0ns));
+		CHECK(noAudioReceived(kNoAudioAfter, 0ns, 0ns));
+		CHECK(noAudioReceived(0ns, -kNoAudioAfter, std::nullopt));
+	}
+	SECTION("at the ends of the clock")
+	{
+		constexpr Nanoseconds kFirst = Nanoseconds::min();
+		constexpr Nanoseconds kEnd = Nanoseconds::max();
+		CHECK(noAudioReceived(kEnd, kFirst, std::nullopt));
+		CHECK(noAudioReceived(kEnd, kFirst, kFirst));
+		CHECK_FALSE(noAudioReceived(kEnd, kFirst, kEnd));
+		CHECK_FALSE(noAudioReceived(kFirst, kEnd, std::nullopt));
+		CHECK_FALSE(noAudioReceived(kFirst, kFirst, kEnd));
+	}
 }
 
 TEST_CASE("Captured audio is counted right while others write it and look at the numbers")

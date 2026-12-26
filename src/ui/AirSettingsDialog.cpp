@@ -35,8 +35,6 @@ constexpr auto kImagePatterns = "*.bmp *.tga *.png *.jpeg *.jpg *.gif *.psd *.we
 #endif
 // As OBS's own transition duration box.
 constexpr int kDurationStep = 50;
-// The longest name OBS lets a user type. Only a script or a damaged collection goes past it.
-constexpr int kLongestName = 170;
 // Shows the names OBS gives its audio sources, marked as not found, to the end.
 constexpr int kAudioSourceWidth = 40;
 
@@ -86,16 +84,6 @@ void addTransitions(QComboBox &combo, const std::string &picked, const std::vect
 		combo.addItem(text("AirSettings.MissingTransition").arg(name), name);
 	}
 	combo.setCurrentIndex(combo.findData(name));
-}
-
-// Laying out a name of a megabyte would hold OBS for a second or more.
-QString cutName(const QString &name)
-{
-	if (name.size() <= kLongestName) {
-		return name;
-	}
-	const bool splits = name[kLongestName - 1].isHighSurrogate();
-	return name.left(splits ? kLongestName - 1 : kLongestName) + QChar(0x2026);
 }
 
 // Rich text, for Qt to wrap a long name, and escaped, for a name with markup to show as it is.

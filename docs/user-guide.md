@@ -331,8 +331,9 @@ another.
 
 ## Replay audio
 
-Replays have no sound yet. You can already choose the source it will come from, but this
-version only saves the choice, and nothing you hear changes.
+Replays have no sound yet. You can already choose the source it will come from. This
+version only checks that audio comes from it while the buffers run: it keeps none of it,
+and nothing you hear changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
@@ -340,8 +341,14 @@ have audio, by name. It starts at "None", and until you pick a source the dock s
 replay audio source is chosen in the on-air settings." You can change it at any time:
 the buffers keep running and keep what they hold.
 
-If the source you chose is no longer in OBS, Tapeloop keeps the choice and the list shows
-it as "(not found)". On macOS the list is disabled and the dock does not show the message.
+If nothing comes from the source for 5 seconds while the buffers run, the dock says "No
+audio received from" and its name, until audio comes. That can be normal: a media source
+sends nothing while it is stopped or paused, for instance. A muted source does not cause
+it. See "On air" in [troubleshooting](troubleshooting.md#on-air).
+
+If the source you chose is no longer in OBS, Tapeloop keeps the choice, the list shows it
+as "(not found)" and the dock says that no audio is received from it while the buffers
+run. On macOS the list is disabled and the dock shows neither message.
 
 ## Export
 

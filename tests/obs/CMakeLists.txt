@@ -146,6 +146,7 @@ target_sources(
     Mp4Reader.cpp
     Mp4Reader.hpp
     NoNewThreads.hpp
+    NoReplayAudioTests.cpp
     ObsFixture.cpp
     ObsFixture.hpp
     PictureTests.cpp

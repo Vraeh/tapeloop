@@ -8,7 +8,9 @@
 #include "core/MediaTime.hpp"
 #include "core/RawAudioRing.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 
@@ -26,6 +28,16 @@ struct AudioIntakeStats {
 	// When the last packet got to the callback, on the OBS clock. Empty before the first.
 	std::optional<Nanoseconds> lastArrival;
 };
+
+// How long nothing has to come from a source before it is said.
+inline constexpr Nanoseconds kNoAudioAfter = std::chrono::seconds{5};
+
+// Whether nothing has come for that long from a source awaited since then. The last packet
+// can be of the source before it.
+constexpr bool noAudioReceived(Nanoseconds now, Nanoseconds since, std::optional<Nanoseconds> lastArrival) noexcept
+{
+	return saturatingSub(now, std::max(since, lastArrival.value_or(since))) >= kNoAudioAfter;
+}
 
 // Takes captured audio out of its ring and gives it its times. Each ring needs a clock of
 // its own, which tells sources and lost packets apart by the numbers that ring gives, so the

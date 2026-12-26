@@ -79,7 +79,8 @@ Dock texts:
   with the same name, and the list shows both. Tapeloop keeps the choice. If exactly one
   source with audio has that name when the scene collection is next loaded, as when OBS
   starts, Tapeloop takes that one. You can also pick it yourself, or another source or
-  "None". Replays have no sound yet, so nothing else is affected.
+  "None". Replays have no sound yet, so nothing else is affected. While the buffers run,
+  the dock also says that no audio is received from the source; see "On air".
 - "This is more than half of this computer's memory: OBS and the other programs may
   run short of it." appears under "Memory for buffers" when the value is too high.
   Lower it. See "Settings and the RAM budget" in the
@@ -418,6 +419,15 @@ Dock messages:
   have no sound yet, whether you choose a source or not. The message goes away when you
   pick one in "Replay audio from". See "Replay audio" in the
   [user guide](user-guide.md#replay-audio).
+- "No audio received from %1, the replay audio source. This is normal while it is
+  stopped, paused or has nothing to play. It may also have no audio, or no longer be in
+  OBS." The buffers run, and nothing has come for 5 seconds from the source chosen in
+  "Replay audio from". Often nothing is wrong: a media source sends nothing while it is
+  stopped, paused or over, and many cameras have no audio. A muted source does not cause
+  it. If you expect audio, check that the source is still in OBS and that its level moves
+  in the audio mixer. If it does and the message stays, look in the log for the `Could not
+  start capturing the audio` line below. The message goes when audio comes, and when the
+  buffers stop. Replays have no sound yet, so nothing else is affected.
 - "Another source is on the replay's channel, so the replay did not go on air."
   Log: `Another source is on the replay's channel, so replay %llu cannot go on air`.
   Something else uses the output channel the replay needs. See "Putting a replay on
@@ -463,6 +473,17 @@ Log lines:
 
 - `[tapeloop] Another source took the replay's channel, so the replay is off air` is
   informational.
+- `[tapeloop] Capturing the audio of '%s' for the replays` is informational and names the
+  source chosen in "Replay audio from". It comes when the buffers start, when you choose
+  another source, and when the source is back in OBS.
+- `[tapeloop] Could not start capturing the audio of '%s' for the replays: %s`: OBS had no
+  audio, or the computer ran out of memory. The reason follows. The buffers go on without
+  that audio, and Tapeloop tries again every second without logging it again until they
+  stop. If the message about no audio stays in the dock, send the log.
+- `[tapeloop] The replay audio has gaps: %llu packets of it were dropped`: the computer
+  was too busy to take all the audio in time. The line comes once the capture ends, as
+  when the buffers stop. Replays have no sound yet, so nothing is missing from them. If it
+  comes back, send the log.
 - `[tapeloop] OBS has no transition named %s, so the replay fades`: the transition
   you chose in the on-air settings is gone from OBS. The settings list it as "%1 (not
   found)".

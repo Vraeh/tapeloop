@@ -3764,6 +3764,99 @@ TEST_CASE("the dock says that no replay audio source is chosen")
 	}
 }
 
+TEST_CASE("the dock says that no audio comes from the replay audio source")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *noSource = child<QLabel>(dock, "noAudioSource");
+	const auto *note = child<QWidget>(dock, "noReplayAudio");
+	const auto *text = child<QLabel>(dock, "noReplayAudioText");
+	CHECK_FALSE(note->isVisible());
+
+	backend.noAudioReceived = true;
+	dock.refresh();
+	CHECK(note->isVisible());
+	CHECK(text->isVisible());
+	CHECK(text->text() == "No audio received from Mic/Aux, the replay audio source. This is normal while it is "
+			      "stopped, paused or has nothing to play. It may also have no audio, or no longer be "
+			      "in OBS.");
+	const auto *icon = child<QLabel>(dock, "noReplayAudioIcon");
+	CHECK(icon->isVisible());
+	CHECK_FALSE(icon->pixmap(Qt::ReturnByValue).isNull());
+	CHECK_FALSE(noSource->isVisible());
+
+	SECTION("where it says that none is chosen")
+	{
+		const QLayout *layout = dock.layout();
+		CHECK(layout->indexOf(note) == layout->indexOf(noSource) + 1);
+	}
+	SECTION("until some comes")
+	{
+		backend.noAudioReceived = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK(text->text().isEmpty());
+		CHECK_FALSE(noSource->isVisible());
+	}
+	SECTION("under the name the source has now")
+	{
+		backend.current.replayAudio.name = "Commentary";
+		dock.refresh();
+		CHECK(text->text().startsWith("No audio received from Commentary, "));
+	}
+	SECTION("not when none is chosen")
+	{
+		backend.current.replayAudio = {};
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK(noSource->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK_FALSE(noSource->isVisible());
+	}
+}
+
+TEST_CASE("the dock shows any name of a replay audio source safely")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayAudio = {"uuid-mic", "Mic"};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	backend.noAudioReceived = true;
+	const auto shown = [&](const std::string &name) {
+		backend.current.replayAudio.name = name;
+		dock.refresh();
+		const auto *text = child<QLabel>(dock, "noReplayAudioText");
+		REQUIRE(text->isVisible());
+		CHECK(text->textFormat() == Qt::PlainText);
+		// The dock hears of the new size of a label inside the note by an event.
+		QApplication::processEvents();
+		CHECK(dock.minimumSizeHint().width() == width);
+		// Without the places a long name can wrap at.
+		return text->text().remove(QChar(0x200B));
+	};
+	const auto saying = [](const QString &name) {
+		return localeText()("Dock.Air.NoAudioReceived").arg(name);
+	};
+	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+
+	CHECK(shown("<b>Mic</b> %1") == saying("<b>Mic</b> %1"));
+	CHECK(shown("Mic\n\xE2\x80\xAExuA") == saying("Mic" + mark + mark + "xuA"));
+	CHECK(shown(" ") == saying("Unnamed source"));
+	const std::string longest(tapeloop::ui::kLongestName, 'W');
+	CHECK(shown(longest) == saying(QString::fromStdString(longest)));
+	CHECK(shown(longest + "W") == saying(QString::fromStdString(longest) + QChar(0x2026)));
+}
+
 TEST_CASE("the dock says which intro or outro could not be played")
 {
 	FakeBackend backend;

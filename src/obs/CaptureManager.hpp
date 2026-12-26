@@ -196,6 +196,9 @@ public:
 	// Of the audio captured for the replays since the buffers started. Empty while nothing
 	// has been.
 	std::optional<AudioIntakeStats> replayAudioStats() const noexcept { return audio_.stats(); }
+	// Whether the buffers run and nothing has come for kNoAudioAfter from the source chosen
+	// for the replay audio: also when OBS does not have it, or its audio cannot be captured.
+	bool noReplayAudioReceived() const;
 
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer
@@ -313,6 +316,12 @@ private:
 		ViewAnswer answer;
 	};
 
+	// The source audio is awaited from, which OBS may not have, and since when.
+	struct AwaitedAudio {
+		std::string uuid;
+		Nanoseconds since{0};
+	};
+
 	// What a start found out about the source.
 	enum class StartOutcome { Started, Failed, SourceRemoved };
 
@@ -355,6 +364,7 @@ private:
 	// Has the audio captured be that of the chosen source, or none while the buffers are
 	// stopped, no source is chosen or OBS does not have it.
 	void followReplayAudio();
+	void stopReplayAudio() noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
 	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
 					 Nanoseconds now);
@@ -387,6 +397,8 @@ private:
 	ReplayLibrary library_;
 	std::map<std::string, std::unique_ptr<Entry>> entries_;
 	AudioCapture audio_;
+	// Empty while audio_ is stopped.
+	std::optional<AwaitedAudio> awaitedAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
 	std::map<std::string, std::string> savedNames_;

@@ -82,6 +82,23 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+// A note is its text after the information icon, and stays hidden until there is one.
+void setUpNote(QWidget *note, QLabel *text, const QString &name)
+{
+	note->setObjectName(name);
+	auto *icon = new QLabel(note);
+	icon->setObjectName(name + "Icon");
+	const int iconSize = note->style()->pixelMetric(QStyle::PM_SmallIconSize);
+	icon->setPixmap(note->style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
+	text->setObjectName(name + "Text");
+	text->setWordWrap(true);
+	auto *row = new QHBoxLayout(note);
+	row->setContentsMargins(0, 0, 0, 0);
+	row->addWidget(icon, 0, Qt::AlignTop);
+	row->addWidget(text, 1);
+	note->hide();
+}
+
 const char *fallbackNote(DecodeFallback fallback)
 {
 	switch (fallback) {
@@ -347,6 +364,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
 	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
+	  noReplayAudio_(new QWidget(this)),
+	  noReplayAudioText_(new QLabel(noReplayAudio_)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
 {
@@ -450,18 +469,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Names and errors come from files and the system, and are not markup.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
-	decodeNote_->setObjectName("decodeNote");
-	auto *decodeIcon = new QLabel(decodeNote_);
-	decodeIcon->setObjectName("decodeNoteIcon");
-	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
-	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
-	decodeNoteText_->setObjectName("decodeNoteText");
-	decodeNoteText_->setWordWrap(true);
-	auto *decodeRow = new QHBoxLayout(decodeNote_);
-	decodeRow->setContentsMargins(0, 0, 0, 0);
-	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
-	decodeRow->addWidget(decodeNoteText_, 1);
-	decodeNote_->hide();
+	setUpNote(decodeNote_, decodeNoteText_, "decodeNote");
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -470,6 +478,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	noAudioSource_->setObjectName("noAudioSource");
 	noAudioSource_->setWordWrap(true);
 	noAudioSource_->hide();
+	setUpNote(noReplayAudio_, noReplayAudioText_, "noReplayAudio");
+	// It names a source.
+	noReplayAudioText_->setTextFormat(Qt::PlainText);
 	playerPlace_->setObjectName("playerPlace");
 	playerPlace_->addItem(text_("Dock.Player.InDock"));
 	playerPlace_->addItem(text_("Dock.Player.InWindow"));
@@ -549,6 +560,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(decodeNote_);
 	layout->addWidget(airStatus_);
 	layout->addWidget(noAudioSource_);
+	layout->addWidget(noReplayAudio_);
 	layout->addWidget(exportStatus_);
 
 	connect(sources_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
@@ -805,7 +817,7 @@ void TapeloopDock::refresh()
 		resolution_->setCurrentIndex(indexOfResolution(settings.resolution));
 		startWithOutputs_->setChecked(settings.startWithOutputs);
 		activateOffAir_->setChecked(settings.activateOffAir);
-		noAudioSource_->setVisible(backend_.replayAudioSupported() && !settings.replayAudio.chosen());
+		updateReplayAudio(settings.replayAudio);
 		forceH264_->setChecked(settings.forceH264);
 		// A chosen encoder decides the codec itself.
 		forceH264_->setEnabled(settings.replayEncoder.empty());
@@ -1533,6 +1545,21 @@ void TapeloopDock::updateAirStatus()
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {
 		airStatus_->setText(text);
+	}
+}
+
+void TapeloopDock::updateReplayAudio(const ReplayAudioSource &chosen)
+{
+	const bool supported = backend_.replayAudioSupported();
+	noAudioSource_->setVisible(supported && !chosen.chosen());
+	QString text;
+	if (supported && chosen.chosen() && backend_.noReplayAudioReceived()) {
+		const QString name = cutName(shownSourceName(chosen.name, text_));
+		text = breakLongWords(text_("Dock.Air.NoAudioReceived").arg(name));
+	}
+	noReplayAudio_->setVisible(!text.isEmpty());
+	if (noReplayAudioText_->text() != text) {
+		noReplayAudioText_->setText(text);
 	}
 }
 

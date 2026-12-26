@@ -10,6 +10,7 @@
 #include "UiTasks.hpp"
 #include "ViewComputer.hpp"
 
+#include "core/AudioIntake.hpp"
 #include "core/DecodeFallback.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayWriter.hpp"
@@ -550,6 +551,23 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source OBS no longer has is offered
 	settings.replayAudio = {};
 	backend.setSettings(settings);
 	CHECK(namesOf(backend.audioSources()) == all);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock hears that no replay audio is received", "[obs][dock][audio]")
+{
+	OfflineHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	ManagerDockBackend backend(manager);
+	BufferSettings settings;
+	settings.replayAudio = {"4f8beeda-0000-4000-8000-000000000001", "Mic"};
+	backend.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	CHECK_FALSE(backend.noReplayAudioReceived());
+	computer.now += tapeloop::kNoAudioAfter;
+	CHECK(backend.noReplayAudioReceived());
+	REQUIRE(manager.manualStop());
+	CHECK_FALSE(backend.noReplayAudioReceived());
 }
 
 TEST_CASE_METHOD(ObsFixture, "how a replay goes on air reaches the sequence from the dock", "[obs][dock][air]")
