@@ -21,7 +21,6 @@
 #include <optional>
 #include <set>
 #include <span>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -350,6 +349,8 @@ struct Audio {
 	// How far its packets are from where the run puts them, after a gap or an overlap.
 	Nanoseconds shift{0};
 	size_t packetCount = 0;
+	// What the checks have gone over, in packets.
+	size_t work = 0;
 };
 
 // A clip taken earlier and what is heard in it, which nothing done since can change.
@@ -360,9 +361,19 @@ struct KeptClip {
 	ExpectedAudio audio;
 };
 
-// What an input can cost: the checks go over all that is held after every operation.
+// What an input can have held, and what its checks can go over before it ends. They look at all
+// the audio for every GOP after every operation, and an operation can take two bytes, so what is
+// held alone would let a few thousand bytes run for minutes.
 constexpr size_t kMaxAudioPackets = 720;
 constexpr size_t kMaxBurstFrames = 400;
+constexpr size_t kMaxWork = 2'000'000;
+
+// Counts one check of a span. It goes over every packet, and those in the span cost it several
+// times as much, being compared and looked up.
+void addWork(Audio &audio, size_t packetsInside)
+{
+	audio.work += 32 + audio.packetCount + 8 * packetsInside;
+}
 
 // Payload for the packets that do not take theirs from the input, different at each offset.
 std::span<const uint8_t> payload(size_t packet, size_t size)
@@ -380,20 +391,23 @@ std::span<const uint8_t> payload(size_t packet, size_t size)
 }
 
 // The slice of the audio of every GOP held.
-void checkGopAudio(const SourceBuffer &buffer, const Audio &audio)
+void checkGopAudio(const SourceBuffer &buffer, Audio &audio)
 {
 	for (const auto &gop : heldGops(buffer)) {
 		const auto blocks = audio.ring.clip(gop->startTime(), gop->endTime());
 		audio.model.checkBlocks(blocks, gop->startTime(), gop->endTime());
 		const ExpectedAudio expected = audio.model.slice(gop->startTime(), gop->endTime());
+		addWork(audio, expected.packets.size());
 		checkSlice(tapeloop::sliceAudio(blocks, *gop), expected);
 		audio.model.checkWhole(expected, gop->startTime(), gop->endTime());
 	}
 }
 
-void checkAudio(const Video &first, const std::optional<Video> &second, const Audio &audio)
+void checkAudio(const Video &first, const std::optional<Video> &second, Audio &audio)
 {
-	audio.model.checkStats(audio.ring.stats());
+	const tapeloop::AudioRingStats stats = audio.ring.stats();
+	addWork(audio, stats.packetCount);
+	audio.model.checkStats(stats);
 	audio.model.checkBlocks(audio.ring.clip(Nanoseconds::min(), Nanoseconds::max()), Nanoseconds::min(),
 				Nanoseconds::max());
 	checkGopAudio(first.buffer, audio);
@@ -403,9 +417,10 @@ void checkAudio(const Video &first, const std::optional<Video> &second, const Au
 }
 
 // The same audio out of the ring, of a clip and of its GOPs one read at a time.
-void checkSpan(const Clip &clip, const Audio &audio, Nanoseconds from, Nanoseconds to)
+void checkSpan(const Clip &clip, Audio &audio, Nanoseconds from, Nanoseconds to)
 {
 	const ExpectedAudio expected = audio.model.slice(from, to);
+	addWork(audio, expected.packets.size());
 	checkSlice(tapeloop::sliceAudio(audio.ring.clip(Nanoseconds::min(), Nanoseconds::max()), from, to), expected);
 	checkSlice(tapeloop::sliceAudio(clip.audio(), from, to), expected);
 	const tapeloop::AudioRead read = tapeloop::ClipGops(clip).readAudio(from, to);
@@ -571,7 +586,7 @@ void evictAudio(FuzzInput &input, Audio &audio, const Video &first, const std::o
 	audio.model.evict(oldest, now);
 }
 
-void cutAudio(FuzzInput &input, const Audio &audio, const Video &first, const std::optional<Video> &second,
+void cutAudio(FuzzInput &input, Audio &audio, const Video &first, const std::optional<Video> &second,
 	      std::optional<KeptClip> &kept)
 {
 	std::vector<tapeloop::MomentSource> sources{{"0", first.buffer}};
@@ -607,7 +622,7 @@ void cutAudio(FuzzInput &input, const Audio &audio, const Video &first, const st
 }
 
 // Any span of the ring, most of them next to where something changes.
-void checkRingSpan(FuzzInput &input, const Audio &audio)
+void checkRingSpan(FuzzInput &input, Audio &audio)
 {
 	const uint8_t choice = input.byte();
 	const Nanoseconds from = choice % 8 == 0 ? Nanoseconds{input.i64()} : readEdge(input, audio.model);
@@ -615,6 +630,7 @@ void checkRingSpan(FuzzInput &input, const Audio &audio)
 	const auto blocks = audio.ring.clip(from, to);
 	audio.model.checkBlocks(blocks, from, to);
 	const ExpectedAudio expected = audio.model.slice(from, to);
+	addWork(audio, expected.packets.size());
 	checkSlice(tapeloop::sliceAudio(blocks, from, to), expected);
 	checkSlice(tapeloop::sliceAudio(audio.ring.clip(Nanoseconds::min(), Nanoseconds::max()), from, to), expected);
 	audio.model.checkWhole(expected, from, to);
@@ -642,7 +658,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	// reaches deeper states than independent random fields would.
 	Nanoseconds &time = first.time;
 	int64_t &dts = first.dts;
-	while (!input.empty()) {
+	while (!input.empty() && audio.work < kMaxWork) {
 		// The seeds of the first six operations were written when there were no others, with
 		// a byte below six for each.
 		const uint8_t operation = input.byte() % 16;
