@@ -560,6 +560,11 @@ TEST_CASE("a memory for decoded frames set on a larger computer shows what this 
 	backend.cacheBounds.mostMiB = 1024;
 	dock.refresh();
 	CHECK(cache->value() == 1024);
+	CHECK(cache->maximum() == 1024);
+	backend.cacheBounds.leastMiB = 256;
+	dock.refresh();
+	CHECK(cache->minimum() == 256);
+	CHECK(cache->maximum() == 1024);
 	CHECK(backend.current.decodedCacheMiB == 4096);
 	CHECK(backend.settingsChanges == 0);
 	cache->setValue(896);
@@ -2595,6 +2600,14 @@ TEST_CASE("the current row of the dock follows its source")
 	dock.refresh();
 	CHECK(table->currentRow() == -1);
 	CHECK_FALSE(child<QPushButton>(dock, "sourceSettings")->isEnabled());
+
+	// The first one keeps its settings within reach too.
+	table->setCurrentCell(0, 0);
+	backend.shown.pop_back();
+	dock.refresh();
+	REQUIRE(table->rowCount() == 2);
+	CHECK(table->currentRow() == 0);
+	CHECK(child<QPushButton>(dock, "sourceSettings")->isEnabled());
 }
 
 TEST_CASE("the source list works from the keyboard")
@@ -3470,6 +3483,19 @@ TEST_CASE("a scrub button of the mini player scrubs for as long as it is held")
 	CHECK(backend.controls == std::vector<std::pair<PlayerControl, bool>>{{PlayerControl::ScrubForward, true},
 									      {PlayerControl::ScrubForward, false}});
 
+	SECTION("the pointer moving over the button does not let go")
+	{
+		// The buttons get their size.
+		QCoreApplication::processEvents();
+		backend.controls.clear();
+		const QPointF middle = QRectF(backward->rect()).center();
+		sendMouse(backward, QEvent::MouseButtonPress, middle);
+		REQUIRE(backward->isDown());
+		sendMouse(backward, QEvent::MouseMove, middle + QPointF(3, 2));
+		CHECK(backward->isDown());
+		CHECK(backend.controls ==
+		      std::vector<std::pair<PlayerControl, bool>>{{PlayerControl::ScrubBackward, true}});
+	}
 	SECTION("losing the focus lets go")
 	{
 		backend.controls.clear();
