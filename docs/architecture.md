@@ -402,17 +402,18 @@ AirComposition puts the parts on the channel. The first part enters through the
 before, and the way back to live goes through the "Back to live" transition. The cut
 to a video outro waits until it has its first frame, for a second at most, and the
 replay stays on air until then. An outro still without one starts over once it is on
-air, so one of sound alone is heard from its start. The transitions are private copies
-of the ones the user picked, made ahead of their first use. The intro and outro are
-private media or image sources, made once the store has found their files. A replay
-never waits for that: it goes on air without a part whose file is missing or still
-being looked for. A video that had its time on air without showing a picture is
-reported to the dock. If OBS gave up on its file, or found no picture in it, the source
-is made again for the next replay, since OBS opens a file only when its source is made.
-One still opening, or that opened too late, is kept: made again, it would start over
-each time. The store looks for its file again too, so one deleted since counts as
-missing. If another source takes the channel, the composition leaves it and goes off
-air.
+air, so one of sound alone is heard from its start. One that showed nothing at the
+replay before, and whose file OBS could not open again, is not waited for. The
+transitions are private copies of the ones the user picked, made ahead of their first
+use. The intro and outro are private media or image sources, made once the store has
+found their files. A replay never waits for that: it goes on air without a part whose
+file is missing or still being looked for. A video that had its time on air without
+showing a picture is reported to the dock. If OBS gave up on its file, or found no
+picture in it, the source is made again for the next replay, since OBS opens a file only
+when its source is made. One still opening, or that opened too late, is kept: made
+again, it would start over each time. The store looks for its file again too, so one
+deleted since counts as missing. If another source takes the channel, the composition
+leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 

@@ -6435,6 +6435,46 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is made again only when OBS g
 	CHECK(made() == again);
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro that could not be opened again is not waited for",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup(100ms, tapeloop::test::kTestPatternId, kUnopenedFile);
+	AirComposition &air = *setup.air;
+	const auto waited = [&] {
+		air.show(AirPhase::Source);
+		air.show(AirPhase::Outro);
+		return air.outroPending();
+	};
+	REQUIRE(setup.outro().finish());
+	CHECK(waited());
+	REQUIRE(runUntil([&] { return setup.listener.ends > 0; }));
+	air.cut();
+	REQUIRE_FALSE(air.unplayableOutro().empty());
+
+	air.prepare();
+	const OBSSourceAutoRelease again = obs_source_get_ref(air.partSource(AirPhase::Outro));
+	REQUIRE(again);
+	REQUIRE(again != setup.source);
+	AsyncMedia &outro = AsyncMedia::of(again);
+	SECTION("as it cannot again")
+	{
+		REQUIRE(outro.finish());
+		CHECK_FALSE(waited());
+		REQUIRE(runUntil([&] { return setup.listener.ends > 1; }));
+		CHECK_FALSE(air.unplayableOutro().empty());
+	}
+	SECTION("unless it is still opening")
+	{
+		CHECK(waited());
+	}
+	SECTION("unless it opened")
+	{
+		outro.open();
+		REQUIRE(runUntil([&] { return !outro.playing(); }));
+		CHECK(waited());
+	}
+}
+
 TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it is shown", "[obs][sequence][air]")
 {
 	CompositionSetup setup;

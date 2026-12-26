@@ -160,7 +160,9 @@ void AirComposition::show(AirPhase part)
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
 	const bool videoOutro = video && part == AirPhase::Outro;
 	giveUpAt_ = now + kStartWait;
-	if (videoOutro && onChannel_ && !leaving_ && holdOutro()) {
+	// No frame can come of one that OBS gave up on again since it showed nothing.
+	const bool hopeless = outro_.unplayable && gaveUpOn(outro_);
+	if (videoOutro && onChannel_ && !leaving_ && !hopeless && holdOutro()) {
 		return;
 	}
 	if (part == AirPhase::Source) {
@@ -605,6 +607,11 @@ void AirComposition::applyMedia(bool again)
 	updateMedia(outro_, settings_.outro, again);
 }
 
+bool AirComposition::gaveUpOn(const Media &media)
+{
+	return media.ended && obs_source_media_get_time(media.source) <= 0;
+}
+
 void AirComposition::remakeUnplayable(Media &media)
 {
 	if (destroyed_ || onChannel_ || !media.unplayable) {
@@ -613,7 +620,7 @@ void AirComposition::remakeUnplayable(Media &media)
 	// OBS's media source says it ended when it cannot open its file, and is past time zero
 	// once it decoded anything. One that did neither is still opening, and one past zero only
 	// since its time on air opened late: made again, either would start over.
-	if (!media.pictureless && (!media.ended || obs_source_media_get_time(media.source) > 0)) {
+	if (!media.pictureless && !gaveUpOn(media)) {
 		return;
 	}
 	releaseMedia(media);

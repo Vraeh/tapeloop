@@ -202,6 +202,8 @@ private:
 	void makeMedia(Media &media);
 	void releaseMedia(Media &media);
 	void applyMedia(bool again);
+	// Whether OBS found that it cannot open the file of this video.
+	static bool gaveUpOn(const Media &media);
 	void remakeUnplayable(Media &media);
 	// The intro or outro on air if it is a video, or null.
 	Media *videoOnAir() noexcept;
