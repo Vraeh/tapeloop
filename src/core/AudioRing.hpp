@@ -52,6 +52,10 @@ struct AudioRingStats {
 // every video source. One thread starts runs and pushes their packets while any other reads;
 // what a reader gets shares the blocks, so nothing done to the ring later changes it.
 //
+// Unlike a SourceBuffer it has no window or byte budget and lets go of nothing as packets
+// come: which audio is still needed depends on the buffers, so it grows until evict() is
+// called.
+//
 // What is heard is held in the order it plays: a run that starts before the end of the last
 // one takes the place of what was to play from there on, as libobs drops it. By their own
 // times packets can still overlap where two runs meet, since a packet is kept whole and the
@@ -108,7 +112,7 @@ public:
 
 	// Drops every packet and the counters. A run that is open stays open and goes on: its
 	// next packet has the index it would have had. After a packet that was refused or lost
-	// the ring still waits for another run.
+	// the ring still waits for another run. If it throws, nothing has changed.
 	void clear();
 
 private:

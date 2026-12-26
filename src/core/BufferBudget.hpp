@@ -23,9 +23,11 @@ uint64_t automaticBufferBudget(uint64_t physicalMemory) noexcept;
 // there is none after it either.
 uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept;
 
-// What the audio of replays may hold at this bitrate, for as long as the longest buffer and
-// with the margin replayByteBudget gives video. Without a bitrate, as when no source is
-// chosen for the audio, it needs nothing.
+// What the audio of replays needs at this bitrate while the video goes on, for as long as the
+// longest buffer and with the margin replayByteBudget gives video. It is no limit: a buffer
+// whose video stops keeps its GOPs until they are too old, and the audio that goes on
+// meanwhile comes on top. Without a bitrate, as when no source is chosen for the audio, it
+// needs nothing.
 size_t audioByteNeed(int64_t bitrateKbps, Nanoseconds longestBuffer);
 // What the buffers may share of a budget once the audio has what it needs, nothing if it
 // needs all of it: audio is never let go of to save bytes. Without a limit there is none

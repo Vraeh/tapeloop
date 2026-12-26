@@ -1510,6 +1510,48 @@ TEST_CASE("AudioRing loses only the packet when an allocation fails")
 	CHECK(failures >= scenario.atLeast);
 }
 
+TEST_CASE("AudioRing changes nothing when a clear fails")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+
+	AudioRing ring;
+	Recorder recorder(ring);
+	const std::shared_ptr<const AudioRun> run = recorder.start(kStart);
+	recorder.encode(50 * kPacket);
+	const std::vector<uint8_t> data(512);
+	// Out of order, so the counter of refused packets has something to lose.
+	REQUIRE_FALSE(ring.push({data, kStart, kPacket, false}));
+	const Blocks blocks = allBlocks(ring);
+	REQUIRE(sizesOf(blocks) == std::vector<size_t>{kAudioBlockPackets, kAudioBlockPackets, 1});
+
+	// How many allocations it makes, if any, is up to the standard library.
+	size_t failures = 0;
+	for (bool failed = true; failed;) {
+		CAPTURE(failures);
+		failed = false;
+		bool triggered = false;
+		{
+			const AllocationFailure failure(failures);
+			try {
+				ring.clear();
+			} catch (const std::bad_alloc &) {
+				failed = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK(failed == triggered);
+		const AudioRingStats stats = ring.stats();
+		CHECK(stats.packetCount == (failed ? 49 : 0));
+		CHECK(stats.blockCount == (failed ? 3 : 0));
+		CHECK(stats.refusedPackets == (failed ? 1 : 0));
+		CHECK(stats.runs == (failed ? 1 : 0));
+		CHECK(held(ring) == (failed ? places(*run, -1, 47) : std::vector<Place>{}));
+		failures += failed;
+	}
+}
+
 TEST_CASE("AudioRing changes nothing when starting a run fails")
 {
 	if (!tapeloop::test::kAllocationFailures) {
