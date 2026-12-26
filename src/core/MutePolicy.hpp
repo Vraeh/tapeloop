@@ -152,7 +152,8 @@ public:
 	// once. What was held in the one before is forgotten, since its sources are gone. Of
 	// what the journal names, the public inputs still muted are given back: the one with
 	// the UUID or, when no source has it, the only one with the name. True as restore()
-	// says it, which is whenever the file's journal had anything.
+	// says it, which is whenever the file's journal had anything. Out of memory it throws
+	// before giving anything back, and can be called again.
 	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
 
 	// What a save has to write: the public sources held muted now, with the names they have

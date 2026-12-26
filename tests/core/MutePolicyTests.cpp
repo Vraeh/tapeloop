@@ -3,6 +3,8 @@
 
 #include "core/MutePolicy.hpp"
 
+#include "AllocationCounter.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -10,6 +12,7 @@
 #include <ctime>
 #include <functional>
 #include <map>
+#include <new>
 #include <optional>
 #include <string>
 #include <utility>
@@ -26,6 +29,8 @@ using tapeloop::selectMutes;
 using tapeloop::soundsUnlessMuted;
 using tapeloop::SourceState;
 using tapeloop::WalkedSource;
+using tapeloop::test::AllocationFailure;
+using tapeloop::test::kAllocationFailures;
 using namespace std::chrono_literals;
 
 namespace {
@@ -65,7 +70,12 @@ public:
 	{
 		std::optional<SourceState> state;
 		if (const auto source = sources_.find(uuid); source != sources_.end()) {
-			state = {.name = source->second.name, .muted = source->second.muted};
+			state = {.name = {}, .muted = source->second.muted};
+			try {
+				state->name = source->second.name;
+			} catch (const std::bad_alloc &) {
+				state->name.clear();
+			}
 		}
 		if (onRead) {
 			onRead(uuid);
@@ -75,7 +85,9 @@ public:
 
 	void setMuted(const std::string &uuid, bool muted) noexcept override
 	{
-		calls.push_back((muted ? "+" : "-") + uuid);
+		if (notesCalls) {
+			calls.push_back((muted ? "+" : "-") + uuid);
+		}
 		if (const auto source = sources_.find(uuid); source != sources_.end()) {
 			source->second.muted = muted;
 		}
@@ -113,6 +125,8 @@ public:
 	std::vector<std::string> takeCalls() { return std::exchange(calls, {}); }
 
 	std::vector<std::string> calls;
+	// Noting them takes memory.
+	bool notesCalls = true;
 	std::function<void(const std::string &uuid, bool muted)> onSignal;
 	// What happens on another thread once a source was looked at.
 	std::function<void(const std::string &uuid)> onRead;
@@ -1490,6 +1504,173 @@ TEST_CASE("a replay that starts while a load gives the program back mutes all of
 	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b"), entryOf("c")});
 	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-b", "-c"});
+}
+
+TEST_CASE("a load that runs out of memory can be made again")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	bool failed = true;
+	for (size_t skip = 0; failed; ++skip) {
+		REQUIRE(skip < 1000);
+		LoadedCollection collection;
+		collection.sources.add(mutedInput("a", "the microphone of the commentator"));
+		collection.sources.add(mutedInput("b", "the microphone of the crowd"));
+		collection.sources.add(mutedInput("c", "the music of the breaks"));
+		const Journal saved{{"a", "the microphone of the commentator"}, {"old", "the microphone of the crowd"}};
+		const std::vector<WalkedSource> sources = collection.sources.all();
+		failed = false;
+		{
+			const AllocationFailure failure(skip);
+			try {
+				collection.mute.load(saved, sources);
+			} catch (const std::bad_alloc &) {
+				failed = true;
+			}
+		}
+		if (failed) {
+			CHECK(collection.sources.calls.empty());
+			CHECK(collection.mute.journal().empty());
+			CHECK(collection.mute.restore({}));
+			CHECK(collection.mute.load(saved, sources));
+		}
+		CHECK(collection.sources.calls == Calls{"-a", "-b"});
+		CHECK(collection.mute.restore({}));
+	}
+}
+
+TEST_CASE("a load that runs out of memory keeps what is held")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	const std::vector<WalkedSource> sources = program.sources.all();
+	const Journal saved{entryOf("a")};
+	{
+		const AllocationFailure failure;
+		CHECK_THROWS_AS(program.mute.load(saved, sources), std::bad_alloc);
+	}
+	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("b"));
+}
+
+TEST_CASE("a source the user mutes without memory left is not given back")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const std::string uuid = "a source whose UUID does not fit in a small string";
+	Program program;
+	program.sources.add(audibleInput(uuid));
+	program.mute.start(program.sources.walk({uuid}));
+	program.sources.set(uuid, true);
+	{
+		const AllocationFailure failure;
+		program.mute.changedOutside(uuid, true);
+		CHECK_FALSE(failure.triggered());
+	}
+	program.mute.walkAgain(program.sources.walk({uuid}));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted(uuid));
+}
+
+TEST_CASE("a replay that runs out of memory leaves nothing muted behind")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const std::string first = "a source whose UUID does not fit in a small string";
+	const std::string second = "b source whose UUID does not fit in a small string";
+	const std::string copy = "c copy whose UUID does not fit in a small string";
+	size_t failures = 0;
+	for (const bool atTheEnd : {false, true}) {
+		bool triggered = true;
+		for (size_t skip = 0; triggered; ++skip) {
+			REQUIRE(skip < 1000);
+			Program program;
+			program.sources.add(audibleInput(first));
+			program.sources.add(audibleInput(second));
+			program.sources.add(mutedCopy(copy, "name of " + first));
+			const std::vector<WalkedSource> walk = program.sources.walk({first, second});
+			const std::vector<WalkedSource> last = program.sources.walk({copy, second});
+			program.sources.notesCalls = false;
+			const auto play = [&] {
+				program.mute.start(walk);
+				program.mute.walkAgain(last);
+			};
+			if (atTheEnd) {
+				program.mute.start(walk);
+			}
+			{
+				const AllocationFailure failure(skip);
+				try {
+					atTheEnd ? static_cast<void>(program.mute.restore(last)) : play();
+				} catch (const std::bad_alloc &) {
+					CHECK_FALSE(atTheEnd);
+				}
+				triggered = failure.triggered();
+			}
+			failures += triggered ? 1 : 0;
+			const bool started = atTheEnd || program.sources.isMuted(first);
+			if (!atTheEnd) {
+				for (const MuteJournalEntry &entry : program.mute.journal()) {
+					CHECK(program.sources.isMuted(entry.uuid));
+				}
+				program.mute.restore({});
+			}
+			CHECK_FALSE(program.sources.isMuted(first));
+			CHECK_FALSE(program.sources.isMuted(second));
+			CHECK(program.mute.journal().empty());
+			// The copy can take another call.
+			program.mute.restore(last);
+			CHECK(program.sources.isMuted(copy) == !started);
+		}
+	}
+	CHECK(failures > 10);
+}
+
+TEST_CASE("a late walk that runs out of memory gives back the copies it got to")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const std::string first = "first copy whose UUID does not fit in a small string";
+	const std::string second = "second copy whose UUID does not fit in a small string";
+	size_t halfDone = 0;
+	bool triggered = true;
+	for (size_t skip = 0; triggered; ++skip) {
+		REQUIRE(skip < 1000);
+		Program program;
+		program.mute.start(program.sources.walk({"a"}));
+		program.mute.restore({});
+		program.sources.add(mutedCopy(first, "name of a"));
+		program.sources.add(mutedCopy(second, "name of a"));
+		const std::vector<WalkedSource> late = program.sources.walk({first, second});
+		program.sources.notesCalls = false;
+		bool threw = false;
+		{
+			const AllocationFailure failure(skip);
+			try {
+				program.mute.walkAgain(late);
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK_FALSE(threw);
+		if (!program.sources.isMuted(first) && program.sources.isMuted(second)) {
+			++halfDone;
+		}
+		program.mute.walkAgain(late);
+		CHECK_FALSE(program.sources.isMuted(first));
+		CHECK_FALSE(program.sources.isMuted(second));
+	}
+	CHECK(halfDone > 0);
 }
 
 // Comparing every entry with every other would take minutes. Processor time, so that other

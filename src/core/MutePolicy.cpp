@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <new>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -98,9 +99,10 @@ void ProgramMute::start(std::span<const WalkedSource> walk)
 void ProgramMute::walkAgain(std::span<const WalkedSource> walk)
 {
 	if constexpr (ProgramMuteRules::kMuteLaterSources) {
-		mute(walk);
-		if (!airing_) {
-			giveBack();
+		if (airing_) {
+			mute(walk);
+		} else {
+			restore(walk);
 		}
 	}
 }
@@ -168,18 +170,26 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 
 void ProgramMute::hold(const std::string &uuid, const std::string &name, bool isPrivate)
 {
+	// Merging moves nodes and takes no memory, so it all happens or none of it does.
+	std::set<std::string> held{uuid};
+	std::set<std::string> names;
+	if (!isPrivate && !name.empty()) {
+		names.insert(name);
+	}
 	MutedSource &source = muted_[uuid];
 	source.isPrivate = isPrivate;
-	if (!isPrivate && !name.empty()) {
-		source.names.insert(name);
-	}
-	held_.insert(uuid);
+	source.names.merge(names);
+	held_.merge(held);
 }
 
 void ProgramMute::handToUser(const std::string &uuid)
 {
-	users_.insert(uuid);
-	held_.erase(uuid);
+	// Moving the node takes no memory, so a source the user has just muted cannot stay held.
+	if (auto held = held_.extract(uuid)) {
+		users_.insert(std::move(held));
+	} else {
+		users_.insert(uuid);
+	}
 }
 
 void ProgramMute::changedOutside(const std::string &uuid, bool muted)
@@ -202,7 +212,13 @@ void ProgramMute::changedOutside(const std::string &uuid, bool muted)
 bool ProgramMute::restore(std::span<const WalkedSource> walk)
 {
 	airing_ = false;
-	adoptCopies(selectMutes(walk).alreadyMuted);
+	try {
+		adoptCopies(selectMutes(walk).alreadyMuted);
+	} catch (const std::bad_alloc &) {
+		// Without memory to look for copies, the rest is given back all the same.
+		giveBack();
+		return mutesInFile_;
+	}
 	giveBack();
 	return mutesInFile_;
 }
@@ -222,10 +238,8 @@ void ProgramMute::giveBack()
 
 bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources)
 {
-	airing_ = false;
-	muted_.clear();
-	held_.clear();
-	users_.clear();
+	// What follows can run out of memory, and until it is done nothing else changes.
+	mutesInFile_ = mutesInFile_ || !saved.empty();
 
 	std::map<std::string_view, const WalkedSource *> byUuid;
 	// Null for a name that several have.
@@ -244,8 +258,9 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 		}
 	}
 
+	std::map<std::string, MutedSource> muted;
+	std::set<std::string> held;
 	const std::vector<MuteJournalEntry> journal = decodeMuteJournal(saved);
-	mutesInFile_ = !journal.empty();
 	for (const MuteJournalEntry &entry : journal) {
 		const WalkedSource *source = nullptr;
 		if (const auto found = byUuid.find(entry.uuid); found != byUuid.end()) {
@@ -254,11 +269,20 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 			source = named->second;
 		}
 		if (source && isPublicInput(*source) && source->muted) {
-			hold(source->uuid, source->name, false);
+			std::set<std::string> &names = muted[source->uuid].names;
+			if (!source->name.empty()) {
+				names.insert(source->name);
+			}
+			held.insert(source->uuid);
 		}
 	}
 
 	// Held as if this run had muted them, they are given back with the same care.
+	airing_ = false;
+	muted_.swap(muted);
+	held_.swap(held);
+	users_.clear();
+	mutesInFile_ = !journal.empty();
 	giveBack();
 	return mutesInFile_;
 }
