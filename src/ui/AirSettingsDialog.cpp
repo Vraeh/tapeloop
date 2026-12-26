@@ -89,14 +89,13 @@ void addTransitions(QComboBox &combo, const std::string &picked, const std::vect
 }
 
 // Laying out a name of a megabyte would hold OBS for a second or more.
-QString cutName(const std::string &name)
+QString cutName(const QString &name)
 {
-	const QString whole = QString::fromStdString(name);
-	if (whole.size() <= kLongestName) {
-		return whole;
+	if (name.size() <= kLongestName) {
+		return name;
 	}
-	const bool splits = whole[kLongestName - 1].isHighSurrogate();
-	return whole.left(splits ? kLongestName - 1 : kLongestName) + QChar(0x2026);
+	const bool splits = name[kLongestName - 1].isHighSurrogate();
+	return name.left(splits ? kLongestName - 1 : kLongestName) + QChar(0x2026);
 }
 
 // Rich text, for Qt to wrap a long name, and escaped, for a name with markup to show as it is.
@@ -216,7 +215,7 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	audioSource_->setMinimumContentsLength(kAudioSourceWidth);
 	audioSource_->addItem(text("AirSettings.None"), QString());
 	for (const AudioSourceChoice &source : audio.sources) {
-		const QString name = cutName(source.name);
+		const QString name = cutName(shownSourceName(source.name, text));
 		audioSource_->addItem(source.missing ? text("AirSettings.MissingAudioSource").arg(name) : name,
 				      QString::fromStdString(source.uuid));
 	}

@@ -2516,6 +2516,40 @@ TEST_CASE("the on-air settings dialog shows the names of audio sources as they a
 	}
 }
 
+TEST_CASE("the list of audio sources marks a character that would change a name's layout")
+{
+	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	// A newline, and the mark that turns what follows it around.
+	const ReplayAudioSource mic{"uuid-mic", "Mic\nAux"};
+	const ReplayAudioSource gone{"uuid-gone", "\xE2\x80\xAEyaD"};
+	const AirSettingsDialog dialog({}, {}, localeText(),
+				       {mic, {{mic.uuid, mic.name}, {gone.uuid, gone.name, true}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	CHECK(combo->itemText(1) == "Mic" + mark + "Aux");
+	CHECK(combo->itemText(2) == mark + "yaD (not found)");
+	CHECK(combo->accessibleDescription() == "Mic" + mark + "Aux");
+	CHECK(combo->toolTip().contains("Mic" + mark + "Aux"));
+
+	// What is saved is the name as it is.
+	CHECK(dialog.chosenAudio() == mic);
+	combo->setCurrentIndex(2);
+	CHECK(dialog.chosenAudio() == gone);
+}
+
+TEST_CASE("the list of audio sources says that a source has no name")
+{
+	// Nothing, a space and a zero-width space, which draw as nothing.
+	const std::string blank = GENERATE("", " ", "\xE2\x80\x8B");
+	const ReplayAudioSource gone{"uuid-gone", blank};
+	const AirSettingsDialog dialog({}, {}, localeText(), {gone, {{"uuid-1", blank}, {gone.uuid, blank, true}}});
+	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	CHECK(combo->itemText(1) == "Unnamed source");
+	CHECK(combo->itemText(2) == "Unnamed source (not found)");
+	CHECK(dialog.chosenAudio() == gone);
+	combo->setCurrentIndex(1);
+	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", blank});
+}
+
 TEST_CASE("the on-air settings dialog disables replay audio where there is none and says why")
 {
 	const ReplayAudioSource mic{"uuid-mic", "Mic/Aux"};
