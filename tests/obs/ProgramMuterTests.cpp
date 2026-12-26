@@ -60,6 +60,20 @@ namespace {
 
 using Names = std::vector<std::string>;
 
+// OBS says which sources went live or off air on the frame after, as it looks at each. All of
+// them have been looked at since the call once the second frame from it begins.
+void waitForFrame()
+{
+	std::atomic<int> begun{0};
+	const auto begins = [](void *param, float) noexcept {
+		++*static_cast<std::atomic<int> *>(param);
+	};
+	obs_add_tick_callback(begins, &begun);
+	const bool seen = waitFor([&] { return begun >= 2; }, 10s);
+	obs_remove_tick_callback(begins, &begun);
+	CHECK(seen);
+}
+
 // The UI thread, which runs what waits for it before it goes.
 class UiThread {
 public:
@@ -71,14 +85,16 @@ public:
 	UiThread(UiThread &&) = delete;
 	UiThread &operator=(UiThread &&) = delete;
 
-	// How many passes the changes of mute so far have asked for.
+	// How many passes the changes so far have asked for.
 	static size_t pendingPasses()
 	{
+		waitForFrame();
 		obs_wait_for_destroy_queue();
 		return UiTasks::pending();
 	}
 	static void runPasses()
 	{
+		waitForFrame();
 		obs_wait_for_destroy_queue();
 		UiTasks::run();
 	}
@@ -105,6 +121,8 @@ struct Match {
 		scene.add(camera);
 		nested.add(guest);
 		scene.add(nested.source());
+		// A muter that starts right away would hear that they went live.
+		waitForFrame();
 	}
 };
 
@@ -116,6 +134,15 @@ void showThrough(obs_source_t *transition, const Scene &scene)
 {
 	obs_transition_set(transition, scene.source());
 	obs_set_output_source(0, transition);
+}
+
+// Until it is off air, where the audio thread takes a source that has sound.
+void hide(obs_sceneitem_t *item)
+{
+	obs_sceneitem_set_visible(item, false);
+	const obs_source_t *source = obs_sceneitem_get_source(item);
+	REQUIRE(waitFor([&] { return !obs_source_active(source); }, 10s));
+	waitForFrame();
 }
 
 // Starts one that is not over before the test is.
@@ -478,6 +505,50 @@ TEST_CASE_METHOD(ObsFixture, "what goes live during a replay with sound is muted
 	CHECK(muted() == Names{});
 }
 
+TEST_CASE_METHOD(ObsFixture, "what is added or shown during a replay with sound is muted at once", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	const bool deep = GENERATE(false, true);
+	CAPTURE(anotherThread, deep);
+	const UiThread ui;
+	const Match match;
+	const Scene &scene = deep ? match.nested : match.scene;
+	const OBSSourceAutoRelease late = silence("Late");
+	const OBSSourceAutoRelease hidden = silence("Hidden");
+	obs_sceneitem_t *item = scene.add(hidden);
+	hide(item);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	CHECK(UiThread::pendingPasses() == 0);
+	Names all{"Camera", "Desktop", "Guest"};
+	REQUIRE(muted() == all);
+
+	SECTION("added")
+	{
+		doOn(anotherThread, [&] { scene.add(late); });
+		all.emplace_back("Late");
+	}
+	SECTION("shown")
+	{
+		doOn(anotherThread, [&] { obs_sceneitem_set_visible(item, true); });
+		all.emplace_back("Hidden");
+	}
+	SECTION("added once the preview shows it")
+	{
+		obs_source_inc_showing(late);
+		CHECK(UiThread::pendingPasses() == 0);
+		doOn(anotherThread, [&] { scene.add(late); });
+		obs_source_dec_showing(late);
+		all.emplace_back("Late");
+	}
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == all);
+	CHECK(UiThread::pendingPasses() == 0);
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
 TEST_CASE_METHOD(ObsFixture, "what a transition brings during a replay with sound is muted as it starts", "[obs][mute]")
 {
 	const bool anotherThread = GENERATE(false, true);
@@ -530,6 +601,33 @@ TEST_CASE_METHOD(ObsFixture, "what a transition brings during a replay with soun
 	CHECK(muted() == Names{});
 }
 
+// The copies that studio mode shows are private.
+TEST_CASE_METHOD(ObsFixture, "a private copy that a transition brings is muted as it starts", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease music = silence("Music");
+	interval.add(music);
+	const OBSSceneAutoRelease copy =
+		obs_scene_duplicate(obs_scene_from_source(interval.source()), "Interval", OBS_SCENE_DUP_PRIVATE_COPY);
+	obs_source_t *musicsCopy = obs_sceneitem_get_source(obs_scene_find_source(copy, "Music"));
+	REQUIRE(musicsCopy != music.Get());
+	const OBSSourceAutoRelease users = plainTransition("User's");
+	showThrough(users, match.scene);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	obs_transition_start(users, OBS_TRANSITION_MODE_AUTO, 3600000, obs_scene_get_source(copy));
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(obs_source_muted(musicsCopy));
+	CHECK_FALSE(obs_source_muted(music));
+	muter.restore();
+	CHECK_FALSE(obs_source_muted(musicsCopy));
+	CHECK(muted() == Names{});
+}
+
 TEST_CASE_METHOD(ObsFixture, "what comes on a channel of its own during a replay with sound is muted", "[obs][mute]")
 {
 	const bool anotherThread = GENERATE(false, true);
@@ -549,8 +647,8 @@ TEST_CASE_METHOD(ObsFixture, "what comes on a channel of its own during a replay
 	UiThread::runPasses();
 	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Microphone"});
 
-	// The replay changes its own at each of its parts.
-	const OBSSourceAutoRelease outro = silence("Outro");
+	// The replay changes its own at each of its parts, all of them private.
+	const OBSSourceAutoRelease outro = obs_source_create_private(kToneId, "Outro", nullptr);
 	doOn(anotherThread, [&] { obs_set_output_source(kAirChannel, outro); });
 	CHECK(UiThread::pendingPasses() == 0);
 	muter.poll();
@@ -628,18 +726,26 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 		const Scene interval("Interval");
 		const OBSSourceAutoRelease users = plainTransition("User's");
 		transition = obs_source_get_weak_source(users);
+		const OBSSourceAutoRelease music = silence("Music");
+		obs_sceneitem_t *item = interval.add(music);
 		showThrough(users, match.scene);
-		const OBSSourceAutoRelease microphone = silence("Microphone");
 		const auto passesAfterStart = [&] {
 			goTo(interval, users);
 			return UiThread::pendingPasses();
 		};
+		// Of one that is live already.
 		const auto passesAfterChange = [&] {
-			const OnChannel other(kOtherDevice, microphone);
+			const OnChannel other(kOtherDevice, match.desktop);
+			return UiThread::pendingPasses();
+		};
+		const auto passesAfterShow = [&] {
+			hide(item);
+			obs_sceneitem_set_visible(item, true);
 			return UiThread::pendingPasses();
 		};
 		CHECK(passesAfterStart() == 0);
 		CHECK(passesAfterChange() == 0);
+		CHECK(passesAfterShow() == 0);
 		for (const bool again : {false, true}) {
 			CAPTURE(again);
 			plugin.muter.start();
@@ -647,10 +753,13 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 			UiThread::runPasses();
 			CHECK(passesAfterChange() == 1);
 			UiThread::runPasses();
+			CHECK(passesAfterShow() == 1);
+			UiThread::runPasses();
 			if (!again) {
 				plugin.muter.restore();
 				CHECK(passesAfterStart() == 0);
 				CHECK(passesAfterChange() == 0);
+				CHECK(passesAfterShow() == 0);
 			}
 		}
 		const bool released = GENERATE(false, true);
@@ -663,6 +772,7 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 		}
 		CHECK(passesAfterStart() == 0);
 		CHECK(passesAfterChange() == 0);
+		CHECK(passesAfterShow() == 0);
 	}
 	obs_wait_for_destroy_queue();
 	CHECK(obs_weak_source_expired(transition));
@@ -704,6 +814,7 @@ TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs",
 	const OBSSourceAutoRelease monitor = silence("Monitor");
 	match.scene.add(monitor);
 	obs_source_set_monitoring_type(monitor, OBS_MONITORING_TYPE_MONITOR_ONLY);
+	waitForFrame();
 	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
@@ -858,8 +969,9 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread whose signal it wa
 // channels too.
 TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the program", "[obs][mute]")
 {
-	const bool byTransition = GENERATE(false, true);
-	CAPTURE(byTransition);
+	const std::string change = GENERATE("channel_change", "transition_start", "source_activate");
+	CAPTURE(change);
+	const bool byTransition = change == "transition_start";
 	const UiThread ui;
 	const Match match;
 	const Scene interval("Interval");
@@ -868,13 +980,13 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the p
 	const OBSSourceAutoRelease users = plainTransition("User's");
 	showThrough(users, match.scene);
 	const OBSSourceAutoRelease microphone = silence("Microphone");
+	waitForFrame();
 	ProgramMuter muter(kAirChannel, [] {});
 
 	// Listens before the muter does, which is told once this returns.
 	std::atomic<bool> signaling{false};
 	const OBSSignal slow(
-		byTransition ? obs_source_get_signal_handler(users) : obs_get_signal_handler(),
-		byTransition ? "transition_start" : "channel_change",
+		byTransition ? obs_source_get_signal_handler(users) : obs_get_signal_handler(), change.c_str(),
 		[](void *param, calldata_t *) noexcept {
 			if (!static_cast<std::atomic<bool> *>(param)->exchange(true)) {
 				// Enough for the UI thread to come to wait for the signal.
@@ -887,8 +999,10 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the p
 		script = std::thread([&] {
 			if (byTransition) {
 				goTo(interval, users);
-			} else {
+			} else if (change == "channel_change") {
 				obs_set_output_source(kOtherDevice, microphone);
+			} else {
+				match.scene.add(microphone);
 			}
 		});
 		CHECK(waitFor([&] { return signaling.load(); }, 10s));
@@ -1075,6 +1189,7 @@ TEST_CASE_METHOD(ObsFixture, "a source brought back by undo during the replay is
 	{
 		removeAndUndo();
 		muter.poll();
+		UiThread::runPasses();
 		obs_source_set_muted(match.camera, false);
 		obs_source_set_muted(match.camera, true);
 		CHECK(UiThread::pendingPasses() == 1);

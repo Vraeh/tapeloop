@@ -181,9 +181,9 @@ the UI thread for it from the graphics thread. The handlers make no libobs call 
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on. The ProgramMuter
 listens to the `mute` signal of the sources it has met and, while a replay with sound is
-on air, to `channel_change` and to the `transition_start` of the program's transition.
-Its handlers note at most the change of a mute, and queue a task to the UI thread by way
-of the thread on which libobs destroys sources.
+on air, to `channel_change`, to `source_activate` and to the `transition_start` of the
+program's transition. Its handlers note at most the change of a mute, and queue a task to
+the UI thread by way of the thread on which libobs destroys sources.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -424,15 +424,16 @@ missing. If another source takes the channel, the composition leaves it and goes
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels. Nothing in the dock or the hotkeys asks for
 one yet. Until it is over the muter looks at the program again when a transition starts
-or stops, when the scene, studio mode or another channel changes, and once a second, and
-mutes what went live meanwhile. The AirComposition says when the program returns, as the
-way back starts or as the replay is cut for any reason, and the muter then gives back
-what it muted, but for what someone else muted or unmuted meanwhile. OBS saves the
-sources muted here as muted, so the scene collection says which ones they are, under
-`tapeloop_muted`, and loading it gives back what a crash left muted. When the user takes
-over a source that the last save named there, the muter asks for another save, so that a
-crash does not undo what they did. The sources of that list still muted at the load are
-opened, also when somebody muted them on purpose in a run without the plugin.
+or stops, when the scene, studio mode or another channel changes, when a public source
+goes live, and once a second for what none of these tells, like a source given a track.
+It mutes what has come to sound meanwhile. The AirComposition says when the program
+returns, as the way back starts or as the replay is cut for any reason, and the muter
+then gives back what it muted, but for what someone else muted or unmuted meanwhile. OBS
+saves the sources muted here as muted, so the scene collection says which ones they are,
+under `tapeloop_muted`, and loading it gives back what a crash left muted. When the user
+takes over a source that the last save named there, the muter asks for another save, so
+that a crash does not undo what they did. The sources of that list still muted at the
+load are opened, also when somebody muted them on purpose in a run without the plugin.
 
 What the sequence answers, all on the UI thread:
 

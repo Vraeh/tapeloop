@@ -60,7 +60,8 @@ public:
 	// Called every second or so. Between replays it only tells the changes that wait, reads
 	// again what load() could not and asks for the save that takes the mutes made here out
 	// of the collection's file. During one it also asks for the save after which the file no
-	// longer names a source that the user took over.
+	// longer names a source that the user took over, and mutes what no signal heard here tells
+	// of, like a source given a track.
 	void poll() noexcept;
 	// Writes what is held muted. OBS calls back to save after it has written the sources,
 	// so the two go together.
@@ -114,6 +115,7 @@ private:
 
 	static void muteChanged(void *param, calldata_t *data) noexcept;
 	static void channelChanged(void *param, calldata_t *data) noexcept;
+	static void sourceActivated(void *param, calldata_t *data) noexcept;
 	static void transitionStarted(void *param, calldata_t *data) noexcept;
 	void askForWalk() noexcept;
 	void askForPass() noexcept;
@@ -137,11 +139,12 @@ private:
 	std::string mutedNames_;
 	std::string unmutedNames_;
 
-	// Connected while the replay is on air: to every channel, and to the transition on the
-	// program's, which OBS changes for one of the scene's own. As with the sources, no
-	// reference is kept.
-	bool hearsChannels_ = false;
+	// Connected while the replay is on air: to every channel, to every public source that goes
+	// live, and to the transition on the program's channel, which OBS changes for one of the
+	// scene's own. As with the sources, no reference is kept.
+	bool hearsProgram_ = false;
 	OBSSignal channels_;
+	OBSSignal activations_;
 	signal_handler_t *transitionSignals_ = nullptr;
 	OBSSignal transition_;
 

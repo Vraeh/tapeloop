@@ -313,12 +313,15 @@ void ProgramMuter::askForSave() noexcept
 	}
 }
 
-// The transition is looked at again on each walk, and the change of the channel it came
+// OBS tells of the public sources that go live. The private copies that studio mode shows come
+// with a transition, which is looked at again on each walk: the change of the channel it came
 // with asked for one, which runs once whoever changed it has also started it.
 void ProgramMuter::hearProgram() noexcept
 {
-	if (!std::exchange(hearsChannels_, true)) {
-		channels_.Connect(obs_get_signal_handler(), "channel_change", channelChanged, this);
+	if (!std::exchange(hearsProgram_, true)) {
+		signal_handler_t *signals = obs_get_signal_handler();
+		channels_.Connect(signals, "channel_change", channelChanged, this);
+		activations_.Connect(signals, "source_activate", sourceActivated, this);
 	}
 	const OBSSourceAutoRelease program = obs_get_output_source(0);
 	signal_handler_t *signals = program ? obs_source_get_signal_handler(program) : nullptr;
@@ -335,7 +338,8 @@ void ProgramMuter::hearProgram() noexcept
 void ProgramMuter::stopHearingProgram() noexcept
 {
 	channels_.Disconnect();
-	hearsChannels_ = false;
+	activations_.Disconnect();
+	hearsProgram_ = false;
 	transition_.Disconnect();
 	transitionSignals_ = nullptr;
 }
@@ -493,6 +497,12 @@ void ProgramMuter::channelChanged(void *param, calldata_t *data) noexcept
 	if (calldata_int(data, "channel") != muter.airChannel_) {
 		muter.askForWalk();
 	}
+}
+
+// The graphics thread, on the frame after the source went live.
+void ProgramMuter::sourceActivated(void *param, calldata_t *) noexcept
+{
+	static_cast<ProgramMuter *>(param)->askForWalk();
 }
 
 // Any thread, once both sides of the transition are live.
