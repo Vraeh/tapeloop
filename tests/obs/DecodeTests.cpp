@@ -7,6 +7,9 @@
 #include "AllocationCounter.hpp"
 #include "ClipDecoder.hpp"
 #include "Mp4Reader.hpp"
+#ifdef __linux__
+#include "NoNewThreads.hpp"
+#endif
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 
@@ -33,6 +36,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdarg>
@@ -86,6 +90,9 @@ constexpr Nanoseconds kFrameInterval{33'333'333};
 const std::string kHevcPattern = std::string(TAPELOOP_TEST_DATA_DIR) + "/hevc-pattern.bin";
 const std::string kHevcFullRange601 = std::string(TAPELOOP_TEST_DATA_DIR) + "/hevc-pattern-full-601.bin";
 const std::string kHevcMain10 = std::string(TAPELOOP_TEST_DATA_DIR) + "/hevc-pattern-main10.bin";
+
+// What decodes without a device, and the one thread that decodes with one.
+constexpr int kThreadCounts[] = {2, 1};
 
 // A frame of a clip: when it shows, and the number the test pattern drew into it.
 struct Expected {
@@ -285,33 +292,49 @@ TEST_CASE_METHOD(ObsFixture, "the FFmpeg decoder shows every frame of a capture,
 	REQUIRE(clip.gops().size() >= 4);
 	const std::vector<Expected> expected = expectedFrames(clip);
 
-	FFmpegDecoder decoder;
-	CHECK_FALSE(decoder.hasDevice());
-	DecodePlanner planner(decoder);
-	planner.load(clip);
+	for (const int threads : kThreadCounts) {
+		CAPTURE(threads);
+		FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = threads});
+		CHECK_FALSE(decoder.hasDevice());
+		DecodePlanner planner(decoder);
+		planner.load(clip);
 
-	// A baseline of what decoding costs on the CPU; the real numbers come from the PC.
-	const auto started = std::chrono::steady_clock::now();
-	for (const Expected &frame : expected) {
-		checkFrame(planner, decoder, frame);
+		// A baseline of what decoding costs on the CPU; the real numbers come from the PC.
+		const auto started = std::chrono::steady_clock::now();
+		for (const Expected &frame : expected) {
+			checkFrame(planner, decoder, frame);
+		}
+		const double elapsed =
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		CHECK(planner.work().framesReceived == expected.size());
+		std::printf("[decode] %zu frames of 640x360 H.264 forward on %d thread(s) in %.1f ms, %.3f ms each\n",
+			    expected.size(), threads, elapsed, elapsed / static_cast<double>(expected.size()));
+
+		// The harness's canvas is BT.709 at limited range, as OBS's is by default.
+		const tapeloop::DecodeResult first = planner.frameAt(expected.front().time);
+		REQUIRE(first.status == DecodeStatus::Ok);
+		const std::optional<Picture> picture = decoder.picture(first.frame);
+		REQUIRE(picture);
+		CHECK(picture->matrix == ColorMatrix::Bt709);
+		CHECK_FALSE(picture->fullRange);
+
+		checkEveryWay(planner, decoder, expected);
+		planner.load(Clip{});
+		CHECK(decoder.heldFrames() == 0);
 	}
-	const double elapsed =
-		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-	CHECK(planner.work().framesReceived == expected.size());
-	std::printf("[decode] %zu frames of 640x360 H.264 forward in %.1f ms, %.3f ms each\n", expected.size(), elapsed,
-		    elapsed / static_cast<double>(expected.size()));
+}
 
-	// The harness's canvas is BT.709 at limited range, as OBS's is by default.
-	const tapeloop::DecodeResult first = planner.frameAt(expected.front().time);
-	REQUIRE(first.status == DecodeStatus::Ok);
-	const std::optional<Picture> picture = decoder.picture(first.frame);
-	REQUIRE(picture);
-	CHECK(picture->matrix == ColorMatrix::Bt709);
-	CHECK_FALSE(picture->fullRange);
-
-	checkEveryWay(planner, decoder, expected);
-	planner.load(Clip{});
-	CHECK(decoder.heldFrames() == 0);
+TEST_CASE("the FFmpeg decoder runs two frame threads on the CPU", "[decode]")
+{
+	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
+	FFmpegDecoder decoder;
+	CHECK(decoder.frameThreads() == 0);
+	REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
+	CHECK(decoder.frameThreads() == 2);
+	REQUIRE(decoder.open(VideoCodec::H264, {}) == DecodeStatus::Ok);
+	CHECK(decoder.frameThreads() == 2);
+	decoder.close();
+	CHECK(decoder.frameThreads() == 0);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the FFmpeg decoder takes parameter sets from the configuration or the stream", "[decode]")
@@ -504,70 +527,73 @@ TEST_CASE_METHOD(ObsFixture, "packets without a picture cost no other frame of t
 TEST_CASE("the FFmpeg decoder hands out each frame once and takes it back", "[decode]")
 {
 	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
-	FFmpegDecoder decoder;
-	DecodedFrame frame;
-	CHECK(decoder.send(hevc.packets[0].data, 0, 0) == DecodeStatus::InvalidData);
-	CHECK(decoder.receive(frame) == DecodeStatus::InvalidData);
-	CHECK(decoder.flush() == DecodeStatus::InvalidData);
+	for (const int threads : kThreadCounts) {
+		CAPTURE(threads);
+		FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = threads});
+		DecodedFrame frame;
+		CHECK(decoder.send(hevc.packets[0].data, 0, 0) == DecodeStatus::InvalidData);
+		CHECK(decoder.receive(frame) == DecodeStatus::InvalidData);
+		CHECK(decoder.flush() == DecodeStatus::InvalidData);
 
-	REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
-	std::vector<DecodedFrame> frames;
-	const auto receiveAll = [&] {
-		DecodeStatus status = DecodeStatus::Ok;
-		while ((status = decoder.receive(frame)) == DecodeStatus::Ok) {
-			frames.push_back(frame);
+		REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
+		std::vector<DecodedFrame> frames;
+		const auto receiveAll = [&] {
+			DecodeStatus status = DecodeStatus::Ok;
+			while ((status = decoder.receive(frame)) == DecodeStatus::Ok) {
+				frames.push_back(frame);
+			}
+			return status;
+		};
+		// One frame out for each packet in, once every thread past the first holds one back.
+		for (int64_t i = 0; i < 10; ++i) {
+			REQUIRE(decoder.send(hevc.packets[static_cast<size_t>(i)].data, i, i) == DecodeStatus::Ok);
+			REQUIRE(receiveAll() == DecodeStatus::NeedMore);
+			CHECK(frames.size() == static_cast<size_t>(std::max<int64_t>(i + 2 - threads, 0)));
 		}
-		return status;
-	};
-	// One frame out for each packet in, with no delay: a frame thread would hold one back.
-	for (int64_t i = 0; i < 10; ++i) {
-		REQUIRE(decoder.send(hevc.packets[static_cast<size_t>(i)].data, i, i) == DecodeStatus::Ok);
-		REQUIRE(receiveAll() == DecodeStatus::NeedMore);
-		CHECK(frames.size() == static_cast<size_t>(i + 1));
+		REQUIRE(decoder.flush() == DecodeStatus::Ok);
+		REQUIRE(receiveAll() == DecodeStatus::Drained);
+		REQUIRE(frames.size() == 10);
+		for (size_t i = 0; i < frames.size(); ++i) {
+			CHECK(frames[i].pts == static_cast<int64_t>(i));
+			CHECK(numberOf(decoder, frames[i]) == i);
+			// What the planner's cap counts: at least the picture's own 4:2:0 planes.
+			CHECK(frames[i].bytes >= size_t{320} * 180 * 3 / 2);
+			CHECK(frames[i].bytes < size_t{320} * 180 * 4);
+		}
+		CHECK(decoder.heldFrames() == 10);
+		CHECK_FALSE(decoder.picture(DecodedFrame{}));
+		// An id past every slot names nothing either.
+		DecodedFrame stranger;
+		stranger.id = (uint64_t{1} << 32) | 1000;
+		CHECK_FALSE(decoder.picture(stranger));
+		decoder.release(stranger);
+		CHECK(decoder.heldFrames() == 10);
+
+		decoder.release(frames[3]);
+		CHECK_FALSE(decoder.picture(frames[3]));
+		decoder.release(frames[3]);
+		CHECK(decoder.heldFrames() == 9);
+
+		// The next frame takes the slot frames[3] gave back, under another id.
+		decoder.reset();
+		REQUIRE(decoder.send(hevc.packets[0].data, 100, 100) == DecodeStatus::Ok);
+		REQUIRE(decoder.flush() == DecodeStatus::Ok);
+		REQUIRE(receiveAll() == DecodeStatus::Drained);
+		REQUIRE(frames.size() == 11);
+		CHECK(frames.back().id != frames[3].id);
+		CHECK(frames.back().pts == 100);
+		CHECK_FALSE(decoder.picture(frames[3]));
+
+		// Frames outlive the run they came from.
+		REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
+		CHECK(numberOf(decoder, frames[0]) == 0u);
+		CHECK(numberOf(decoder, frames[9]) == 9u);
+
+		decoder.close();
+		CHECK(decoder.heldFrames() == 0);
+		CHECK_FALSE(decoder.picture(frames[0]));
+		CHECK(decoder.receive(frame) == DecodeStatus::InvalidData);
 	}
-	REQUIRE(decoder.flush() == DecodeStatus::Ok);
-	REQUIRE(receiveAll() == DecodeStatus::Drained);
-	REQUIRE(frames.size() == 10);
-	for (size_t i = 0; i < frames.size(); ++i) {
-		CHECK(frames[i].pts == static_cast<int64_t>(i));
-		CHECK(numberOf(decoder, frames[i]) == i);
-		// What the planner's cap counts: at least the picture's own 4:2:0 planes.
-		CHECK(frames[i].bytes >= size_t{320} * 180 * 3 / 2);
-		CHECK(frames[i].bytes < size_t{320} * 180 * 4);
-	}
-	CHECK(decoder.heldFrames() == 10);
-	CHECK_FALSE(decoder.picture(DecodedFrame{}));
-	// An id past every slot names nothing either.
-	DecodedFrame stranger;
-	stranger.id = (uint64_t{1} << 32) | 1000;
-	CHECK_FALSE(decoder.picture(stranger));
-	decoder.release(stranger);
-	CHECK(decoder.heldFrames() == 10);
-
-	decoder.release(frames[3]);
-	CHECK_FALSE(decoder.picture(frames[3]));
-	decoder.release(frames[3]);
-	CHECK(decoder.heldFrames() == 9);
-
-	// The next frame takes the slot frames[3] gave back, under another id.
-	decoder.reset();
-	REQUIRE(decoder.send(hevc.packets[0].data, 100, 100) == DecodeStatus::Ok);
-	REQUIRE(decoder.flush() == DecodeStatus::Ok);
-	REQUIRE(receiveAll() == DecodeStatus::Drained);
-	REQUIRE(frames.size() == 11);
-	CHECK(frames.back().id != frames[3].id);
-	CHECK(frames.back().pts == 100);
-	CHECK_FALSE(decoder.picture(frames[3]));
-
-	// Frames outlive the run they came from.
-	REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
-	CHECK(numberOf(decoder, frames[0]) == 0u);
-	CHECK(numberOf(decoder, frames[9]) == 9u);
-
-	decoder.close();
-	CHECK(decoder.heldFrames() == 0);
-	CHECK_FALSE(decoder.picture(frames[0]));
-	CHECK(decoder.receive(frame) == DecodeStatus::InvalidData);
 }
 
 TEST_CASE("the FFmpeg decoder takes frames back without allocating", "[decode]")
@@ -586,6 +612,10 @@ TEST_CASE("the FFmpeg decoder takes frames back without allocating", "[decode]")
 			frames.push_back(frame);
 		}
 	}
+	REQUIRE(decoder.flush() == DecodeStatus::Ok);
+	DecodedFrame last;
+	REQUIRE(decoder.receive(last) == DecodeStatus::Ok);
+	frames.push_back(last);
 	REQUIRE(frames.size() == 10);
 	tapeloop::test::AllocationCounter counter;
 	for (const DecodedFrame &frame : frames) {
@@ -609,6 +639,7 @@ TEST_CASE("the FFmpeg decoder reports the range and matrix of the stream", "[dec
 		FFmpegDecoder decoder;
 		REQUIRE(decoder.open(VideoCodec::Hevc, run.config) == DecodeStatus::Ok);
 		REQUIRE(decoder.send(run.packets[0].data, 0, 0) == DecodeStatus::Ok);
+		REQUIRE(decoder.flush() == DecodeStatus::Ok);
 		DecodedFrame frame;
 		REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
 		const std::optional<Picture> picture = decoder.picture(frame);
@@ -624,13 +655,19 @@ TEST_CASE("the FFmpeg decoder refuses pictures of another format and keeps nothi
 	const RecordedRun main10 = loadRecordedRun(kHevcMain10);
 	FFmpegDecoder decoder;
 	REQUIRE(decoder.open(VideoCodec::Hevc, main10.config) == DecodeStatus::Ok);
-	for (int64_t i = 0; i < 3; ++i) {
+	DecodedFrame frame;
+	REQUIRE(decoder.send(main10.packets[0].data, 0, 0) == DecodeStatus::Ok);
+	CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
+	for (int64_t i = 1; i < 3; ++i) {
 		REQUIRE(decoder.send(main10.packets[static_cast<size_t>(i)].data, i, i) == DecodeStatus::Ok);
-		DecodedFrame frame;
 		CHECK(decoder.receive(frame) == DecodeStatus::Unsupported);
 		CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
 		CHECK(decoder.heldFrames() == 0);
 	}
+	REQUIRE(decoder.flush() == DecodeStatus::Ok);
+	CHECK(decoder.receive(frame) == DecodeStatus::Unsupported);
+	CHECK(decoder.receive(frame) == DecodeStatus::Drained);
+	CHECK(decoder.heldFrames() == 0);
 }
 
 namespace {
@@ -718,7 +755,7 @@ struct FFmpegWithoutMemory {
 // counter can be alive at a time.
 struct FFmpegLogCounter {
 	const char *text;
-	int lines = 0;
+	std::atomic<int> lines = 0;
 
 	explicit FFmpegLogCounter(const char *counted) : text(counted)
 	{
@@ -744,67 +781,116 @@ struct FFmpegLogCounter {
 	static inline FFmpegLogCounter *active = nullptr;
 };
 
+// What the decoder says of a packet by the time everything sent has come out.
+DecodeStatus sendAndDrain(FFmpegDecoder &decoder, std::span<const uint8_t> packet, int64_t pts, DecodedFrame &frame)
+{
+	const DecodeStatus sent = decoder.send(packet, pts, pts);
+	if (sent != DecodeStatus::Ok) {
+		return sent;
+	}
+	const DecodeStatus flushed = decoder.flush();
+	return flushed == DecodeStatus::Ok ? decoder.receive(frame) : flushed;
+}
+
 } // namespace
+
+TEST_CASE("the FFmpeg decoder refuses a larger picture after the frames before it", "[decode]")
+{
+	// The first picture takes far longer to decode than the second to be refused, on the
+	// other frame thread.
+	const H264Picture largest = flatH264Picture(512, 270);
+	const H264Picture taller = flatH264Picture(512, 271);
+	std::vector<uint8_t> refused = taller.config;
+	refused.insert(refused.end(), taller.keyframe.begin(), taller.keyframe.end());
+	FFmpegDecoder decoder;
+	DecodedFrame frame;
+	REQUIRE(decoder.open(VideoCodec::H264, largest.config) == DecodeStatus::Ok);
+	REQUIRE(decoder.send(largest.keyframe, 0, 0) == DecodeStatus::Ok);
+	CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
+	CHECK(decoder.send(refused, 1, 1) == DecodeStatus::Ok);
+	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+	CHECK(frame.pts == 0);
+	decoder.release(frame);
+	CHECK(decoder.receive(frame) == DecodeStatus::NeedMore);
+	REQUIRE(decoder.flush() == DecodeStatus::Ok);
+	CHECK(decoder.receive(frame) == DecodeStatus::Unsupported);
+
+	// A reset drops a refusal nobody was told of with the packet it is about.
+	const H264Picture small = flatH264Picture(20, 12);
+	std::vector<uint8_t> keyframe = small.config;
+	keyframe.insert(keyframe.end(), small.keyframe.begin(), small.keyframe.end());
+	decoder.reset();
+	REQUIRE(decoder.send(refused, 2, 2) == DecodeStatus::Ok);
+	decoder.reset();
+	REQUIRE(sendAndDrain(decoder, keyframe, 3, frame) == DecodeStatus::Ok);
+	CHECK(frame.pts == 3);
+	CHECK(decoder.receive(frame) == DecodeStatus::Drained);
+}
 
 TEST_CASE("the FFmpeg decoder takes pictures up to 8K and refuses larger ones", "[decode]")
 {
 	// A replay file can claim any picture size, and the decoder would allocate for it.
-	FFmpegDecoder decoder;
-	DecodedFrame frame;
 	const H264Picture largest = flatH264Picture(512, 270);
-	REQUIRE(decoder.open(VideoCodec::H264, largest.config) == DecodeStatus::Ok);
-	REQUIRE(decoder.send(largest.keyframe, 0, 0) == DecodeStatus::Ok);
-	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
-	const std::optional<Picture> picture = decoder.picture(frame);
-	REQUIRE(picture);
-	CHECK(picture->width == 8192);
-	CHECK(picture->height == 4320);
-	decoder.release(frame);
+	for (const int threads : kThreadCounts) {
+		CAPTURE(threads);
+		FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = threads});
+		DecodedFrame frame;
+		REQUIRE(decoder.open(VideoCodec::H264, largest.config) == DecodeStatus::Ok);
+		REQUIRE(sendAndDrain(decoder, largest.keyframe, 0, frame) == DecodeStatus::Ok);
+		const std::optional<Picture> picture = decoder.picture(frame);
+		REQUIRE(picture);
+		CHECK(picture->width == 8192);
+		CHECK(picture->height == 4320);
+		decoder.release(frame);
 
-	// One row of macroblocks more, and one column. Unsupported rather than InvalidData:
-	// refused when FFmpeg asks for the format, before a hardware decoder makes its
-	// surfaces, and not when the first picture is allocated.
-	for (const H264Picture &larger : {flatH264Picture(512, 271), flatH264Picture(513, 270)}) {
-		REQUIRE(decoder.open(VideoCodec::H264, larger.config) == DecodeStatus::Ok);
-		CHECK(decoder.send(larger.keyframe, 0, 0) == DecodeStatus::Unsupported);
-		CHECK(decoder.receive(frame) != DecodeStatus::Ok);
-		CHECK(decoder.heldFrames() == 0);
+		// One row of macroblocks more, and one column. Unsupported rather than
+		// InvalidData: refused when FFmpeg asks for the format, before a hardware decoder
+		// makes its surfaces, and not when the first picture is allocated.
+		for (const H264Picture &larger : {flatH264Picture(512, 271), flatH264Picture(513, 270)}) {
+			REQUIRE(decoder.open(VideoCodec::H264, larger.config) == DecodeStatus::Ok);
+			CHECK(sendAndDrain(decoder, larger.keyframe, 0, frame) == DecodeStatus::Unsupported);
+			CHECK(decoder.receive(frame) != DecodeStatus::Ok);
+			CHECK(decoder.heldFrames() == 0);
+		}
 	}
 }
 
 TEST_CASE("the FFmpeg decoder refuses larger pictures mid-run each time", "[decode]")
 {
-	// FFmpeg's H.264 decoder logs this each time it sizes its tables for the pictures.
-	FFmpegLogCounter sized("Reinit context");
-	FFmpegDecoder decoder;
-	DecodedFrame frame;
 	const H264Picture largest = flatH264Picture(512, 270);
-	REQUIRE(decoder.open(VideoCodec::H264, largest.config) == DecodeStatus::Ok);
-	REQUIRE(decoder.send(largest.keyframe, 0, 0) == DecodeStatus::Ok);
-	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
-	decoder.release(frame);
-	REQUIRE(sized.lines == 1);
-
-	// After a picture it decoded, FFmpeg's H.264 decoder asks for the format of larger
-	// pictures only while it has none. Otherwise the next slice that needs them, the
-	// second of this packet or the first of the next, would size the tables for them.
 	const H264Picture taller = flatH264Picture(512, 271);
-	std::vector<uint8_t> keyframe = taller.config;
-	for (int slice = 0; slice < 2; ++slice) {
-		keyframe.insert(keyframe.end(), taller.keyframe.begin(), taller.keyframe.end());
-	}
-	for (int64_t pts = 1; pts <= 2; ++pts) {
-		CHECK(decoder.send(keyframe, pts, pts) == DecodeStatus::Unsupported);
-		CHECK(decoder.receive(frame) != DecodeStatus::Ok);
+	for (const int threads : kThreadCounts) {
+		CAPTURE(threads);
+		// FFmpeg's H.264 decoder logs this each time it sizes its tables for the pictures.
+		FFmpegLogCounter sized("Reinit context");
+		FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = threads});
+		DecodedFrame frame;
+		REQUIRE(decoder.open(VideoCodec::H264, largest.config) == DecodeStatus::Ok);
+		REQUIRE(sendAndDrain(decoder, largest.keyframe, 0, frame) == DecodeStatus::Ok);
+		decoder.release(frame);
 		decoder.reset();
+		REQUIRE(sized.lines == 1);
+
+		// After a picture it decoded, FFmpeg's H.264 decoder asks for the format of larger
+		// pictures only while it has none. Otherwise the next slice that needs them, the
+		// second of this packet or the first of the next, would size the tables for them.
+		std::vector<uint8_t> keyframe = taller.config;
+		for (int slice = 0; slice < 2; ++slice) {
+			keyframe.insert(keyframe.end(), taller.keyframe.begin(), taller.keyframe.end());
+		}
+		for (int64_t pts = 1; pts <= 2; ++pts) {
+			CHECK(sendAndDrain(decoder, keyframe, pts, frame) == DecodeStatus::Unsupported);
+			CHECK(decoder.receive(frame) != DecodeStatus::Ok);
+			decoder.reset();
+		}
+		CHECK(sized.lines == 1);
+		CHECK(decoder.heldFrames() == 0);
 	}
-	CHECK(sized.lines == 1);
-	CHECK(decoder.heldFrames() == 0);
 }
 
 TEST_CASE("the FFmpeg decoder plays a run again after refusing a larger picture in it", "[decode]")
 {
-	FFmpegDecoder decoder;
+	FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = 1});
 	DecodedFrame frame;
 	const H264Picture run = flatH264Picture(120, 68);
 	// Only the configuration has the parameter sets of a run whose keyframes do not repeat
@@ -916,6 +1002,175 @@ TEST_CASE("the FFmpeg decoder plays a run again after refusing a larger picture 
 	CHECK(kept->width == 1920);
 	CHECK(decoder.heldFrames() == 1);
 }
+
+TEST_CASE("the FFmpeg decoder plays a run again after a frame thread refused a larger picture", "[decode]")
+{
+	FFmpegDecoder decoder;
+	DecodedFrame frame;
+	const H264Picture run = flatH264Picture(120, 68);
+	const std::vector<uint8_t> refused = withConfig(flatH264Picture(512, 271));
+	const bool repeatsSets = GENERATE(true, false);
+	CAPTURE(repeatsSets);
+	const std::vector<uint8_t> keyframe = repeatsSets ? withConfig(run) : run.keyframe;
+	const auto checkPlays = [&](int64_t pts) {
+		CAPTURE(pts);
+		CHECK(decoder.frameThreads() == 2);
+		REQUIRE(sendAndDrain(decoder, keyframe, pts, frame) == DecodeStatus::Ok);
+		CHECK(frame.pts == pts);
+		const std::optional<Picture> picture = decoder.picture(frame);
+		REQUIRE(picture);
+		CHECK(picture->width == 1920);
+		CHECK(picture->height == 1088);
+		decoder.release(frame);
+		CHECK(decoder.receive(frame) == DecodeStatus::Drained);
+		decoder.reset();
+	};
+	const auto resetWithoutMemory = [&] {
+		const FFmpegWithoutMemory withoutMemory;
+		decoder.reset();
+	};
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+
+	// The frame before the refused picture is out, and the reset comes before any call has
+	// told of the refusal.
+	REQUIRE(decoder.send(keyframe, 0, 0) == DecodeStatus::Ok);
+	REQUIRE(decoder.send(refused, 1, 1) == DecodeStatus::Ok);
+	REQUIRE(decoder.receive(frame) == DecodeStatus::Ok);
+	const DecodedFrame first = frame;
+	decoder.reset();
+	checkPlays(2);
+
+	REQUIRE(sendAndDrain(decoder, refused, 3, frame) == DecodeStatus::Unsupported);
+	decoder.reset();
+	checkPlays(4);
+
+	// The run cannot be opened again, and then it can. From then on a reset only flushes.
+	REQUIRE(sendAndDrain(decoder, refused, 5, frame) == DecodeStatus::Unsupported);
+	resetWithoutMemory();
+	CHECK(decoder.send(keyframe, 6, 6) == DecodeStatus::OutOfMemory);
+	CHECK(decoder.receive(frame) == DecodeStatus::OutOfMemory);
+	CHECK(decoder.flush() == DecodeStatus::OutOfMemory);
+	decoder.reset();
+	checkPlays(7);
+	resetWithoutMemory();
+	checkPlays(8);
+
+	// Opening a run forgets a refusal no call has told of.
+	REQUIRE(decoder.send(refused, 9, 9) == DecodeStatus::Ok);
+	REQUIRE(decoder.open(VideoCodec::H264, run.config) == DecodeStatus::Ok);
+	resetWithoutMemory();
+	checkPlays(10);
+
+	// With memory for part of it, the run may open without its configuration, and nothing
+	// says so. The next reset opens the run once more.
+	for (size_t most = 1024; most <= 1024 * 1024; most *= 2) {
+		CAPTURE(most);
+		REQUIRE(sendAndDrain(decoder, refused, 11, frame) == DecodeStatus::Unsupported);
+		{
+			const FFmpegWithoutMemory withoutMemory(most);
+			decoder.reset();
+		}
+		if (sendAndDrain(decoder, keyframe, 12, frame) == DecodeStatus::Ok) {
+			decoder.release(frame);
+		}
+		decoder.reset();
+		checkPlays(13);
+	}
+
+	// The frame received first outlives the contexts that were replaced. Its blocks are all
+	// predicted from nothing, which gives the middle grey.
+	const std::optional<Picture> kept = decoder.picture(first);
+	REQUIRE(kept);
+	const std::span<const uint8_t> luma(kept->planes[0],
+					    size_t{kept->strides[0]} * (kept->height - 1) + kept->width);
+	CHECK(luma.front() == 128);
+	CHECK(luma.back() == 128);
+	CHECK(decoder.heldFrames() == 1);
+}
+
+TEST_CASE("a picture the FFmpeg decoder refuses costs only the rest of its GOP", "[decode]")
+{
+	constexpr int64_t kLength = 6;
+	constexpr int64_t kRefused = 3;
+	const H264Picture run = flatH264Picture(20, 12);
+	const std::vector<uint8_t> refused = withConfig(flatH264Picture(512, 271));
+	const auto timeOf = [](int64_t frame) -> Nanoseconds {
+		return 1s + kFrameInterval * frame;
+	};
+	SourceBuffer buffer = makeBuffer();
+	buffer.setCodecConfig(VideoCodec::H264, run.config);
+	for (int64_t frame = 0; frame < 2 * kLength; ++frame) {
+		EncodedPacket packet;
+		packet.data = frame == kRefused ? refused : run.keyframe;
+		packet.pts = frame;
+		packet.dts = frame;
+		packet.time = timeOf(frame);
+		packet.keyframe = frame % kLength == 0;
+		buffer.push(packet);
+	}
+	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+	REQUIRE(clip.gops().size() == 2);
+
+	for (const int threads : kThreadCounts) {
+		CAPTURE(threads);
+		FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = threads});
+		DecodePlanner planner(decoder);
+		planner.load(clip);
+		for (int64_t frame = 0; frame < 2 * kLength; ++frame) {
+			CAPTURE(frame);
+			DecodeStatus expected = DecodeStatus::Ok;
+			if (frame >= kRefused && frame < kLength) {
+				// Two passes meet the refusal, and the planner makes no third.
+				expected = frame < kRefused + 2 ? DecodeStatus::Unsupported : DecodeStatus::InvalidData;
+			}
+			CHECK(planner.frameAt(timeOf(frame)).status == expected);
+		}
+		// A second thread tells of the refusal one packet later.
+		CHECK(planner.work().packetsSent == static_cast<uint64_t>(2 * (kRefused + threads) + kLength));
+
+		// With a second thread the pass leaves the GOP before it is told.
+		planner.load(clip);
+		REQUIRE(planner.frameAt(timeOf(kRefused - 1)).status == DecodeStatus::Ok);
+		CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::Ok);
+	}
+}
+
+#ifdef __linux__
+TEST_CASE("an FFmpeg decoder that cannot start its threads again costs no GOP", "[decode]")
+{
+	constexpr int64_t kLength = 4;
+	const H264Picture run = flatH264Picture(20, 12);
+	const std::vector<uint8_t> refused = withConfig(flatH264Picture(512, 271));
+	const auto timeOf = [](int64_t frame) -> Nanoseconds {
+		return 1s + kFrameInterval * frame;
+	};
+	SourceBuffer buffer = makeBuffer();
+	buffer.setCodecConfig(VideoCodec::H264, run.config);
+	for (int64_t frame = 0; frame < 2 * kLength; ++frame) {
+		EncodedPacket packet;
+		packet.data = frame == 1 ? refused : run.keyframe;
+		packet.pts = frame;
+		packet.dts = frame;
+		packet.time = timeOf(frame);
+		packet.keyframe = frame % kLength == 0;
+		buffer.push(packet);
+	}
+	FFmpegDecoder decoder;
+	DecodePlanner planner(decoder);
+	planner.load(buffer.clip(Nanoseconds::min(), Nanoseconds::max()));
+	REQUIRE(planner.frameAt(timeOf(1)).status == DecodeStatus::Unsupported);
+
+	// The next GOP, a good one, needs the run opened again. Charged to it, the second
+	// failure would give it up.
+	{
+		const tapeloop::test::NoNewThreads noThreads;
+		for (int request = 0; request < 3; ++request) {
+			CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::OutOfMemory);
+		}
+	}
+	CHECK(planner.frameAt(timeOf(kLength)).status == DecodeStatus::Ok);
+}
+#endif
 
 TEST_CASE("a damaged configuration fails the frames that need it, not the decoder", "[decode]")
 {

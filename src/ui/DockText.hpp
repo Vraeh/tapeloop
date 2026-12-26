@@ -22,12 +22,15 @@ void addResolutions(QComboBox &combo, const TextLookup &text);
 ReplayResolution resolutionAt(int index);
 int indexOfResolution(ReplayResolution resolution);
 
-// A folder or file name, or a message that may hold one, as the dock shows it: with
-// kLayoutMark in place of every control character, a newline among them, and of every
-// character isLayoutControl names, which could draw one row of a list as two or reorder what
-// it says. Only for showing; the name itself stays as it is.
+// The name of a folder, a file or a source, or a message that may hold one, as the dock
+// shows it: with kLayoutMark in place of every control character, a newline among them, of
+// every character isLayoutControl names and of the Arabic letter mark, which could draw one
+// row of a list as two or reorder what it says, and of what is not UTF-8. Only for showing;
+// the name itself stays as it is.
 inline constexpr char16_t kLayoutMark = u'\uFFFD';
 QString shownName(const std::string &name);
+// The same for a source, or that it has no name when nothing of it would be seen.
+QString shownSourceName(const std::string &name, const TextLookup &text);
 
 // text with a zero-width space after every kLongestWord characters without a space, so that
 // a label that wraps can break a long name there instead of growing as wide as the name.

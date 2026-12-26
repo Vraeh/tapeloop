@@ -35,6 +35,7 @@
 #endif
 
 using tapeloop::File;
+using tapeloop::RenameResult;
 using tapeloop::test::ClaimHookScope;
 using tapeloop::test::TempDirectory;
 
@@ -68,6 +69,18 @@ int refusingHook(std::string_view call, const std::filesystem::path &) noexcept
 		return renameError;
 	}
 	return call == "link" ? linkError : 0;
+}
+
+// The same, with every directory flush failing.
+int unflushedHook(std::string_view call, const std::filesystem::path &path) noexcept
+{
+	return call == "directory flush" ? EIO : refusingHook(call, path);
+}
+
+// The same, with the old name of a linked file staying.
+int keptNameHook(std::string_view call, const std::filesystem::path &path) noexcept
+{
+	return call == "unlink" ? EACCES : refusingHook(call, path);
 }
 
 // The status flags of the one descriptor this process has open on the file at path.
@@ -413,7 +426,7 @@ TEST_CASE("a rename replaces the file it lands on")
 	const auto published = dir.path() / "replay.tplp";
 	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
 	File(published, File::Mode::CreateNew).writeAt(0, pattern(60, 13));
-	tapeloop::renameFile(part, published);
+	CHECK(tapeloop::renameFile(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	File file(published, File::Mode::ReadOnly);
 	CHECK(readAll(file) == pattern(30, 12));
@@ -427,7 +440,7 @@ TEST_CASE("an exclusive rename leaves a file that has the name alone")
 	const auto published = dir.path() / "replay.tplp";
 	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
 	File(published, File::Mode::CreateNew).writeAt(0, pattern(60, 13));
-	CHECK_FALSE(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 	{
 		File kept(published, File::Mode::ReadOnly);
 		CHECK(readAll(kept) == pattern(60, 13));
@@ -435,7 +448,7 @@ TEST_CASE("an exclusive rename leaves a file that has the name alone")
 		CHECK(readAll(left) == pattern(30, 12));
 	}
 	std::filesystem::remove(published);
-	CHECK(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	{
 		File file(published, File::Mode::ReadOnly);
@@ -456,13 +469,13 @@ TEST_CASE("an exclusive rename claims the name with a link where it cannot renam
 	renameError = EINVAL;
 	linkError = 0;
 	const ClaimHookScope hook(refusingHook);
-	CHECK_FALSE(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 	{
 		File kept(published, File::Mode::ReadOnly);
 		CHECK(readAll(kept) == pattern(60, 13));
 	}
 	std::filesystem::remove(published);
-	CHECK(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	File file(published, File::Mode::ReadOnly);
 	CHECK(readAll(file) == pattern(30, 12));
@@ -482,16 +495,70 @@ TEST_CASE("an exclusive rename looks at the name where it can neither rename so 
 		linkError = refused;
 		const ClaimHookScope hook(refusingHook);
 		std::filesystem::create_symlink(dir.path() / "nothing", published);
-		CHECK_FALSE(tapeloop::renameIfFree(part, published));
+		CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 		CHECK(std::filesystem::is_symlink(published));
 		CHECK_FALSE(std::filesystem::exists(dir.path() / "nothing"));
 		std::filesystem::remove(published);
-		CHECK(tapeloop::renameIfFree(part, published));
+		CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 		CHECK_FALSE(std::filesystem::exists(part));
 		File file(published, File::Mode::ReadOnly);
 		CHECK(readAll(file) == pattern(30, 12));
 		CHECK_THROWS_AS(tapeloop::renameIfFree(part, dir.path() / "other.tplp"), std::system_error);
 	}
+}
+
+#endif
+
+#ifndef _WIN32
+
+TEST_CASE("a rename whose directory cannot be flushed is told apart from one that failed")
+{
+	TempDirectory dir;
+	const auto part = dir.path() / "replay.tplp.part";
+	const auto published = dir.path() / "replay.tplp";
+	const ClaimHookScope hook(unflushedHook);
+	const auto checkRenamed = [&] {
+		CHECK_FALSE(std::filesystem::exists(part));
+		File file(published, File::Mode::ReadOnly);
+		CHECK(readAll(file) == pattern(30, 12));
+	};
+	// Exclusively, with a link, and by looking at the name first.
+	for (const auto &[renameFails, linkFails] :
+	     std::initializer_list<std::pair<int, int>>{{0, 0}, {EINVAL, 0}, {EINVAL, EPERM}}) {
+		CAPTURE(renameFails, linkFails);
+		renameError = renameFails;
+		linkError = linkFails;
+		File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+		std::error_code flushError;
+		CHECK(tapeloop::renameIfFree(part, published, &flushError) == RenameResult::NotDurable);
+		CHECK(flushError == std::errc::io_error);
+		checkRenamed();
+		std::filesystem::remove(published);
+		CHECK_THROWS_AS(tapeloop::renameIfFree(part, published), std::system_error);
+	}
+	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+	std::error_code flushError;
+	CHECK(tapeloop::renameFile(part, published, &flushError) == RenameResult::NotDurable);
+	CHECK(flushError == std::errc::io_error);
+	checkRenamed();
+	CHECK_THROWS_AS(tapeloop::renameFile(part, published), std::system_error);
+	CHECK_THROWS_AS(tapeloop::syncDirectory(dir.path()), std::system_error);
+}
+
+TEST_CASE("a rename made with a link holds when the old name cannot be removed")
+{
+	TempDirectory dir;
+	const auto part = dir.path() / "replay.tplp.part";
+	const auto published = dir.path() / "replay.tplp";
+	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+	renameError = EINVAL;
+	linkError = 0;
+	const ClaimHookScope hook(keptNameHook);
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
+	CHECK(std::filesystem::exists(part));
+	std::filesystem::remove(part);
+	File file(published, File::Mode::ReadOnly);
+	CHECK(readAll(file) == pattern(30, 12));
 }
 
 #endif

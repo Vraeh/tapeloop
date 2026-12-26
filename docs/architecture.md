@@ -90,8 +90,15 @@ on it:
   second, which restarts captures that failed or whose source changed size, drops
   removed sources, collects the store's results and lets the library forget what the
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
-  its end and hands that to the UI thread. The AirComposition's, while it is on the
-  channel, hands what its signals noted and the deadline of a part to the UI thread.
+  its end and for the store to end a read. The AirComposition's, while it is on the
+  channel, watches for what its signals noted and the deadline of a part;
+- a callback of each of those two after libobs has drawn the program, which hands what
+  their ticks saw of the part on air to the UI thread.
+
+It waits for the pass because a transition places what it shows as it ticks: the pass
+that follows a cut made between the two could draw the new part out of place or not at
+all. That a read ended goes to the UI thread from the tick, as nothing on air changes
+for it.
 
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
@@ -168,9 +175,9 @@ lock is released, in the order the presses came.
 
 The AirComposition listens to the `channel_change`, `media_started`, `media_ended` and
 `transition_stop` signals, which come on whatever thread libobs raises them. Their
-handlers only note what they saw, under a mutex, and the composition's tick callback
-queues a task to the UI thread for it. The handlers make no libobs call while that
-mutex is held, because `channel_change` comes with libobs's channel lock held. A
+handlers only note what they saw, under a mutex, and the composition queues a task to
+the UI thread for it from the graphics thread. The handlers make no libobs call while
+that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
@@ -221,6 +228,10 @@ running, or once all it holds is older than the window because its encoder sends
 keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. While
 GOPs keep about the same size, adding a packet to the builder allocates nothing; each
 finished GOP is copied into a new Gop of exactly its size.
+
+The buffer refuses the packets that the reader of replay files would refuse for their
+`pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
+the next keyframe. Otherwise a replay could play from the buffer and not from disk.
 
 ### The memory budget
 
@@ -307,6 +318,15 @@ the stream, which only the pictures tell: a clip starts within the smaller of th
 and takes its own with its first picture. The size set is taken when a clip is loaded, so
 a changed setting leaves the one on screen alone.
 
+A GOP that is damaged is remembered as such while it is one of the kept GOPs, so it is
+not read on every frame. A GOP that could not be read for a reason that may pass, such
+as a file that did not open or memory running out, takes no kept slot and is read again
+after 250 ms, or four times what the read took, up to 30 s, so that a disk that takes
+seconds to fail does not keep the decode thread waiting. Once a second GOP fails in that
+time, the others wait too, but only as long as the last failed read took, 500 ms at
+least, so that a healthy part of the replay shows soon. That makes about four failed
+reads a second at most. GOPs that are still in memory are never held back.
+
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
 that it lost its device, the planner lets go of every frame and opens it again. A GOP
@@ -328,7 +348,10 @@ player and is used from one thread.
 FFmpegDecoder is the implementation. Given the LUID of a graphics adapter, it decodes
 with D3D11VA on its own device on that adapter, and copies each frame it holds into a
 texture of its own. Without one, on other platforms, or for a stream that adapter
-cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame threads.
+cannot decode, FFmpeg decodes on the CPU. Without a device it uses two frame threads,
+since encoders write H.264 pictures as one slice and slice threads have nothing to
+share. A frame then comes out one packet later, or when its GOP ends. With a device
+one thread decodes, without that delay.
 
 ### The GPU path and its fallback
 
@@ -363,6 +386,12 @@ has. With nothing on air, the current replay is cued: the replay source holds it
 clip paused on its first frame, for the dock's player and the controls, and nothing goes
 on the channel.
 
+The replay source holds one clip at a time, and going on to the next source loads the
+next clip. The picture on screen stays until that one has its first, however long its
+footage takes to read and decode, and goes at once with the replay. The intro gives way
+to a picture as well, since the first source is loaded as the intro starts, or again when
+the user changes which one is first, and waits paused until the intro is over.
+
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the
 replay is the current one, and look for its footage files then too. Until that ends the
@@ -371,7 +400,8 @@ put the replay on air later by itself. A press on a replay whose read failed is 
 as unreadable, and has it read again. So is one on a replay that was not saved, once the
 buffers let go of it, but it has nothing to read. The graphics thread's tick sees that a
 read ended and queues a UI task, which takes the result only if the replay is still the
-current one.
+current one. With another replay on air, from its intro to the end of the way back, the
+result waits and the clip loaded stays.
 
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one
@@ -379,8 +409,12 @@ before, and the way back to live goes through the "Back to live" transition. The
 transitions are private copies of the ones the user picked, made ahead of their first
 use. The intro and outro are private media or image sources, made once the store has
 found their files. A replay never waits for that: it goes on air without a part whose
-file is missing or still being looked for. If another source takes the channel, the
-composition leaves it and goes off air.
+file is missing or still being looked for. A video that had its time on air without showing
+a picture is reported to the dock. If OBS gave up on its file, or found no picture in it,
+the source is made again for the next replay, since OBS opens a file only when its source
+is made. One still opening, or that opened too late, is kept: made again, it would start
+over each time. The store looks for its file again too, so one deleted since counts as
+missing. If another source takes the channel, the composition leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 
