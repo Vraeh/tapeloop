@@ -105,7 +105,7 @@ thread, and the picture on screen follows when it is ready.
 
 The replay source can also be drawn on another thread, one of a plugin that takes a
 screenshot of it for instance, inside the graphics context and while the source ticks.
-`render()` shares what it needs with `tick()` under the player's lock. What draws the
+`render()` shares what it needs with `tick()` under the player's locks. What draws the
 pictures relies on the graphics context, which lets in one thread at a time, and not on
 which thread entered it.
 
@@ -359,8 +359,10 @@ On Windows, the plugin reads the adapter OBS renders on at load time and the rep
 source's decoders decode there. Their pictures go to SharedPictures: two NV12 textures
 shared between the decoder's device and OBS's, with a keyed mutex. The decoding thread
 publishes into them, and whichever thread draws the source latches the newest and draws
-it, inside the graphics context. When OBS rebuilds its device, the player hands the
-frame on screen over again.
+it, inside the graphics context. The textures are of one picture size. For another they
+are made again, and the picture on screen is set aside and drawn until a new one can
+take its place. Once they are, as after OBS rebuilds its device, the player hands over
+again the frame the playhead is on.
 
 If the shared textures cannot be prepared for the decoder's pictures, the player makes
 a new decoder that gives pictures in memory, picks the clip up at the frame the
@@ -388,9 +390,10 @@ on the channel.
 
 The replay source holds one clip at a time, and going on to the next source loads the
 next clip. The picture on screen stays until that one has its first, however long its
-footage takes to read and decode, and goes at once with the replay. The intro gives way
-to a picture as well, since the first source is loaded as the intro starts, or again when
-the user changes which one is first, and waits paused until the intro is over.
+footage takes to read and decode, and goes at once with the replay. The first source has
+the time of the intro to get its first picture: it is the one cued, or is loaded as the
+intro starts or when the user changes which one is first, and waits paused until the
+intro is over.
 
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the

@@ -209,8 +209,9 @@ replay is left out.
 
 Each source starts at its first frame at the speed the last one had. The next one
 follows when a clip plays forward to its end, and after the last the replay goes back
-to live. Changing the order or the Shown boxes while a replay plays affects what has
-not played yet.
+to live. The last picture of a source stays on screen until the next one has its first,
+so with a slow disk you may see it stand still. Changing the order or the Shown boxes
+while a replay plays affects what has not played yet.
 
 When you drag a row or change a Shown box, the whole list is saved with the scene
 collection as it then stands, without the missing sources. Sources that are not in the
