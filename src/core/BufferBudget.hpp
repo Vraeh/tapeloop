@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/MediaTime.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -20,6 +22,15 @@ uint64_t automaticBufferBudget(uint64_t physicalMemory) noexcept;
 // least half, as a replay from another computer may have GOPs of any size. Without a limit
 // there is none after it either.
 uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept;
+
+// What the audio of replays may hold at this bitrate, for as long as the longest buffer and
+// with the margin replayByteBudget gives video. Without a bitrate, as when no source is
+// chosen for the audio, it needs nothing.
+size_t audioByteNeed(int64_t bitrateKbps, Nanoseconds longestBuffer);
+// What the buffers may share of a budget once the audio has what it needs, nothing if it
+// needs all of it: audio is never let go of to save bytes. Without a limit there is none
+// after it either.
+uint64_t budgetBesideAudio(uint64_t budget, uint64_t audio) noexcept;
 
 // Above half of the computer's memory a budget leaves OBS and everything else running
 // short, and the setting says so.

@@ -2,15 +2,20 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "core/BufferBudget.hpp"
+#include "core/EncoderPolicy.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <numeric>
 #include <vector>
 
+using namespace std::chrono_literals;
+using tapeloop::audioByteNeed;
+using tapeloop::budgetBesideAudio;
 using tapeloop::budgetBesidePlayback;
 using tapeloop::bufferBudget;
 using tapeloop::shareBudget;
@@ -47,6 +52,48 @@ TEST_CASE("what playing a replay may hold leaves the buffers the rest of the bud
 	CHECK(budgetBesidePlayback(256 * kMiB, unlimited) == 128 * kMiB);
 	// Without a limit there is none to take from.
 	CHECK(budgetBesidePlayback(unlimited, 70 * kMiB) == unlimited);
+}
+
+TEST_CASE("the audio of replays needs its bitrate for the longest buffer, with the margin of video")
+{
+	CHECK(audioByteNeed(192, 60s) == 2'160'000);
+	CHECK(audioByteNeed(192, 300s) == 10'800'000);
+	CHECK(audioByteNeed(1, 1s) == 188);
+	CHECK(audioByteNeed(768, 60s) == 4 * audioByteNeed(192, 60s));
+	CHECK(audioByteNeed(192, 60s) == tapeloop::replayByteBudget(192, 60s));
+	// No source is chosen for it, or nothing is buffered.
+	CHECK(audioByteNeed(0, 300s) == 0);
+	CHECK(audioByteNeed(-1, 300s) == 0);
+	CHECK(audioByteNeed(192, 0s) == 0);
+	CHECK(audioByteNeed(192, -5s) == 0);
+	CHECK(audioByteNeed(std::numeric_limits<int64_t>::max(), 1s) ==
+	      tapeloop::replayByteBudget(std::numeric_limits<int64_t>::max(), 1s));
+}
+
+TEST_CASE("audio takes what it needs off the budget before the buffers share it")
+{
+	const uint64_t unlimited = std::numeric_limits<uint64_t>::max();
+	CHECK(budgetBesideAudio(256 * kMiB, 0) == 256 * kMiB);
+	CHECK(budgetBesideAudio(256 * kMiB, 10 * kMiB) == 246 * kMiB);
+	CHECK(budgetBesideAudio(256 * kMiB, 200 * kMiB) == 56 * kMiB);
+	// Nothing is left of one it needs whole.
+	CHECK(budgetBesideAudio(10 * kMiB, 10 * kMiB) == 0);
+	CHECK(budgetBesideAudio(10 * kMiB, 10 * kMiB + 1) == 0);
+	CHECK(budgetBesideAudio(10 * kMiB, unlimited) == 0);
+	CHECK(budgetBesideAudio(0, 0) == 0);
+	// Without a limit there is none to take from.
+	CHECK(budgetBesideAudio(unlimited, 10 * kMiB) == unlimited);
+	CHECK(budgetBesideAudio(unlimited, unlimited) == unlimited);
+
+	// The buffers and the audio together stay within the budget.
+	const std::vector<size_t> needs = {300 * kMiB, 100 * kMiB};
+	const uint64_t audio = audioByteNeed(192, 300s);
+	CHECK(shareBudget(needs, budgetBesideAudio(400 * kMiB + audio, audio)) == needs);
+	const std::vector<size_t> shares = shareBudget(needs, budgetBesideAudio(400 * kMiB, audio));
+	CHECK(shares[0] < needs[0]);
+	CHECK(shares[1] < needs[1]);
+	CHECK(shares[0] + shares[1] + audio <= 400 * kMiB);
+	CHECK(shareBudget(needs, budgetBesideAudio(audio - 1, audio)) == std::vector<size_t>{0, 0});
 }
 
 TEST_CASE("a budget above half of the computer's memory is not safe")

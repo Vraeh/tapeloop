@@ -3,6 +3,8 @@
 
 #include "core/BufferBudget.hpp"
 
+#include "core/EncoderPolicy.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -20,6 +22,20 @@ uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept
 		return budget;
 	}
 	return budget - std::min(budget / 2, playback);
+}
+
+size_t audioByteNeed(int64_t bitrateKbps, Nanoseconds longestBuffer)
+{
+	// A bitrate of zero counts as one there.
+	return bitrateKbps <= 0 ? 0 : replayByteBudget(bitrateKbps, longestBuffer);
+}
+
+uint64_t budgetBesideAudio(uint64_t budget, uint64_t audio) noexcept
+{
+	if (budget == std::numeric_limits<uint64_t>::max()) {
+		return budget;
+	}
+	return budget - std::min(budget, audio);
 }
 
 uint64_t bufferBudget(int64_t settingMiB, uint64_t physicalMemory) noexcept
