@@ -36,8 +36,13 @@ public:
 	// Resets the main canvas and returns what obs_reset_video returned.
 	static int resetCanvas(CanvasFormat format);
 
+protected:
+	// For a test case that has libobs lose allocations of its own, up to this many.
+	void allowLostAllocations(long count) noexcept { allocationsLost_ = count; }
+
 private:
 	long allocationsBefore_ = 0;
+	long allocationsLost_ = 0;
 };
 
 class AsyncMediaFixture : public ObsFixture {

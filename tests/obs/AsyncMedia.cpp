@@ -13,12 +13,11 @@
 #include <cstddef>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace tapeloop::test {
 namespace {
 
-constexpr uint32_t kWidth = 64;
-constexpr uint32_t kHeight = 36;
 constexpr int kOpeningTicks = 5;
 constexpr uint32_t kSoundRate = 48000;
 constexpr uint32_t kBlockFrames = 1024;
@@ -120,22 +119,22 @@ AsyncMedia &AsyncMedia::of(obs_source_t *source)
 	return *static_cast<AsyncMedia *>(obs_obj_get_data(source));
 }
 
-bool AsyncMedia::give(uint32_t color)
+bool AsyncMedia::give(uint32_t color, Size size)
 {
-	return carryOut(Order::Frame, color);
+	return carryOut(Order::Frame, color, size);
 }
 
 bool AsyncMedia::finish()
 {
-	return carryOut(Order::End);
+	return carryOut(Order::End, 0, {});
 }
 
 bool AsyncMedia::finishStopped()
 {
-	return carryOut(Order::StoppedEnd);
+	return carryOut(Order::StoppedEnd, 0, {});
 }
 
-bool AsyncMedia::carryOut(Order order, uint32_t color)
+bool AsyncMedia::carryOut(Order order, uint32_t color, Size size)
 {
 	std::unique_lock lock(mutex_);
 	if (order == Order::StoppedEnd ? !stoppedEnd_ : !playing_) {
@@ -143,6 +142,7 @@ bool AsyncMedia::carryOut(Order order, uint32_t color)
 	}
 	order_ = order;
 	color_ = color;
+	size_ = size;
 	changed_.notify_all();
 	changed_.wait(lock, [this] { return !order_; });
 	return true;
@@ -335,6 +335,7 @@ void AsyncMedia::run()
 		}
 		const Order order = *order_;
 		const uint32_t color = color_;
+		const Size size = size_;
 		if (order == Order::End) {
 			playing_ = false;
 			stoppedAt_ = os_gettime_ns();
@@ -342,7 +343,7 @@ void AsyncMedia::run()
 		stoppedEnd_ = false;
 		lock.unlock();
 		if (order == Order::Frame) {
-			output(color);
+			output(color, size);
 		} else {
 			obs_source_media_ended(source_);
 		}
@@ -352,15 +353,14 @@ void AsyncMedia::run()
 	}
 }
 
-void AsyncMedia::output(uint32_t color)
+void AsyncMedia::output(uint32_t color, Size size)
 {
-	std::array<uint32_t, size_t{kWidth} * kHeight> pixels;
-	pixels.fill(color);
+	std::vector<uint32_t> pixels(size_t{size.width} * size.height, color);
 	obs_source_frame frame = {};
 	frame.data[0] = reinterpret_cast<uint8_t *>(pixels.data());
-	frame.linesize[0] = kWidth * sizeof(uint32_t);
-	frame.width = kWidth;
-	frame.height = kHeight;
+	frame.linesize[0] = size.width * sizeof(uint32_t);
+	frame.width = size.width;
+	frame.height = size.height;
 	frame.timestamp = os_gettime_ns();
 	frame.format = VIDEO_FORMAT_RGBA;
 	frame.full_range = true;

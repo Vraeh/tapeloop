@@ -61,20 +61,33 @@ private:
 };
 
 #ifdef TAPELOOP_FILE_HOOK
-// Built only into the core tests: every File calls the hook before each write and each
-// flush, so that a test can follow their order, or cut one short by throwing. Null
-// removes it.
+// Test builds only: every File calls the hook before each write and each flush, so that a
+// test can follow their order, or cut one short by throwing. Null removes it.
 enum class FileStep {
 	Write,
 	Flush,
 };
 using FileHook = void (*)(FileStep step, uint64_t offset, size_t size);
 void setFileHook(FileHook hook) noexcept;
+
+// Test builds only. Called right before a file is opened with ReadOnly, so that a test can
+// keep whoever reads it waiting. Null removes it.
+using OpenHook = void (*)(const std::filesystem::path &path);
+void setOpenHook(OpenHook hook) noexcept;
 #endif
 
 // Makes a new or renamed entry of the directory durable. Windows has nothing to do here:
 // its renames are written through and its file creation is durable with the file.
 void syncDirectory(const std::filesystem::path &directory);
+
+#ifdef TAPELOOP_FILE_HOOK
+// Test builds only. Called with each directory syncDirectory flushed, so that a test can
+// see which entries were made durable, or fail the flush by throwing. Windows calls it
+// too, though it has nothing to flush, so that tests see the same calls on every
+// platform. Null removes it.
+using DirectorySyncHook = void (*)(const std::filesystem::path &directory);
+void setDirectorySyncHook(DirectorySyncHook hook) noexcept;
+#endif
 
 // Renames from to to, replacing to if it exists, and returns once the rename is durable.
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to);

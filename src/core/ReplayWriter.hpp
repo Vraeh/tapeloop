@@ -64,6 +64,10 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
+	// Set when this capture made new folders and the existing folder that holds them
+	// refused to be flushed, so they may not survive a power loss: why it refused. Empty
+	// otherwise.
+	std::string warning;
 };
 
 // Where the files of a replay are, for one played while they are being written: set once
@@ -146,7 +150,8 @@ private:
 		std::unordered_map<GopKey, Place, GopKeyHash> written;
 	};
 
-	void prepareFolder();
+	// Returns the warning of WrittenReplay.
+	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
 	// Fills in where the GOPs of the source landed.
 	void writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written);
@@ -229,6 +234,9 @@ struct SegmentFile {
 // case sensitive, names that differ only in case are still looked up apart, so the
 // lookups can be more than the files that exist.
 std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index);
+
+// Whether every file that holds GOPs of the replay is there.
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index);
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
 // The segment files scans have looked up so far, so that a test can bound what a scan

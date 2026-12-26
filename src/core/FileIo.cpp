@@ -66,6 +66,32 @@ void beforeStep(FileStep step, uint64_t offset, size_t size)
 	}
 }
 
+std::atomic<OpenHook> &openHook() noexcept
+{
+	static std::atomic<OpenHook> hook{nullptr};
+	return hook;
+}
+
+void beforeReading(const std::filesystem::path &path)
+{
+	if (const OpenHook hook = openHook().load()) {
+		hook(path);
+	}
+}
+
+std::atomic<DirectorySyncHook> &directorySyncHook() noexcept
+{
+	static std::atomic<DirectorySyncHook> hook{nullptr};
+	return hook;
+}
+
+void afterDirectorySync(const std::filesystem::path &directory)
+{
+	if (const DirectorySyncHook hook = directorySyncHook().load()) {
+		hook(directory);
+	}
+}
+
 std::atomic<ClaimHook> &claimHook() noexcept
 {
 	static std::atomic<ClaimHook> hook{nullptr};
@@ -90,6 +116,10 @@ bool failedByHook(std::string_view call, const std::filesystem::path &path)
 }
 
 #else
+
+void beforeReading(const std::filesystem::path &) noexcept {}
+
+void afterDirectorySync(const std::filesystem::path &) noexcept {}
 
 bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
@@ -135,8 +165,8 @@ int openFile(const std::filesystem::path &path, int flags)
 // A non-blocking open of a file under a lease fails at once while the kernel asks the
 // holder to let go, and NFS and Samba servers take leases for the clients that have a
 // file open. A blocking open would wait for as long as the kernel gives the holder, 45 s
-// by default, and Put on air can open a manifest on the UI thread, so the open is tried
-// again for this long at most.
+// by default, with the captures behind it waiting too, so the open is tried again for
+// this long at most.
 constexpr auto kLeaseBreakWait = std::chrono::seconds(2);
 constexpr auto kLeaseRetryEvery = std::chrono::milliseconds(10);
 
@@ -183,6 +213,16 @@ int openRegularFile(const std::filesystem::path &path, int flags)
 void setFileHook(FileHook hook) noexcept
 {
 	fileHook().store(hook);
+}
+
+void setOpenHook(OpenHook hook) noexcept
+{
+	openHook().store(hook);
+}
+
+void setDirectorySyncHook(DirectorySyncHook hook) noexcept
+{
+	directorySyncHook().store(hook);
 }
 #endif
 
@@ -293,6 +333,9 @@ File::File(const std::filesystem::path &path, Mode mode)
 	// read, or written in place, are opened as before.
 	const DWORD flags = mode == Mode::CreateNew ? FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
 						    : FILE_ATTRIBUTE_NORMAL;
+	if (mode == Mode::ReadOnly) {
+		beforeReading(path);
+	}
 	HANDLE handle = mode == Mode::CreateNew && failedByHook("create", path)
 				? INVALID_HANDLE_VALUE
 				: CreateFileW(path.c_str(), access, share, nullptr, disposition, flags, nullptr);
@@ -387,7 +430,10 @@ void File::close() noexcept
 	}
 }
 
-void syncDirectory(const std::filesystem::path &) {}
+void syncDirectory(const std::filesystem::path &directory)
+{
+	afterDirectorySync(directory);
+}
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
 {
@@ -423,6 +469,9 @@ File::File(const std::filesystem::path &path, Mode mode)
 		flags = O_RDWR | O_CREAT | O_EXCL;
 	} else if (mode == Mode::ReadWrite) {
 		flags = O_RDWR;
+	}
+	if (mode == Mode::ReadOnly) {
+		beforeReading(path);
 	}
 	if (mode == Mode::CreateNew && failedByHook("create", path)) {
 		throwErrno("cannot open", &path);
@@ -532,6 +581,7 @@ void syncDirectory(const std::filesystem::path &directory)
 		throw std::system_error(error, std::generic_category(),
 					describe("cannot flush the directory", directory));
 	}
+	afterDirectorySync(directory);
 }
 
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)

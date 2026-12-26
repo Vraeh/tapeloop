@@ -18,7 +18,18 @@ namespace tapeloop {
 enum class AirPhase { Live, Intro, Source, Outro };
 
 // Why a replay did not go on air, for what the user can act on.
-enum class AirRefusal { None, ChannelBusy, Unreadable, Damaged };
+enum class AirRefusal {
+	None,
+	ChannelBusy,
+	Unreadable,
+	Damaged,
+	// None of its shown sources has anything to play, or none could be loaded.
+	CannotPlay,
+	// Another press while a replay is on air.
+	AlreadyOnAir,
+	// Its index is still being read from disk.
+	NotReady,
+};
 
 struct AirConfig {
 	bool intro = false;
@@ -59,6 +70,9 @@ public:
 	AirPhase phase() const noexcept { return phase_; }
 	// The source on air during the Source phase, empty otherwise.
 	std::string_view source() const noexcept { return source_; }
+	// The source that goes on air should the intro end now, for the caller to have it ready.
+	// Empty outside the Intro phase, and while the list shows none the replay has a clip of.
+	std::string_view afterIntro() const noexcept;
 	// Changes every time a part goes on air or the replay goes back to live.
 	uint64_t token() const noexcept { return token_; }
 	// The rate the sources play at, in thousandths of real time as the Playhead keeps

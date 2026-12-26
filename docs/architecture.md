@@ -72,7 +72,10 @@ object is gone.
 
 Capture calls are never made from inside a render callback or with the graphics
 context entered. SourceCapture's `stop()` waits, polling, until libobs has stopped its
-output.
+output, for five seconds at most. After an encoder error libobs can wait on itself
+forever, so an output still running by then is left: the capture takes its source off
+the view and its buffer away from the output, gives the output the view and the encoder,
+and never touches the three again. The next start makes new ones.
 
 ### Graphics thread
 
@@ -87,14 +90,27 @@ on it:
   second, which restarts captures that failed or whose source changed size, drops
   removed sources, collects the store's results and lets the library forget what the
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
-  its end and hands that to the UI thread. The AirComposition's, while it is on the
-  channel, hands what its signals noted, the deadline of a part and the first frame of
-  a video outro to the UI thread;
+  its end and for the store to end a read. The AirComposition's, while it is on the
+  channel, watches for what its signals noted, the deadline of a part and the first
+  frame of a video outro;
 - the AirComposition's render callback, which draws a video outro off air while the cut
-  to it waits, so that the cut never shows the last picture of the play before.
+  to it waits, so that the cut never shows the last picture of the play before;
+- a callback of each of those two after libobs has drawn the program, which hands what
+  their ticks saw of the part on air to the UI thread.
+
+It waits for the pass because a transition places what it shows as it ticks: the pass
+that follows a cut made between the two could draw the new part out of place or not at
+all. That a read ended goes to the UI thread from the tick, as nothing on air changes
+for it.
 
 Decoding never runs here: a frame takes as long as it takes on the player's own
 thread, and the picture on screen follows when it is ready.
+
+The replay source can also be drawn on another thread, one of a plugin that takes a
+screenshot of it for instance, inside the graphics context and while the source ticks.
+`render()` shares what it needs with `tick()` under the player's lock. What draws the
+pictures relies on the graphics context, which lets in one thread at a time, and not on
+which thread entered it.
 
 ### Encoder threads
 
@@ -105,27 +121,45 @@ packet's data belongs to the encoder and is only valid during the call. On an en
 error, or a packet that cannot be stored, it sets an atomic flag and stops the output;
 the UI thread's poll sees the flag and restarts or reports.
 
-Apart from the atomic flags in CaptureTarget, SourceBuffer is the one structure shared
-with the encoder thread. A mutex guards its ring of GOPs. Readers cut clips that share
-the GOPs (`shared_ptr<const Gop>`), so eviction never invalidates a clip.
+Two structures are shared with the encoder thread. A CaptureTarget, which the capture and
+its output both own, has the atomic flags and the pointer to the buffer; its mutex lets
+the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
+the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
+eviction never invalidates a clip.
 
-### The store's thread
+### The store's two threads
 
 ReplayStore runs every write of a replay or its tags and every folder scan on one
 thread of its own at low I/O priority, one job at a time in the order they were asked
 for. The UI thread asks for jobs and collects their results with `poll()`. ReplayWriter
 is used only on this thread.
 
+A second thread reads what the UI thread must not wait for: the index of a replay whose
+footage is not in the buffers, and whether the file of an intro or outro is there. It
+runs at normal priority, because someone is about to press "Put on air". Jobs and reads
+do not wait for each other, so a replay can be picked and put on air while another one
+is being saved or a folder is being scanned. No lock is needed between them: a finished
+replay's files are not replaced, and a tag edit only writes the manifest's tag slots,
+which reading the index does not use. Reads run one at a time, the indexes ahead of the
+intros and outros, and one that nobody holds any more when its turn comes is skipped.
+If the folder of an intro or outro does not answer, an index still waits for the one
+look already under way.
+
 ### Each player's decoding thread
 
-Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on
-it, so whatever device the decoder opens is opened there, and the decode planner and
-the GopReader that reads GOPs from disk belong to it. Controls and `load()` may come
-from any thread. Controls go into a fixed array of commands under a mutex. A load
-waits beside the array, under the same mutex, with its place among the commands, and
-replaces a load still waiting. The next tick applies them all to the playhead in that
-order. Pictures in memory come back through three buffers (one being filled, one being
-drawn, one ready); pictures on the GPU go through GpuPictures.
+Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on it,
+so whatever device the decoder opens is opened there, and the decode planner and the
+GopReader that reads GOPs from disk belong to it. Controls and `load()` may come from
+any thread. Controls go into a fixed array of commands under a mutex. Seeks measured
+from the start of the clip, as the dock's are, share one place when they come in a row:
+the last one replaces the one before, unless a load came between them. A control that
+finds the array full, as when OBS does not tick for a while, is dropped, and the log
+says so at most once a minute. Letting go of a scrub is never dropped: the array keeps
+room for one release of each hold. A load waits beside the array, under the same mutex,
+with its place among the commands, and replaces a load still waiting. The next tick
+applies them all to the playhead in that order. Pictures in memory come back through
+three buffers (one being filled, one being drawn, one ready); pictures on the GPU go
+through GpuPictures.
 
 ### The export thread
 
@@ -144,9 +178,9 @@ lock is released, in the order the presses came.
 
 The AirComposition listens to the `channel_change`, `media_started`, `media_ended` and
 `transition_stop` signals, which come on whatever thread libobs raises them. Their
-handlers only note what they saw, under a mutex, and the composition's tick callback
-queues a task to the UI thread for it. The handlers make no libobs call while that
-mutex is held, because `channel_change` comes with libobs's channel lock held. A
+handlers only note what they saw, under a mutex, and the composition queues a task to
+the UI thread for it from the graphics thread. The handlers make no libobs call while
+that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
@@ -164,6 +198,29 @@ allow, then x264. The capture's output, an encoded video output the plugin regis
 load, gives the SourceBuffer the codec's configuration when it starts, then every
 packet.
 
+A view takes video memory, so before creating one the CaptureManager asks a
+ViewMemoryGate, with an estimate of what the view and the textures queued for its
+encoder take and of the video memory left to OBS. The second comes from Windows, when
+OBS renders with Direct3D 11. Where it is unknown, as on other systems, only failures
+count. The gate gives one of three answers:
+
+- Start, when the view fits: it leaves 128 MiB free, counting what the one it replaces
+  gives back, or takes no more than that one.
+- Rehearse, when it does not fit but takes at most 96 MiB, or no more than the last view
+  that ran for the source. ViewRehearsal creates the same textures, all at once, and
+  releases them, and the view is created only if that worked. A view that fits is
+  rehearsed too when its source's last try failed, or for five minutes after any source
+  failed.
+- Wait, for any other view that does not fit, which is looked at again every 10 seconds,
+  or sooner if the source's size or the settings change.
+
+A source that failed also waits, 10 seconds at first and twice as long after each
+failure of a view with the same estimate, up to five minutes, or less if enough memory
+is freed. After three views in a row that failed although their rehearsal worked, it
+waits until the buffers start again, or until the source is unticked and ticked again.
+The gate never stops a running capture, but a source that changes size restarts its
+capture, which asks again.
+
 A GopBuilder groups packets into GOPs, each starting at a keyframe. A finished Gop is
 immutable and carries its codec, H.264 or HEVC, and a shared copy of the codec
 configuration. The SourceBuffer keeps a ring of them, bounded by a time window and a
@@ -179,6 +236,22 @@ can set in MiB. When what the buffers need for their windows exceeds the budget,
 gets a share in proportion to its need. The user guide has the details under [Settings
 and the RAM budget](user-guide.md#settings-and-the-ram-budget).
 
+The replay loaded in the player, cued or on air, takes its part first. Once a second
+the UI thread's poll works out the most compressed video that playing it may hold
+besides the buffers: its GOPs no longer in memory, up to the size of the read cache,
+the chunk they are read through, and one more GOP, which the player may keep after its
+buffer drops it. The figure does not follow what the cache holds at each moment, so
+scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
+taken without looking at the disk. A replay copied from elsewhere may give any size, so
+each GOP counts for at most the size of the cache, and the buffers always keep at least
+half of the budget. Both bound what is set aside, not what the replay holds: one with
+GOPs larger than the cache, or one that needs more than half of a small budget, can take
+the total over the budget. Decoded pictures are not counted.
+
+Captures waiting to be written can keep up to a quarter of the whole budget on top of what
+the buffers and the player share, and the ones that are never dropped can keep more, as
+the next section explains.
+
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
@@ -190,9 +263,17 @@ stored yet to the source's open segment, flushes, writes the replay's manifest u
 temporary name and renames it. A GOP already stored by an earlier capture is not
 written again. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played meanwhile finds every GOP in the buffer or in a file. Once written, a
-replay holds no picture in memory. The file layout is in
+replay played while it is written finds every GOP in memory or in a file. Once written,
+a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
+
+When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
+the buffers have already let go of. After each capture and at each poll, the
+CaptureManager has the store check how much dropping them would free, and past a quarter
+of the budget the store drops some of the older ones. A dropped replay is never saved,
+and it plays only what the buffers still hold of it. The capture being written, the
+newest one and the one of the replay that plays are never dropped, and while the disk
+stalls each can keep as much as the buffers do.
 
 ### Reading back
 
@@ -212,22 +293,35 @@ Playhead is deterministic and never reads a clock: it is moved by the elapsed ti
 is given. Speeds are in thousandths of real time, from 50 to 4000, negative for
 reverse. Stepping pauses and moves by whole frames. Scrubbing runs at half speed for
 the first 250 ms it is held, then speeds up to four times real time at 1500 ms. The
-speed presets that the faster and slower controls move between are 250, 500, 750, 1000
-and 2000.
+hotkeys and the dock's buttons can hold a scrub at the same time: it goes the way of the
+latest hold still there and ends with the last one, or when a clip is loaded. Each new
+hold and each change of direction begins the speeding up again. The speed presets that
+the faster and slower controls move between are 250, 500, 750, 1000 and 2000.
 
 ### The decode planner
 
 DecodePlanner decides what to feed a FrameDecoder so that the frame the playhead is on
 is ready. Decoding starts at the keyframe of that frame's GOP and goes no further than
-needed. The decoded frames of the last GOPs are kept, by default two GOPs within
-512 MiB, so stepping back costs nothing while they fit. Playing in reverse decodes the
-previous GOP ahead of time. A GOP is read from its source when a pass over it starts.
+needed. The decoded frames of the last two GOPs are kept, within a cap in bytes, so
+stepping back costs nothing while they fit. Playing in reverse decodes the previous GOP
+ahead of time. A GOP is read from its source when a pass over it starts.
+
+The cap is 512 MiB unless the settings say otherwise, and never more than a quarter of
+the memory the frames live in or 4 GiB, nor less than 128 MiB. A discrete adapter keeps
+the frames it decodes in its own video memory; an integrated one, and the CPU path, keep
+them in system memory. So does a decoder asked for the GPU when the adapter cannot decode
+the stream, which only the pictures tell: a clip starts within the smaller of the two caps
+and takes its own with its first picture. The size set is taken when a clip is loaded, so
+a changed setting leaves the one on screen alone.
 
 Runs, the stretches of a buffer from one start of its encoder, are told apart by their
 codec and configuration bytes. A new run reopens the decoder. When a decoder reports
-that it lost its device, the planner lets go of every frame and opens it again. Once
-warm, the planner allocates nothing unless a GOP is longer than any before it. It runs
-on the caller's thread, which in the plugin is the player's decoding thread.
+that it lost its device, the planner lets go of every frame and opens it again. A GOP
+the decoder refuses something in is tried until two passes in a row fail at the same
+place, or four in all. Each time the playhead turns round it is tried again: once if it
+fails where it last did, and four times at most. Once warm, the planner allocates
+nothing unless a GOP is longer than any before it. It runs on the caller's thread, which
+in the plugin is the player's decoding thread.
 
 ### Decoders
 
@@ -248,8 +342,9 @@ cannot decode, FFmpeg decodes on the CPU. It uses slice threads, never frame thr
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
 source's decoders decode there. Their pictures go to SharedPictures: two NV12 textures
 shared between the decoder's device and OBS's, with a keyed mutex. The decoding thread
-publishes into them, and the graphics thread latches the newest and draws it. When OBS
-rebuilds its device, the player hands the frame on screen over again.
+publishes into them, and whichever thread draws the source latches the newest and draws
+it, inside the graphics context. When OBS rebuilds its device, the player hands the
+frame on screen over again.
 
 If the shared textures cannot be prepared for the decoder's pictures, the player makes
 a new decoder that gives pictures in memory, picks the clip up at the frame the
@@ -270,29 +365,51 @@ source that has a clip, in the order of the sequence, then the outro, then live.
 next part starts once the clip played forward to its end. Each source starts from the
 first frame of its clip at the speed the one before had, and the first one at real
 time. The first source of a cued replay instead goes on from where its playhead stands,
-forward at the speed it has. With nothing on air, the current replay is cued: the
-replay source holds its first clip paused on its first frame, for the dock's player and
-the controls, and nothing goes on the channel.
+or from its first frame when the playhead stands on the last, forward at the speed it
+has. With nothing on air, the current replay is cued: the replay source holds its first
+clip paused on its first frame, for the dock's player and the controls, and nothing goes
+on the channel.
 
-AirComposition puts the parts on the channel. The first part enters through the "Going
-on air" transition when nothing was on air, each later part cuts from the one before,
-and the way back to live goes through the "Back to live" transition. The cut to a video
-outro waits until it has its first frame, for a second at most, and the replay stays on
-air until then. An outro still without one starts over once it is on air, so one of sound
-alone is heard from its start. The transitions are private copies of the ones the user
-picked, made ahead of their first use. The intro and outro are private media or image
-sources. If another source takes the channel, the composition leaves it and goes off air.
+The replay source holds one clip at a time, and going on to the next source loads the
+next clip. The picture on screen stays until that one has its first, however long its
+footage takes to read and decode, and goes at once with the replay. The intro gives way
+to a picture as well, since the first source is loaded as the intro starts, or again when
+the user changes which one is first, and waits paused until the intro is over.
+
+A replay whose footage is still in the buffers has its index in memory. One saved a
+while ago or found on disk does not, so the sequence has the store read it once the
+replay is the current one, and look for its footage files then too. Until that ends the
+replay is neither cued nor goes on air: a press is refused as not ready, and does not
+put the replay on air later by itself. A press on a replay whose read failed is refused
+as unreadable, and has it read again. So is one on a replay that was not saved, once the
+buffers let go of it, but it has nothing to read. The graphics thread's tick sees that a
+read ended and queues a UI task, which takes the result only if the replay is still the
+current one. With another replay on air, from its intro to the end of the way back, the
+result waits and the clip loaded stays.
+
+AirComposition puts the parts on the channel. The first part enters through the
+"Going on air" transition when nothing was on air, each later part cuts from the one
+before, and the way back to live goes through the "Back to live" transition. The cut
+to a video outro waits until it has its first frame, for a second at most, and the
+replay stays on air until then. An outro still without one starts over once it is on
+air, so one of sound alone is heard from its start. The transitions are private copies
+of the ones the user picked, made ahead of their first use. The intro and outro are
+private media or image sources, made once the store has found their files. A replay
+never waits for that: it goes on air without a part whose file is missing or still
+being looked for. If another source takes the channel, the composition leaves it and
+goes off air.
 
 What the sequence answers, all on the UI thread:
 
 | Event | What happens |
 |---|---|
-| Scene collection changing, scripting shutdown | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
-| Scene collection changed | The sequence opens and cues the current replay |
+| Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
+| Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
-| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends |
+| Exit | The composition releases the sources it made, which belong to other modules, then the manager ends if it has not yet, and writes the tags edited since |
 
 Of the other frontend events, streaming and recording starting and stopping go to the
 CaptureManager, which can start and stop the buffers with them. The end of OBS's
@@ -304,10 +421,11 @@ profile change loads the bindings again.
 | Suite | Folder | What it covers | Runs in CI as |
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
+| Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
-| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui` |
+| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests) gives the commands for the core presets,
@@ -315,11 +433,13 @@ the fuzzers, the libobs harness on Linux and clang-tidy over the core. What it d
 cover follows.
 
 The core tests, the libobs harness and the dock tests are each a CMake project of their
-own with their own presets; the fuzzers and coverage are presets of the core tests. All
-build into `build_tests/<preset>` at the top of the checkout. The core tests build
-`src/core` with counters and a file hook that the tests read, so their library is not
-the one the plugin links. The fuzz preset is the only core preset that builds FFmpeg
-and `src/decode`, for the decode and export fuzzers.
+own with their own presets; the fuzzers and coverage are presets of the core tests. The
+plugin tests are part of the core tests' project, and every preset that runs the core
+tests runs them too; the fuzz preset leaves them out. All build into
+`build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
+counters and a file hook that the tests read, so their library is not the one the plugin
+links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
+the decode and export fuzzers.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That
@@ -333,6 +453,8 @@ set Qt's offscreen platform themselves:
 cd tests/ui
 cmake --workflow --preset linux-ui
 ```
+
+The `linux-ui-asan` preset runs them with ASan and UBSan.
 
 The libobs harness on Windows builds against the libobs in `.deps`, which the plugin's
 configure builds with its Direct3D 11 renderer and obs-x264 when asked. It needs the

@@ -15,6 +15,8 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using tapeloop::Clip;
@@ -71,6 +73,40 @@ FoundReplay damaged(const std::string &name)
 	return found;
 }
 
+std::string repeated(std::string_view text, size_t times)
+{
+	std::string out;
+	for (size_t i = 0; i < times; ++i) {
+		out += text;
+	}
+	return out;
+}
+
+std::string utf8(char32_t code)
+{
+	if (code < 0x80) {
+		return std::string(1, static_cast<char>(code));
+	}
+	if (code < 0x800) {
+		return {static_cast<char>(0xC0 | (code >> 6)), static_cast<char>(0x80 | (code & 0x3F))};
+	}
+	if (code < 0x10000) {
+		return {static_cast<char>(0xE0 | (code >> 12)), static_cast<char>(0x80 | ((code >> 6) & 0x3F)),
+			static_cast<char>(0x80 | (code & 0x3F))};
+	}
+	return {static_cast<char>(0xF0 | (code >> 18)), static_cast<char>(0x80 | ((code >> 12) & 0x3F)),
+		static_cast<char>(0x80 | ((code >> 6) & 0x3F)), static_cast<char>(0x80 | (code & 0x3F))};
+}
+
+std::vector<std::string> numbered(std::string_view prefix, size_t count)
+{
+	std::vector<std::string> names;
+	for (size_t i = 0; i < count; ++i) {
+		names.push_back(std::string(prefix) + (i < 10 ? "0" : "") + std::to_string(i));
+	}
+	return names;
+}
+
 } // namespace
 
 TEST_CASE("ReplayLibrary lists replays newest first and plays the newest unless one is picked")
@@ -110,7 +146,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 	}
 	const ReplayCapture capture = captureAt(20);
 	const FoundReplay found = foundAt(30, {"goals", "fouls"});
-	for (size_t skip = 0; skip < 40; ++skip) {
+	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		ReplayLibrary library;
 		const uint64_t kept = library.addCaptured(captureAt(10), "Liga");
@@ -119,6 +155,7 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 		uint64_t captured = 0;
 		uint64_t added = 0;
 		bool failed = false;
+		bool triggered = false;
 		{
 			tapeloop::test::AllocationFailure failure(skip);
 			try {
@@ -127,19 +164,70 @@ TEST_CASE("ReplayLibrary is unchanged when adding fails")
 			} catch (const std::bad_alloc &) {
 				failed = true;
 			}
+			triggered = failure.triggered();
 		}
+		CHECK(failed == triggered);
 		if (failed && captured == 0) {
 			CHECK(library.list() == std::vector<uint64_t>{kept});
 			CHECK(library.current() == kept);
+			// Its id is not taken for one the library has.
+			FoundReplay again = foundAt(20);
+			again.id = capture.id;
+			CHECK(library.addFound(again) != 0);
 		} else if (failed) {
 			CHECK(library.list() == std::vector<uint64_t>{captured, kept});
 			CHECK(library.tags().size() == 1);
+			// The tag list and its index agree.
+			CHECK(library.createTag("GOALS"));
+			// Its manifest is not taken for one the library has.
+			FoundReplay unread = found;
+			unread.intact = false;
+			CHECK(library.addFound(unread) != 0);
+			CHECK(library.addFound(found) != 0);
 		} else {
 			REQUIRE(added != 0);
 			CHECK(library.find(added)->capturedAt == wallClock(30));
 			CHECK(library.tags().size() == 3);
+			CHECK_FALSE(library.createTag("GOALS"));
 		}
 		CHECK(library.find(kept)->capturedAt == wallClock(10));
+		if (!failed) {
+			break;
+		}
+	}
+}
+
+TEST_CASE("ReplayLibrary is unchanged when tagging fails")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		ReplayLibrary library;
+		const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+		REQUIRE(library.createTag("goals"));
+		bool failed = false;
+		bool triggered = false;
+		{
+			tapeloop::test::AllocationFailure failure(skip);
+			try {
+				library.addTag(replay, "Saves from the line");
+			} catch (const std::bad_alloc &) {
+				failed = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK(failed == triggered);
+		if (!failed) {
+			CHECK(library.tagsOf(replay).size() == 1);
+			CHECK_FALSE(library.createTag("SAVES FROM THE LINE"));
+			break;
+		}
+		CHECK(library.tags().size() == 1);
+		CHECK(library.tagsOf(replay).empty());
+		// The tag list and its index agree.
+		CHECK(library.createTag("SAVES FROM THE LINE"));
 	}
 }
 
@@ -214,16 +302,18 @@ TEST_CASE("ReplayLibrary puts on a replay only the tags its file has room for")
 {
 	ReplayLibrary library;
 	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
-	for (char name = 'a'; name < 'e'; ++name) {
-		CHECK(library.addTag(replay, std::string(992, name)));
+	// Tags of 64 characters of four bytes each, 264 bytes with their record's head: a
+	// slot has room for 15.
+	for (char32_t code = 0x1F600; code < 0x1F60F; ++code) {
+		CHECK(library.addTag(replay, repeated(utf8(code), 64)));
 	}
-	CHECK_FALSE(library.addTag(replay, std::string(992, 'e')));
-	CHECK(library.tagsOf(replay).size() == 4);
-	CHECK(library.tags().size() == 4);
+	CHECK_FALSE(library.addTag(replay, repeated(utf8(0x1F60F), 64)));
+	CHECK(library.tagsOf(replay).size() == 15);
+	CHECK(library.tags().size() == 15);
 	CHECK(library.addTag(replay, "short"));
 	// Another replay has room of its own.
 	const uint64_t other = library.addCaptured(captureAt(20), "Liga");
-	CHECK(library.addTag(other, std::string(992, 'e')));
+	CHECK(library.addTag(other, repeated(utf8(0x1F60F), 64)));
 }
 
 TEST_CASE("ReplayLibrary keeps tag names tidy and tells them apart regardless of case")
@@ -247,6 +337,302 @@ TEST_CASE("ReplayLibrary keeps tag names tidy and tells them apart regardless of
 	CHECK(library.removeTag(replay, " goals"));
 	CHECK(library.deleteTag("gOaLs"));
 	CHECK(library.tags().empty());
+	CHECK(library.createTag("GOALS"));
+	CHECK(library.addTag(replay, "goals"));
+	CHECK(library.tagsOf(replay)[0] == "GOALS");
+}
+
+TEST_CASE("ReplayLibrary refuses tag names that are not UTF-8")
+{
+	ReplayLibrary library;
+	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+	// A lone continuation byte, a lead byte without its continuation, an overlong slash,
+	// a surrogate, and a code point past U+10FFFF.
+	for (const std::string_view name :
+	     {"a\x80z", "goal\xC3", "a\xC0\xAFz", "a\xED\xA0\x80z", "a\xF4\x90\x80\x80z"}) {
+		CAPTURE(name);
+		CHECK_FALSE(library.createTag(name));
+		CHECK_FALSE(library.addTag(replay, name));
+	}
+	CHECK(library.tags().empty());
+	CHECK(library.createTag("F\xC3\xBAtbol \xE2\x9A\xBD"));
+	CHECK(library.addTag(replay, "\xF0\x9F\x8E\xA5"));
+	CHECK(library.tags().size() == 2);
+}
+
+TEST_CASE("ReplayLibrary refuses tag names with characters that change how text is laid out")
+{
+	ReplayLibrary library;
+	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+	const char32_t layout[] = {0x200E, 0x200F, 0x2028, 0x2029, 0x202A, 0x202B, 0x202C,
+				   0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069};
+	for (const char32_t code : layout) {
+		CAPTURE(static_cast<unsigned>(code));
+		CHECK_FALSE(library.createTag("goal" + utf8(code) + "s"));
+		CHECK_FALSE(library.addTag(replay, utf8(code) + "goals"));
+	}
+	// So does any control character.
+	for (const std::string_view name : {"line\nbreak", "bell\x07", "\x1F", "del\x7F"}) {
+		CAPTURE(name);
+		CHECK_FALSE(library.createTag(name));
+	}
+	CHECK(library.tags().empty());
+	const char32_t neighbors[] = {0x200D, 0x2010, 0x2027, 0x202F, 0x2065, 0x206A};
+	for (const char32_t code : neighbors) {
+		CHECK(library.createTag("goal" + utf8(code)));
+	}
+	CHECK(library.tags().size() == 6);
+}
+
+TEST_CASE("ReplayLibrary takes tag names of up to 64 characters in any script")
+{
+	ReplayLibrary library;
+	CHECK(library.createTag(repeated("a", 64)));
+	CHECK_FALSE(library.createTag(repeated("b", 65)));
+	// Characters, not bytes: two bytes each in Spanish, four in emoji.
+	CHECK(library.createTag(repeated("\xC3\xB1", 64)));
+	CHECK_FALSE(library.createTag(repeated("\xC3\x91", 65)));
+	CHECK(library.createTag(repeated("\xF0\x9F\x8E\xA5", 64)));
+	CHECK_FALSE(library.createTag(repeated("\xF0\x9F\x8E\xA4", 65)));
+	// The spaces trimmed around a name do not count.
+	CHECK(library.createTag("  " + repeated("c", 64) + "\t"));
+	CHECK(library.tags().size() == 4);
+	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+	CHECK_FALSE(library.addTag(replay, repeated("d", 65)));
+	CHECK(library.addTag(replay, repeated("d", 64)));
+}
+
+TEST_CASE("ReplayLibrary puts at most 32 tags on a replay")
+{
+	ReplayLibrary library;
+	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+	for (const std::string &name : numbered("t", 32)) {
+		REQUIRE(library.addTag(replay, name));
+	}
+	CHECK_FALSE(library.addTag(replay, "t32"));
+	CHECK(library.tags().size() == 32);
+	REQUIRE(library.createTag("t32"));
+	CHECK_FALSE(library.addTag(replay, "t32"));
+	REQUIRE(library.removeTag(replay, "t00"));
+	CHECK(library.addTag(replay, "t32"));
+	CHECK(library.tagsOf(replay).size() == 32);
+}
+
+TEST_CASE("ReplayLibrary keeps at most 2000 tags")
+{
+	ReplayLibrary library;
+	for (const std::string &name : numbered("t", 2000)) {
+		REQUIRE(library.createTag(name));
+	}
+	CHECK_FALSE(library.createTag("new"));
+	const uint64_t replay = library.addCaptured(captureAt(10), "Liga");
+	CHECK_FALSE(library.addTag(replay, "new"));
+	CHECK(library.tags().size() == 2000);
+	// The tags it has still go on replays.
+	CHECK(library.addTag(replay, "T05"));
+	CHECK(library.tagsOf(replay)[0] == "t05");
+	REQUIRE(library.deleteTag("t00"));
+	CHECK(library.addTag(replay, "new"));
+	CHECK(library.tags().size() == 2000);
+}
+
+TEST_CASE("ReplayLibrary leaves out the tags of a replay found on disk past 32")
+{
+	ReplayLibrary library;
+	std::vector<std::string> tags = numbered("t", 40);
+	// Another spelling of a tag it has is no tag of its own.
+	tags.insert(tags.begin() + 32, "T05");
+	tapeloop::LeftOutTags leftOut;
+	const uint64_t id = library.addFound(foundAt(10, tags), leftOut);
+	CHECK(leftOut.pastReplayLimit == 8);
+	CHECK(leftOut.pastLibraryLimit == 0);
+	// The first in the file's order.
+	CHECK(library.find(id)->tags == numbered("t", 32));
+	CHECK(library.tags().size() == 32);
+	CHECK(library.list("t32").empty());
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>(tags.begin() + 33, tags.end()));
+
+	// The counts add up over the replays of a scan.
+	library.addFound(foundAt(20, tags), leftOut);
+	CHECK(leftOut.pastReplayLimit == 16);
+	CHECK(library.addFound(foundAt(30, tags)) != 0);
+	CHECK(leftOut.pastReplayLimit == 16);
+}
+
+TEST_CASE("ReplayLibrary leaves out the tags of a replay found on disk past 2000 in all")
+{
+	ReplayLibrary library;
+	for (const std::string &name : numbered("k", 1990)) {
+		REQUIRE(library.createTag(name));
+	}
+	std::vector<std::string> tags = numbered("n", 20);
+	// Those it has go on the replay whatever the limit.
+	tags.emplace_back("K03");
+	tapeloop::LeftOutTags leftOut;
+	const uint64_t id = library.addFound(foundAt(10, tags), leftOut);
+	CHECK(leftOut.pastReplayLimit == 0);
+	CHECK(leftOut.pastLibraryLimit == 10);
+	CHECK(library.tags().size() == 2000);
+	CHECK(library.tagsOf(id).size() == 11);
+	CHECK(library.list("k03") == std::vector<uint64_t>{id});
+	CHECK(library.list("n09") == std::vector<uint64_t>{id});
+	CHECK(library.list("n10").empty());
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>(tags.begin() + 10, tags.end() - 1));
+
+	const uint64_t next = library.addFound(foundAt(20, {"n10", "N00", "new"}), leftOut);
+	CHECK(leftOut.pastLibraryLimit == 12);
+	CHECK(library.find(next)->tags == std::vector<std::string>{"n00"});
+}
+
+TEST_CASE("ReplayLibrary keeps in a replay's file the tags it leaves out")
+{
+	ReplayLibrary library;
+	const std::string notUtf8 = "goal\xC3";
+	const std::string twoLines = "line\xE2\x80\xA8"
+				     "break";
+	std::vector<std::string> tags = numbered("t", 33);
+	tags.insert(tags.begin(), {"Goals", notUtf8, "goals", twoLines, " ", std::string("a\0b", 3)});
+	const uint64_t id = library.addFound(foundAt(10, tags));
+	const Replay *replay = library.find(id);
+	REQUIRE(replay);
+	CHECK(replay->tags.size() == 32);
+	CHECK(replay->tags.front() == "Goals");
+	CHECK(replay->tags.back() == "t30");
+	const std::vector<std::string> leftOut = {notUtf8, twoLines, " ", std::string("a\0b", 3), "t31", "t32"};
+	CHECK(replay->fileOnlyTags == leftOut);
+
+	// What the file is to hold: the replay's tags, then those left out as the file has them.
+	std::vector<std::string> written = replay->tags;
+	written.insert(written.end(), leftOut.begin(), leftOut.end());
+	CHECK(tapeloop::tagsToWrite(*replay) == written);
+	REQUIRE(library.removeTag(id, "goals"));
+	written.erase(written.begin());
+	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
+}
+
+TEST_CASE("ReplayLibrary counts the tags longer than 64 characters it leaves out")
+{
+	ReplayLibrary library;
+	const std::string tooLong = repeated("\xC3\xB1", 65);
+	const std::vector<std::string> tags = {"goal", tooLong, repeated("a", 65) + "\n", "  " + repeated("b", 64)};
+	tapeloop::LeftOutTags leftOut;
+	const uint64_t id = library.addFound(foundAt(10, tags), leftOut);
+	// The third is not valid whatever its length.
+	CHECK(leftOut.tooLong == 1);
+	CHECK(leftOut.pastReplayLimit == 0);
+	CHECK(leftOut.pastLibraryLimit == 0);
+	CHECK(library.tagsOf(id).size() == 2);
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>{tags[1], tags[2]});
+
+	library.addFound(foundAt(20, {tooLong}), leftOut);
+	CHECK(leftOut.tooLong == 2);
+}
+
+TEST_CASE("ReplayLibrary lists a tag it had left out once it is added")
+{
+	ReplayLibrary library;
+	std::vector<std::string> tags = numbered("t", 32);
+	tags.insert(tags.end(), {" T32", "t33", "t32"});
+	const uint64_t id = library.addFound(foundAt(10, tags));
+	REQUIRE(library.find(id)->fileOnlyTags == std::vector<std::string>{" T32", "t33", "t32"});
+	// While there is no room for it, it stays where it is.
+	CHECK_FALSE(library.addTag(id, "t32"));
+	CHECK(library.find(id)->fileOnlyTags.size() == 3);
+
+	REQUIRE(library.removeTag(id, "t00"));
+	REQUIRE(library.addTag(id, "t32"));
+	CHECK(library.find(id)->fileOnlyTags == std::vector<std::string>{"t33"});
+	std::vector<std::string> written = numbered("t", 34);
+	written.erase(written.begin());
+	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
+
+	// Taken off again, it is gone from the file too.
+	REQUIRE(library.removeTag(id, "T32"));
+	written.erase(written.end() - 2);
+	CHECK(tapeloop::tagsToWrite(*library.find(id)) == written);
+}
+
+TEST_CASE("ReplayLibrary takes no more room for a tag the file already holds")
+{
+	ReplayLibrary library;
+	for (const std::string &name : numbered("t", 2000)) {
+		REQUIRE(library.createTag(name));
+	}
+	// As many tags of this size as a file has room for.
+	std::vector<std::string> tags;
+	for (char32_t code = 0x1F600; code < 0x1F60F; ++code) {
+		tags.push_back(repeated(utf8(code), 64));
+	}
+	const uint64_t id = library.addFound(foundAt(10, tags));
+	REQUIRE(library.find(id)->fileOnlyTags == tags);
+	for (const std::string &name : numbered("t", 15)) {
+		REQUIRE(library.deleteTag(name));
+	}
+	for (const std::string &tag : tags) {
+		CHECK(library.addTag(id, tag));
+	}
+	CHECK(library.find(id)->tags == tags);
+	CHECK(library.find(id)->fileOnlyTags.empty());
+}
+
+TEST_CASE("ReplayLibrary deletes a tag from the replays that hold it past a limit too")
+{
+	ReplayLibrary library;
+	const uint64_t listed = library.addFound(foundAt(10, {"Fouls", "goals"}));
+	std::vector<std::string> tags = numbered("t", 32);
+	const std::string notUtf8 = "fouls\xC3";
+	tags.insert(tags.end(), {"fouls", "offside", " FOULS ", notUtf8, "fouls 2"});
+	const uint64_t past = library.addFound(foundAt(20, tags));
+	const uint64_t without = library.addFound(foundAt(30, {"goals", notUtf8}));
+	REQUIRE(library.list("fouls") == std::vector<uint64_t>{listed});
+
+	CHECK(library.heldBy("fOULS") == std::vector<uint64_t>{listed, past});
+	CHECK(library.heldBy("goals") == std::vector<uint64_t>{listed, without});
+	CHECK(library.heldBy("offside") == std::vector<uint64_t>{past});
+	CHECK(library.heldBy(notUtf8).empty());
+	CHECK(library.heldBy("").empty());
+
+	REQUIRE(library.deleteTag("fouls"));
+	CHECK(library.heldBy("fouls").empty());
+	CHECK(tapeloop::tagsToWrite(*library.find(listed)) == std::vector<std::string>{"goals"});
+	std::vector<std::string> written = numbered("t", 32);
+	written.insert(written.end(), {"offside", notUtf8, "fouls 2"});
+	CHECK(tapeloop::tagsToWrite(*library.find(past)) == written);
+	CHECK(tapeloop::tagsToWrite(*library.find(without)) == std::vector<std::string>{"goals", notUtf8});
+}
+
+TEST_CASE("ReplayLibrary counts the tags a file keeps in the room it has")
+{
+	ReplayLibrary library;
+	// A tag left out, of 4000 bytes, leaves room for one of 48.
+	const uint64_t id = library.addFound(foundAt(10, {std::string(4000, '\x01')}));
+	CHECK(library.tagsOf(id).empty());
+	CHECK_FALSE(library.addTag(id, repeated("a", 49)));
+	CHECK(library.addTag(id, repeated("a", 48)));
+	CHECK(library.tags().size() == 1);
+}
+
+TEST_CASE("ReplayLibrary looks a scan's tags up without going through the tag list")
+{
+	// Every tag of every replay new to the library, so that the list grows to its limit
+	// and each tag past it is looked up against all of it.
+	constexpr size_t kReplays = 200;
+	constexpr size_t kTagsEach = 100;
+	ReplayLibrary library;
+	tapeloop::LeftOutTags leftOut;
+	for (size_t r = 0; r < kReplays; ++r) {
+		REQUIRE(library.addFound(foundAt(static_cast<int64_t>(r), numbered(std::to_string(r) + "-", kTagsEach)),
+					 leftOut) != 0);
+	}
+	// 62 replays with 32 tags each, one with the last 16 the list has room for.
+	CHECK(library.tags().size() == 2000);
+	CHECK(leftOut.pastReplayLimit == 62 * 68);
+	CHECK(leftOut.pastLibraryLimit == 84 + 137 * 100);
+	// Two binary searches of 2000 names take 22 comparisons at most, where going through
+	// the list would take up to 2000.
+	constexpr size_t kTags = kReplays * kTagsEach;
+	CHECK(library.tagComparisons() >= kTags);
+	CHECK(library.tagComparisons() <= kTags * 24);
 }
 
 TEST_CASE("ReplayLibrary forgets the pick and the tags of what it lets go of")
@@ -441,6 +827,161 @@ TEST_CASE("ReplayLibrary does not take a replay twice")
 	CHECK(library.addFound(damaged("other.tplp")) != 0);
 	CHECK(library.size() == 3);
 	CHECK(library.current() == captured);
+}
+
+TEST_CASE("ReplayLibrary knows a replay by its id or its file until it lets go of it")
+{
+	ReplayLibrary library;
+	const FoundReplay intact = foundAt(10);
+	const FoundReplay broken = damaged("broken.tplp");
+	const uint64_t intactId = library.addFound(intact);
+	const uint64_t brokenId = library.addFound(broken);
+	REQUIRE(intactId != 0);
+	REQUIRE(brokenId != 0);
+	FoundReplay moved = intact;
+	moved.manifest = fs::path("Copa") / "moved.tplp";
+	CHECK(library.addFound(intact) == 0);
+	CHECK(library.addFound(moved) == 0);
+	CHECK(library.addFound(broken) == 0);
+	// Damaged since it was listed.
+	CHECK(library.addFound(damaged("10.tplp")) == 0);
+	CHECK(library.size() == 2);
+
+	SECTION("After removing them")
+	{
+		REQUIRE(library.remove(intactId));
+		REQUIRE(library.remove(brokenId));
+	}
+	SECTION("After clearing the library")
+	{
+		library.clear();
+	}
+	CHECK(library.addFound(damaged("10.tplp")) != 0);
+	CHECK(library.addFound(intact) != 0);
+	CHECK(library.addFound(broken) != 0);
+	CHECK(library.addFound(intact) == 0);
+	CHECK(library.addFound(broken) == 0);
+	CHECK(library.size() == 3);
+}
+
+TEST_CASE("ReplayLibrary knows a captured replay when a scan finds it")
+{
+	ReplayLibrary library;
+	const ReplayCapture capture = captureAt(10);
+	const uint64_t id = library.addCaptured(capture, "Copa");
+	FoundReplay found = foundAt(10);
+	found.id = capture.id;
+	const FoundReplay broken = damaged("10.tplp");
+
+	SECTION("While it is being written")
+	{
+		CHECK(library.addFound(found) == 0);
+		// Its file is not known yet.
+		CHECK(library.addFound(broken) != 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(found) != 0);
+	}
+	SECTION("Once it could not be saved")
+	{
+		REQUIRE(library.notSaved(id, "disk full"));
+		CHECK(library.addFound(found) == 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(found) != 0);
+	}
+	SECTION("Once it is stored")
+	{
+		// No scan finds a replay without a manifest, but one shows whether the library
+		// still goes by the manifest its own replay had, none, before it was stored.
+		FoundReplay unnamed = broken;
+		unnamed.manifest.clear();
+		CHECK(library.addFound(unnamed) == 0);
+		REQUIRE(library.stored(id, found.manifest, tapeloop::indexOf(capture)));
+		CHECK(library.addFound(unnamed) != 0);
+		CHECK(library.addFound(found) == 0);
+		CHECK(library.addFound(broken) == 0);
+		REQUIRE(library.remove(id));
+		CHECK(library.addFound(broken) != 0);
+		CHECK(library.addFound(found) != 0);
+	}
+}
+
+TEST_CASE("ReplayLibrary knows a file two replays share until both are gone")
+{
+	ReplayLibrary library;
+	const FoundReplay intact = foundAt(10);
+	// Its footage was missing in the first scan and is back in the next one.
+	FoundReplay broken = intact;
+	broken.intact = false;
+	const uint64_t first = library.addFound(broken);
+	const uint64_t second = library.addFound(intact);
+	REQUIRE(first != 0);
+	REQUIRE(second != 0);
+	SECTION("The damaged one first")
+	{
+		REQUIRE(library.remove(first));
+		CHECK(library.addFound(broken) == 0);
+		CHECK(library.addFound(intact) == 0);
+		REQUIRE(library.remove(second));
+	}
+	SECTION("The intact one first")
+	{
+		REQUIRE(library.remove(second));
+		CHECK(library.addFound(broken) == 0);
+		REQUIRE(library.remove(first));
+	}
+	CHECK(library.addFound(broken) != 0);
+}
+
+TEST_CASE("ReplayLibrary is unchanged when noting that a replay is stored fails")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	const ReplayCapture capture = captureAt(10);
+	const FoundReplay broken = damaged("a name too long to be kept without an allocation.tplp");
+	bool stored = false;
+	for (size_t skip = 0; !stored; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 40);
+		ReplayLibrary library;
+		const uint64_t id = library.addCaptured(capture, "Copa");
+		fs::path manifest = broken.manifest;
+		tapeloop::ReplayIndex index = tapeloop::indexOf(capture);
+		{
+			tapeloop::test::AllocationFailure failure(skip);
+			try {
+				stored = library.stored(id, std::move(manifest), std::move(index));
+			} catch (const std::bad_alloc &) {
+			}
+		}
+		if (!stored) {
+			CHECK(library.find(id)->state == ReplayState::Writing);
+			CHECK(library.find(id)->manifest.empty());
+		}
+		CHECK((library.addFound(broken) == 0) == stored);
+	}
+}
+
+TEST_CASE("ReplayLibrary takes in what a scan finds without going through the replays it has")
+{
+	constexpr size_t kReplays = 50'000;
+	ReplayLibrary library;
+	const size_t before = ReplayLibrary::keyComparisons();
+	size_t added = 0;
+	for (size_t i = 0; i < kReplays; ++i) {
+		const FoundReplay found = i % 2 == 0 ? damaged("empty-" + std::to_string(i) + ".tplp")
+						     : foundAt(static_cast<int64_t>(i));
+		if (library.addFound(found) != 0) {
+			++added;
+		}
+	}
+	const size_t compared = ReplayLibrary::keyComparisons() - before;
+	CHECK(added == kReplays);
+	// Each is looked up once and goes into at most two maps of up to 50,000 keys, no
+	// deeper than 32: fewer than 100 comparisons, where going through the replays takes
+	// 25,000 on average.
+	CHECK(compared >= kReplays);
+	CHECK(compared <= kReplays * 100);
 }
 
 TEST_CASE("ReplayLibrary knows the replay captured last")

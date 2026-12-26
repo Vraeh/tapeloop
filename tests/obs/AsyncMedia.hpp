@@ -37,6 +37,11 @@ namespace tapeloop::test {
 // Each frame comes when the test gives it, and so do the ends.
 class AsyncMedia {
 public:
+	struct Size {
+		uint32_t width = 64;
+		uint32_t height = 36;
+	};
+
 	explicit AsyncMedia(obs_source_t *source);
 	~AsyncMedia();
 
@@ -50,7 +55,8 @@ public:
 
 	// Outputs a frame of one color, 0xAABBGGRR, and returns once libobs has it. False,
 	// with nothing output, when it is not playing.
-	bool give(uint32_t color);
+	bool give(uint32_t color, Size size);
+	bool give(uint32_t color) { return give(color, Size{}); }
 	// Ends the play. False when it is not playing.
 	bool finish();
 	// Says that end of the play before, once. False when there is none to say.
@@ -88,8 +94,8 @@ private:
 	void play();
 	void start();
 	void playSound();
-	bool carryOut(Order order, uint32_t color = 0);
-	void output(uint32_t color);
+	bool carryOut(Order order, uint32_t color, Size size);
+	void output(uint32_t color, Size size);
 	void run();
 
 	obs_source_t *source_;
@@ -103,6 +109,7 @@ private:
 	std::condition_variable changed_;
 	std::optional<Order> order_;
 	uint32_t color_ = 0;
+	Size size_;
 	bool playing_ = false;
 	bool stoppedEnd_ = false;
 	bool refusing_ = false;

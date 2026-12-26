@@ -208,6 +208,45 @@ TEST_CASE("ReplayPlayerState plays the intro and the outro around the sources")
 	CHECK(player.phase() == AirPhase::Live);
 }
 
+TEST_CASE("ReplayPlayerState says which source follows the intro")
+{
+	ReplayPlayerState player(AirConfig{true, true});
+	player.setEntries(entries({"a", "b", "c", "d"}));
+	CHECK(player.afterIntro().empty());
+	REQUIRE(player.setShown("a", false));
+	// The replay has no clip of b.
+	REQUIRE(player.start({"a", "c", "d"}));
+	REQUIRE(player.phase() == AirPhase::Intro);
+	CHECK(player.afterIntro() == "c");
+
+	SECTION("as the list stands when it ends")
+	{
+		REQUIRE(player.move(3, 0));
+		CHECK(player.afterIntro() == "d");
+		REQUIRE(player.setShown("a", true));
+		CHECK(player.afterIntro() == "d");
+		REQUIRE(player.setShown("d", false));
+		CHECK(player.afterIntro() == "a");
+		endPart(player);
+		CHECK(player.source() == "a");
+		// Another source would come first, but the intro is over.
+		CHECK(player.afterIntro().empty());
+	}
+	SECTION("none when the list leaves none to show")
+	{
+		player.setEntries(entries({"b"}));
+		CHECK(player.afterIntro().empty());
+		endPart(player);
+		CHECK(player.phase() == AirPhase::Outro);
+	}
+	SECTION("none once cut short")
+	{
+		player.cutShort();
+		CHECK(player.phase() == AirPhase::Outro);
+		CHECK(player.afterIntro().empty());
+	}
+}
+
 TEST_CASE("ReplayPlayerState stays live with nothing to show")
 {
 	ReplayPlayerState player(AirConfig{true, true});

@@ -35,7 +35,8 @@ public:
 	GpuPictures &operator=(GpuPictures &&) = delete;
 
 	// Makes room for pictures of this size, if there is none yet. False when pictures of
-	// this size cannot be taken.
+	// this size cannot be taken. Whatever it returns, the picture on screen can be drawn
+	// until latch() switches to one published after this.
 	virtual bool prepare(uint32_t width, uint32_t height) noexcept = 0;
 	// Copies a picture on the GPU, of the prepared size, to where it can be drawn from.
 	// False when nothing was copied; the picture stays the decoder's either way.
@@ -46,7 +47,8 @@ public:
 	// Draws the picture on screen. False when there is none.
 	virtual bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept = 0;
 	// Changes whenever the pictures published before are gone, as when the room for
-	// them is made again or the device they were on is rebuilt.
+	// them is made again, which leaves only the one on screen, or the device they were on
+	// is rebuilt, which leaves none.
 	virtual uint64_t generation() const noexcept = 0;
 };
 

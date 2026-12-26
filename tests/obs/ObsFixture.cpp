@@ -5,10 +5,9 @@
 
 #include "AsyncMedia.hpp"
 #include "BufferOutput.hpp"
+#include "HeldStops.hpp"
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
-
-#include "obs/CaptureOutput.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs.h>
@@ -81,7 +80,7 @@ ObsFixture::ObsFixture(MediaKind media) : allocationsBefore_(bnum_allocs())
 		registerTone();
 		registerTestEncoders();
 		registerBufferOutput();
-		tapeloop::obs::registerCaptureOutput();
+		registerHeldCaptureOutput();
 	} catch (...) {
 		obs_shutdown();
 		throw;
@@ -91,7 +90,9 @@ ObsFixture::ObsFixture(MediaKind media) : allocationsBefore_(bnum_allocs())
 ObsFixture::~ObsFixture()
 {
 	obs_shutdown();
-	CHECK(bnum_allocs() == allocationsBefore_);
+	const long left = bnum_allocs() - allocationsBefore_;
+	CHECK(left >= 0);
+	CHECK(left <= allocationsLost_);
 	CHECK(leftovers == 0);
 }
 

@@ -69,7 +69,7 @@ void runTask(void *param) noexcept
 
 FrontendBridge::FrontendBridge()
 	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers())),
-	  sequence_(std::make_unique<SequencePlayer>(manager_->library())),
+	  sequence_(std::make_unique<SequencePlayer>(manager_->library(), manager_->store())),
 	  // A hotkey pressed now runs on a later pass of the UI thread, once all of this is
 	  // built.
 	  hotkeys_(std::make_unique<ReplayHotkeys>(
@@ -138,6 +138,11 @@ void FrontendBridge::requestSave()
 void FrontendBridge::buffersStopped()
 {
 	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_);
+}
+
+uint64_t FrontendBridge::replayPlaying() const
+{
+	return sequence_ ? sequence_->replayPlaying() : 0;
 }
 
 std::optional<TransitionTemplate> FrontendBridge::find(const std::string &name) const
@@ -228,8 +233,7 @@ void FrontendBridge::handleSave(obs_data_t *collection, bool saving, void *data)
 		if (saving) {
 			manager.save(collection);
 		} else {
-			manager.load(collection);
-			bridge.sequence_->setAir(manager.settings().air);
+			loadCollection(collection, *bridge.sequence_, manager);
 		}
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Saving or loading the settings failed");
@@ -246,11 +250,7 @@ void FrontendBridge::handleTick(void *data, float seconds) noexcept
 		return;
 	}
 	bridge.sincePoll_ = 0.0f;
-	bridge.onUiThread([](FrontendBridge &self) {
-		self.manager_->poll();
-		// What the poll changed may change the current replay.
-		self.sequence_->cueCurrent();
-	});
+	bridge.onUiThread([](FrontendBridge &self) { pollReplays(*self.sequence_, *self.manager_); });
 }
 
 void FrontendBridge::onUiThread(void (*work)(FrontendBridge &)) noexcept

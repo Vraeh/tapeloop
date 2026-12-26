@@ -129,19 +129,6 @@ void countLookup() noexcept
 void countLookup() noexcept {}
 #endif
 
-bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index)
-{
-	for (const SegmentFile &file : segmentFilesOf(index)) {
-		countLookup();
-		std::error_code error;
-		if (!std::filesystem::is_regular_file(segmentPath(manifest, index.sources[file.source], file.segment),
-						      error)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 FoundReplay readReplay(const std::filesystem::path &manifest, const std::string &broadcast,
 		       std::vector<std::string> &errors)
 {
@@ -277,7 +264,7 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 	written.index = indexOf(capture);
 	appended_ = 0;
 	try {
-		prepareFolder();
+		written.warning = prepareFolder();
 		size_t stored = 0;
 		for (const CaptureSource &source : capture.sources) {
 			if (!source.clip.empty()) {
@@ -322,18 +309,37 @@ void ReplayWriter::writeTags(const std::filesystem::path &manifest, std::span<co
 	}
 }
 
-void ReplayWriter::prepareFolder()
+std::string ReplayWriter::prepareFolder()
 {
 	const std::filesystem::path data = folder_ / pathFromUtf8(kDataFolder);
 	if (std::filesystem::is_directory(data)) {
-		return;
+		return {};
 	}
-	const bool newFolder = !std::filesystem::exists(folder_);
+	// Each directory made is a new entry of its parent, up to the first one that existed:
+	// the recording folder itself when the base folder is new.
+	std::vector<std::filesystem::path> made;
+	for (std::filesystem::path level = data; level.has_relative_path() && !std::filesystem::exists(level);
+	     level = level.parent_path()) {
+		made.push_back(level);
+	}
 	std::filesystem::create_directories(data);
-	if (newFolder) {
-		syncDirectory(folder_.parent_path());
+	std::string warning;
+	for (const std::filesystem::path &level : made) {
+		const std::filesystem::path parent = level.parent_path();
+		try {
+			syncDirectory(parent.empty() ? std::filesystem::path(".") : parent);
+		} catch (const std::system_error &error) {
+			// The folder that existed is the user's, who may let Tapeloop write into it but
+			// not read it, and then it cannot be opened to flush it.
+			const bool refused = error.code() == std::errc::permission_denied ||
+					     error.code() == std::errc::operation_not_permitted;
+			if (&level != &made.back() || !refused) {
+				throw;
+			}
+			warning = error.what();
+		}
 	}
-	syncDirectory(folder_);
+	return warning;
 }
 
 ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
@@ -626,6 +632,19 @@ std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index)
 	});
 	files.erase(std::unique(files.begin(), files.end()), files.end());
 	return files;
+}
+
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index)
+{
+	for (const SegmentFile &file : segmentFilesOf(index)) {
+		countLookup();
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(segmentPath(manifest, index.sources[file.source], file.segment),
+						      error)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
