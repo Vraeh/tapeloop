@@ -82,6 +82,21 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+const char *fallbackNote(DecodeFallback fallback)
+{
+	switch (fallback) {
+	case DecodeFallback::NoSharedTextures:
+		return "Dock.Player.Fallback.NoSharedTextures";
+	case DecodeFallback::TexturesFailed:
+		return "Dock.Player.Fallback.TexturesFailed";
+	case DecodeFallback::NotDecodedOnGpu:
+		return "Dock.Player.Fallback.NotDecodedOnGpu";
+	case DecodeFallback::None:
+		break;
+	}
+	return nullptr;
+}
+
 // Why a buffer that should run has not started.
 const char *notStartedNote(SourceState state)
 {
@@ -327,6 +342,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  exportReplay_(new QPushButton(text_("Dock.ExportReplay"), this)),
 	  showPlayer_(new QPushButton(text_("Dock.Player.ShowWindow"), this)),
 	  playerSlot_(new QWidget(this)),
+	  decodeNote_(new QWidget(this)),
+	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
 	  mainWindow_(mainWindow),
@@ -432,6 +449,18 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Names and errors come from files and the system, and are not markup.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
+	decodeNote_->setObjectName("decodeNote");
+	auto *decodeIcon = new QLabel(decodeNote_);
+	decodeIcon->setObjectName("decodeNoteIcon");
+	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
+	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
+	decodeNoteText_->setObjectName("decodeNoteText");
+	decodeNoteText_->setWordWrap(true);
+	auto *decodeRow = new QHBoxLayout(decodeNote_);
+	decodeRow->setContentsMargins(0, 0, 0, 0);
+	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
+	decodeRow->addWidget(decodeNoteText_, 1);
+	decodeNote_->hide();
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -513,6 +542,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addLayout(exporting);
 	layout->addWidget(showPlayer_);
 	layout->addWidget(playerSlot_);
+	layout->addWidget(decodeNote_);
 	layout->addWidget(airStatus_);
 	layout->addWidget(exportStatus_);
 
@@ -785,6 +815,7 @@ void TapeloopDock::refresh()
 	});
 	refreshPart(Part::Replays, [this] { updateReplays(); });
 	refreshPart(Part::Exports, [this] { updateExports(); });
+	refreshPart(Part::DecodeNote, [this] { updateDecodeNote(); });
 }
 
 template<typename Update> void TapeloopDock::refreshPart(Part part, Update &&update) noexcept
@@ -822,6 +853,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the replays";
 	case Part::Exports:
 		return "the exports";
+	case Part::DecodeNote:
+		return "the note about decoding";
 	}
 	return "one of its parts";
 }
@@ -1421,6 +1454,16 @@ void TapeloopDock::updateExports()
 	}
 }
 
+void TapeloopDock::updateDecodeNote()
+{
+	const char *note = fallbackNote(backend_.player().fallback);
+	const QString text = note ? text_(note) : QString();
+	decodeNote_->setVisible(note != nullptr);
+	if (decodeNoteText_->text() != text) {
+		decodeNoteText_->setText(text);
+	}
+}
+
 void TapeloopDock::updateAirStatus()
 {
 	QStringList lines;
@@ -1456,6 +1499,14 @@ void TapeloopDock::updateAirStatus()
 	const std::string outro = backend_.missingOutro();
 	if (!outro.empty()) {
 		lines << text_("Dock.Air.OutroMissing").arg(fileName(outro));
+	}
+	const std::string unplayableIntro = backend_.unplayableIntro();
+	if (!unplayableIntro.empty()) {
+		lines << text_("Dock.Air.IntroUnplayable").arg(fileName(unplayableIntro));
+	}
+	const std::string unplayableOutro = backend_.unplayableOutro();
+	if (!unplayableOutro.empty()) {
+		lines << text_("Dock.Air.OutroUnplayable").arg(fileName(unplayableOutro));
 	}
 	const QString text = breakLongWords(lines.join('\n'));
 	airStatus_->setVisible(!text.isEmpty());

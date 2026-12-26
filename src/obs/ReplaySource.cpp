@@ -3,7 +3,6 @@
 
 #include "obs/ReplaySource.hpp"
 
-#include "obs/GpuPictures.hpp"
 #include "obs/PictureRenderer.hpp"
 #ifdef _WIN32
 #include "obs/SharedPictures.hpp"
@@ -20,25 +19,17 @@
 namespace tapeloop::obs {
 namespace {
 
-std::unique_ptr<GpuPictures> makeGpuPictures()
-{
-#ifdef _WIN32
-	return std::make_unique<SharedPictures>();
-#else
-	return nullptr;
-#endif
-}
-
 // What the type was registered with.
 struct ReplayType {
 	ReplayPlayer::DecoderFactory decoders;
 	std::optional<PlayerMemory> memory;
+	GpuPicturesFactory pictures;
 };
 
 // Lives and dies inside the graphics context, for the renderer and the GPU pictures.
 struct ReplaySource {
 	explicit ReplaySource(const ReplayType &type)
-		: gpu(makeGpuPictures()),
+		: gpu(type.pictures()),
 		  player(type.decoders,
 			 type.memory ? *type.memory : playerMemory(renderAdapterMemory(), os_get_sys_total_size()),
 			 gpu.get())
@@ -129,6 +120,15 @@ void freeType(void *typeData) noexcept
 
 } // namespace
 
+std::unique_ptr<GpuPictures> makeGpuPictures()
+{
+#ifdef _WIN32
+	return std::make_unique<SharedPictures>();
+#else
+	return nullptr;
+#endif
+}
+
 PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t system) noexcept
 {
 	PlayerMemory memory;
@@ -142,9 +142,10 @@ PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t 
 	return memory;
 }
 
-void registerReplaySource(ReplayPlayer::DecoderFactory decoders, std::optional<PlayerMemory> memory)
+void registerReplaySource(ReplayPlayer::DecoderFactory decoders, std::optional<PlayerMemory> memory,
+			  GpuPicturesFactory pictures)
 {
-	auto typeData = std::make_unique<ReplayType>(ReplayType{std::move(decoders), memory});
+	auto typeData = std::make_unique<ReplayType>(ReplayType{std::move(decoders), memory, pictures});
 	obs_source_info info = {};
 	info.id = kReplaySourceId;
 	info.type = OBS_SOURCE_TYPE_INPUT;

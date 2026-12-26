@@ -406,51 +406,93 @@ TEST_CASE("ReplayPlayerState keeps the rate from one source to the next, not to 
 	CHECK(player.rate() == 1000);
 }
 
-TEST_CASE("ReplayPlayerState leaves no hidden or removed source on air when an edit fails")
+TEST_CASE("ReplayPlayerState changes nothing when an edit of its list fails")
 {
 	if (!tapeloop::test::kAllocationFailures) {
 		SKIP("allocation failures cannot be injected in this configuration");
 	}
-	// Keys too long to be stored inline, so that putting one on air allocates.
+	// Keys too long to be stored inline, so that every copy of one allocates.
 	const std::string first(40, 'a');
 	const std::string second(40, 'b');
 	const std::string third(40, 'c');
-	for (const bool hide : {true, false}) {
-		bool wentLive = false;
-		for (size_t skip = 0; skip < 8; ++skip) {
-			CAPTURE(hide, skip);
-			ReplayPlayerState player;
-			player.setEntries(entries({first, second, third}));
-			REQUIRE(player.start({first, second, third}));
-			std::vector<SequenceEntry> without = entries({second, third});
-			bool failed = false;
-			{
-				tapeloop::test::AllocationFailure failure(skip);
-				try {
-					if (hide) {
-						player.setShown(first, false);
-					} else {
-						player.setEntries(std::move(without));
-					}
-				} catch (const std::bad_alloc &) {
-					failed = true;
-				}
+	size_t failures = 0;
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		ReplayPlayerState player;
+		player.setEntries(entries({first, second, third}));
+		REQUIRE(player.start({first, second, third}));
+		std::vector<SequenceEntry> without = entries({second, third});
+		bool failed = false;
+		bool triggered = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				player.setEntries(std::move(without));
+			} catch (const std::bad_alloc &) {
+				failed = true;
 			}
-			if (!failed) {
-				CHECK(player.phase() == AirPhase::Source);
-				CHECK(player.source() == second);
-			} else if (player.phase() == AirPhase::Source) {
-				// It failed before the list changed, so nothing did.
-				CHECK(player.source() == first);
-				REQUIRE(player.sequence().indexOf(first) == 0);
-				CHECK(player.sequence().entries()[0].shown);
-			} else {
-				CHECK(player.phase() == AirPhase::Live);
-				wentLive = true;
-			}
+			triggered = failure.triggered();
 		}
-		CHECK(wentLive);
+		CHECK(player.phase() == AirPhase::Source);
+		if (failed) {
+			++failures;
+			CHECK(player.source() == first);
+			REQUIRE(player.sequence().indexOf(first) == 0);
+			CHECK(player.sequence().entries()[0].shown);
+		} else {
+			CHECK(player.source() == second);
+			CHECK_FALSE(player.sequence().indexOf(first));
+		}
+		if (!triggered) {
+			break;
+		}
 	}
+	CHECK(failures > 0);
+}
+
+TEST_CASE("ReplayPlayerState goes on to the next part without memory")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	const std::string first(40, 'a');
+	const std::string second(40, 'b');
+	const std::string third(40, 'c');
+	ReplayPlayerState player;
+	player.setEntries(entries({first, second, third}));
+	player.setConfig(AirConfig{true, true});
+	REQUIRE(player.start({third, first, second}));
+	REQUIRE(player.phase() == AirPhase::Intro);
+	bool triggered = false;
+	{
+		const tapeloop::test::AllocationFailure failure;
+		player.ended(player.token());
+		triggered = failure.triggered();
+	}
+	CHECK_FALSE(triggered);
+	CHECK(player.source() == first);
+	{
+		const tapeloop::test::AllocationFailure failure;
+		player.ended(player.token());
+		triggered = failure.triggered();
+	}
+	CHECK_FALSE(triggered);
+	CHECK(player.source() == second);
+	{
+		const tapeloop::test::AllocationFailure failure;
+		player.setShown(second, false);
+		triggered = failure.triggered();
+	}
+	CHECK_FALSE(triggered);
+	CHECK(player.source() == third);
+	{
+		const tapeloop::test::AllocationFailure failure;
+		player.ended(player.token());
+		triggered = failure.triggered();
+	}
+	CHECK_FALSE(triggered);
+	CHECK(player.phase() == AirPhase::Outro);
+	CHECK(player.source().empty());
 }
 
 TEST_CASE("ReplayPlayerState plays a replay with the configuration it started with")

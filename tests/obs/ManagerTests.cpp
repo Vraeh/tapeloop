@@ -29,6 +29,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <atomic>
@@ -109,6 +110,12 @@ public:
 	int stops = 0;
 	std::function<void()> onStop;
 };
+
+// The clock a poll and a capture measure the length of a buffer on.
+tapeloop::Nanoseconds obsClock()
+{
+	return tapeloop::Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
+}
 
 std::string uuidOf(obs_source_t *source)
 {
@@ -792,9 +799,10 @@ struct NvencCapture {
 	CaptureManager manager{host};
 	BufferSettings settings = selecting(uuid);
 
-	explicit NvencCapture(const char *encoder)
+	explicit NvencCapture(const char *encoder, tapeloop::Nanoseconds length = tapeloop::kDefaultBufferLength)
 	{
 		tapeloop::test::enableTestNvenc();
+		settings.length = length;
 		settings.startWithOutputs = false;
 		settings.replayEncoder = encoder;
 		manager.setSettings(settings);
@@ -906,6 +914,94 @@ TEST_CASE_METHOD(ObsFixture, "a source whose H.264 encoder fails or that cannot 
 		CHECK(capture.restartedWith() == tapeloop::test::kNvencHevcId);
 		capture.manager.manualStop();
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source whose encoder sends no more keyframes says so once a minute", "[obs][manager]")
+{
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	const auto buffered = [&] {
+		return capture.manager.status(capture.uuid).stats.buffer;
+	};
+	LogCounter said("sent no keyframe for");
+	LogCounter repeated("more times since this was last said");
+	capture.manager.poll();
+	CHECK(said.lines == 0);
+
+	tapeloop::test::holdTestNvencKeyframes(true);
+	REQUIRE(waitFor([&] { return buffered().droppedOpenGops == 1; }, 60s));
+	const tapeloop::SourceBufferStats dropped = buffered();
+	capture.manager.poll();
+	capture.manager.poll();
+	CHECK(said.lines == 1);
+	CHECK(repeated.lines == 0);
+	CHECK(capture.manager.status(capture.uuid).stats.state == CaptureState::Running);
+
+	// The buffer goes on with the next keyframe, and a second GOP dropped within the minute
+	// adds no line.
+	tapeloop::test::holdTestNvencKeyframes(false);
+	REQUIRE(waitFor([&] { return buffered().newestTime > dropped.newestTime; }, 60s));
+	tapeloop::test::holdTestNvencKeyframes(true);
+	REQUIRE(waitFor([&] { return buffered().droppedOpenGops == 2; }, 60s));
+	capture.manager.poll();
+	CHECK(said.lines == 1);
+	tapeloop::test::holdTestNvencKeyframes(false);
+	capture.manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a running source without keyframes keeps nothing older than its length", "[obs][manager]")
+{
+	NvencCapture capture(tapeloop::test::kNvencH264Id, 2s);
+	const auto stats = [&] {
+		return capture.manager.status(capture.uuid).stats;
+	};
+	tapeloop::test::holdTestNvencKeyframes(true);
+	REQUIRE(waitFor([&] { return stats().buffer.droppedOpenGops == 1; }, 60s));
+	const tapeloop::Nanoseconds newest = stats().buffer.newestTime;
+	REQUIRE(waitFor([&] { return obsClock() > newest + 2100ms; }, 60s));
+
+	// A replay gets nothing of the footage by now, so the buffer lets go of it as well.
+	CHECK(capture.manager.captureReplay() == 0);
+	REQUIRE(stats().buffer.gopCount != 0);
+	capture.manager.poll();
+	CHECK(stats().state == CaptureState::Running);
+	CHECK(stats().buffer.gopCount == 0);
+	CHECK(stats().buffer.bytes == 0);
+	CHECK(stats().bufferedDuration == 0s);
+	capture.manager.poll();
+
+	// The next keyframe fills it again.
+	tapeloop::test::holdTestNvencKeyframes(false);
+	REQUIRE(waitFor([&] { return stats().buffer.gopCount >= 2; }, 60s));
+	capture.manager.poll();
+	CHECK(stats().buffer.gopCount >= 2);
+	capture.manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "polling a running source leaves its buffer the whole length", "[obs][manager]")
+{
+	// GOPs of half a second and a length that ends halfway through one: for half of every
+	// GOP, the oldest one held is out of the length back from now, but not back from the
+	// newest keyframe, which is what the buffer keeps.
+	constexpr tapeloop::Nanoseconds kLength = 2250ms;
+	NvencCapture capture(tapeloop::test::kNvencH264Id, kLength);
+	const tapeloop::SourceBuffer *buffer = capture.manager.buffer(capture.uuid);
+	REQUIRE(buffer);
+	const tapeloop::Nanoseconds first = buffer->stats().oldestTime;
+	REQUIRE(waitFor([&] { return buffer->stats().oldestTime > first; }, 60s));
+
+	tapeloop::Nanoseconds shortest = tapeloop::Nanoseconds::max();
+	const tapeloop::Nanoseconds until = obsClock() + 2s;
+	while (obsClock() < until) {
+		capture.manager.poll();
+		const tapeloop::Clip held = buffer->clip(tapeloop::Nanoseconds::min(), tapeloop::Nanoseconds::max());
+		REQUIRE_FALSE(held.empty());
+		shortest = std::min(shortest, held.gops().back()->startTime() - held.gops().front()->startTime());
+		std::this_thread::sleep_for(10ms);
+	}
+	// The times are whole microseconds.
+	CHECK(shortest >= kLength - 1ms);
+	CHECK(buffer->stats().discontinuities == 0);
+	capture.manager.manualStop();
 }
 
 TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never stops", "[obs][manager]")
@@ -1048,11 +1144,15 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the captures although the writes
 
 namespace {
 
-// An export slow enough to be under way until it is told to stop, which calls onEnd on the
-// exporter's thread when it ends.
+// An export slow enough to be under way until it is told to stop. On the exporter's thread it
+// sets writing at its first packet and calls onEnd when it ends.
 class SlowWriter final : public tapeloop::VideoFileWriter {
 public:
-	explicit SlowWriter(std::function<void()> onEnd) : onEnd_(std::move(onEnd)) {}
+	SlowWriter(std::atomic<bool> &writing, std::function<void()> onEnd)
+		: writing_(writing),
+		  onEnd_(std::move(onEnd))
+	{
+	}
 	~SlowWriter() override { onEnd_(); }
 
 	void open(const fs::path &path, const tapeloop::Gop &) override
@@ -1063,11 +1163,13 @@ public:
 	bool fits(const tapeloop::Gop &) const override { return true; }
 	void write(const tapeloop::Gop &, size_t, tapeloop::Nanoseconds) override
 	{
+		writing_ = true;
 		std::this_thread::sleep_for(200ms);
 	}
 	void finish() override {}
 
 private:
+	std::atomic<bool> &writing_;
 	std::function<void()> onEnd_;
 };
 
@@ -1081,9 +1183,10 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the exports before it waits for 
 	FakeHost host;
 	const CaptureManager *closing = nullptr;
 	uint64_t queued = 0;
+	std::atomic<bool> writing = false;
 	std::optional<ReplayState> atEnd;
 	CaptureManager manager(host, [&] {
-		return std::make_unique<SlowWriter>([&] { atEnd = closing->library().find(queued)->state; });
+		return std::make_unique<SlowWriter>(writing, [&] { atEnd = closing->library().find(queued)->state; });
 	});
 	closing = &manager;
 	BufferSettings settings = selecting(uuid);
@@ -1094,7 +1197,9 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the exports before it waits for 
 	const uint64_t exported = manager.captureReplay();
 	manager.finishWrites();
 	REQUIRE(manager.exportReplay(exported, ExportFormat::Mp4));
-	REQUIRE(waitFor([&] { return manager.exports().front().state == ExportStatus::State::Running; }, 5s));
+	// The export shows as running before its writer is made, and one stopped in between
+	// makes none.
+	REQUIRE(waitFor([&] { return writing.load(); }, 5s));
 	queued = manager.captureReplay();
 	REQUIRE(queued != 0);
 

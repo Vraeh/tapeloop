@@ -71,6 +71,14 @@ void noteUnopened(obs_source_t *, obs_source_t *child, void *param) noexcept
 	}
 }
 
+// Whether OBS's media source gave out a picture since it last started: it has no size until
+// then, and made not to clear at its end, it keeps it. Its time tells less, as sound alone
+// moves that on too.
+bool showedPicture(obs_source_t *video)
+{
+	return obs_source_get_width(video) > 0;
+}
+
 } // namespace
 
 AirComposition::AirComposition(obs_source_t *replay, ReplayStore &store, AirListener &listener)
@@ -106,6 +114,8 @@ void AirComposition::setSettings(const AirSettings &settings)
 void AirComposition::prepare()
 {
 	applyMedia(true);
+	remakeUnplayable(intro_);
+	remakeUnplayable(outro_);
 	for (const Media *media : {&intro_, &outro_}) {
 		if (media->made.present() && !media->source) {
 			blog(LOG_WARNING, "[tapeloop] %s %s, so the replay goes on air without %s",
@@ -358,30 +368,45 @@ std::string AirComposition::missingOutro() const
 	return !destroyed_ && outro_.missing ? outro_.made.path : std::string();
 }
 
+std::string AirComposition::unplayableIntro() const
+{
+	return !destroyed_ && intro_.unplayable ? intro_.made.path : std::string();
+}
+
+std::string AirComposition::unplayableOutro() const
+{
+	return !destroyed_ && outro_.unplayable ? outro_.made.path : std::string();
+}
+
 void AirComposition::updateMedia(Media &media, const AirMedia &wanted, bool again)
 {
 	if (media.made != wanted) {
 		releaseMedia(media);
 		media.look.reset();
 		media.missing = false;
+		media.unplayable = false;
 		media.made = wanted;
 		again = true;
 	}
-	if (media.source || !wanted.present()) {
+	if (!wanted.present() || (media.source && !media.unplayable)) {
 		return;
 	}
 	if (media.look && media.look->done()) {
 		const bool found = media.look->found();
 		media.look.reset();
-		if (found) {
+		if (!found) {
+			if (!media.missing) {
+				blog(LOG_WARNING, "[tapeloop] %s is not there, so there is no %s", wanted.path.c_str(),
+				     media.name);
+			}
+			releaseMedia(media);
+			media.unplayable = false;
+		} else if (!media.source) {
 			makeMedia(media);
-		} else if (!media.missing) {
-			blog(LOG_WARNING, "[tapeloop] %s is not there, so there is no %s", wanted.path.c_str(),
-			     media.name);
 		}
 		media.missing = !media.source;
 	}
-	if (again && !media.source && !media.look) {
+	if (again && !media.look && (!media.source || media.unplayable)) {
 		media.look = store_.lookFor(pathFromUtf8(wanted.path));
 	}
 }
@@ -408,11 +433,18 @@ void AirComposition::makeMedia(Media &media)
 	} else {
 		obs_data_set_string(settings, "file", media.made.path.c_str());
 	}
+	media.pictureless = false;
+	media.ended = false;
 	media.source = obs_source_create_private(id, media.name, settings);
 	if (media.source && video) {
 		signal_handler_t *signals = obs_source_get_signal_handler(media.source);
 		signal_handler_connect(signals, "media_started", handleMediaStarted, this);
 		signal_handler_connect(signals, "media_ended", handleMediaEnded, this);
+		signal_handler_connect(signals, "media_ended", noteMediaEnded, &media);
+		// It opens its file on a thread of its own, and may have given up on it already.
+		if (obs_source_media_get_state(media.source) == OBS_MEDIA_STATE_ENDED) {
+			media.ended = true;
+		}
 	}
 }
 
@@ -424,6 +456,7 @@ void AirComposition::releaseMedia(Media &media)
 	signal_handler_t *signals = obs_source_get_signal_handler(media.source);
 	signal_handler_disconnect(signals, "media_started", handleMediaStarted, this);
 	signal_handler_disconnect(signals, "media_ended", handleMediaEnded, this);
+	signal_handler_disconnect(signals, "media_ended", noteMediaEnded, &media);
 	obs_source_release(media.source);
 	media.source = nullptr;
 }
@@ -436,6 +469,44 @@ void AirComposition::applyMedia(bool again)
 	}
 	updateMedia(intro_, settings_.intro, again);
 	updateMedia(outro_, settings_.outro, again);
+}
+
+void AirComposition::remakeUnplayable(Media &media)
+{
+	if (destroyed_ || onChannel_ || !media.unplayable) {
+		return;
+	}
+	// OBS's media source says it ended when it cannot open its file, and is past time zero
+	// once it decoded anything. One that did neither is still opening, and one past zero only
+	// since its time on air opened late: made again, either would start over.
+	if (!media.pictureless && (!media.ended || obs_source_media_get_time(media.source) > 0)) {
+		return;
+	}
+	releaseMedia(media);
+	makeMedia(media);
+	media.missing = !media.source;
+	media.unplayable = media.source != nullptr;
+}
+
+AirComposition::Media *AirComposition::videoOnAir() noexcept
+{
+	if (shown_ != AirPhase::Intro && shown_ != AirPhase::Outro) {
+		return nullptr;
+	}
+	Media &media = shown_ == AirPhase::Intro ? intro_ : outro_;
+	return media.source && media.made.kind == AirMediaKind::Video ? &media : nullptr;
+}
+
+void AirComposition::judgeVideo()
+{
+	Media *media = videoOnAir();
+	if (!media || showedPicture(media->source)) {
+		return;
+	}
+	media->unplayable = true;
+	media->pictureless = obs_source_media_get_time(media->source) > 0;
+	blog(LOG_WARNING, "[tapeloop] %s could not be played, so the %s showed nothing", media->made.path.c_str(),
+	     media->name);
 }
 
 bool AirComposition::holdsChannel() const
@@ -488,6 +559,9 @@ void AirComposition::endTransition(obs_source_t *transition, obs_source_t *showi
 
 void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64_t deadline)
 {
+	if (Media *leaving = videoOnAir(); leaving && leaving->unplayable && showedPicture(leaving->source)) {
+		leaving->unplayable = false;
+	}
 	const std::lock_guard lock(mutex_);
 	++watch_;
 	watchedMedia_ = media;
@@ -552,6 +626,7 @@ void AirComposition::onTask(const Task &task)
 		offAir(true);
 		listener_.wentOffAir();
 	} else {
+		judgeVideo();
 		listener_.partEnded();
 	}
 }
@@ -691,6 +766,11 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 	if (source == self.watchedMedia_ && self.started_) {
 		self.ended_ = true;
 	}
+}
+
+void AirComposition::noteMediaEnded(void *data, calldata_t *) noexcept
+{
+	static_cast<Media *>(data)->ended = true;
 }
 
 void AirComposition::handleTransitionStop(void *data, calldata_t *call) noexcept

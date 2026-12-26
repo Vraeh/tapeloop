@@ -3,9 +3,11 @@
 
 #include "core/ReplayWriter.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayNames.hpp"
 
+#include "AllocationCounter.hpp"
 #include "ClaimHookScope.hpp"
 #include "FifoWatchdog.hpp"
 #include "LeaseHolder.hpp"
@@ -21,7 +23,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -39,10 +43,10 @@
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
-using tapeloop::DirectorySyncHook;
 using tapeloop::File;
 using tapeloop::FileStep;
 using tapeloop::GopBuilder;
+using tapeloop::kMaxBufferLength;
 using tapeloop::ReplayCapture;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
@@ -67,17 +71,24 @@ using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
 
 // What the file hook does. It stands for another writer in the folder, which links the
 // name raced to nothing right before this writer creates it (atCreate) or publishes to it,
-// once. Exclusive renames and links fail with the errors set, 0 letting them run.
+// once. Creating files, exclusive renames, links and removing the old name of a linked file
+// fail with the errors set, 0 letting them run, and flushing the folder unflushed fails
+// with flushError.
 struct HookPlan {
 	fs::path raced{};
 	bool atCreate = false;
+	int createError = 0;
 	int renameError = 0;
 	int linkError = 0;
+	int unlinkError = 0;
+	fs::path unflushed{};
+	int flushError = EIO;
 };
 
 HookPlan plan;
@@ -89,8 +100,17 @@ int planHook(std::string_view call, const fs::path &path) noexcept
 		fs::create_symlink(path.parent_path() / "nothing", path, error);
 		plan.raced.clear();
 	}
+	if (call == "create") {
+		return plan.createError;
+	}
 	if (call == "exclusive rename") {
 		return plan.renameError;
+	}
+	if (call == "unlink") {
+		return plan.unlinkError;
+	}
+	if (call == "directory flush") {
+		return path == plan.unflushed ? plan.flushError : 0;
 	}
 	return call == "link" ? plan.linkError : 0;
 }
@@ -244,6 +264,67 @@ TEST_CASE("a GOP captured while it was still growing is written again once compl
 	requireReadsBack(second.manifest, index->sources[0], complete);
 }
 
+namespace {
+
+// GOPs of the synthetic encoder from a time on, in whole seconds of its clock.
+Gops gopsAt(std::chrono::seconds time, size_t count)
+{
+	constexpr int64_t kFramesPerSecond = 60;
+	return makeGops(count, time.count() * kFramesPerSecond);
+}
+
+} // namespace
+
+TEST_CASE("a writer forgets the GOPs no buffer can hold any more")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	// b is captured only once, so nothing but the captures of a can let go of its GOPs.
+	writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(0s, 10)), sourceOf("b", gopsAt(0s, 10))}));
+	CHECK(writer.knownGops() == 20);
+
+	// Four captures lie within the longest buffer of the newest one, itself included.
+	for (int capture = 1; capture <= 20; ++capture) {
+		CAPTURE(capture);
+		writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(capture * 100s, 10))}));
+		CHECK(writer.knownGops() <= 50);
+	}
+	CHECK(writer.knownGops() == 40);
+}
+
+TEST_CASE("a GOP a buffer can still hold is shared whatever was captured since")
+{
+	TempDirectory dir;
+	const Gops first = gopsAt(1000s, 3);
+	ReplayWriter writer;
+	writer.write(captureOf(dir.path(), {sourceOf("a", first)}));
+
+	SECTION("another source was captured a whole buffer later")
+	{
+		const Gops later =
+			gopsAt(1000s + std::chrono::duration_cast<std::chrono::seconds>(kMaxBufferLength), 3);
+		writer.write(captureOf(dir.path(), {sourceOf("b", later)}));
+	}
+
+	SECTION("the clock went back, or a capture from before was written after")
+	{
+		writer.write(captureOf(dir.path(), {sourceOf("a", gopsAt(0s, 3))}));
+	}
+
+	SECTION("the sources of a capture start at different times")
+	{
+		const Gops newer = gopsAt(1200s, 3);
+		writer.write(captureOf(dir.path(), {sourceOf("b", newer), sourceOf("c", gopsAt(1500s, 3))}));
+	}
+
+	const WrittenReplay again = writer.write(captureOf(dir.path(), {sourceOf("a", first)}));
+	CHECK(again.gopsShared == 3);
+	CHECK(again.gopsAppended == 0);
+	const std::optional<ReplayIndex> index = readManifest(again.manifest);
+	REQUIRE(index);
+	requireReadsBack(again.manifest, index->sources[0], first);
+}
+
 TEST_CASE("segments roll over at their bound and each decodes on its own")
 {
 	TempDirectory dir;
@@ -393,6 +474,92 @@ TEST_CASE("a replay is published where the file system can neither rename exclus
 }
 #endif
 
+#ifndef _WIN32
+
+TEST_CASE("a replay whose folder cannot be flushed once it has its name is written, with a warning")
+{
+	// Published by an exclusive rename, a link, and a plain rename.
+	for (const auto &[renameError, linkError] :
+	     std::initializer_list<std::pair<int, int>>{{0, 0}, {EINVAL, 0}, {EINVAL, EPERM}}) {
+		CAPTURE(renameError, linkError);
+		TempDirectory base;
+		const fs::path folder = base.path() / "Liga";
+		const Gops gops = makeGops(4);
+		ReplayWriter writer;
+		CHECK(writer.write(captureOf(folder, {sourceOf("a", slice(gops, 0, 2))}, "first")).warning.empty());
+
+		plan = HookPlan{.renameError = renameError, .linkError = linkError, .unflushed = folder};
+		std::optional<WrittenReplay> second;
+		{
+			const ClaimHookScope hook(planHook);
+			CHECK_NOTHROW(second = writer.write(captureOf(folder, {sourceOf("a", gops)}, "second")));
+		}
+		REQUIRE(second);
+		CHECK(second->warning == "cannot flush the directory " + tapeloop::utf8FromPath(folder) + ": " +
+						 std::generic_category().message(EIO));
+		CHECK(second->manifest == folder / "second.tplp");
+		CHECK_FALSE(fs::exists(folder / "second.tplp.part"));
+
+		const tapeloop::ReplayScan scan = tapeloop::scanReplays(base.path());
+		CHECK(scan.errors.empty());
+		REQUIRE(scan.replays.size() == 2);
+		CHECK(scan.replays[1].manifest == second->manifest);
+		CHECK(scan.replays[1].intact);
+		CHECK(scan.replays[1].id == second->index.id);
+
+		// Its GOPs were on the disk before its manifest, so the next capture shares them.
+		const WrittenReplay third = writer.write(captureOf(folder, {sourceOf("a", gops)}, "third"));
+		CHECK(third.warning.empty());
+		CHECK(third.gopsShared == 4);
+		requireReadsBack(third.manifest, third.index.sources[0], gops);
+	}
+}
+
+TEST_CASE("a replay published with a link is written when its temporary name stays")
+{
+	TempDirectory base;
+	const fs::path folder = base.path() / "Liga";
+	plan = HookPlan{.renameError = EINVAL, .unlinkError = EACCES};
+	std::optional<WrittenReplay> written;
+	{
+		const ClaimHookScope hook(planHook);
+		CHECK_NOTHROW(written = ReplayWriter().write(captureOf(folder, {sourceOf("a", makeGops(2))}, "goal")));
+	}
+	REQUIRE(written);
+	CHECK(written->warning.empty());
+	CHECK(written->manifest == folder / "goal.tplp");
+
+	const tapeloop::ReplayScan scan = tapeloop::scanReplays(base.path());
+	CHECK(scan.removed == std::vector<fs::path>{folder / "goal.tplp.part"});
+	REQUIRE(scan.replays.size() == 1);
+	CHECK(scan.replays[0].manifest == written->manifest);
+	CHECK(scan.replays[0].intact);
+}
+
+TEST_CASE("a capture whose new segments' folder cannot be flushed fails before it has a manifest")
+{
+	TempDirectory base;
+	const fs::path folder = base.path() / "Liga";
+	const Gops gops = makeGops(2);
+	ReplayWriter writer;
+	writer.write(captureOf(folder, {sourceOf("a", gops)}, "first"));
+
+	plan = HookPlan{.unflushed = folder / "data"};
+	{
+		const ClaimHookScope hook(planHook);
+		CHECK_THROWS_AS(writer.write(captureOf(folder, {sourceOf("b", gops)}, "second")), std::system_error);
+	}
+	CHECK_FALSE(fs::exists(folder / "second.tplp"));
+	CHECK_FALSE(fs::exists(folder / "second.tplp.part"));
+	CHECK(tapeloop::scanReplays(base.path()).replays.size() == 1);
+
+	const WrittenReplay again = writer.write(captureOf(folder, {sourceOf("b", gops)}, "second"));
+	CHECK(again.warning.empty());
+	CHECK(again.gopsAppended == 2);
+}
+
+#endif
+
 TEST_CASE("a writer appends only to segments it created")
 {
 	TempDirectory dir;
@@ -413,39 +580,25 @@ TEST_CASE("a writer appends only to segments it created")
 
 namespace {
 
-// Sets the directory sync hook for as long as the object lives.
-class DirectorySyncHookScope {
-public:
-	explicit DirectorySyncHookScope(DirectorySyncHook hook) noexcept { tapeloop::setDirectorySyncHook(hook); }
-	~DirectorySyncHookScope() { tapeloop::setDirectorySyncHook(nullptr); }
-	DirectorySyncHookScope(const DirectorySyncHookScope &) = delete;
-	DirectorySyncHookScope &operator=(const DirectorySyncHookScope &) = delete;
-};
+std::vector<fs::path> flushedFolders;
 
-std::vector<fs::path> syncedDirectories;
-
-void recordSync(const fs::path &directory)
+// Records the folders flushed, those whose flush planHook makes fail included.
+int recordFlush(std::string_view call, const fs::path &path) noexcept
 {
-	syncedDirectories.push_back(directory);
-}
-
-bool wasSynced(const fs::path &directory)
-{
-	return std::find(syncedDirectories.begin(), syncedDirectories.end(), directory) != syncedDirectories.end();
-}
-
-struct SyncFailure {
-	fs::path directory{};
-	std::errc error{};
-};
-
-SyncFailure syncFailure;
-
-void failSync(const fs::path &directory)
-{
-	if (directory == syncFailure.directory) {
-		throw std::system_error(std::make_error_code(syncFailure.error), "cannot flush");
+	if (call == "directory flush") {
+		flushedFolders.push_back(path);
 	}
+	return planHook(call, path);
+}
+
+bool wasFlushed(const fs::path &folder)
+{
+	return std::find(flushedFolders.begin(), flushedFolders.end(), folder) != flushedFolders.end();
+}
+
+bool names(const std::string &warning, const fs::path &folder)
+{
+	return warning.find(tapeloop::utf8FromPath(folder) + ": ") != std::string::npos;
 }
 
 #ifndef _WIN32
@@ -480,24 +633,25 @@ TEST_CASE("a new base folder is made durable in the folder that holds it")
 	const fs::path base = recordings / "Tapeloop";
 	const fs::path first = base / "Liga 2026-10-09 21-00";
 	const fs::path second = base / "Copa 2026-10-10 21-00";
-	const DirectorySyncHookScope hook(recordSync);
+	plan = {};
+	const ClaimHookScope hook(recordFlush);
 
-	syncedDirectories.clear();
+	flushedFolders.clear();
 	ReplayWriter().write(captureOf(first, {sourceOf("a", makeGops(2))}));
 	// Each folder that gained an entry, the recording folder that already existed too.
-	CHECK(wasSynced(recordings));
-	CHECK(wasSynced(base));
-	CHECK(wasSynced(first));
-	CHECK(wasSynced(first / "data"));
-	CHECK_FALSE(wasSynced(dir.path()));
+	CHECK(wasFlushed(recordings));
+	CHECK(wasFlushed(base));
+	CHECK(wasFlushed(first));
+	CHECK(wasFlushed(first / "data"));
+	CHECK_FALSE(wasFlushed(dir.path()));
 
 	// Under a base folder that exists the recording folder gains nothing.
-	syncedDirectories.clear();
+	flushedFolders.clear();
 	ReplayWriter().write(captureOf(second, {sourceOf("a", makeGops(2))}));
-	CHECK(wasSynced(base));
-	CHECK(wasSynced(second));
-	CHECK(wasSynced(second / "data"));
-	CHECK_FALSE(wasSynced(recordings));
+	CHECK(wasFlushed(base));
+	CHECK(wasFlushed(second));
+	CHECK(wasFlushed(second / "data"));
+	CHECK_FALSE(wasFlushed(recordings));
 }
 
 #ifndef _WIN32
@@ -512,20 +666,22 @@ TEST_CASE("a recording folder that cannot be read still takes a new base folder"
 	const FolderPermissions permissions(recordings, fs::perms::owner_write | fs::perms::owner_exec);
 	const fs::path base = recordings / "Tapeloop";
 	const fs::path folder = base / "Liga 2026-10-09 21-00";
-	const DirectorySyncHookScope hook(recordSync);
+	plan = {};
+	const ClaimHookScope hook(recordFlush);
 
-	syncedDirectories.clear();
+	flushedFolders.clear();
 	ReplayWriter writer;
 	const Gops gops = makeGops(2);
 	const WrittenReplay first = writer.write(captureOf(folder, {sourceOf("a", gops)}, "one"));
 	CHECK(readManifest(first.manifest));
-	CHECK(first.warning.find(tapeloop::utf8FromPath(recordings)) != std::string::npos);
-	CHECK_FALSE(wasSynced(recordings));
-	CHECK(wasSynced(base));
-	CHECK(wasSynced(folder));
+	CHECK(names(first.warning, recordings));
+	CHECK(wasFlushed(base));
+	CHECK(wasFlushed(folder));
 
-	// The folder is there now, so there is nothing more to warn of.
-	CHECK(writer.write(captureOf(folder, {sourceOf("a", gops)}, "two")).warning.empty());
+	// It still cannot be flushed for the next one, which is in it as well.
+	CHECK(names(writer.write(captureOf(folder, {sourceOf("a", gops)}, "two")).warning, recordings));
+	fs::permissions(recordings, fs::perms::owner_all);
+	CHECK(writer.write(captureOf(folder, {sourceOf("a", gops)}, "three")).warning.empty());
 }
 #endif
 
@@ -536,25 +692,163 @@ TEST_CASE("only the refusal to open the recording folder leaves it unflushed")
 	fs::create_directory(recordings);
 	const fs::path base = recordings / "Tapeloop";
 	const ReplayCapture capture = captureOf(base / "Liga 2026-10-09 21-00", {sourceOf("a", makeGops(2))});
-	const DirectorySyncHookScope hook(failSync);
+	const ClaimHookScope hook(planHook);
 	ReplayWriter writer;
 
 	SECTION("refused for the recording folder")
 	{
-		syncFailure = {recordings, GENERATE(std::errc::permission_denied, std::errc::operation_not_permitted)};
+		plan = {.unflushed = recordings, .flushError = GENERATE(EACCES, EPERM)};
 		const WrittenReplay written = writer.write(capture);
 		CHECK(readManifest(written.manifest));
-		CHECK_FALSE(written.warning.empty());
+		CHECK(names(written.warning, recordings));
 	}
 	SECTION("refused for a folder the capture made")
 	{
-		syncFailure = {base, std::errc::permission_denied};
+		plan = {.unflushed = base, .flushError = EACCES};
 		CHECK_THROWS_AS(writer.write(capture), std::system_error);
 	}
 	SECTION("a disk error in the recording folder")
 	{
-		syncFailure = {recordings, std::errc::io_error};
+		plan = {.unflushed = recordings};
 		CHECK_THROWS_AS(writer.write(capture), std::system_error);
+	}
+}
+
+TEST_CASE("the next captures flush a folder that one could not, and warn until they do")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const fs::path base = recordings / "Tapeloop";
+	const fs::path folder = base / "Liga 2026-10-09 21-00";
+	const Gops gops = makeGops(2);
+	const auto capture = [&gops](const fs::path &into, const char *stem) {
+		return captureOf(into, {sourceOf("a", gops)}, stem);
+	};
+	const ClaimHookScope hook(recordFlush);
+	ReplayWriter writer;
+
+	plan = {.unflushed = base};
+	CHECK_THROWS_AS(writer.write(capture(folder, "one")), std::system_error);
+	flushedFolders.clear();
+	const WrittenReplay second = writer.write(capture(folder, "two"));
+	CHECK(readManifest(second.manifest));
+	CHECK(names(second.warning, base));
+	// The failure left out the folder after it, which gained the base folder.
+	CHECK(wasFlushed(recordings));
+
+	plan = {};
+	flushedFolders.clear();
+	CHECK(writer.write(capture(folder, "three")).warning.empty());
+	CHECK(wasFlushed(base));
+	flushedFolders.clear();
+	CHECK(writer.write(capture(folder, "four")).warning.empty());
+	CHECK_FALSE(wasFlushed(base));
+}
+
+TEST_CASE("a folder that cannot be flushed is warned of for every broadcast in it")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const fs::path base = recordings / "Tapeloop";
+	const CaptureSource source = sourceOf("a", makeGops(2));
+	plan = {.unflushed = recordings, .flushError = EACCES};
+	const ClaimHookScope hook(planHook);
+	ReplayWriter writer;
+	CHECK(names(writer.write(captureOf(base / "Liga 2026-10-09 21-00", {source})).warning, recordings));
+	CHECK(names(writer.write(captureOf(base / "Copa 2026-10-10 21-00", {source})).warning, recordings));
+	CHECK(writer.write(captureOf(dir.path() / "Elsewhere", {source})).warning.empty());
+}
+
+TEST_CASE("a folder that gains several broadcasts is named once in a warning")
+{
+	TempDirectory dir;
+	const CaptureSource source = sourceOf("a", makeGops(2));
+	plan = {.unflushed = dir.path(), .flushError = EACCES};
+	const ClaimHookScope hook(planHook);
+	ReplayWriter writer;
+	const WrittenReplay first = writer.write(captureOf(dir.path() / "Liga 2026-10-09 21-00", {source}));
+	CHECK(names(first.warning, dir.path()));
+	const WrittenReplay second = writer.write(captureOf(dir.path() / "Copa 2026-10-10 21-00", {source}));
+	CHECK(second.warning == first.warning);
+}
+
+TEST_CASE("folders made for a capture that could not make them all are flushed by the next")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const fs::path base = recordings / "Tapeloop";
+	const CaptureSource source = sourceOf("a", makeGops(2));
+	plan = {};
+	const ClaimHookScope hook(recordFlush);
+	ReplayWriter writer;
+
+	flushedFolders.clear();
+	// Longer than a file system takes, so only the base folder can be made.
+	CHECK_THROWS_AS(writer.write(captureOf(base / std::string(300, 'x'), {source})), std::system_error);
+	REQUIRE(fs::is_directory(base));
+	CHECK_FALSE(wasFlushed(recordings));
+
+	CHECK(writer.write(captureOf(base / "Liga 2026-10-09 21-00", {source})).warning.empty());
+	CHECK(wasFlushed(recordings));
+}
+
+TEST_CASE("the warning of a capture that fails later goes to the next")
+{
+	TempDirectory dir;
+	const fs::path recordings = dir.path() / "Videos";
+	fs::create_directory(recordings);
+	const ReplayCapture capture =
+		captureOf(recordings / "Tapeloop" / "Liga 2026-10-09 21-00", {sourceOf("a", makeGops(2))});
+	const ClaimHookScope hook(planHook);
+	ReplayWriter writer;
+
+	plan = {.createError = ENOSPC, .unflushed = recordings, .flushError = EACCES};
+	CHECK_THROWS_AS(writer.write(capture), std::system_error);
+	plan.createError = 0;
+	const WrittenReplay written = writer.write(capture);
+	CHECK(readManifest(written.manifest));
+	CHECK(names(written.warning, recordings));
+}
+
+TEST_CASE("a capture that runs out of memory publishes no replay")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	const bool unflushed = GENERATE(false, true);
+	const Gops gops = makeGops(4);
+	// Fails in turn each allocation of a capture, until one gets by without reaching the
+	// one that would fail. The writer knows the source already: for a new one it lists the
+	// folder, and libstdc++ ends the process when a directory_iterator runs out of memory.
+	bool failed = true;
+	for (size_t skip = 0; failed; ++skip) {
+		CAPTURE(unflushed, skip);
+		REQUIRE(skip < 5000);
+		TempDirectory dir;
+		ReplayWriter writer;
+		writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 2))}, "first"));
+		const ReplayCapture capture = captureOf(dir.path(), {sourceOf("a", gops)}, "second");
+		plan = {.unflushed = unflushed ? dir.path() : fs::path()};
+		const ClaimHookScope hook(planHook);
+		std::optional<WrittenReplay> written;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				written = writer.write(capture);
+				// NOLINTNEXTLINE(bugprone-empty-catch): what it leaves on the disk is checked below.
+			} catch (const std::exception &) {
+			}
+			failed = failure.triggered();
+		}
+		CHECK((failed || written));
+		CHECK(fs::exists(dir.path() / "second.tplp") == written.has_value());
+		CHECK_FALSE(fs::exists(dir.path() / "second.tplp.part"));
+#ifndef _WIN32
+		CHECK((!written || written->warning.empty() == !unflushed));
+#endif
 	}
 }
 
