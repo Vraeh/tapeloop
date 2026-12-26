@@ -1243,6 +1243,34 @@ TEST_CASE("AudioRing keeps the last seconds of audio whatever the buffers hold")
 	}
 }
 
+TEST_CASE("AudioRing keeps a packet that ends after the last time there is")
+{
+	constexpr Nanoseconds kEnd = Nanoseconds::max();
+	AudioRing ring;
+	const std::shared_ptr<const AudioRun> run = runAt(kEnd - 6s);
+	ring.startRun(run);
+
+	SECTION("as the last of many")
+	{
+		// They last 6.016 s, and the last starts 5 ms before the end.
+		for (int64_t packet = 0; packet < 282; ++packet) {
+			REQUIRE(ring.push(packetAt(run->timeOf(packet * kPacket))));
+		}
+		CHECK(ring.clip(kEnd - 1ms, kEnd).size() == 1);
+		ring.evict(std::nullopt, kEnd);
+		CHECK(goneBefore(ring) == 24);
+		CHECK(ring.clip(kEnd - 1ms, kEnd).size() == 1);
+	}
+	SECTION("as the only one")
+	{
+		// The time the next one could start at is past the end too.
+		REQUIRE(ring.push(packetAt(kEnd - 1ms)));
+		ring.evict(std::nullopt, kEnd);
+		CHECK(ring.stats().packetCount == 1);
+		CHECK(ring.clip(kEnd - 1ms, kEnd).size() == 1);
+	}
+}
+
 TEST_CASE("AudioRing follows the oldest GOP of the buffers")
 {
 	// Two buffers with GOPs of half a second and their own windows, and the audio beside them,
