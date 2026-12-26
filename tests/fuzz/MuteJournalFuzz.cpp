@@ -530,10 +530,14 @@ private:
 		}
 		for (const Meeting &meeting : call.met) {
 			Source *source = find(meeting.first.uuid);
-			if (!meeting.everMuted || source->held != Answer::No || source->theirs != Answer::No) {
+			if (!meeting.everMuted || source->held != Answer::No || source->theirs == Answer::Yes) {
 				continue;
 			}
-			const Answer answer = mutedByTapeloop(meeting);
+			Answer answer = mutedByTapeloop(meeting);
+			if (source->theirs == Answer::Maybe) {
+				// Still the user's from the airing before, or forgotten and judged now.
+				answer = std::min(answer, Answer::Maybe);
+			}
 			source->held = answer;
 			source->everHeld = std::max(source->everHeld, answer);
 			source->theirs = answer == Answer::Yes  ? Answer::No
