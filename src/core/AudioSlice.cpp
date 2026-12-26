@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <new>
 
 namespace tapeloop {
 namespace {
@@ -25,6 +26,28 @@ bool goesOnFrom(const AudioBlock &previous, const AudioBlock &block) noexcept
 bool decodeAlike(const AudioRun &a, const AudioRun &b) noexcept
 {
 	return a.codec == b.codec && a.format == b.format && a.config == b.config;
+}
+
+// The blocks from the first that slices of [from, to) need to the last.
+std::span<const std::shared_ptr<const AudioBlock>>
+neededBlocks(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from, Nanoseconds to) noexcept
+{
+	const auto needed = [&](size_t b) {
+		const AudioBlock &block = *blocks[b];
+		const AudioBlock *after = b + 1 < blocks.size() ? blocks[b + 1].get() : nullptr;
+		const AudioPacketRecord *next = after && goesOnFrom(block, *after) ? &after->packets().front()
+										   : nullptr;
+		return sliceNeeds(block.packets(), block.run(), next, from, to);
+	};
+	size_t first = 0;
+	while (first < blocks.size() && !needed(first)) {
+		++first;
+	}
+	size_t end = blocks.size();
+	while (end > first && !needed(end - 1)) {
+		--end;
+	}
+	return blocks.subspan(first, end - first);
 }
 
 } // namespace
@@ -114,6 +137,18 @@ bool sliceNeeds(std::span<const AudioPacketRecord> packets, const AudioRun &run,
 	const Nanoseconds length = framesToTime(longest.samples, run.format.sampleRate);
 	return saturatingAdd(packets.back().time, length) >= from &&
 	       std::any_of(packets.begin(), packets.end(), reaches);
+}
+
+AudioRead readAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from,
+		    Nanoseconds to) noexcept
+{
+	AudioRead read;
+	try {
+		read.slice = sliceAudio(neededBlocks(blocks, from, to), from, to);
+	} catch (const std::bad_alloc &) {
+		read.unavailable = true;
+	}
+	return read;
 }
 
 } // namespace tapeloop

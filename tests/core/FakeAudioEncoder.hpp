@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/AudioEncoder.hpp"
+#include "core/AudioRing.hpp"
 #include "core/AudioRun.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/MediaTime.hpp"
@@ -156,6 +157,17 @@ public:
 	}
 
 	std::vector<Packet> packets;
+};
+
+// Puts every packet of an encoder in a ring that has the memory for them.
+class RingSink final : public AudioPacketSink {
+public:
+	explicit RingSink(AudioRing &ring) : ring_(ring) {}
+
+	void take(const EncodedAudioPacket &packet) noexcept override { ring_.push(packet); }
+
+private:
+	AudioRing &ring_;
 };
 
 // Gives the encoder this many frames of silence for its open run, in one call.

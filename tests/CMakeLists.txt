@@ -68,6 +68,7 @@ target_sources(
     core/BufferSettingsTests.cpp
     core/CapturedAudioTests.cpp
     core/ClaimHookScope.hpp
+    core/ClipAudioTests.cpp
     core/ClipTests.cpp
     core/CopiedGops.hpp
     core/Crc32cTests.cpp

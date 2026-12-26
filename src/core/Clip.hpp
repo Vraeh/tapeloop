@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioBlock.hpp"
 #include "core/Gop.hpp"
 #include "core/MediaTime.hpp"
 
@@ -23,7 +24,7 @@ struct FrameLocation {
 // at a keyframe. Each GOP carries the codec and configuration of its run, so a decoder
 // can start at any of them, as long as the encoder reported one or repeats it in the
 // stream. The GOPs are shared, never copied, so a clip outlives the buffer it was cut
-// from and costs little to copy.
+// from and costs little to copy. The same goes for its audio, if it has any.
 class Clip {
 public:
 	Clip() = default;
@@ -38,6 +39,16 @@ public:
 	Nanoseconds out() const noexcept { return out_; }
 	std::span<const std::shared_ptr<const Gop>> gops() const noexcept { return gops_; }
 
+	// What its audio covers: from the first frame of its first GOP to the end of the out
+	// frame, which lasts until the next one of its GOP. Both are zero on an empty clip.
+	Nanoseconds startTime() const noexcept;
+	Nanoseconds endTime() const noexcept;
+	// The blocks that slices of [startTime(), endTime()) need, as AudioRing::clip gives
+	// them. They are whole, so they can have some audio from outside it.
+	std::span<const std::shared_ptr<const AudioBlock>> audio() const noexcept { return audio_; }
+	// An empty clip takes none.
+	void setAudio(std::vector<std::shared_ptr<const AudioBlock>> audio) noexcept;
+
 	// Sorted times of every frame between in and out.
 	std::vector<Nanoseconds> frameTimes() const;
 
@@ -45,11 +56,13 @@ public:
 	// clamped to [in, out]. An empty clip has no frames and answers {0, 0}.
 	FrameLocation locate(Nanoseconds t) const noexcept;
 
-	// Bytes of every GOP held, including frames outside [in, out] that decoding needs.
+	// Bytes of every GOP held, including frames outside [in, out] that decoding needs. The
+	// audio does not count.
 	size_t byteSize() const noexcept;
 
 private:
 	std::vector<std::shared_ptr<const Gop>> gops_;
+	std::vector<std::shared_ptr<const AudioBlock>> audio_;
 	Nanoseconds in_{0};
 	Nanoseconds out_{0};
 };

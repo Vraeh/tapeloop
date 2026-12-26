@@ -65,4 +65,16 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 bool sliceNeeds(std::span<const AudioPacketRecord> packets, const AudioRun &run, const AudioPacketRecord *next,
 		Nanoseconds from, Nanoseconds to) noexcept;
 
+struct AudioRead {
+	// Empty when nothing is heard there, or when it could not be read.
+	AudioSlice slice;
+	// Memory ran out, so there may be audio there, and it may well be read later.
+	bool unavailable = false;
+};
+
+// sliceAudio for whoever goes through a long clip a little at a time: the blocks far from the
+// span cost little, and it does not throw.
+AudioRead readAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from,
+		    Nanoseconds to) noexcept;
+
 } // namespace tapeloop

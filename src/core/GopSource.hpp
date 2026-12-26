@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioSlice.hpp"
 #include "core/Clip.hpp"
 #include "core/Gop.hpp"
 #include "core/MediaTime.hpp"
@@ -49,12 +50,15 @@ public:
 	// The times of the frames between the in and out points, sorted.
 	virtual std::vector<Nanoseconds> frameTimes() const = 0;
 	virtual GopRead read(size_t gop) noexcept = 0;
+	// The audio heard in [from, to), none by default. It is held in whole blocks, so a span
+	// that goes past the GOPs can have some from there too.
+	virtual AudioRead readAudio(Nanoseconds, Nanoseconds) noexcept { return {}; }
 	// Whether a read of the GOP needs no file. A planner that leaves files alone after
 	// reads that failed asks before it holds one back; no is always a safe answer.
 	virtual bool inMemory(size_t) const noexcept { return false; }
 };
 
-// The GOPs of a clip, which holds them all.
+// The GOPs of a clip, which holds them all, and its audio.
 class ClipGops final : public GopSource {
 public:
 	explicit ClipGops(Clip clip) : clip_(std::move(clip)) {}
@@ -64,6 +68,10 @@ public:
 	FrameLocation locate(Nanoseconds t) const noexcept override { return clip_.locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return clip_.frameTimes(); }
 	GopRead read(size_t gop) noexcept override { return {clip_.gops()[gop]}; }
+	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override
+	{
+		return tapeloop::readAudio(clip_.audio(), from, to);
+	}
 
 private:
 	Clip clip_;

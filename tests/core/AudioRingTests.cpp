@@ -55,6 +55,7 @@ using tapeloop::test::encodeSilence;
 using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::HeldSamples;
 using tapeloop::test::LiveBytes;
+using tapeloop::test::RingSink;
 using tapeloop::test::SyntheticEncoder;
 
 using namespace std::chrono_literals;
@@ -67,17 +68,6 @@ constexpr AudioFormat kStereo{48000, 2, 2};
 constexpr AudioFormat kMono{44100, 1, 1};
 constexpr Nanoseconds kStart{5'000'000'000};
 constexpr uint32_t kPacket = 1024;
-
-// Puts every packet of an encoder in a ring that has the memory for them.
-class RingSink final : public AudioPacketSink {
-public:
-	explicit RingSink(AudioRing &ring) : ring_(ring) {}
-
-	void take(const EncodedAudioPacket &packet) noexcept override { ring_.push(packet); }
-
-private:
-	AudioRing &ring_;
-};
 
 // Encodes into a ring. The first packet of a run comes with its third packet of audio, as
 // the encoder holds two back.

@@ -3,8 +3,11 @@
 
 #pragma once
 
+#include "core/AudioBlock.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/Gop.hpp"
 #include "core/GopSource.hpp"
+#include "core/MediaTime.hpp"
 #include "core/ReplayFormat.hpp"
 #include "core/ReplayWriter.hpp"
 
@@ -81,21 +84,26 @@ private:
 class StoredGops final : public GopSource {
 public:
 	// live holds the buffer's GOPs by index, and may be shorter than the source's GOPs.
+	// liveAudio holds the blocks of its audio in order, those of the clip it was captured in.
 	StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
-		   size_t cacheBytes = kDefaultGopCacheBytes);
+		   size_t cacheBytes = kDefaultGopCacheBytes,
+		   std::vector<std::weak_ptr<const AudioBlock>> liveAudio = {});
 	// For a replay that may not be stored yet. The store holds the capture's GOPs until it
 	// has set the files, so each is in the buffer or in the files; should it run out of
 	// memory setting them, the library sets them at its next poll. A capture the store
 	// drops never gets its files, and plays only what the buffers still hold. source may
 	// be the capture's, which lists the GOPs the files list.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
-		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes);
+		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes,
+		   std::vector<std::weak_ptr<const AudioBlock>> liveAudio = {});
 
 	size_t gopCount() const noexcept override { return source_.gops.size(); }
 	size_t packetCount(size_t gop) const noexcept override { return source_.gops[gop].packetCount; }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
 	GopRead read(size_t gop) noexcept override;
+	// Only what is still in memory: the audio of a block that is gone is as none.
+	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override;
 	bool inMemory(size_t gop) const noexcept override;
 
 	const GopReader::Stats &stats() const noexcept { return reader_.stats(); }
@@ -109,6 +117,7 @@ private:
 	std::filesystem::path manifest_;
 	StoredSource source_;
 	std::vector<std::weak_ptr<const Gop>> live_;
+	std::vector<std::weak_ptr<const AudioBlock>> liveAudio_;
 	GopReader reader_;
 	// Null once the files are taken, or when the manifest was known from the start.
 	std::shared_ptr<const ReplayFiles> files_;

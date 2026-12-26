@@ -160,6 +160,38 @@ TEST_CASE("Clip is empty when no frame falls in the range")
 	CHECK(single.frameTimes().size() == 1);
 }
 
+TEST_CASE("Clip spans from its first GOP to the end of its out frame")
+{
+	SyntheticEncoder encoder(ntscConfig());
+	const auto gops = encodeGops(encoder, 3);
+
+	SECTION("an out frame with another after it in its GOP")
+	{
+		const Clip clip(gops, encoder.timeOf(40), encoder.timeOf(70));
+		CHECK(clip.startTime() == encoder.timeOf(30));
+		CHECK(clip.endTime() == encoder.timeOf(71));
+	}
+
+	SECTION("the last frame of a GOP, whether the clip has more GOPs or not")
+	{
+		for (const auto &held : {gops, encodeGops(encoder, 1)}) {
+			const Gop &last = *held.back();
+			const Clip clip(held, last.startTime(), last.lastTime());
+			CHECK(clip.startTime() == last.startTime());
+			CHECK(clip.endTime() == last.lastTime() + encoder.frameDuration());
+		}
+		const Clip clip(gops, encoder.timeOf(5), encoder.timeOf(59));
+		CHECK(clip.startTime() == encoder.timeOf(0));
+		CHECK(clip.endTime() == encoder.timeOf(59) + encoder.frameDuration());
+	}
+
+	SECTION("nothing")
+	{
+		CHECK(Clip().startTime() == Nanoseconds{0});
+		CHECK(Clip().endTime() == Nanoseconds{0});
+	}
+}
+
 TEST_CASE("Clip counts whole GOPs once and shares them when copied")
 {
 	SyntheticEncoder encoder(ntscConfig());
