@@ -370,6 +370,10 @@ playhead is on, logs the change once and does not try the GPU again. On other
 platforms there is no GpuPictures, and decoders give pictures in memory from the
 start.
 
+Where there is a GpuPictures, a picture decoded in memory carries the reason, a
+`DecodeFallback`. The player's state has the reason of the picture drawn last, whatever
+is loaded since, and the dock reads it through `ui::DockBackend` and shows it as a note.
+
 ## On air
 
 A replay goes on air over the program, on output channel 32, without touching the

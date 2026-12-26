@@ -35,7 +35,8 @@ can still change from one version to the next.
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
   with the reason. The dock also shows the note of the highlighted row below the list of
-  sources, and gives the notes to screen readers.
+  sources, and gives the notes to screen readers. When replays are decoded on the CPU,
+  the dock and the log say why too.
 - Buffers that wait while there is too little free video memory for them. Tapeloop tries
   them again on its own, and the other buffers go on. The dock says when a source waits,
   and what to do if Tapeloop stops trying. A buffer may also start while video memory is

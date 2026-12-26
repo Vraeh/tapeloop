@@ -200,6 +200,9 @@ shows.
 
 Playback reads from the buffer while it still holds the replay and from disk after.
 
+When replays are decoded on the CPU instead of the graphics card, a note in the dock
+says why; see "Playback" in [troubleshooting](troubleshooting.md#playback).
+
 ## The sequence
 
 When a replay goes on air, its sources play one after another, top of the list
