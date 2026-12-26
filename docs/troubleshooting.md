@@ -285,9 +285,9 @@ A source that restarts when it becomes active:
   is writing slower than replays are captured, and the unsaved ones stay in memory
   meanwhile. When the ones waiting keep more than a quarter of the memory for buffers
   beyond what the buffers hold, some older ones are dropped and not saved. The replay
-  being written, the newest one and the one on air or cued are never dropped, so while
-  the disk stalls each of them can still take as much memory as the buffers do. Set the
-  OBS recording folder on a faster disk.
+  being written, the newest one and the one on air or cued are never dropped, so until
+  it is saved each of them can still take as much memory as the buffers do. Set the OBS
+  recording folder on a faster disk.
 - "The disk fell behind. Some older replays waiting to be saved were not saved, so that
   they would not fill the memory. They play only while the buffers still hold them. An
   OBS recording folder on a faster disk avoids it." in the dock: at least one replay was

@@ -276,8 +276,8 @@ the buffers have already let go of. After each capture and at each poll, the
 CaptureManager has the store check how much dropping them would free, and past a quarter
 of the budget the store drops some of the older ones. A dropped replay is never saved,
 and it plays only what the buffers still hold of it. The capture being written, the
-newest one and the one of the replay that plays are never dropped, and while the disk
-stalls each can keep as much as the buffers do.
+newest one and the one of the replay on air or cued are never dropped, and until it is
+saved each can keep as much as the buffers do.
 
 ### Reading back
 
