@@ -96,7 +96,7 @@ void AudioRing::startRun(std::shared_ptr<const AudioRun> run)
 bool AudioRing::push(const EncodedAudioPacket &packet)
 {
 	// Freed after unlocking, so a capture does not wait for it.
-	std::vector<uint8_t> releasedBytes;
+	std::optional<std::vector<uint8_t>> releasedBytes;
 	std::lock_guard lock(mutex_);
 
 	if (!open_ || packet.data.empty() || packet.samples == 0 || packet.samples > kMaxAudioPacketSamples ||

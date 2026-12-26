@@ -253,18 +253,24 @@ TEST_CASE("AudioBlockBuilder does not allocate per packet in steady state")
 	}
 
 	for (int block = 0; block < 10; ++block) {
+		size_t appending = 0;
+		size_t sealing = 0;
 		{
-			AllocationCounter allocations;
+			const AllocationCounter counter;
 			fill();
-			CHECK(allocations.count() == 0);
+			appending = counter.count();
 		}
-		AllocationCounter allocations;
-		const std::shared_ptr<const AudioBlock> sealed = builder.snapshot();
-		// The block, its bytes and its packet table; the run is shared, not copied.
-		if (tapeloop::test::kExactAllocationCounts) {
-			CHECK(allocations.count() <= 3);
+		{
+			const AllocationCounter counter;
+			const std::shared_ptr<const AudioBlock> sealed = builder.snapshot();
+			sealing = counter.count();
 		}
 		builder.clear();
+		CHECK(appending == 0);
+		// The block, its bytes and its packet table; the run is shared, not copied.
+		if (tapeloop::test::kExactAllocationCounts) {
+			CHECK(sealing <= 3);
+		}
 	}
 }
 

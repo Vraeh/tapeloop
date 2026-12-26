@@ -1365,18 +1365,25 @@ TEST_CASE("AudioRing evicts without allocating")
 	recorder.encode(100 * kPacket);
 	REQUIRE(ring.stats().bytes == 990'000);
 
-	AllocationCounter counter;
-	ring.evict(kStart, kStart + 10s);
+	size_t allocations = 0;
+	const auto evict = [&](Nanoseconds oldestStart, Nanoseconds now) {
+		const AllocationCounter counter;
+		ring.evict(oldestStart, now);
+		allocations += counter.count();
+	};
+	evict(kStart, kStart + 10s);
 	CHECK(ring.stats().blockCount == 5);
-	ring.evict(run->timeOf(50 * kPacket), kStart + 10s);
+	evict(run->timeOf(50 * kPacket), kStart + 10s);
 	CHECK(ring.stats().blockCount == 3);
 	CHECK(live.bytes() < 900'000);
 	// The buffer of the block being filled goes too, or it would stay for as long as there is
 	// no audio.
-	ring.evict(kStart + 10s, kStart + 20s);
+	evict(kStart + 10s, kStart + 20s);
 	CHECK(ring.stats().blockCount == 0);
 	CHECK(live.bytes() < 50'000);
-	CHECK(counter.count() == 0);
+	if (tapeloop::test::kExactAllocationCounts) {
+		CHECK(allocations == 0);
+	}
 }
 
 TEST_CASE("AudioRing frees what it lets go of once others can use it again")

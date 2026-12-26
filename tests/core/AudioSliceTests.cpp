@@ -560,14 +560,20 @@ TEST_CASE("an audio slice fails only for lack of memory", "[audio]")
 
 	size_t failures = 0;
 	for (bool failed = true; failed; failures += failed) {
-		AllocationFailure failure(failures);
-		try {
-			const AudioSlice slice = sliceAudio(recorder.blocks, kStart, kStart + 1s);
-			failed = false;
-			CHECK(slice.packets.size() == 48);
-		} catch (const std::bad_alloc &) {
+		CAPTURE(failures);
+		AudioSlice slice;
+		bool triggered = false;
+		{
+			const AllocationFailure failure(failures);
+			try {
+				slice = sliceAudio(recorder.blocks, kStart, kStart + 1s);
+				failed = false;
+			} catch (const std::bad_alloc &) {
+			}
+			triggered = failure.triggered();
 		}
-		CHECK(failure.triggered() == failed);
+		CHECK(triggered == failed);
+		CHECK(slice.packets.size() == (failed ? 0 : 48));
 	}
 	CHECK(failures > 0);
 	for (const auto &block : recorder.blocks) {

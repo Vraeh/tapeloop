@@ -421,16 +421,23 @@ TEST_CASE("cutMoment fails rather than lose the audio when memory runs out", "[a
 	size_t failures = 0;
 	for (bool failed = true; failed; failures += failed) {
 		CAPTURE(failures);
-		const AllocationFailure failure(failures);
-		try {
-			const MomentCut cut = cutMoment(sources, camera.encoder.timeOf(99), 10s, &ring);
-			failed = false;
+		MomentCut cut;
+		bool triggered = false;
+		{
+			const AllocationFailure failure(failures);
+			try {
+				cut = cutMoment(sources, camera.encoder.timeOf(99), 10s, &ring);
+				failed = false;
+			} catch (const std::bad_alloc &) {
+			}
+			triggered = failure.triggered();
+		}
+		CHECK(triggered == failed);
+		if (!failed) {
 			REQUIRE(cut.moment.clips.size() == 2);
 			CHECK(cut.moment.clips[0].clip.audio().size() == 5);
 			CHECK(cut.moment.clips[1].clip.audio().size() == 5);
-		} catch (const std::bad_alloc &) {
 		}
-		CHECK(failure.triggered() == failed);
 	}
 	CHECK(failures > 0);
 }
