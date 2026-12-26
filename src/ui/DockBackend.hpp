@@ -184,6 +184,9 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// The video memory of the textures kept for overlays below full opacity, those of the
+	// open overlay editor included.
+	virtual uint64_t overlayVideoMemory() const = 0;
 	// Whether replays waiting to be written were dropped since OBS started, as the disk
 	// fell behind.
 	virtual bool writesDropped() const = 0;

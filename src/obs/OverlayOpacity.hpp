@@ -32,4 +32,8 @@ obs_source_t *createOverlayOpacity(obs_source_t *target, int32_t opacity);
 // source is its own.
 obs_source_t *overlayTarget(obs_source_t *source);
 
+// The video memory that the textures of every source of kOverlayOpacityId take, by their
+// sizes and formats. From any thread, without waiting for the graphics.
+uint64_t overlayTextureBytes() noexcept;
+
 } // namespace tapeloop::obs

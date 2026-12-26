@@ -307,6 +307,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  memoryShort_(new QLabel(this)),
 	  airChannel_(new QSpinBox(this)),
 	  stats_(new QTableWidget(0, kStatsColumns, this)),
+	  overlayMemory_(new QLabel(this)),
 	  writesDropped_(new QLabel(text_("Dock.WritesDropped"), this)),
 	  airSettings_(new QPushButton(text_("Dock.AirSettings"), this)),
 	  overlaySettings_(new QPushButton(text_("Dock.OverlaySettings"), this)),
@@ -407,6 +408,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	stats_->setEditTriggers(QAbstractItemView::NoEditTriggers);
 	stats_->setTabKeyNavigation(false);
 	stats_->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
+	overlayMemory_->setObjectName("overlayMemory");
+	overlayMemory_->setToolTip(text_("Dock.Stats.Overlays.Tooltip"));
+	overlayMemory_->setWordWrap(true);
 	memoryShort_->setObjectName("memoryShort");
 	memoryShort_->setWordWrap(true);
 	memoryShort_->hide();
@@ -518,6 +522,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	advanced->addRow(text_("Dock.AirChannel"), airChannel_);
 	advanced->addRow(new QLabel(text_("Dock.Stats"), advancedSettings_));
 	advanced->addRow(stats_);
+	advanced->addRow(overlayMemory_);
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(sources_, 1);
@@ -840,6 +845,7 @@ void TapeloopDock::refresh()
 			overlayDialog_->showAdvanced(settings.showAdvanced);
 		}
 	});
+	refreshPart(Part::OverlayMemory, [this] { updateOverlayMemory(); });
 	refreshPart(Part::Replays, [this] { updateReplays(); });
 	refreshPart(Part::Exports, [this] { updateExports(); });
 	refreshPart(Part::DecodeNote, [this] { updateDecodeNote(); });
@@ -874,6 +880,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the memory for smooth reverse";
 	case Part::Memory:
 		return "the memory for buffers";
+	case Part::OverlayMemory:
+		return "the memory of the overlays";
 	case Part::Encoders:
 		return "the list of encoders";
 	case Part::Replays:
@@ -1705,6 +1713,13 @@ void TapeloopDock::openOverlays()
 		// window, which a modal one would block.
 		dialog->show();
 	});
+}
+
+void TapeloopDock::updateOverlayMemory()
+{
+	// In MiB with one decimal, as the memory of the buffers above it.
+	const double mebibytes = static_cast<double>(backend_.overlayVideoMemory()) / static_cast<double>(1 << 20);
+	overlayMemory_->setText(text_("Dock.Stats.Overlays").arg(mebibytes, 0, 'f', 1));
 }
 
 void TapeloopDock::updateStats(const std::vector<DockSource> &sources)

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "obs/CaptureManager.hpp"
+#include "obs/OverlayOpacity.hpp"
 #include "obs/SequencePlayer.hpp"
 #include "ui/DockBackend.hpp"
 
@@ -93,6 +94,7 @@ public:
 	uint64_t physicalMemory() const override { return manager_.physicalMemory(); }
 	uint64_t memoryNeeded() const override { return manager_.memoryNeeded(); }
 	uint64_t memoryBudget() const override { return manager_.memoryBudget(); }
+	uint64_t overlayVideoMemory() const override { return overlayTextureBytes(); }
 	bool writesDropped() const override { return manager_.writesDropped(); }
 	bool replayTakesMemory() const override { return manager_.playbackBytes() > 0; }
 	DecodedCacheBounds decodedCacheBounds() const override;

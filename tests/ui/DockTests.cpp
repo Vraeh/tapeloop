@@ -15,6 +15,7 @@
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
+#include <QAccessible>
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QKeyEvent>
@@ -123,6 +124,7 @@ public:
 	bool encodersFail = false;
 	bool replaysFail = false;
 	bool runningFails = false;
+	bool overlayMemoryFails = false;
 	bool logFails = false;
 
 	std::vector<DockSource> sources() const override
@@ -154,6 +156,11 @@ public:
 	{
 		failIf(runningFails);
 		return FakeBackend::running();
+	}
+	uint64_t overlayVideoMemory() const override
+	{
+		failIf(overlayMemoryFails);
+		return FakeBackend::overlayVideoMemory();
 	}
 	void log(const std::string &message) override
 	{
@@ -2503,6 +2510,38 @@ TEST_CASE("the missing replay scene and the buffers' stats are updated while ano
 	CHECK(backend.logged.size() == 1);
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.SceneMissing").arg("Replays"));
 	CHECK(stats->item(0, 3)->text() == "1 of 200 (0.5%)");
+}
+
+TEST_CASE("the advanced settings show the video memory of the overlays")
+{
+	FailingBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *memory = child<QLabel>(dock, "overlayMemory");
+	CHECK_FALSE(memory->isVisible());
+	child<QCheckBox>(dock, "advanced")->setChecked(true);
+	CHECK(memory->isVisible());
+	CHECK(memory->text() == "Overlays: 0.0 MiB of video memory");
+	CHECK_FALSE(memory->toolTip().isEmpty());
+
+	backend.overlayBytes = uint64_t{1920} * 1080 * 4;
+	dock.refresh();
+	CHECK(memory->text() == "Overlays: 7.9 MiB of video memory");
+	QAccessibleInterface *accessible = QAccessible::queryAccessibleInterface(memory);
+	REQUIRE(accessible);
+	CHECK(accessible->text(QAccessible::Name) == memory->text());
+
+	// Failing, it stays as it was and leaves the rest of the dock updating.
+	backend.overlayMemoryFails = true;
+	backend.current.bufferMemoryMiB = 3072;
+	backend.isRunning = true;
+	dock.refresh();
+	CHECK(memory->text() == "Overlays: 7.9 MiB of video memory");
+	CHECK(child<QSpinBox>(dock, "bufferMemory")->value() == 3072);
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	REQUIRE(backend.logged.size() == 1);
+	CHECK(backend.logged[0] == "The dock could not update the memory of the overlays: out of order");
 }
 
 TEST_CASE("the memory for smooth reverse failing leaves the memory for buffers updating")

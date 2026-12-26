@@ -10,6 +10,7 @@
 #include <util/base.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -21,6 +22,8 @@ namespace {
 
 constexpr const char *kTargetKey = "target";
 constexpr const char *kOpacityKey = "opacity";
+
+std::atomic<uint64_t> allTextureBytes{0};
 
 // How the target lies in the texture along one side: at this scale, from this many pixels
 // in, which a negative offset puts before its first one.
@@ -44,11 +47,19 @@ struct OverlayOpacity {
 	// As the texture was last drawn.
 	Side across;
 	Side down;
+	// Its share of allTextureBytes.
+	uint64_t textureBytes = 0;
 };
 
 const char *name(void *) noexcept
 {
 	return "Tapeloop overlay opacity";
+}
+
+void setTextureBytes(OverlayOpacity &wrapper, uint64_t bytes)
+{
+	allTextureBytes += bytes - wrapper.textureBytes;
+	wrapper.textureBytes = bytes;
 }
 
 void destroy(void *data) noexcept
@@ -57,6 +68,7 @@ void destroy(void *data) noexcept
 	obs_source_release(wrapper->target);
 	obs_enter_graphics();
 	gs_texrender_destroy(wrapper->texture);
+	setTextureBytes(*wrapper, 0);
 	obs_leave_graphics();
 }
 
@@ -161,7 +173,7 @@ Side sideOf(uint32_t size, float scale, float position)
 
 // Draws the target into a texture of these sides, premultiplied by its alpha as OBS's
 // scene items are, in the colour space this draw is in.
-bool drawTarget(OverlayOpacity &wrapper, const Side &across, const Side &down)
+void drawTarget(OverlayOpacity &wrapper, const Side &across, const Side &down)
 {
 	const gs_color_space space = gs_get_color_space();
 	const gs_color_format format = gs_get_format_from_space(space);
@@ -171,9 +183,6 @@ bool drawTarget(OverlayOpacity &wrapper, const Side &across, const Side &down)
 	}
 	if (!wrapper.texture) {
 		wrapper.texture = gs_texrender_create(format, GS_ZS_NONE);
-		if (!wrapper.texture) {
-			return false;
-		}
 	}
 	// Drawn once a frame, however many views show it, at the size the first one needs.
 	if (gs_texrender_begin_with_color_space(wrapper.texture, across.pixels, down.pixels, space)) {
@@ -192,7 +201,12 @@ bool drawTarget(OverlayOpacity &wrapper, const Side &across, const Side &down)
 		gs_blend_state_pop();
 		gs_texrender_end(wrapper.texture);
 	}
-	return true;
+}
+
+uint64_t bytesOf(gs_texture_t *texture)
+{
+	return uint64_t{gs_texture_get_width(texture)} * gs_texture_get_height(texture) *
+	       gs_get_format_bpp(gs_texture_get_color_format(texture)) / 8;
 }
 
 void render(void *data, gs_effect_t *) noexcept
@@ -217,10 +231,12 @@ void render(void *data, gs_effect_t *) noexcept
 		across = sideOf(cx, transform.x.x, transform.t.x);
 		down = sideOf(cy, transform.y.y, transform.t.y);
 	}
-	if (across.pixels == 0 || down.pixels == 0 || !drawTarget(wrapper, across, down)) {
+	if (across.pixels == 0 || down.pixels == 0) {
 		return;
 	}
+	drawTarget(wrapper, across, down);
 	gs_texture_t *texture = gs_texrender_get_texture(wrapper.texture);
+	setTextureBytes(wrapper, texture ? bytesOf(texture) : 0);
 	if (!texture) {
 		return;
 	}
@@ -302,6 +318,11 @@ obs_source_t *overlayTarget(obs_source_t *source)
 	}
 	auto *wrapper = static_cast<OverlayOpacity *>(obs_obj_get_data(source));
 	return wrapper ? wrapper->target : source;
+}
+
+uint64_t overlayTextureBytes() noexcept
+{
+	return allTextureBytes;
 }
 
 } // namespace tapeloop::obs

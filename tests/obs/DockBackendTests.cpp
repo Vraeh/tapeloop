@@ -20,6 +20,7 @@
 #include "obs/Composition.hpp"
 #include "obs/GpuPictures.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/OverlayOpacity.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/ReplayView.hpp"
@@ -332,6 +333,34 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees a source left out of activation", "[
 	CHECK_FALSE(sources[0].activationLeftOut);
 	CHECK(sources[1].activationLeftOut);
 	REQUIRE(backend.toggleRunning());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees the video memory of the overlays on the program", "[obs][dock]")
+{
+	tapeloop::obs::registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	OfflineHost host;
+	CaptureManager manager(host);
+	const ManagerDockBackend dock(manager);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	tapeloop::OverlayItem item;
+	item.uuid = obs_source_get_uuid(logo);
+	item.width = 64;
+	item.height = 36;
+	item.opacity = 50;
+	tapeloop::OverlaySettings overlays;
+	overlays.items.push_back(item);
+	tapeloop::obs::Composition composition(replay);
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(dock.overlayVideoMemory() == 0);
+
+	obs_set_output_source(0, composition.source());
+	CHECK(waitFor([&] { return dock.overlayVideoMemory() == 64 * 36 * 4; }, 5s));
+	obs_set_output_source(0, nullptr);
+	composition.destroy();
+	obs_wait_for_destroy_queue();
+	CHECK(dock.overlayVideoMemory() == 0);
 }
 
 TEST_CASE_METHOD(ObsFixture, "every settings change from the dock asks the host for one save", "[obs][dock]")

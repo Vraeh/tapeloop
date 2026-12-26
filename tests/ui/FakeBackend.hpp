@@ -46,6 +46,7 @@ public:
 	std::vector<std::string> tags;
 	uint64_t memory = uint64_t{16} << 30;
 	uint64_t needed = 0;
+	uint64_t overlayBytes = 0;
 	uint64_t budget = uint64_t{4} << 30;
 	bool dropped = false;
 	bool replayTakes = false;
@@ -174,6 +175,7 @@ public:
 	uint64_t physicalMemory() const override { return memory; }
 	uint64_t memoryNeeded() const override { return needed; }
 	uint64_t memoryBudget() const override { return budget; }
+	uint64_t overlayVideoMemory() const override { return overlayBytes; }
 	bool writesDropped() const override { return dropped; }
 	bool replayTakesMemory() const override { return replayTakes; }
 	tapeloop::DecodedCacheBounds decodedCacheBounds() const override { return cacheBounds; }

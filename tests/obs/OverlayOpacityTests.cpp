@@ -36,6 +36,7 @@ using tapeloop::OverlaySettings;
 using tapeloop::obs::Composition;
 using tapeloop::obs::createOverlayOpacity;
 using tapeloop::obs::kOverlayOpacityId;
+using tapeloop::obs::overlayTextureBytes;
 using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
@@ -594,4 +595,47 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity follows its box whil
 	waitForNextFrame();
 	CHECK(drawnInto(noise) == Size{150, 90});
 	obs_set_output_source(0, nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the video memory of the overlays below full opacity follows their textures",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	REQUIRE(noise);
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	const auto show = [&](Composition &composition, const OverlayItem &item) {
+		composition.setOverlays(overlaysOf(item));
+		composition.apply();
+		waitForNextFrame();
+		canvas.picture(composition.source());
+	};
+	constexpr uint64_t kPixelBytes = 4;
+	REQUIRE(overlayTextureBytes() == 0);
+
+	auto onAir = std::make_unique<Composition>(obs_scene_get_source(nothing));
+	OverlayItem item = centered(noise, 80, 80, OverlayFit::Inner);
+	show(*onAir, item);
+	CHECK(overlayTextureBytes() == 0);
+	item.opacity = 50;
+	show(*onAir, item);
+	CHECK(overlayTextureBytes() == 80 * 48 * kPixelBytes);
+
+	// The editor's preview has textures of its own.
+	auto edited = std::make_unique<Composition>(obs_scene_get_source(nothing));
+	item.width = 50;
+	show(*edited, item);
+	CHECK(overlayTextureBytes() == (80 * 48 + 50 * 30) * kPixelBytes);
+	item.width = 60;
+	show(*edited, item);
+	CHECK(overlayTextureBytes() == (80 * 48 + 60 * 36) * kPixelBytes);
+
+	edited.reset();
+	obs_wait_for_destroy_queue();
+	CHECK(overlayTextureBytes() == 80 * 48 * kPixelBytes);
+	onAir.reset();
+	obs_wait_for_destroy_queue();
+	CHECK(overlayTextureBytes() == 0);
 }

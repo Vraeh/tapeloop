@@ -69,12 +69,13 @@ private:
 		Player,
 		DecodedCache,
 		Memory,
+		OverlayMemory,
 		Encoders,
 		Replays,
 		Exports,
 		DecodeNote
 	};
-	static constexpr size_t kPartCount = 11;
+	static constexpr size_t kPartCount = 12;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -91,6 +92,7 @@ private:
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
+	void updateOverlayMemory();
 	void updateDecodedCache(int64_t settingMiB);
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
@@ -142,6 +144,7 @@ private:
 	QLabel *memoryShort_;
 	QSpinBox *airChannel_;
 	QTableWidget *stats_;
+	QLabel *overlayMemory_;
 	QLabel *writesDropped_;
 	QPushButton *airSettings_;
 	QPushButton *overlaySettings_;
