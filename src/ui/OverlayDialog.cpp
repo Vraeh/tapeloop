@@ -176,7 +176,7 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	scene_->installEventFilter(this);
 	sceneWarning_->setObjectName("sceneWarning");
 	sceneWarning_->setWordWrap(true);
-	// Scene names are the user's and shown as they are.
+	// Scene names are the user's, so nothing in them is taken for markup.
 	sceneWarning_->setTextFormat(Qt::PlainText);
 	preview_->setObjectName("overlayPreview");
 	buttons_->setObjectName("overlayButtons");
@@ -534,11 +534,11 @@ void OverlayDialog::showScene()
 	const bool found = entry != scenes_.end();
 	// A scene renamed since it was chosen goes by the name it has now.
 	const OverlayScene &scene = found ? *entry : settings.scene;
-	const QString name = QString::fromStdString(scene.name.empty() ? scene.uuid : scene.name);
+	const QString name = shownName(scene.name.empty() ? scene.uuid : scene.name);
 
 	// The scene is an advanced setting, but the list says why it may not be what shows.
 	sceneNote_->setVisible(sceneMode && !sceneBox_->isVisibleTo(this));
-	sceneNote_->setText(text_("Overlays.SceneNote").arg(name));
+	sceneNote_->setText(breakLongWords(text_("Overlays.SceneNote").arg(name)));
 
 	QString warning;
 	if (sceneMode && !found) {
@@ -546,7 +546,7 @@ void OverlayDialog::showScene()
 	} else if (sceneMode && !backend_.sceneHoldsReplay(settings.scene.uuid)) {
 		warning = text_("Overlays.ReplayScene.NoReplayView").arg(name);
 	}
-	sceneWarning_->setText(warning);
+	sceneWarning_->setText(breakLongWords(warning));
 	sceneWarning_->setVisible(!warning.isEmpty());
 }
 

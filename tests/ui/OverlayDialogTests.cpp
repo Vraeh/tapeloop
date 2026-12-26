@@ -565,6 +565,34 @@ TEST_CASE("the overlay dialog says when the replay scene will not show the repla
 	CHECK_FALSE(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
 }
 
+TEST_CASE("the overlay dialog's sentences show a scene's name on one line and in order")
+{
+	FakeBackend backend;
+	// A line break, an override of the text's direction and a word wider than the dialog.
+	const std::string hostile = "Old\nreplays \u202E" + std::string(45, 'x');
+	const QString gap(QChar(0x200B));
+	const QString shown = QStringLiteral("Old\uFFFDreplays \uFFFD") + QString(19, 'x') + gap + QString(20, 'x') +
+			      gap + QString(6, 'x');
+	backend.current.overlays.mode = OverlayMode::Scene;
+	backend.current.overlays.scene = {"uuid-replays", hostile};
+	const auto text = localeText();
+
+	SECTION("a scene not found")
+	{
+		const OverlayDialog dialog(backend, text);
+		CHECK(child<QLabel>(dialog, "sceneNote")->text() == text("Overlays.SceneNote").arg(shown));
+		CHECK(child<QLabel>(dialog, "sceneWarning")->text() ==
+		      text("Overlays.ReplayScene.MissingWarning").arg(shown));
+	}
+	SECTION("a scene without the replay")
+	{
+		backend.sceneList = {{"uuid-replays", hostile}};
+		const OverlayDialog dialog(backend, text);
+		CHECK(child<QLabel>(dialog, "sceneWarning")->text() ==
+		      text("Overlays.ReplayScene.NoReplayView").arg(shown));
+	}
+}
+
 TEST_CASE("the replay scene not found is the one the dialog opened with, after an Apply too")
 {
 	FakeBackend backend;
