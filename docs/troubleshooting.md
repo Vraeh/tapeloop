@@ -377,6 +377,16 @@ In the log:
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
+- `[tapeloop] Part of a replay cannot be read, so its pictures do not show until it
+  can: %s` and `[tapeloop] Part of a replay is damaged, so its pictures do not show:
+  %s`: the reason follows, with the name of the file when it is about one. The picture
+  before stays on screen meanwhile. Tapeloop reads the first kind again by itself, a few
+  times a second, or up to 30 seconds apart when the disk takes long to answer: check
+  that the disk with the recording folder is connected. `it has no files yet` means that
+  saving the replay failed, or that memory ran out right after it, which passes by
+  itself. In the first case the log has the reason further up, and `it was never saved`
+  follows some seconds later if the replay is still on. The log repeats each kind at most
+  once a minute.
 - `[tapeloop] A replay player ignored a control: %zu were already waiting for OBS's
   next frame`, and the same with `, as they were %llu more times since this was last
   said`: OBS drew no frame for a while, and so many controls came meanwhile that the

@@ -100,6 +100,12 @@ struct PlayerMemory {
 // another decoder, asked for pictures in memory, which picks the clip up at the frame the
 // playhead is on and decodes every clip after it. The GpuPictures is not prepared again,
 // and the change is logged once.
+//
+// A frame that cannot be shown for a reason that may pass, because its GOP could not be
+// read just then or memory ran out, is asked for again while the playhead stays on it,
+// every kGopRetryInterval, or less often when a read takes long to fail, so that a paused
+// replay shows it without anyone touching the controls. What cannot be read is logged at
+// most once a minute, and what is damaged apart from what may still be read.
 class ReplayPlayer {
 public:
 	// Makes the decoder on the decoding thread, the first time a clip needs one, so
@@ -109,7 +115,10 @@ public:
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 
 	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
-	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr);
+	// The clock says when to ask again for what could not be read, to the planner and to
+	// the player's wait alike.
+	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr,
+			      Nanoseconds (*clock)() noexcept = steadyTime);
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
 
@@ -171,7 +180,8 @@ public:
 	// width by height; false when there is nothing to draw. The renderer is the same on
 	// every call.
 	bool render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
-	// Decodes what changed since the last call. False when nothing had.
+	// Decodes what changed since the last call, or the frame that is due to be asked for
+	// again. False when there was nothing to do.
 	bool decodeNext() noexcept;
 
 	PlayerState state() const noexcept;
@@ -248,6 +258,8 @@ private:
 	static void apply(Playhead &playhead, const Command &command) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;
+	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
+	void askAgainSoon() noexcept;
 	void setCacheBytes(size_t bytes) noexcept;
 	// Copies a picture in memory for render(), or publishes one on the GPU; false when
 	// render() has nothing new to show.
@@ -262,6 +274,7 @@ private:
 	DecoderFactory decoders_;
 	PlayerMemory memory_;
 	GpuPictures *gpu_;
+	Nanoseconds (*clock_)() noexcept;
 	// Why the GpuPictures takes no picture at all, if it said so as the player was made.
 	const DecodeFallback neverOnGpu_;
 
@@ -311,6 +324,12 @@ private:
 	bool gpuRefused_ = false;
 	uint64_t gpuGeneration_ = 0;
 
+	// The decoding side only, for the log lines of the planner's source, which they outlive.
+	// Two, so that a failure that passes does not keep the damage found after it, which is
+	// read only once, out of the log.
+	FailurePacer damagedReads_;
+	FailurePacer unavailableReads_;
+
 	// The decoding side only. The clip is held here as well as by the planner, so that a
 	// planner made for another decoder can take it over; the planner goes before the
 	// decoder it gives frames back to.
@@ -326,6 +345,9 @@ private:
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;
 	std::optional<Wanted> handedOff_;
+	// When to ask for the frame wanted again, on clock_. decoded_ is null while this
+	// is set.
+	std::optional<Nanoseconds> retryAt_;
 
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has

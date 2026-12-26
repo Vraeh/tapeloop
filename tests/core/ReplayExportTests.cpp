@@ -500,7 +500,7 @@ TEST_CASE("a self-contained export plays without the broadcast folder")
 	for (size_t s = 0; s < 2; ++s) {
 		REQUIRE(index->sources[s].gops.size() == gops[s]->size());
 		for (size_t g = 0; g < gops[s]->size(); ++g) {
-			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g);
+			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g).gop;
 			REQUIRE(read);
 			CHECK(sameGop(*read, *(*gops[s])[g]));
 		}
@@ -755,7 +755,9 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 		// Not before, since the replay's own files are made on this thread.
 		const tapeloop::test::ClaimHookScope hook(failOnceCreated);
 		// Fails in turn each allocation the export thread makes once its file exists,
-		// until an export gets by without reaching the one that would fail.
+		// until an export gets by without reaching the one that would fail. An export that
+		// only had no memory to cache a GOP it read is done all the same.
+		std::optional<uintmax_t> size;
 		bool failed = true;
 		for (size_t skip = 0; failed; ++skip) {
 			CAPTURE(format, skip);
@@ -775,10 +777,26 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 			// Only now, since the thread it was made on uses it until it ends.
 			memoryFailure.failure.reset();
 			REQUIRE(results.size() == 1);
-			CHECK(results.front().ticket == ticket);
-			CHECK(results.front().error.empty() == !failed);
-			CHECK(results.front().files.size() == (failed ? 0 : 1));
-			CHECK(namesIn(dir.path() / "Export").size() == (failed ? 0 : 1));
+			const ExportResult &result = results.front();
+			CHECK(result.ticket == ticket);
+			const bool done = result.error.empty();
+			CHECK((done || failed));
+			CHECK(result.files.size() == (done ? 1 : 0));
+			CHECK(namesIn(dir.path() / "Export").size() == (done ? 1 : 0));
+			// The recorded MP4 is one byte long whatever it holds, so its size says nothing.
+			if (done && format == ExportFormat::Mp4) {
+				REQUIRE(files.size() == 1);
+				CHECK(files.front().finished);
+				CHECK(files.front().pts.size() == 2 * tapeloop::test::kGopLength);
+			}
+			if (skip == 0) {
+				CHECK_FALSE(done);
+			}
+			for (const fs::path &file : result.files) {
+				CHECK(fs::file_size(file) == size.value_or(fs::file_size(file)));
+				size = fs::file_size(file);
+				fs::remove(file);
+			}
 		}
 	}
 }

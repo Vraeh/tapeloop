@@ -14,6 +14,21 @@
 
 namespace tapeloop {
 
+// Why a GOP could not be read. A damaged one reads the same every time. One that was
+// unavailable, because memory ran out or its file could not be opened or read just then,
+// may well be read later.
+enum class GopFailure { Damaged, Unavailable };
+
+struct GopRead {
+	// Null when it could not be read, and only then do the others mean anything.
+	std::shared_ptr<const Gop> gop;
+	GopFailure failure = GopFailure::Damaged;
+	// For the log, in the source's own memory: valid until its next read. Never null.
+	const char *reason = "";
+
+	explicit operator bool() const noexcept { return gop != nullptr; }
+};
+
 // The GOPs of one source of a replay, in time order, as a decode planner plays them: their
 // frames are known without reading them, and a GOP is read when decoding comes to it, so
 // a long replay on disk is never all in memory.
@@ -33,8 +48,10 @@ public:
 	virtual FrameLocation locate(Nanoseconds t) const noexcept = 0;
 	// The times of the frames between the in and out points, sorted.
 	virtual std::vector<Nanoseconds> frameTimes() const = 0;
-	// Null when it cannot be read.
-	virtual std::shared_ptr<const Gop> read(size_t gop) = 0;
+	virtual GopRead read(size_t gop) noexcept = 0;
+	// Whether a read of the GOP needs no file. A planner that leaves files alone after
+	// reads that failed asks before it holds one back; no is always a safe answer.
+	virtual bool inMemory(size_t) const noexcept { return false; }
 };
 
 // The GOPs of a clip, which holds them all.
@@ -46,7 +63,7 @@ public:
 	size_t packetCount(size_t gop) const noexcept override { return clip_.gops()[gop]->packets().size(); }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return clip_.locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return clip_.frameTimes(); }
-	std::shared_ptr<const Gop> read(size_t gop) override { return clip_.gops()[gop]; }
+	GopRead read(size_t gop) noexcept override { return {clip_.gops()[gop]}; }
 
 private:
 	Clip clip_;
