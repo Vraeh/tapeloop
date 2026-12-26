@@ -8,6 +8,7 @@
 
 #include "core/Clip.hpp"
 #include "core/ReplayLibrary.hpp"
+#include "core/ReplayStore.hpp"
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/PictureDecoder.hpp"
 #include "obs/ReplaySource.hpp"
@@ -301,7 +302,8 @@ TEST_CASE_METHOD(ObsFixture, "the player's picture shows the replay cued, and ei
 	registerReplaySource(makeDecoder);
 	const UiTasks ui;
 	ReplayLibrary library;
-	std::optional<SequencePlayer> sequence(std::in_place, library);
+	tapeloop::ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
 	REQUIRE(sequence->source());
 	XWindow window(400, 100);
 	std::optional<SourceDisplay> picture(std::in_place, sequence->source());

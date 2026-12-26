@@ -44,7 +44,7 @@ void checkExportedReplay(const std::filesystem::path &exported, const ReplayInde
 		require(source.frameTimes == original.sources[s].frameTimes && source.in == original.sources[s].in &&
 			source.out == original.sources[s].out);
 		for (size_t gop = 0; gop < source.gops.size(); ++gop) {
-			require(reader.read(exported, source, gop, {}) != nullptr);
+			require(static_cast<bool>(reader.read(exported, source, gop, {})));
 		}
 	}
 }

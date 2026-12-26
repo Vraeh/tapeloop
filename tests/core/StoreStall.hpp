@@ -11,8 +11,8 @@
 namespace tapeloop::test {
 
 // Stands for a disk that falls behind: the thread that lets go of an object held through the
-// stall stops there until release(). So the store's thread, once it has written a capture
-// with a GOP held through it, leaves the captures asked for after it waiting.
+// stall stops there until release(). So a store, once it has written a capture with a GOP
+// held through it, leaves the captures asked for after it waiting, and still makes reads.
 class StoreStall {
 public:
 	StoreStall() : state_(std::make_shared<State>()) {}

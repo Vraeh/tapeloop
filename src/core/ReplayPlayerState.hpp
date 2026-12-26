@@ -23,10 +23,13 @@ enum class AirRefusal {
 	ChannelBusy,
 	Unreadable,
 	Damaged,
-	// None of its shown sources has anything to play, or none could be loaded.
+	// None of its shown sources has anything to play, or none could be loaded, which with
+	// an intro shows only once that is over.
 	CannotPlay,
 	// Another press while a replay is on air.
 	AlreadyOnAir,
+	// Its index is still being read from disk.
+	NotReady,
 };
 
 struct AirConfig {
@@ -51,7 +54,7 @@ public:
 	const ReplaySequence &sequence() const noexcept { return sequence_; }
 	void setEntries(std::vector<SequenceEntry> entries);
 	bool move(size_t from, size_t to) noexcept;
-	bool setShown(std::string_view sourceKey, bool shown);
+	bool setShown(std::string_view sourceKey, bool shown) noexcept;
 	// Applies to the next replay put on air.
 	void setConfig(AirConfig config) noexcept { config_ = config; }
 
@@ -59,15 +62,22 @@ public:
 	// shown source with a clip, at real time. False, staying live, while another replay
 	// is on air or when no shown source has a clip.
 	bool start(std::vector<std::string> sources);
-	// The part with this token ended. Any other token is ignored.
-	void ended(uint64_t token);
+	// The part with this token ended. Any other token is ignored. Allocates nothing, so
+	// that a part that is over never stays on air for lack of memory.
+	void ended(uint64_t token) noexcept;
 	// Takes the replay off air early: through the outro when there is one and it is not
 	// on air yet, otherwise straight back to live.
 	void cutShort() noexcept;
 
 	AirPhase phase() const noexcept { return phase_; }
 	// The source on air during the Source phase, empty otherwise.
-	std::string_view source() const noexcept { return source_; }
+	std::string_view source() const noexcept
+	{
+		return phase_ == AirPhase::Source ? std::string_view(available_[source_]) : std::string_view();
+	}
+	// The source that goes on air should the intro end now, for the caller to have it ready.
+	// Empty outside the Intro phase, and while the list shows none the replay has a clip of.
+	std::string_view afterIntro() const noexcept;
 	// Changes every time a part goes on air or the replay goes back to live.
 	uint64_t token() const noexcept { return token_; }
 	// The rate the sources play at, in thousandths of real time as the Playhead keeps
@@ -81,10 +91,11 @@ public:
 
 private:
 	// Puts on air the first shown source at or after `from`, or else what follows the
-	// sources. Should that fail, the replay goes back to live, so that a source the list
-	// no longer shows is never left on air.
-	void advance(size_t from);
-	void enter(AirPhase phase, std::string source = {});
+	// sources.
+	void advance(size_t from) noexcept;
+	// Of an entry of the list, which the replay on air has a clip of.
+	void enterSource(size_t entry) noexcept;
+	void enter(AirPhase phase) noexcept;
 
 	AirConfig config_;
 	// The configuration the replay on air started with.
@@ -93,7 +104,8 @@ private:
 	// Sorted keys of the sources the replay on air has clips of.
 	std::vector<std::string> available_;
 	AirPhase phase_ = AirPhase::Live;
-	std::string source_;
+	// The source on air during the Source phase, in available_.
+	size_t source_ = 0;
 	uint64_t token_ = 0;
 	int32_t rate_ = 1000;
 };
