@@ -4,22 +4,28 @@
 #include "obs/CaptureOutput.hpp"
 
 #include <obs-module.h>
+#include <obs.hpp>
 
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace tapeloop::obs {
 namespace {
 
 struct CaptureOutput {
 	obs_output_t *output = nullptr;
-	CaptureTarget *target = nullptr;
+	std::shared_ptr<CaptureTarget> target;
+	// Set when the capture left the output.
+	OBSEncoderAutoRelease encoder;
+	obs_view_t *view = nullptr;
 };
 
 const char *name(void *) noexcept
@@ -39,6 +45,10 @@ void *create(obs_data_t *, obs_output_t *output) noexcept
 void destroy(void *data) noexcept
 {
 	const std::unique_ptr<CaptureOutput> capture(static_cast<CaptureOutput *>(data));
+	if (capture->view) {
+		obs_view_remove(capture->view);
+		obs_view_destroy(capture->view);
+	}
 }
 
 bool start(void *data) noexcept
@@ -93,6 +103,12 @@ void encodedPacket(void *data, encoder_packet *packet) noexcept
 {
 	auto &capture = *static_cast<CaptureOutput *>(data);
 	if (!packet) {
+		{
+			const std::lock_guard lock(capture.target->mutex);
+			if (!capture.target->buffer) {
+				return;
+			}
+		}
 		capture.target->encoderFailed = true;
 		capture.target->failed = true;
 		obs_output_signal_stop(capture.output, OBS_OUTPUT_ENCODE_ERROR);
@@ -108,7 +124,10 @@ void encodedPacket(void *data, encoder_packet *packet) noexcept
 	encoded.time = std::chrono::microseconds(packet->sys_dts_usec);
 	encoded.keyframe = packet->keyframe;
 	try {
-		capture.target->buffer->push(encoded);
+		const std::lock_guard lock(capture.target->mutex);
+		if (capture.target->buffer) {
+			capture.target->buffer->push(encoded);
+		}
 	} catch (...) {
 		capture.target->failed = true;
 		obs_output_signal_stop(capture.output, OBS_OUTPUT_ERROR);
@@ -117,7 +136,7 @@ void encodedPacket(void *data, encoder_packet *packet) noexcept
 
 } // namespace
 
-void registerCaptureOutput()
+obs_output_info captureOutputInfo()
 {
 	obs_output_info info = {};
 	info.id = kCaptureOutputId;
@@ -128,10 +147,16 @@ void registerCaptureOutput()
 	info.start = start;
 	info.stop = stop;
 	info.encoded_packet = encodedPacket;
+	return info;
+}
+
+void registerCaptureOutput()
+{
+	const obs_output_info info = captureOutputInfo();
 	obs_register_output(&info);
 }
 
-obs_output_t *createCaptureOutput(const char *outputName, CaptureTarget &target)
+obs_output_t *createCaptureOutput(const char *outputName, std::shared_ptr<CaptureTarget> target)
 {
 	obs_output_t *output = obs_output_create(kCaptureOutputId, outputName, nullptr, nullptr);
 	auto *capture = static_cast<CaptureOutput *>(obs_obj_get_data(output));
@@ -139,8 +164,19 @@ obs_output_t *createCaptureOutput(const char *outputName, CaptureTarget &target)
 		obs_output_release(output);
 		return nullptr;
 	}
-	capture->target = &target;
+	capture->target = std::move(target);
 	return output;
+}
+
+void leaveCaptureOutput(obs_output_t *output, obs_encoder_t *encoder, obs_view_t *view) noexcept
+{
+	auto &capture = *static_cast<CaptureOutput *>(obs_obj_get_data(output));
+	{
+		const std::lock_guard lock(capture.target->mutex);
+		capture.target->buffer = nullptr;
+	}
+	capture.encoder = encoder;
+	capture.view = view;
 }
 
 } // namespace tapeloop::obs

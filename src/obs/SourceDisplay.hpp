@@ -26,6 +26,7 @@ public:
 
 	bool attach(uintptr_t window, uint32_t width, uint32_t height) override;
 	void resize(uint32_t width, uint32_t height) override;
+	void updateColorSpace() override;
 	void setEnabled(bool enabled) override;
 	void detach() noexcept override;
 

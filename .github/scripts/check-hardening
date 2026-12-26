@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Fails when the plugin lacks the hardening its linker adds: relocations made read-only
+# and all resolved at load, and the note that marks it as fit for shadow stacks, which
+# one object without it takes away from the whole file. The note for indirect branch
+# tracking is not asked for: FFmpeg's assembly does not have it.
+# Usage: check-hardening <plugin>
+set -euo pipefail
+plugin="$1"
+if [[ ! -s "${plugin}" ]]; then
+  echo "::error::No plugin found at '${plugin}'"
+  exit 1
+fi
+segments="$(readelf -lW "${plugin}")"
+dynamic="$(readelf -dW "${plugin}")"
+notes="$(readelf -nW "${plugin}")"
+status=0
+if ! grep -qw GNU_RELRO <<< "${segments}"; then
+  echo "::error::${plugin} has no GNU_RELRO segment"
+  status=1
+fi
+if ! grep -qw BIND_NOW <<< "${dynamic}"; then
+  echo "::error::${plugin} is not linked with BIND_NOW"
+  status=1
+fi
+if ! grep -q 'x86 feature:.*SHSTK' <<< "${notes}"; then
+  echo "::error::${plugin} is not marked for shadow stacks (SHSTK)"
+  status=1
+fi
+if [[ ${status} != 0 ]]; then
+  exit "${status}"
+fi
+echo "${plugin}: GNU_RELRO, BIND_NOW and SHSTK"

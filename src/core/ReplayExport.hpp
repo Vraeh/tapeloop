@@ -135,6 +135,7 @@ public:
 	// dropped and no result carries it.
 	uint64_t exportReplay(ExportRequest request);
 	// The results of the exports finished since the last call, in the order they finished.
+	// Running out of memory leaves them for the next call.
 	std::vector<ExportResult> poll();
 	// The export running; nothing while none runs.
 	std::optional<ExportProgress> progress() const;
@@ -150,6 +151,8 @@ private:
 	struct Job {
 		uint64_t ticket = 0;
 		ExportRequest request;
+		// Its result, made by the thread that asks, so that finishing it never allocates.
+		std::list<ExportResult> slot;
 	};
 
 	void run() noexcept;

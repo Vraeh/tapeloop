@@ -400,8 +400,9 @@ bool KnownParameterSets::holds(std::span<const uint8_t> nal) const noexcept
 }
 
 // Whether the parameter sets before the packet's first slice can all go: there is one,
-// the configuration holds each, and something else is left.
-bool KnownParameterSets::canDropSets(std::span<const uint8_t> packet, size_t length) const noexcept
+// the configuration holds each, and something else is left. Forgets the known sets at one
+// the configuration lacks.
+bool KnownParameterSets::canDropSets(std::span<const uint8_t> packet, size_t length) noexcept
 {
 	bool sets = false;
 	bool kept = false;
@@ -415,6 +416,7 @@ bool KnownParameterSets::canDropSets(std::span<const uint8_t> packet, size_t len
 		} else if (holds(nal->bytes)) {
 			sets = true;
 		} else {
+			sets_.clear();
 			return false;
 		}
 		start = nal->next;
@@ -423,7 +425,7 @@ bool KnownParameterSets::canDropSets(std::span<const uint8_t> packet, size_t len
 	return sets && kept;
 }
 
-size_t KnownParameterSets::copyWithout(std::span<const uint8_t> packet, std::span<uint8_t> out) const noexcept
+size_t KnownParameterSets::copyWithout(std::span<const uint8_t> packet, std::span<uint8_t> out) noexcept
 {
 	size_t written = 0;
 	const auto copy = [&](size_t from, size_t to) {
@@ -432,7 +434,11 @@ size_t KnownParameterSets::copyWithout(std::span<const uint8_t> packet, std::spa
 		written += piece.size();
 	};
 	size_t length = 0;
-	if (sets_.empty() || !startsWithStartCode(packet, length) || !canDropSets(packet, length)) {
+	if (!startsWithStartCode(packet, length)) {
+		// FFmpeg looks for start codes further in, and may find a parameter set there.
+		sets_.clear();
+	}
+	if (sets_.empty() || !canDropSets(packet, length)) {
 		copy(0, packet.size());
 		return written;
 	}
@@ -450,6 +456,33 @@ size_t KnownParameterSets::copyWithout(std::span<const uint8_t> packet, std::spa
 		length = nal->nextLength;
 	}
 	return written;
+}
+
+bool KnownParameterSets::nothingToDecodeIn(std::span<const uint8_t> packet) const noexcept
+{
+	if (packet.empty()) {
+		return true;
+	}
+	// With a configuration that is not Annex B the packets are not either, and the length
+	// before a unit can read as a start code.
+	size_t length = 0;
+	const bool annexB = (config_.empty() || startsWithStartCode(config_, length)) &&
+			    startsWithStartCode(packet, length);
+	if (codec_ != VideoCodec::H264 || !annexB) {
+		return false;
+	}
+	for (size_t start = 0; start < packet.size();) {
+		const std::optional<Nal> nal = nalBeforeSlice(codec_, packet, start, length);
+		if (!nal) {
+			return false;
+		}
+		if (!nal->bytes.empty() && isParameterSet(codec_, nal->bytes.front()) && !holds(nal->bytes)) {
+			return false;
+		}
+		start = nal->next;
+		length = nal->nextLength;
+	}
+	return true;
 }
 
 bool sequenceParameterSetsAreWhole(VideoCodec codec, std::span<const uint8_t> data) noexcept

@@ -100,6 +100,9 @@ endif()
 add_subdirectory(../../src/core core)
 add_subdirectory(../../src/obs obs)
 add_subdirectory(../../src/decode decode)
+# The tests hold a file being read or written, as a slow disk does, through hooks that the
+# plugin is built without.
+target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 # The frontend bridge is built only with the plugin, so clang-tidy reads it from this
 # compile database. The libobs of BuildLibobs.cmake comes with obs-frontend-api.
@@ -123,6 +126,7 @@ target_sources(
   PRIVATE
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
+    ../core/HeldFiles.hpp
     BufferOutput.cpp
     BufferOutput.hpp
     CaptureTests.cpp
@@ -130,11 +134,14 @@ target_sources(
     ClipDecoder.hpp
     DecodeTests.cpp
     DockBackendTests.cpp
+    HeldStops.cpp
+    HeldStops.hpp
     HotkeyTests.cpp
     LogCounter.hpp
     ManagerTests.cpp
     Mp4Reader.cpp
     Mp4Reader.hpp
+    NoNewThreads.hpp
     ObsFixture.cpp
     ObsFixture.hpp
     PictureTests.cpp
@@ -151,6 +158,8 @@ target_sources(
     TestPattern.hpp
     UiTasks.cpp
     UiTasks.hpp
+    ViewComputer.hpp
+    ViewMemoryTests.cpp
 )
 target_compile_definitions(
   tapeloop-obs-tests
@@ -170,10 +179,12 @@ target_link_libraries(
   tapeloop-obs-tests
   PRIVATE tapeloop-core tapeloop-obs tapeloop-decode OBS::libobs FFmpeg::avcodec Catch2::Catch2WithMain
 )
-# The display tests draw into windows of the X server the tests run on.
+# The display tests draw into windows of the X server the tests run on, and the view
+# failure tests cap the address space and the thread stacks of the process. StatCounter
+# replaces libc's stat to count the looks at a file.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(X11 REQUIRED)
-  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp)
+  target_sources(tapeloop-obs-tests PRIVATE DisplayTests.cpp StatCounter.cpp StatCounter.hpp ViewFailureTests.cpp)
   target_link_libraries(tapeloop-obs-tests PRIVATE X11::X11)
 endif()
 # On Windows obs-deps, which libobs brings in for SIMDe, also holds the headers of OBS's
@@ -200,5 +211,18 @@ if(WIN32)
     DL_PATHS "${_obs_rundir}/bin/64bit" "${_obs_deps_dir}/bin"
   )
 else()
-  catch_discover_tests(tapeloop-obs-tests)
+  catch_discover_tests(tapeloop-obs-tests TEST_SPEC "~[texture-memory]")
+  # The cases that make a texture fail. Under ASan its allocator refuses the largest one,
+  # and if that was a view's, libobs loses what it had already allocated for the view.
+  # Both only for these cases, so that a view lost by any other is still a leak.
+  configure_file(lsan.supp lsan-lost-view.supp COPYONLY)
+  file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp" "leak:^obs_create_video_mix$\n")
+  catch_discover_tests(
+    tapeloop-obs-tests
+    TEST_SPEC "[texture-memory]"
+    PROPERTIES
+      ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_BINARY_DIR}/lsan-lost-view.supp:print_suppressions=0"
+      ENVIRONMENT_MODIFICATION
+        "ASAN_OPTIONS=path_list_append:max_allocation_size_mb=200:allocator_may_return_null=1"
+  )
 endif()

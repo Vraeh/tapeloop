@@ -29,7 +29,13 @@
 #include <sys/stat.h>
 #endif
 
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 using tapeloop::File;
+using tapeloop::RenameResult;
 using tapeloop::test::ClaimHookScope;
 using tapeloop::test::TempDirectory;
 
@@ -65,6 +71,18 @@ int refusingHook(std::string_view call, const std::filesystem::path &) noexcept
 	return call == "link" ? linkError : 0;
 }
 
+// The same, with every directory flush failing.
+int unflushedHook(std::string_view call, const std::filesystem::path &path) noexcept
+{
+	return call == "directory flush" ? EIO : refusingHook(call, path);
+}
+
+// The same, with the old name of a linked file staying.
+int keptNameHook(std::string_view call, const std::filesystem::path &path) noexcept
+{
+	return call == "unlink" ? EACCES : refusingHook(call, path);
+}
+
 // The status flags of the one descriptor this process has open on the file at path.
 int statusFlagsOf(const std::filesystem::path &path)
 {
@@ -85,6 +103,34 @@ int statusFlagsOf(const std::filesystem::path &path)
 	const int flags = ::fcntl(found, F_GETFL);
 	REQUIRE(flags >= 0);
 	return flags;
+}
+
+#endif
+
+#ifdef __linux__
+
+// Values of linux/ioprio.h, which not every distribution ships.
+constexpr long kIoWhoProcess = 1;
+constexpr long kIoBestEffort = 2L << 13;
+constexpr long kIoHighest = kIoBestEffort | 0;
+constexpr long kIoLowest = kIoBestEffort | 7;
+
+struct IoPriorityCall {
+	long result = -1;
+	int error = 0;
+};
+
+// Both act on the calling thread, which id 0 stands for.
+IoPriorityCall setIoPriority(long priority)
+{
+	const long result = ::syscall(SYS_ioprio_set, kIoWhoProcess, 0L, priority);
+	return {result, result < 0 ? errno : 0};
+}
+
+IoPriorityCall ioPriority()
+{
+	const long result = ::syscall(SYS_ioprio_get, kIoWhoProcess, 0L);
+	return {result, result < 0 ? errno : 0};
 }
 
 #endif
@@ -380,7 +426,7 @@ TEST_CASE("a rename replaces the file it lands on")
 	const auto published = dir.path() / "replay.tplp";
 	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
 	File(published, File::Mode::CreateNew).writeAt(0, pattern(60, 13));
-	tapeloop::renameFile(part, published);
+	CHECK(tapeloop::renameFile(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	File file(published, File::Mode::ReadOnly);
 	CHECK(readAll(file) == pattern(30, 12));
@@ -394,7 +440,7 @@ TEST_CASE("an exclusive rename leaves a file that has the name alone")
 	const auto published = dir.path() / "replay.tplp";
 	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
 	File(published, File::Mode::CreateNew).writeAt(0, pattern(60, 13));
-	CHECK_FALSE(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 	{
 		File kept(published, File::Mode::ReadOnly);
 		CHECK(readAll(kept) == pattern(60, 13));
@@ -402,7 +448,7 @@ TEST_CASE("an exclusive rename leaves a file that has the name alone")
 		CHECK(readAll(left) == pattern(30, 12));
 	}
 	std::filesystem::remove(published);
-	CHECK(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	{
 		File file(published, File::Mode::ReadOnly);
@@ -423,13 +469,13 @@ TEST_CASE("an exclusive rename claims the name with a link where it cannot renam
 	renameError = EINVAL;
 	linkError = 0;
 	const ClaimHookScope hook(refusingHook);
-	CHECK_FALSE(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 	{
 		File kept(published, File::Mode::ReadOnly);
 		CHECK(readAll(kept) == pattern(60, 13));
 	}
 	std::filesystem::remove(published);
-	CHECK(tapeloop::renameIfFree(part, published));
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 	CHECK_FALSE(std::filesystem::exists(part));
 	File file(published, File::Mode::ReadOnly);
 	CHECK(readAll(file) == pattern(30, 12));
@@ -449,16 +495,70 @@ TEST_CASE("an exclusive rename looks at the name where it can neither rename so 
 		linkError = refused;
 		const ClaimHookScope hook(refusingHook);
 		std::filesystem::create_symlink(dir.path() / "nothing", published);
-		CHECK_FALSE(tapeloop::renameIfFree(part, published));
+		CHECK(tapeloop::renameIfFree(part, published) == RenameResult::NameTaken);
 		CHECK(std::filesystem::is_symlink(published));
 		CHECK_FALSE(std::filesystem::exists(dir.path() / "nothing"));
 		std::filesystem::remove(published);
-		CHECK(tapeloop::renameIfFree(part, published));
+		CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
 		CHECK_FALSE(std::filesystem::exists(part));
 		File file(published, File::Mode::ReadOnly);
 		CHECK(readAll(file) == pattern(30, 12));
 		CHECK_THROWS_AS(tapeloop::renameIfFree(part, dir.path() / "other.tplp"), std::system_error);
 	}
+}
+
+#endif
+
+#ifndef _WIN32
+
+TEST_CASE("a rename whose directory cannot be flushed is told apart from one that failed")
+{
+	TempDirectory dir;
+	const auto part = dir.path() / "replay.tplp.part";
+	const auto published = dir.path() / "replay.tplp";
+	const ClaimHookScope hook(unflushedHook);
+	const auto checkRenamed = [&] {
+		CHECK_FALSE(std::filesystem::exists(part));
+		File file(published, File::Mode::ReadOnly);
+		CHECK(readAll(file) == pattern(30, 12));
+	};
+	// Exclusively, with a link, and by looking at the name first.
+	for (const auto &[renameFails, linkFails] :
+	     std::initializer_list<std::pair<int, int>>{{0, 0}, {EINVAL, 0}, {EINVAL, EPERM}}) {
+		CAPTURE(renameFails, linkFails);
+		renameError = renameFails;
+		linkError = linkFails;
+		File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+		std::error_code flushError;
+		CHECK(tapeloop::renameIfFree(part, published, &flushError) == RenameResult::NotDurable);
+		CHECK(flushError == std::errc::io_error);
+		checkRenamed();
+		std::filesystem::remove(published);
+		CHECK_THROWS_AS(tapeloop::renameIfFree(part, published), std::system_error);
+	}
+	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+	std::error_code flushError;
+	CHECK(tapeloop::renameFile(part, published, &flushError) == RenameResult::NotDurable);
+	CHECK(flushError == std::errc::io_error);
+	checkRenamed();
+	CHECK_THROWS_AS(tapeloop::renameFile(part, published), std::system_error);
+	CHECK_THROWS_AS(tapeloop::syncDirectory(dir.path()), std::system_error);
+}
+
+TEST_CASE("a rename made with a link holds when the old name cannot be removed")
+{
+	TempDirectory dir;
+	const auto part = dir.path() / "replay.tplp.part";
+	const auto published = dir.path() / "replay.tplp";
+	File(part, File::Mode::CreateNew).writeAt(0, pattern(30, 12));
+	renameError = EINVAL;
+	linkError = 0;
+	const ClaimHookScope hook(keptNameHook);
+	CHECK(tapeloop::renameIfFree(part, published) == RenameResult::Durable);
+	CHECK(std::filesystem::exists(part));
+	std::filesystem::remove(part);
+	File file(published, File::Mode::ReadOnly);
+	CHECK(readAll(file) == pattern(30, 12));
 }
 
 #endif
@@ -499,3 +599,39 @@ TEST_CASE("a writer thread can lower its I/O priority")
 	CHECK_FALSE(lowered);
 #endif
 }
+
+#ifdef __linux__
+
+// Both threads start at the highest level, because one that never set a priority reads as
+// the one it inherits, which under ionice can be the lowest level already.
+TEST_CASE("a writer thread's I/O priority reads back as the lowest best-effort level")
+{
+	IoPriorityCall otherSet;
+	IoPriorityCall otherAfter;
+	IoPriorityCall writerSet;
+	IoPriorityCall writerBefore;
+	IoPriorityCall writerAfter;
+	bool lowered = false;
+	std::thread([&] {
+		otherSet = setIoPriority(kIoHighest);
+		std::thread([&] {
+			writerSet = setIoPriority(kIoHighest);
+			writerBefore = ioPriority();
+			lowered = tapeloop::lowerThreadIoPriority();
+			writerAfter = ioPriority();
+		}).join();
+		otherAfter = ioPriority();
+	}).join();
+
+	CHECK(otherSet.error == 0);
+	CHECK(writerSet.error == 0);
+	CHECK(writerBefore.error == 0);
+	CHECK(writerBefore.result == kIoHighest);
+	CHECK(lowered);
+	CHECK(writerAfter.error == 0);
+	CHECK(writerAfter.result == kIoLowest);
+	CHECK(otherAfter.error == 0);
+	CHECK(otherAfter.result == kIoHighest);
+}
+
+#endif

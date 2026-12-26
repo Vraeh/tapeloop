@@ -13,7 +13,9 @@
 #include <filesystem>
 #include <list>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -37,12 +39,17 @@ public:
 	explicit GopReader(size_t cacheBytes = kDefaultGopCacheBytes);
 
 	// The GOP at index gop of the source in the replay whose manifest this is: live when
-	// it has not expired, else from the cache or the segment. Null when the segment
-	// cannot be read or does not hold that GOP intact.
-	std::shared_ptr<const Gop> read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
-					const std::weak_ptr<const Gop> &live = {});
+	// it has not expired, else from the cache or the segment. Damaged when the segment
+	// does not hold that GOP intact, Unavailable when it could not be opened or read, or
+	// memory ran out.
+	GopRead read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+		     const std::weak_ptr<const Gop> &live = {}) noexcept;
+	// Whether read() would take the GOP from the cache.
+	bool cached(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) const noexcept;
 
 	size_t cachedBytes() const noexcept { return bytes_; }
+	// What reading keeps besides the cache: as much as the largest chunk read.
+	size_t scratchBytes() const noexcept { return chunk_.capacity(); }
 	const Stats &stats() const noexcept { return stats_; }
 
 private:
@@ -51,8 +58,10 @@ private:
 		std::shared_ptr<const Gop> gop;
 	};
 
-	std::shared_ptr<const Gop> readSegment(const std::filesystem::path &segment, const StoredGop &stored,
-					       const StoredRun &run);
+	GopRead readStored(const std::filesystem::path &manifest, const StoredSource &source, size_t gop);
+	GopRead readSegment(const std::filesystem::path &segment, const StoredGop &stored, const StoredRun &run);
+	// Counts a failure and keeps its reason.
+	GopRead failed(GopFailure failure, std::string_view reason) noexcept;
 	void remember(std::string key, std::shared_ptr<const Gop> gop);
 
 	size_t limit_;
@@ -62,6 +71,8 @@ private:
 	std::unordered_map<std::string, std::list<Entry>::iterator> byKey_;
 	// Kept from one read to the next, so reading does not allocate for it.
 	std::vector<uint8_t> chunk_;
+	// Why the last read that failed did.
+	std::string reason_;
 	Stats stats_;
 };
 
@@ -74,8 +85,9 @@ public:
 		   size_t cacheBytes = kDefaultGopCacheBytes);
 	// For a replay that may not be stored yet. The store holds the capture's GOPs until it
 	// has set the files, so each is in the buffer or in the files; should it run out of
-	// memory setting them, the library sets them at its next poll. source may be the
-	// capture's, which lists the GOPs the files list.
+	// memory setting them, the library sets them at its next poll. A capture the store
+	// drops never gets its files, and plays only what the buffers still hold. source may
+	// be the capture's, which lists the GOPs the files list.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes);
 
@@ -83,13 +95,16 @@ public:
 	size_t packetCount(size_t gop) const noexcept override { return source_.gops[gop].packetCount; }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
-	std::shared_ptr<const Gop> read(size_t gop) override;
+	GopRead read(size_t gop) noexcept override;
+	bool inMemory(size_t gop) const noexcept override;
 
 	const GopReader::Stats &stats() const noexcept { return reader_.stats(); }
 
 private:
 	// Takes the files of the replay, if they are set by now.
 	void takeFiles();
+	const std::filesystem::path &manifest() const noexcept { return written_ ? written_->manifest : manifest_; }
+	const StoredSource &source() const noexcept { return stored_ ? *stored_ : source_; }
 
 	std::filesystem::path manifest_;
 	StoredSource source_;
@@ -100,6 +115,22 @@ private:
 	// Once taken: the files, and the source as their index lists it.
 	std::shared_ptr<const ReplayFiles::Files> written_;
 	const StoredSource *stored_ = nullptr;
+	// Reads of GOPs that are in neither the buffer nor any file yet. A planner paces them
+	// at about four a second, so the last one allowed comes seconds after the library's
+	// next poll, which is when files that come late are set.
+	static constexpr int kMaxMissesWithoutFiles = 16;
+	int missesWithoutFiles_ = 0;
 };
+
+// The most that playing a source through StoredGops may keep in memory besides what the
+// buffer holds: the GOPs no longer in memory, which are read into the cache, the chunk they
+// are read through, and one of the others, as the player keeps the GOP it is paused on when
+// the buffer drops it. It depends on what the buffer still holds and not on what was read,
+// so moving through the clip does not change it. The sizes are those the manifest gives,
+// taken without looking at the disk. A manifest may come from anywhere, so a GOP counts for
+// no more than the cache may hold, which is too little for a real one larger than that.
+// live is that of StoredGops, and either may be shorter than the other.
+uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
+		       size_t cacheBytes = kDefaultGopCacheBytes) noexcept;
 
 } // namespace tapeloop
