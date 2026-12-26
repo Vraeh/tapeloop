@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "ClipDecoder.hpp"
+#include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestEncoders.hpp"
@@ -15,6 +16,7 @@
 #include <obs.hpp>
 #include <util/platform.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -36,6 +38,7 @@ using tapeloop::obs::CaptureState;
 using tapeloop::obs::SourceCapture;
 using tapeloop::obs::StartResult;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -294,8 +297,8 @@ TEST_CASE_METHOD(ObsFixture, "a capture records the codec its encoder makes", "[
 TEST_CASE_METHOD(ObsFixture, "the capture output refuses another codec before its encoder opens", "[obs][capture]")
 {
 	tapeloop::SourceBuffer buffer({1s, 1 << 20, kFrameInterval});
-	tapeloop::obs::CaptureTarget target;
-	target.buffer = &buffer;
+	auto target = std::make_shared<tapeloop::obs::CaptureTarget>();
+	target->buffer = &buffer;
 	OBSOutputAutoRelease output = tapeloop::obs::createCaptureOutput("refusing", target);
 	REQUIRE(output);
 	OBSEncoderAutoRelease encoder =
@@ -497,6 +500,159 @@ TEST_CASE_METHOD(ObsFixture, "a failed capture still gives its stats after a vid
 	REQUIRE(capture.start(pattern, {}) == StartResult::Started);
 	CHECK(waitFor([&] { return capture.stats().totalFrames > 0; }, 60s));
 	capture.stop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture gives up on an encoder that never stops", "[obs][capture]")
+{
+	// What it waits outside the tests, which shorten it.
+	STATIC_CHECK(SourceCapture::kStopTimeout == 5s);
+	tapeloop::test::enableTestNvenc();
+	CaptureSettings settings;
+	settings.candidates = {testEncoder(tapeloop::test::kNvencH264Id)};
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180);
+	HeldStops stops;
+	auto capture = std::make_unique<SourceCapture>();
+	REQUIRE(capture->start(pattern, settings) == StartResult::Started);
+	REQUIRE(waitFor([&] { return hasGops(*capture, 2); }, 60s));
+
+	LogCounter said("never stopped and was left as it is");
+	const auto before = std::chrono::steady_clock::now();
+	capture->stop();
+	const auto waited = std::chrono::steady_clock::now() - before;
+	CHECK(waited >= 200ms);
+	CHECK(waited < 3s);
+	CHECK(said.lines == 1);
+
+	// The source is let go of and the buffer keeps what it held. The encoder goes on, but
+	// nothing it makes is stored any more.
+	CHECK_FALSE(capture->active());
+	CHECK_FALSE(capture->waiting());
+	CHECK_FALSE(obs_source_showing(pattern));
+	const tapeloop::obs::CaptureStats left = capture->stats();
+	CHECK(left.state == CaptureState::Failed);
+	CHECK_FALSE(left.encoderFailed);
+	CHECK(left.buffer.gopCount >= 2);
+	CHECK(capture->byteNeed() == 0);
+	const auto frames = [] {
+		const auto outputs = HeldStops::outputs();
+		REQUIRE(outputs.size() == 1);
+		CHECK(obs_output_active(outputs.front()));
+		return obs_output_get_total_frames(outputs.front());
+	};
+	const int framesLeft = frames();
+	REQUIRE(waitFor([&] { return frames() > framesLeft + 40; }, 30s));
+	CHECK(capture->stats().buffer.newestTime == left.buffer.newestTime);
+	CHECK(capture->stats().buffer.gopCount == left.buffer.gopCount);
+
+	// Another stop has nothing left to wait for.
+	capture->stop();
+	CHECK(said.lines == 1);
+	CHECK(capture->stats().state == CaptureState::Failed);
+
+	// The capture starts again beside what it left, on the same buffer.
+	HeldStops::letGo();
+	REQUIRE(capture->start(pattern, settings) == StartResult::Started);
+	CHECK(HeldStops::outputs().size() == 2);
+	REQUIRE(waitFor([&] { return hasGops(*capture, 2); }, 60s));
+	CHECK(capture->stats().state == CaptureState::Running);
+	capture->stop();
+	CHECK(capture->stats().state == CaptureState::Stopped);
+	CHECK(HeldStops::outputs().size() == 1);
+	const Clip clip = everything(*capture);
+	Nanoseconds last = Nanoseconds::min();
+	for (const auto &gop : clip.gops()) {
+		for (const tapeloop::PacketRecord &packet : gop->packets()) {
+			CHECK(packet.time > last);
+			last = packet.time;
+		}
+	}
+
+	// Nor does what the encoder says reach a capture that is gone, its failure included.
+	capture.reset();
+	const int framesGone = frames();
+	REQUIRE(waitFor([&] { return frames() > framesGone + 5; }, 30s));
+	OBSEncoderAutoRelease encoder = obs_encoder_get_ref(obs_output_get_video_encoder(HeldStops::outputs().front()));
+	REQUIRE(obs_encoder_active(encoder));
+	// libobs stops the output itself before it says so; with that held, the output going on
+	// shows that it ignored the failure.
+	const HeldStops again;
+	tapeloop::test::failTestNvenc(true);
+	CHECK(waitFor([&] { return !obs_encoder_active(encoder); }, 30s));
+	encoder = nullptr;
+	CHECK_FALSE(waitFor([] { return !obs_output_active(HeldStops::outputs().front()); }, 300ms));
+
+	// Nothing else holds the source, which would close OBS at the next scene collection.
+	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(pattern);
+	pattern = nullptr;
+	CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture gives up while libobs holds its encoder's lock", "[obs][capture]")
+{
+	tapeloop::test::enableTestNvenc();
+	CaptureSettings settings;
+	settings.candidates = {testEncoder(tapeloop::test::kNvencH264Id)};
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180);
+	HeldStops stops;
+	HeldStops::letGo();
+	SourceCapture capture;
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	REQUIRE(waitFor([&] { return hasGops(capture, 1); }, 60s));
+
+	// The thread of libobs that ends the output stays in the encoder's shutdown.
+	tapeloop::test::holdTestNvencDestroy(true);
+	capture.stop();
+	CHECK(capture.stats().state == CaptureState::Failed);
+	CHECK_FALSE(obs_source_showing(pattern));
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	CHECK(waitFor([&] { return hasGops(capture, 1); }, 60s));
+
+	tapeloop::test::holdTestNvencDestroy(false);
+	capture.stop();
+	CHECK(capture.stats().state == CaptureState::Stopped);
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture output stores nothing more once it was left", "[obs][capture]")
+{
+	const uint8_t data[] = {0, 0, 0, 1, 0x65};
+	for (int round = 0; round < 20; ++round) {
+		CAPTURE(round);
+		auto buffer = std::make_unique<tapeloop::SourceBuffer>(
+			tapeloop::SourceBufferConfig{1s, 1 << 20, kFrameInterval});
+		buffer->setCodecConfig(tapeloop::VideoCodec::H264, {});
+		auto target = std::make_shared<tapeloop::obs::CaptureTarget>();
+		target->buffer = buffer.get();
+		obs_output_t *output = tapeloop::obs::createCaptureOutput("left", target);
+		REQUIRE(output);
+
+		std::atomic<int> packets{0};
+		std::atomic<bool> done{false};
+		std::thread encoder([&] {
+			const obs_output_info info = tapeloop::obs::captureOutputInfo();
+			encoder_packet packet = {};
+			packet.data = const_cast<uint8_t *>(data);
+			packet.size = sizeof(data);
+			packet.keyframe = true;
+			while (!done) {
+				packet.pts = packet.dts = packets;
+				packet.sys_dts_usec = packets * 33'333LL;
+				info.encoded_packet(obs_obj_get_data(output), &packet);
+				++packets;
+			}
+		});
+		const bool storing = waitFor([&] { return packets > 100; }, 30s);
+		tapeloop::obs::leaveCaptureOutput(output, nullptr, nullptr);
+		buffer.reset();
+		const int left = packets;
+		const bool dropping = waitFor([&] { return packets > left + 100; }, 30s);
+		done = true;
+		encoder.join();
+		CHECK(storing);
+		CHECK(dropping);
+		obs_output_release(output);
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a capture notices when its source changes size", "[obs][capture]")

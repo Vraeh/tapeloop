@@ -30,7 +30,19 @@ public:
 	// packet is copied whole: the others refer to it, and a decoder drops them, or ties
 	// them to the set it had, when they come without it. So is a packet that is not
 	// Annex B, or that would be left without anything.
-	size_t copyWithout(std::span<const uint8_t> packet, std::span<uint8_t> out) const noexcept;
+	//
+	// A decoder keeps a set that differs in place of the configuration's with the same
+	// number, through a flush too, and needs the latter again when the stream returns to
+	// it. So from the first packet with one, or that could hide one because it is not
+	// Annex B, no set counts as known until the next assign().
+	size_t copyWithout(std::span<const uint8_t> packet, std::span<uint8_t> out) noexcept;
+
+	// Whether a decoder has nothing to take from a packet: it holds no bytes or, in H.264,
+	// no slice and no parameter set but known ones. FFmpeg refuses both as damaged. False
+	// for any other HEVC packet: FFmpeg takes one without a slice, unless it is a start
+	// code and nothing else. False too for a packet that is not Annex B, or whose
+	// configuration is not.
+	bool nothingToDecodeIn(std::span<const uint8_t> packet) const noexcept;
 
 #ifdef TAPELOOP_COUNT_COMPARISONS
 	// The known sets the packets so far were compared with, so that a test can bound
@@ -48,7 +60,7 @@ private:
 
 	std::span<const uint8_t> bytesOf(Set set) const noexcept;
 	bool holds(std::span<const uint8_t> nal) const noexcept;
-	bool canDropSets(std::span<const uint8_t> packet, size_t length) const noexcept;
+	bool canDropSets(std::span<const uint8_t> packet, size_t length) noexcept;
 #ifdef TAPELOOP_COUNT_COMPARISONS
 	void countComparison() const noexcept { ++comparisons_; }
 #else
@@ -57,7 +69,8 @@ private:
 
 	VideoCodec codec_ = VideoCodec::H264;
 	std::vector<uint8_t> config_;
-	// Where each set is in config_, shortest first and those of one size in byte order.
+	// Where each known set is in config_, shortest first and those of one size in byte
+	// order.
 	std::vector<Set> sets_;
 #ifdef TAPELOOP_COUNT_COMPARISONS
 	mutable size_t comparisons_ = 0;

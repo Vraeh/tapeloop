@@ -20,6 +20,7 @@ using namespace std::chrono_literals;
 using tapeloop::Nanoseconds;
 using tapeloop::Playhead;
 using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 
 namespace {
 
@@ -211,7 +212,7 @@ TEST_CASE("Playhead scrubs faster the longer it is held")
 {
 	Playhead playhead = loaded(600);
 	playhead.seek(frameTime(300));
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 
 	CHECK(playhead.effectiveRate() == 500);
 	playhead.advance(250ms);
@@ -223,7 +224,7 @@ TEST_CASE("Playhead scrubs faster the longer it is held")
 	playhead.advance(1s);
 	CHECK(playhead.effectiveRate() == 4000);
 
-	playhead.beginScrub(ScrubDirection::Backward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	CHECK(playhead.effectiveRate() == -500);
 	playhead.advance(875ms);
 	CHECK(playhead.effectiveRate() == -2250);
@@ -232,7 +233,7 @@ TEST_CASE("Playhead scrubs faster the longer it is held")
 TEST_CASE("Playhead scrub moves by the area under the curve")
 {
 	Playhead playhead = loaded(600);
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 
 	// 250 ms at 0.5x, then 1250 ms ramping from 0.5x to 4x (2.25x on average).
 	playhead.advance(1500ms);
@@ -241,7 +242,7 @@ TEST_CASE("Playhead scrub moves by the area under the curve")
 	// Slicing the same hold into display ticks only adds the rounding of the rate at
 	// each cut. The 90 ticks are 30 ns longer than 1.5 s, at 4x by then.
 	Playhead ticked = loaded(600);
-	ticked.beginScrub(ScrubDirection::Forward);
+	ticked.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	for (int tick = 0; tick < 90; ++tick) {
 		ticked.advance(16'666'667ns);
 	}
@@ -253,11 +254,11 @@ TEST_CASE("Playhead scrub moves by the area under the curve")
 TEST_CASE("Playhead scrubbing stops at the ends of the clip")
 {
 	Playhead playhead = loaded(120);
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	playhead.advance(10s);
 	CHECK(playhead.position() == frameTime(119));
 
-	playhead.beginScrub(ScrubDirection::Backward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	playhead.advance(10s);
 	CHECK(playhead.position() == frameTime(0));
 }
@@ -271,11 +272,11 @@ TEST_CASE("Playhead resumes what it was doing after a scrub")
 		playhead.play();
 		playhead.advance(400ms);
 
-		playhead.beginScrub(ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 		CHECK(playhead.scrubbing());
 		playhead.advance(100ms);
 		CHECK(playhead.position() == kOrigin + 50ms);
-		playhead.endScrub();
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 
 		CHECK_FALSE(playhead.scrubbing());
 		CHECK(playhead.playing());
@@ -288,14 +289,150 @@ TEST_CASE("Playhead resumes what it was doing after a scrub")
 	SECTION("paused")
 	{
 		Playhead playhead = loaded(600);
-		playhead.beginScrub(ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 		playhead.advance(200ms);
-		playhead.endScrub();
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 
 		CHECK_FALSE(playhead.playing());
 		CHECK(playhead.position() == kOrigin + 100ms);
 		playhead.advance(1s);
 		CHECK(playhead.position() == kOrigin + 100ms);
+	}
+}
+
+TEST_CASE("Playhead scrubs while any input holds it, the way of the latest")
+{
+	Playhead playhead = loaded(600);
+	playhead.seek(frameTime(300));
+
+	SECTION("letting go of the latest goes back to the way still held")
+	{
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		CHECK(ramped > 500);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.advance(100ms);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK(playhead.scrubbing());
+		// The other way, so the curve starts over.
+		CHECK(playhead.effectiveRate() == 500);
+		const Nanoseconds before = playhead.position();
+		playhead.advance(100ms);
+		CHECK(playhead.position() == before + 50ms);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("letting go of one held before the latest changes nothing")
+	{
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == ramped);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("the same way still held keeps the curve where it is")
+	{
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == ramped);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("an input lets go only of its own hold")
+	{
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == 500);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("holding again makes it the latest")
+	{
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == 500);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("a hold made latest again stays so when another is let go")
+	{
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		CHECK(ramped > 500);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == ramped);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("every input holds it each way at once, and nothing else holds it")
+	{
+		const auto noHolder = static_cast<ScrubHolder>(2);
+		const auto noDirection = static_cast<ScrubDirection>(2);
+		playhead.holdScrub(noHolder, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, noDirection);
+		CHECK_FALSE(playhead.scrubbing());
+
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.advance(1s);
+		const int32_t ramped = playhead.effectiveRate();
+		playhead.holdScrub(noHolder, ScrubDirection::Forward);
+		playhead.holdScrub(static_cast<ScrubHolder>(-1), ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Hotkeys, noDirection);
+		CHECK(playhead.effectiveRate() == ramped);
+
+		// Oldest first: Hotkeys backward, Dock forward, Hotkeys forward, Dock backward.
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK(playhead.effectiveRate() == 500);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == 500);
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		CHECK(playhead.effectiveRate() == -500);
+		playhead.releaseScrub(noHolder, ScrubDirection::Forward);
+		playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
+	}
+
+	SECTION("a new clip forgets every hold")
+	{
+		playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		playhead.holdScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		playhead.load({frameTime(0), frameTime(1), frameTime(2)});
+		CHECK_FALSE(playhead.scrubbing());
+		playhead.releaseScrub(ScrubHolder::Dock, ScrubDirection::Backward);
+		CHECK_FALSE(playhead.scrubbing());
 	}
 }
 
@@ -310,7 +447,8 @@ TEST_CASE("Playhead gives the same positions for the same calls")
 		Playhead playhead = loaded(3000);
 		std::vector<Nanoseconds> positions;
 		for (int i = 0; i < 20'000; ++i) {
-			switch (action(random)) {
+			const int choice = action(random);
+			switch (choice) {
 			case 0:
 				playhead.togglePause();
 				break;
@@ -324,12 +462,18 @@ TEST_CASE("Playhead gives the same positions for the same calls")
 				playhead.step(action(random) - 5);
 				break;
 			case 4:
-				playhead.beginScrub(action(random) < 5 ? ScrubDirection::Forward
-								       : ScrubDirection::Backward);
+			case 5: {
+				const ScrubHolder holder = action(random) < 5 ? ScrubHolder::Hotkeys
+									      : ScrubHolder::Dock;
+				const ScrubDirection direction = action(random) < 5 ? ScrubDirection::Forward
+										    : ScrubDirection::Backward;
+				if (choice == 4) {
+					playhead.holdScrub(holder, direction);
+				} else {
+					playhead.releaseScrub(holder, direction);
+				}
 				break;
-			case 5:
-				playhead.endScrub();
-				break;
+			}
 			default:
 				playhead.advance(Nanoseconds{elapsed(random)});
 				break;
@@ -380,7 +524,7 @@ TEST_CASE("Playhead survives extreme input")
 	playhead.advance(-1s);
 	CHECK(playhead.atStart());
 
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	playhead.advance(Nanoseconds::max());
 	playhead.advance(Nanoseconds::max());
 	CHECK(playhead.atEnd());
@@ -395,7 +539,7 @@ TEST_CASE("Playhead without frames does nothing")
 	playhead.advance(1s);
 	playhead.step(5);
 	playhead.seek(1s);
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	playhead.advance(1s);
 	CHECK(playhead.displayedFrame() == 0);
 	CHECK(playhead.atStart());
@@ -460,9 +604,9 @@ TEST_CASE("Playhead starts again from the other end without a leftover fraction"
 	// half a nanosecond carried over, which a restart must not keep.
 	Playhead playhead;
 	playhead.load({0ns, 100ns});
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	playhead.advance(201ns);
-	playhead.endScrub();
+	playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	REQUIRE(playhead.position() == 100ns);
 
 	playhead.setRate(500);
@@ -481,9 +625,9 @@ TEST_CASE("Playhead starts again from the end without a leftover fraction")
 	Playhead playhead;
 	playhead.load({0ns, 100ns});
 	playhead.seek(100ns);
-	playhead.beginScrub(ScrubDirection::Backward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	playhead.advance(199ns);
-	playhead.endScrub();
+	playhead.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Backward);
 	REQUIRE(playhead.position() == 0ns);
 
 	playhead.setRate(-500);
@@ -511,7 +655,7 @@ TEST_CASE("Playhead load stops playback and scrubbing")
 	playhead.setRate(-500);
 	playhead.seek(frameTime(60));
 	playhead.play();
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 
 	playhead.load(frames(30));
 	CHECK_FALSE(playhead.playing());
@@ -568,7 +712,7 @@ TEST_CASE("Playhead brings its configuration into range")
 	playhead.setRate(std::numeric_limits<int32_t>::min());
 	CHECK(playhead.rate() == -5000);
 
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	CHECK(playhead.effectiveRate() == 1);
 	playhead.advance(1s);
 	CHECK(playhead.position() == frameTime(0) + 1ms);
@@ -582,13 +726,13 @@ TEST_CASE("Playhead scrub ramp of zero length jumps straight to the end rate")
 
 	Playhead whole(config);
 	whole.load(frames(600));
-	whole.beginScrub(ScrubDirection::Forward);
+	whole.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	whole.advance(1250ms);
 	CHECK(whole.position() == kOrigin + 4125ms);
 
 	Playhead ticked(config);
 	ticked.load(frames(600));
-	ticked.beginScrub(ScrubDirection::Forward);
+	ticked.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	for (int tick = 0; tick < 125; ++tick) {
 		ticked.advance(10ms);
 	}
@@ -601,7 +745,7 @@ TEST_CASE("Playhead scrub ramps longer than two seconds")
 	config.scrubRampEnd = 5s;
 	Playhead playhead(config);
 	playhead.load(frames(3600));
-	playhead.beginScrub(ScrubDirection::Forward);
+	playhead.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 
 	playhead.advance(250ms + 2375ms);
 	CHECK(playhead.effectiveRate() == 2250);
@@ -617,7 +761,7 @@ TEST_CASE("Playhead scrub ramps longer than two seconds")
 	config.scrubRampEnd = Nanoseconds{int64_t{1} << 62};
 	Playhead huge(config);
 	huge.load(frames(10));
-	huge.beginScrub(ScrubDirection::Forward);
+	huge.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	huge.advance(Nanoseconds{int64_t{1} << 61});
 	CHECK(huge.effectiveRate() > (1 << 30) - 2);
 	CHECK(huge.effectiveRate() < (1 << 30) + 2);

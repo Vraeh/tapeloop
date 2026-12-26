@@ -39,9 +39,6 @@ constexpr uint32_t kFlagSegments = 1;
 constexpr uint32_t kConfigAsGiven = 1;
 constexpr uint16_t kPacketKeyframe = 1;
 constexpr uint32_t kNoSource = 0xFFFFFFFF;
-// The encoders make no B-frames, so a packet is shown as it is decoded. A few frames of
-// delay are let through; more would make the gap, counted in frame lengths, overflow.
-constexpr uint64_t kMaxDecodeDelayFrames = 16;
 // The longest frame a 32-bit frame rate gives.
 constexpr Nanoseconds kMaxFrameDuration = std::chrono::seconds{std::numeric_limits<int32_t>::max()};
 
@@ -411,9 +408,8 @@ std::shared_ptr<const Gop> decodeGopChunk(std::span<const uint8_t> chunk, uint32
 		packet.time = getTime(bytes, at + 16);
 		const uint64_t size = get32(bytes, at + 24);
 		packet.keyframe = (get32(bytes, at + 28) & kPacketKeyframe) != 0;
-		if ((i == 0 && !packet.keyframe) || (i > 0 && packet.time <= previous) || packet.dts > packet.pts ||
-		    static_cast<uint64_t>(packet.pts) - static_cast<uint64_t>(packet.dts) > kMaxDecodeDelayFrames ||
-		    size > data.size() - offset) {
+		if ((i == 0 && !packet.keyframe) || (i > 0 && packet.time <= previous) ||
+		    !validPacketTiming(packet.pts, packet.dts) || size > data.size() - offset) {
 			return nullptr;
 		}
 		packet.data = data.subspan(offset, size);

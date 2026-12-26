@@ -65,7 +65,7 @@ target_compile_definitions(
   tapeloop-ui-tests
   PRIVATE TAPELOOP_LOCALE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../data/locale/en-US.ini"
 )
-target_link_libraries(tapeloop-ui-tests PRIVATE tapeloop-core Qt6::Widgets Qt6::Test Catch2::Catch2)
+target_link_libraries(tapeloop-ui-tests PRIVATE tapeloop-core Qt6::Test Qt6::Widgets Catch2::Catch2)
 tapeloop_core_warnings(tapeloop-ui-tests)
 
 enable_testing()

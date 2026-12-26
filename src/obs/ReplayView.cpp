@@ -64,8 +64,9 @@ void render(void *, gs_effect_t *) noexcept
 		return;
 	}
 	if (state.width == 0 || state.height == 0) {
-		// The replay has a size only once it has drawn a picture, and this view may be all
-		// that draws it: clipped whole, that first draw stays unseen.
+		// The replay has no size until a tick finds its first picture ready. One that came
+		// since that tick is not to be seen before it can be fitted: clipped whole, it is
+		// taken in unseen.
 		const gs_rect none = {};
 		gs_set_scissor_rect(&none);
 		obs_source_video_render(shared.replay);

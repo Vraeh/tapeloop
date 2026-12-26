@@ -52,9 +52,12 @@ public:
 };
 
 // The dock's view of the capture manager and the sequence player: the video inputs of the
-// scene collection with their selection and capture state, in the order of the sequence
-// and then, for those it does not list yet, by name regardless of case. Without a
-// sequence player every source is shown, they stay sorted by name and neither changes.
+// scene collection with their selection and capture state, and the sources of the current
+// replay that OBS does not have, in the order of the sequence and then, for those it does
+// not list yet, by name regardless of case. Every edit of the list is saved with the
+// settings, which leave out what OBS does not have: a missing source's place and Shown last
+// until OBS closes or the scene collection changes. Without a sequence player every source
+// is shown, they stay sorted by name and neither changes, and no missing source is listed.
 // Without a scene catalog there are no scenes to pick, without an opener no properties
 // open, and without a view factory the overlay editor has no live picture.
 class ManagerDockBackend : public ui::DockBackend {
@@ -76,6 +79,7 @@ public:
 	BufferSettings settings() const override { return manager_.settings(); }
 	void setSettings(const BufferSettings &settings) override;
 	uint64_t collectionId() const override { return manager_.collectionId(); }
+	uint64_t collectionsOpened() const override { return manager_.collectionsOpened(); }
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
 
@@ -89,6 +93,9 @@ public:
 	uint64_t physicalMemory() const override { return manager_.physicalMemory(); }
 	uint64_t memoryNeeded() const override { return manager_.memoryNeeded(); }
 	uint64_t memoryBudget() const override { return manager_.memoryBudget(); }
+	bool writesDropped() const override { return manager_.writesDropped(); }
+	bool replayTakesMemory() const override { return manager_.playbackBytes() > 0; }
+	DecodedCacheBounds decodedCacheBounds() const override;
 	bool tagReplay(uint64_t id, const std::string &tag) override { return manager_.tagReplay(id, tag); }
 	bool untagReplay(uint64_t id, const std::string &tag) override { return manager_.untagReplay(id, tag); }
 	bool deleteTag(const std::string &tag) override { return manager_.deleteReplayTag(tag); }
@@ -103,6 +110,14 @@ public:
 	std::string missingOutro() const override
 	{
 		return sequence_ ? sequence_->air().missingOutro() : std::string();
+	}
+	std::string unplayableIntro() const override
+	{
+		return sequence_ ? sequence_->air().unplayableIntro() : std::string();
+	}
+	std::string unplayableOutro() const override
+	{
+		return sequence_ ? sequence_->air().unplayableOutro() : std::string();
 	}
 	std::vector<OverlayScene> scenes() const override;
 	bool sceneHoldsReplay(const std::string &uuid) const override;
@@ -123,12 +138,15 @@ public:
 	std::unique_ptr<ui::PictureSurface> pictureSurface() override;
 	ui::DockPlayer player() const override;
 	void controlPlayer(ui::PlayerControl control, bool pressed) override;
-	void seekPlayer(Nanoseconds position) override;
+	void seekPlayer(Nanoseconds position, uint64_t clip) override;
+	void log(const std::string &message) override;
 
 private:
 	// Adds the listed sources the sequence does not have yet after its own, in the order
 	// listed, which is where sources() puts them.
 	void enlist(const std::vector<ui::DockSource> &listed);
+	// Hands the sequence's list to the manager, which saves it with the settings.
+	void keepSequence();
 
 	CaptureManager &manager_;
 	SequencePlayer *sequence_;

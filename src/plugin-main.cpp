@@ -98,6 +98,9 @@ const char *obs_module_description()
 bool obs_module_load()
 {
 	try {
+		// The types come first, since the bridge creates its replay source as it is built.
+		// OBS cannot take a type back: they stay registered when the rest fails, and
+		// nothing creates one then.
 		tapeloop::obs::registerCaptureOutput();
 		tapeloop::obs::registerReplaySource(replayDecoders());
 		tapeloop::obs::registerReplayView(obs_module_text("ReplayView.Name"));

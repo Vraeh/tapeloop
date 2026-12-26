@@ -55,6 +55,7 @@ public:
 	std::string recordingFolder() const override { return {}; }
 	std::string sceneCollectionName() const override { return "Tests"; }
 	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 };
 
 OverlayItem overlayOf(obs_source_t *source)

@@ -50,6 +50,8 @@ target_sources(
     SourceDisplay.hpp
     SourceLookup.cpp
     SourceLookup.hpp
+    ViewRehearsal.cpp
+    ViewRehearsal.hpp
 )
 
 # Pictures the decoder keeps on the GPU reach OBS through shared textures only on

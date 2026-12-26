@@ -5,23 +5,64 @@
 
 #include "core/FileIo.hpp"
 
+#include <algorithm>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <system_error>
 #include <utility>
 
 namespace tapeloop {
 
-ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); }) {}
+void StoreRead::make() noexcept
+{
+	try {
+		if (kind_ == Kind::Exists) {
+			std::error_code error;
+			found_ = std::filesystem::exists(path_, error);
+		} else if (std::optional<ReplayIndex> read = readReplayIndex(path_);
+			   read && segmentsExist(path_, *read)) {
+			index_ = std::make_shared<const ReplayIndex>(std::move(*read));
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): out of memory, it ends as a file that cannot be read.
+	} catch (...) {
+	}
+	done_.store(true, std::memory_order_release);
+}
+
+// Within a string's own buffer in every standard library.
+static_assert(ReplayStore::kDropped.size() <= 15);
+
+ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); })
+{
+	try {
+		reader_ = std::thread([this] { runReads(); });
+	} catch (...) {
+		// The first thread runs already, and destroying it unjoined would end the process.
+		stop();
+		throw;
+	}
+}
 
 ReplayStore::~ReplayStore()
+{
+	stop();
+}
+
+void ReplayStore::stop()
 {
 	{
 		const std::lock_guard lock(mutex_);
 		stopping_ = true;
 	}
 	wake_.notify_all();
+	readWake_.notify_all();
 	worker_.join();
+	if (reader_.joinable()) {
+		reader_.join();
+	}
 }
 
 uint64_t ReplayStore::write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files)
@@ -50,14 +91,36 @@ uint64_t ReplayStore::scan(std::filesystem::path base)
 	return enqueue(std::move(job));
 }
 
-std::vector<StoreResult> ReplayStore::poll()
+std::shared_ptr<const StoreRead> ReplayStore::readIndex(std::filesystem::path manifest)
 {
-	std::list<StoreResult> done;
+	return ask(StoreRead::Kind::Index, std::move(manifest));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::lookFor(std::filesystem::path file)
+{
+	return ask(StoreRead::Kind::Exists, std::move(file));
+}
+
+std::shared_ptr<const StoreRead> ReplayStore::ask(StoreRead::Kind kind, std::filesystem::path path)
+{
+	auto read = std::make_shared<StoreRead>(kind, std::move(path));
 	{
 		const std::lock_guard lock(mutex_);
-		done.swap(results_);
+		(kind == StoreRead::Kind::Index ? indexReads_ : looks_).push_back(read);
 	}
-	return {std::make_move_iterator(done.begin()), std::make_move_iterator(done.end())};
+	readWake_.notify_one();
+	return read;
+}
+
+std::vector<StoreResult> ReplayStore::poll()
+{
+	std::vector<StoreResult> done;
+	const std::lock_guard lock(mutex_);
+	// The only memory it needs, before any result leaves the list.
+	done.reserve(results_.size());
+	std::move(results_.begin(), results_.end(), std::back_inserter(done));
+	results_.clear();
+	return done;
 }
 
 void ReplayStore::waitUntilIdle()
@@ -69,7 +132,54 @@ void ReplayStore::waitUntilIdle()
 size_t ReplayStore::pending() const
 {
 	const std::lock_guard lock(mutex_);
-	return jobs_.size();
+	return jobs_.size() - dropped_;
+}
+
+size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
+{
+	// Before the lock, so that the GOPs of the captures dropped go once it is released.
+	std::vector<std::vector<CaptureSource>> released;
+	const std::lock_guard lock(mutex_);
+	const size_t bytes = countDroppable(buffers, keep);
+	if (bytes <= bound) {
+		return 0;
+	}
+	// Nothing below may fail: a capture marked as dropped has to be reported.
+	released.reserve(droppable_.size());
+	// Every capture frees at least its own copy of the GOP being built when it was made, so
+	// what counts is how much each one frees: from the oldest on, captures close together
+	// would go for nothing before the one that matters.
+	const auto enough = std::find_if(droppable_.begin(), droppable_.end(),
+					 [&](size_t job) { return heldAlone(job) >= bytes - bound; });
+	if (enough != droppable_.end()) {
+		jobs_[*enough].dropped = true;
+	} else {
+		for (const size_t job : droppable_) {
+			jobs_[job].dropped = true;
+		}
+		size_t room = bound;
+		for (size_t i = droppable_.size(); i-- > 0;) {
+			const size_t added = heldAlone(droppable_[i]);
+			if (added <= room) {
+				room -= added;
+				jobs_[droppable_[i]].dropped = false;
+			}
+		}
+	}
+	for (const size_t i : droppable_) {
+		Job &job = jobs_[i];
+		if (!job.dropped) {
+			continue;
+		}
+		StoreResult &result = job.slot.front();
+		result.ticket = job.ticket;
+		result.kind = job.kind;
+		result.error = kDropped;
+		released.push_back(std::move(job.capture.sources));
+		++dropped_;
+		results_.splice(results_.end(), job.slot);
+	}
+	return released.size();
 }
 
 std::optional<bool> ReplayStore::lowPriority() const noexcept
@@ -104,6 +214,11 @@ void ReplayStore::run() noexcept
 		if (jobs_.empty()) {
 			return;
 		}
+		if (jobs_.front().dropped) {
+			jobs_.pop_front();
+			--dropped_;
+			continue;
+		}
 		// The job stays at the front while it runs, since moving it out would allocate
 		// with some standard libraries; a deque keeps an element in place while others
 		// are added behind it.
@@ -111,14 +226,116 @@ void ReplayStore::run() noexcept
 		const bool stopping = stopping_;
 		lock.unlock();
 		job.slot.front() = execute(job, stopping);
-		// The capture's GOPs go outside the lock, after execute() has set its files, and
-		// before its result is seen.
-		job.capture.sources.clear();
+		// The capture's GOPs go after execute() has set its files, and before its result
+		// is seen. They leave the job under the lock, where dropWaiting() reads them, and
+		// are let go of outside it.
+		{
+			std::vector<CaptureSource> written;
+			lock.lock();
+			written.swap(job.capture.sources);
+			lock.unlock();
+		}
 		lock.lock();
 		results_.splice(results_.end(), job.slot);
 		jobs_.pop_front();
 		idle_.notify_all();
 	}
+}
+
+void ReplayStore::runReads() noexcept
+{
+	std::unique_lock lock(mutex_);
+	while (true) {
+		readWake_.wait(lock, [this] { return stopping_ || !indexReads_.empty() || !looks_.empty(); });
+		if (stopping_) {
+			return;
+		}
+		std::deque<std::weak_ptr<StoreRead>> &next = indexReads_.empty() ? looks_ : indexReads_;
+		std::shared_ptr<StoreRead> read = next.front().lock();
+		next.pop_front();
+		lock.unlock();
+		if (read) {
+			read->make();
+			// What nobody waits for any more goes here, outside the lock.
+			read.reset();
+			readsDone_.fetch_add(1, std::memory_order_release);
+		}
+		lock.lock();
+	}
+}
+
+size_t ReplayStore::countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
+{
+	// The first job is the one running, or the next to.
+	size_t newest = 0;
+	for (size_t i = 1; i < jobs_.size(); ++i) {
+		if (jobs_[i].kind == StoreResult::Kind::Capture && !jobs_[i].dropped) {
+			newest = i;
+		}
+	}
+	droppable_.clear();
+	counted_.clear();
+	for (size_t i = 0; i < jobs_.size(); ++i) {
+		const Job &job = jobs_[i];
+		if (job.kind != StoreResult::Kind::Capture || job.dropped) {
+			continue;
+		}
+		const bool stays = i == 0 || i == newest ||
+				   std::find(keep.begin(), keep.end(), job.ticket) != keep.end();
+		if (!stays) {
+			droppable_.push_back(i);
+		}
+		for (const CaptureSource &source : job.capture.sources) {
+			const auto found =
+				std::find_if(buffers.begin(), buffers.end(),
+					     [&source](const KeyedBuffer &held) { return held.key == source.key; });
+			const SourceBuffer *buffer = found != buffers.end() ? found->buffer : nullptr;
+			for (const std::shared_ptr<const Gop> &gop : source.clip.gops()) {
+				counted_.push_back({gop.get(), buffer, stays ? 0 : i});
+			}
+		}
+	}
+	// Captures after one another share most of their GOPs. Those of one GOP end up together,
+	// after any that stays.
+	std::sort(counted_.begin(), counted_.end(), [](const HeldGop &a, const HeldGop &b) {
+		return a.gop != b.gop ? std::less<>()(a.gop, b.gop) : a.job < b.job;
+	});
+	size_t bytes = 0;
+	size_t kept = 0;
+	for (size_t first = 0, next = 0; first < counted_.size(); first = next) {
+		const HeldGop held = counted_[first];
+		while (next < counted_.size() && counted_[next].gop == held.gop) {
+			++next;
+		}
+		if (held.job == 0 || (held.buffer && held.buffer->holds(*held.gop))) {
+			continue;
+		}
+		bytes += held.gop->byteSize();
+		for (size_t i = first; i < next; ++i) {
+			counted_[kept++] = counted_[i];
+		}
+	}
+	counted_.resize(kept);
+	return bytes;
+}
+
+size_t ReplayStore::heldAlone(size_t job) const
+{
+	size_t bytes = 0;
+	for (size_t i = 0; i < counted_.size();) {
+		const Gop *gop = counted_[i].gop;
+		bool holds = false;
+		bool shared = false;
+		for (; i < counted_.size() && counted_[i].gop == gop; ++i) {
+			const size_t holder = counted_[i].job;
+			holds |= holder == job;
+			shared |= holder != job && !jobs_[holder].dropped;
+		}
+		if (holds && !shared) {
+			bytes += gop->byteSize();
+		}
+	}
+	return bytes;
 }
 
 StoreResult ReplayStore::execute(const Job &job, bool stopping) noexcept

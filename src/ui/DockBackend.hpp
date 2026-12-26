@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/BufferSettings.hpp"
+#include "core/DecodeFallback.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayPlayerState.hpp"
@@ -23,11 +24,15 @@ namespace tapeloop::ui {
 class OverlayView;
 
 // Waiting: the source has no picture yet, as display, window and game captures do until
-// something shows them.
-enum class SourceState { Stopped, Waiting, Running, Failed };
+// something shows them. WaitingForVideoMemory is tried again on its own; NoVideoMemory was,
+// and now needs the user. TooLarge starts once the source is smaller.
+enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory, TooLarge, Running, Failed };
 
-// A video source of the current scene collection as the dock lists it.
+// A video source of the current scene collection, or one that only the current replay
+// has, as the dock lists it.
 struct DockSource {
+	// For a missing source, the key and name in the replay's file: both can be any bytes,
+	// and the name is empty when it has none.
 	std::string uuid;
 	std::string name;
 	bool selected = false;
@@ -52,12 +57,17 @@ struct DockSource {
 	// It holds less than its length, as the buffers together need more memory than they
 	// may use.
 	bool budgetLimited = false;
+	// It runs with so little video memory left that OBS may stutter.
+	bool lowVideoMemory = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
 	// Frames OBS gave its running encoder, and those skipped because the encoder had not
 	// taken the ones before.
 	uint64_t totalFrames = 0;
 	uint64_t skippedFrames = 0;
+	// The current replay has it and OBS does not: only its place and Shown can change, and
+	// what is said above of capturing it does not apply.
+	bool missing = false;
 };
 
 // An input or scene an overlay can show.
@@ -131,6 +141,10 @@ struct DockPlayer {
 	// From the clip's first frame.
 	Nanoseconds position{0};
 	Nanoseconds length{0};
+	// A number that changes with the clip the player holds.
+	uint64_t clip = 0;
+	// Why the replay drawn last was decoded in memory, kept while none is loaded.
+	DecodeFallback fallback = DecodeFallback::None;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture
@@ -158,6 +172,9 @@ public:
 	// Another number once the scene collection is cleared, so that what was read from one
 	// collection is not written into the next.
 	virtual uint64_t collectionId() const = 0;
+	// Rises when OBS went to another scene collection, once settings() are its own: two
+	// collections may have the same settings.
+	virtual uint64_t collectionsOpened() const = 0;
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
@@ -167,6 +184,13 @@ public:
 	// the buffers may use together.
 	virtual uint64_t memoryNeeded() const = 0;
 	virtual uint64_t memoryBudget() const = 0;
+	// Whether replays waiting to be written were dropped since OBS started, as the disk
+	// fell behind.
+	virtual bool writesDropped() const = 0;
+	// Whether the current replay leaves the buffers less than the memory set for them.
+	virtual bool replayTakesMemory() const = 0;
+	// The sizes the memory for decoded frames may be set to on this computer.
+	virtual DecodedCacheBounds decodedCacheBounds() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;
@@ -199,6 +223,10 @@ public:
 	// empty when there is none.
 	virtual std::string missingIntro() const = 0;
 	virtual std::string missingOutro() const = 0;
+	// The file of an intro or outro that showed nothing the last time it had its time on
+	// air, empty when there is none.
+	virtual std::string unplayableIntro() const = 0;
+	virtual std::string unplayableOutro() const = 0;
 	// The user's scenes the scene mode can show, in the order of OBS's scene list.
 	virtual std::vector<OverlayScene> scenes() const = 0;
 	// Whether the scene holds a Tapeloop replay view, hidden or nested ones too; false
@@ -229,11 +257,16 @@ public:
 	// player.
 	virtual std::unique_ptr<PictureSurface> pictureSurface() = 0;
 	virtual DockPlayer player() const = 0;
-	// Acts as the hotkey of the control does: a scrub runs from its press to its
-	// release, every other control acts on the press.
+	// Acts as the hotkey of the control does, every control on its press but a scrub,
+	// which the dock holds from its press to its release. The release lets go of the
+	// dock's hold only: a scrub the keys hold goes on.
 	virtual void controlPlayer(PlayerControl control, bool pressed) = 0;
-	// From the clip's first frame.
-	virtual void seekPlayer(Nanoseconds position) = 0;
+	// From the first frame of the clip, which is the one player() gave. Does nothing once
+	// the player was given another, even one player() does not tell of yet.
+	virtual void seekPlayer(Nanoseconds position, uint64_t clip) = 0;
+
+	// Writes a warning to the log, for a failure the dock has no place to show.
+	virtual void log(const std::string &message) = 0;
 };
 
 } // namespace tapeloop::ui

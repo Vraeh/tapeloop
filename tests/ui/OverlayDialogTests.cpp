@@ -761,6 +761,17 @@ TEST_CASE("the dock's stats show each selected buffer with the advanced settings
 	dock.refresh();
 	REQUIRE(stats->rowCount() == 1);
 	CHECK(stats->item(0, 0)->text() == "Scoreboard");
+
+	// Named as in the list of sources above it.
+	backend.shown[2].name = "Score\nboard";
+	dock.refresh();
+	CHECK(stats->item(0, 0)->text() == child<QTableWidget>(dock, "sources")->item(2, 0)->text());
+	CHECK_FALSE(stats->item(0, 0)->text().contains('\n'));
+
+	// A source only the current replay has keeps no buffer, whatever was selected before.
+	backend.shown[2].missing = true;
+	dock.refresh();
+	CHECK(stats->rowCount() == 0);
 }
 
 TEST_CASE("every string the overlay dialog asks for is in the locale file")

@@ -9,21 +9,27 @@
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayWriter.hpp"
 
+#include "AllocationCounter.hpp"
+#include "ClaimHookScope.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -100,15 +106,17 @@ private:
 
 // Records what an MP4 export hands over, and writes a byte so the file exists. The
 // packet at failAt, counted over every file of the export, fails, and the GOP starting at
-// pts splitAt does not fit the file before it.
+// pts splitAt does not fit the file before it. After each GOP it takes gopTime.
 class RecordingWriter final : public tapeloop::VideoFileWriter {
 public:
-	RecordingWriter(std::vector<WrittenFile> &files, int &written, int failAt, Pause *pause, int64_t splitAt)
+	RecordingWriter(std::vector<WrittenFile> &files, int &written, int failAt, Pause *pause, int64_t splitAt,
+			std::chrono::milliseconds gopTime)
 		: files_(files),
 		  written_(written),
 		  failAt_(failAt),
 		  pause_(pause),
-		  splitAt_(splitAt)
+		  splitAt_(splitAt),
+		  gopTime_(gopTime)
 	{
 	}
 
@@ -129,6 +137,9 @@ public:
 		}
 		files_.back().pts.push_back(gop.packets()[packet].pts);
 		files_.back().times.push_back(time);
+		if (packet + 1 == gop.packets().size()) {
+			std::this_thread::sleep_for(gopTime_);
+		}
 	}
 	void finish() override { files_.back().finished = true; }
 
@@ -138,6 +149,7 @@ private:
 	int failAt_;
 	Pause *pause_;
 	int64_t splitAt_;
+	std::chrono::milliseconds gopTime_;
 };
 
 // Writes a byte, and when the file is done takes the name it is meant for, as another
@@ -178,13 +190,53 @@ public:
 };
 
 ReplayExporter::WriterFactory recording(std::vector<WrittenFile> &files, int failAt = -1, Pause *pause = nullptr,
-					int64_t splitAt = -1)
+					int64_t splitAt = -1, std::chrono::milliseconds gopTime = {})
 {
 	auto written = std::make_shared<int>(0);
-	return [&files, written, failAt, pause, splitAt] {
-		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt);
+	return [&files, written, failAt, pause, splitAt, gopTime] {
+		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt, gopTime);
 	};
 }
+
+// Makes one allocation of the thread that creates a file fail, after skip others made once
+// it asks for the file.
+struct MemoryFailure {
+	size_t skip = 0;
+	std::optional<tapeloop::test::AllocationFailure> failure;
+};
+MemoryFailure memoryFailure;
+
+int failOnceCreated(std::string_view call, const fs::path &)
+{
+	if (call == "create") {
+		memoryFailure.failure.emplace(memoryFailure.skip);
+	}
+	return 0;
+}
+
+// Creates the half-written file of an export right before the export does, as another OBS
+// exporting the same replay could.
+int takePartFile(std::string_view call, const fs::path &path)
+{
+	if (call == "create" && path.extension() == ".tapeloop-part") {
+		std::ofstream(path, std::ios::binary) << "theirs";
+	}
+	return 0;
+}
+
+#ifndef _WIN32
+
+int failDirectoryFlush(std::string_view call, const fs::path &)
+{
+	return call == "directory flush" ? EIO : 0;
+}
+
+#endif
+
+// For an export of 20 GOPs that a test stops. Nothing outside the exporter shows when the
+// export running can see the request, but it looks for it before each GOP. At this pace it
+// keeps looking for almost five seconds, and ends once it sees it.
+constexpr std::chrono::milliseconds kStoppedGopTime{250};
 
 ExportResult exportOnce(ReplayExporter &exporter, ExportRequest request)
 {
@@ -395,6 +447,24 @@ TEST_CASE("an MP4 export that cannot open its file leaves the file at that path"
 	      std::vector<uint8_t>{3});
 }
 
+TEST_CASE("a self-contained export whose half-written file is another's leaves it there")
+{
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(1))}));
+	ReplayExporter exporter;
+	ExportResult result;
+	{
+		const tapeloop::test::ClaimHookScope hook(takePartFile);
+		result = exportOnce(exporter, requestFor(written, ExportFormat::Replay));
+	}
+	CHECK_FALSE(result.error.empty());
+	CHECK(result.files.empty());
+	const fs::path folder = dir.path() / "Export";
+	REQUIRE(namesIn(folder) == std::vector<std::string>{"2026-10-09 21-05-42.tplp.tapeloop-part"});
+	CHECK(tapeloop::test::fileBytes(folder / "2026-10-09 21-05-42.tplp.tapeloop-part") ==
+	      std::vector<uint8_t>{'t', 'h', 'e', 'i', 'r', 's'});
+}
+
 TEST_CASE("a self-contained export plays without the broadcast folder")
 {
 	TempDirectory dir;
@@ -430,7 +500,7 @@ TEST_CASE("a self-contained export plays without the broadcast folder")
 	for (size_t s = 0; s < 2; ++s) {
 		REQUIRE(index->sources[s].gops.size() == gops[s]->size());
 		for (size_t g = 0; g < gops[s]->size(); ++g) {
-			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g);
+			const std::shared_ptr<const Gop> read = reader.read(exported, index->sources[s], g).gop;
 			REQUIRE(read);
 			CHECK(sameGop(*read, *(*gops[s])[g]));
 		}
@@ -616,14 +686,11 @@ TEST_CASE("an exporter that goes during an export stops it and leaves no file")
 	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(20))}));
 	std::vector<WrittenFile> files;
 	Pause pause(0);
-	auto exporter = std::make_unique<ReplayExporter>(recording(files, -1, &pause));
+	auto exporter = std::make_unique<ReplayExporter>(recording(files, -1, &pause, -1, kStoppedGopTime));
 	exporter->exportReplay(requestFor(written, ExportFormat::Mp4));
 	pause.waitUntilReached();
-	std::thread closing([&exporter] { exporter.reset(); });
-	// Time for the exporter to ask the export to stop before the export goes on.
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	pause.release();
-	closing.join();
+	exporter.reset();
 	REQUIRE(files.size() == 1);
 	CHECK(files.front().times.size() < static_cast<size_t>(20 * tapeloop::test::kGopLength));
 	CHECK_FALSE(files.front().finished);
@@ -636,15 +703,12 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(20))}));
 	std::vector<WrittenFile> files;
 	Pause pause(0);
-	ReplayExporter exporter(recording(files, -1, &pause));
+	ReplayExporter exporter(recording(files, -1, &pause, -1, kStoppedGopTime));
 	const uint64_t running = exporter.exportReplay(requestFor(written, ExportFormat::Mp4));
 	exporter.exportReplay(requestFor(written, ExportFormat::Replay));
 	pause.waitUntilReached();
-	std::thread stopping([&exporter] { exporter.stop(); });
-	// Time for the exporter to ask the export to stop before the export goes on.
-	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	pause.release();
-	stopping.join();
+	exporter.stop();
 	const std::vector<ExportResult> results = exporter.poll();
 	REQUIRE(results.size() == 1);
 	CHECK(results.front().ticket == running);
@@ -657,6 +721,123 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	CHECK(exporter.poll().empty());
 	CHECK(namesIn(dir.path() / "Export").empty());
 	exporter.stop();
+}
+
+#ifndef _WIN32
+
+TEST_CASE("an export whose folder cannot be flushed once it has its name is done")
+{
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	const tapeloop::test::ClaimHookScope hook(failDirectoryFlush);
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		CAPTURE(static_cast<int>(format));
+		const ExportResult result = exportOnce(exporter, requestFor(written, format));
+		CHECK(result.error.empty());
+		REQUIRE(result.files.size() == 1);
+		CHECK(fs::exists(result.files.front()));
+	}
+	CHECK(namesIn(tapeloop::exportFolderOf(written.manifest)).size() == 2);
+}
+
+#endif
+
+TEST_CASE("an export that runs out of memory is reported and leaves no file")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		TempDirectory dir;
+		const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+		// Not before, since the replay's own files are made on this thread.
+		const tapeloop::test::ClaimHookScope hook(failOnceCreated);
+		// Fails in turn each allocation the export thread makes once its file exists,
+		// until an export gets by without reaching the one that would fail. An export that
+		// only had no memory to cache a GOP it read is done all the same.
+		std::optional<uintmax_t> size;
+		bool failed = true;
+		for (size_t skip = 0; failed; ++skip) {
+			CAPTURE(format, skip);
+			REQUIRE(skip < 5000);
+			memoryFailure.skip = skip;
+			std::vector<WrittenFile> files;
+			uint64_t ticket = 0;
+			std::vector<ExportResult> results;
+			{
+				ReplayExporter exporter(recording(files));
+				ticket = exporter.exportReplay(requestFor(written, format));
+				exporter.waitUntilIdle();
+				results = exporter.poll();
+			}
+			REQUIRE(memoryFailure.failure);
+			failed = memoryFailure.failure->triggered();
+			// Only now, since the thread it was made on uses it until it ends.
+			memoryFailure.failure.reset();
+			REQUIRE(results.size() == 1);
+			const ExportResult &result = results.front();
+			CHECK(result.ticket == ticket);
+			const bool done = result.error.empty();
+			CHECK((done || failed));
+			CHECK(result.files.size() == (done ? 1 : 0));
+			CHECK(namesIn(dir.path() / "Export").size() == (done ? 1 : 0));
+			// The recorded MP4 is one byte long whatever it holds, so its size says nothing.
+			if (done && format == ExportFormat::Mp4) {
+				REQUIRE(files.size() == 1);
+				CHECK(files.front().finished);
+				CHECK(files.front().pts.size() == 2 * tapeloop::test::kGopLength);
+			}
+			if (skip == 0) {
+				CHECK_FALSE(done);
+			}
+			for (const fs::path &file : result.files) {
+				CHECK(fs::file_size(file) == size.value_or(fs::file_size(file)));
+				size = fs::file_size(file);
+				fs::remove(file);
+			}
+		}
+	}
+}
+
+TEST_CASE("a poll that runs out of memory leaves the finished exports to the next")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(1))}));
+	ReplayExporter exporter;
+	const uint64_t first = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
+	const uint64_t second = exporter.exportReplay(requestFor(written, ExportFormat::Replay));
+	exporter.waitUntilIdle();
+	// Fails in turn each allocation of a poll, until one gets by without reaching the one
+	// that would fail.
+	std::vector<ExportResult> results;
+	bool failed = true;
+	for (size_t skip = 0; failed; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 100);
+		bool threw = false;
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				results = exporter.poll();
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			failed = failure.triggered();
+		}
+		CHECK(threw == failed);
+	}
+	// A result moved out by a poll that failed would still be there, but empty.
+	REQUIRE(results.size() == 2);
+	CHECK(results[0].ticket == first);
+	CHECK(results[0].files.size() == 1);
+	CHECK(results[1].ticket == second);
+	CHECK(results[1].files.size() == 1);
+	CHECK(exporter.poll().empty());
 }
 
 TEST_CASE("an MP4 export without an MP4 writer fails, and so does one of a replay that is gone")

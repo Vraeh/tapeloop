@@ -33,17 +33,24 @@ Tapeloop/
 - A manifest is named `YYYY-MM-DD HH-MM-SS.tplp` from the local time of the capture.
   When that name is taken, ` (2)`, ` (3)` and so on are added, up to 1000 tries.
 - A segment is named `<source key>-<sequence>.tpls`. The source key is the OBS UUID of
-  the source. The sequence counts from 1 for each source and is written with at least
-  six digits.
+  the source. In each broadcast folder the sequence starts at 1 for each source, goes up
+  with each new segment and is written with at least six digits. A number whose file name
+  is taken is passed over and gaps are not filled, so the numbers need not be
+  consecutive.
 - Exports go to `Export`. A self-contained replay takes the name of the manifest it
-  came from, with ` (2)` and so on when the name is taken.
-- Every name is made safe for Windows, macOS and Linux before it is used: characters
-  one of them refuses, control characters and bytes that are not UTF-8 become `_`, as
-  does a leading dot; trailing spaces and dots are dropped; and the name is cut to 120
-  bytes at a character boundary before the extension is added (for a segment, the key
-  part, with the sequence and extension after it; for an MP4 export, before ` (2)`
-  and so on). A segment's path is built from the safe form of the key, so a key
-  cannot name a file outside `data`.
+  came from as it is, with ` (2)` and so on when the name is taken.
+- Every name Tapeloop makes up is made safe for Windows, macOS and Linux before it is
+  used: characters one of them refuses, control characters and bytes that are not
+  UTF-8 become `_`, as does a leading dot; trailing spaces and dots are dropped; and
+  the name is cut to 120 bytes at a character boundary before the extension is added
+  (for a broadcast folder, the scene collection name, with the date after it and
+  counted in the 120 bytes; for a segment, the key part, with the sequence and
+  extension after it; for an MP4 export, before ` (2)` and so on). A name or part this
+  leaves empty becomes `_`, and one that is a Windows device name gets a `_` in front,
+  which counts towards the limit: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, and
+  `COM` or `LPT` followed by one digit or a superscript one, two or three, in any case
+  and also with an extension, as in `nul.txt` or `NUL .txt`. A segment's path is built
+  from the safe form of the key, so a key cannot name a file outside `data`.
 
 ### Temporary names and the scan
 
@@ -421,7 +428,7 @@ What the readers enforce:
 | Key and name sizes in the index | 16-bit fields, 65535 bytes each |
 | Tag slot payload | At most 4064 bytes |
 | Frame duration | More than 0, at most 2147483647 seconds |
-| `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 |
+| `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 ticks of the encoder's time base, a whole frame each only at integer frame rates |
 | Packet size | 32-bit field; the sizes must add up to the data size exactly |
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
@@ -493,7 +500,7 @@ Each GOP, when it is read:
   checked against the file before its bytes are read;
 - the payload CRC matches; the run key is the run's; the packet entries fit; the data
   size is exactly what is left; the first packet is a keyframe; packet times strictly
-  increase; `dts` is not above `pts`, and `pts - dts` is at most 16; the packet sizes
+  increase; `dts` is not above `pts`, and `pts - dts` is at most 16 ticks; the packet sizes
   add up to the data size;
 - the packet count equals the index's, and every packet time equals the index's frame
   time for it. A GOP whose times differ is not the one the index lists, whatever its

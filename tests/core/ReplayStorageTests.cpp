@@ -7,7 +7,9 @@
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/SourceBuffer.hpp"
 
+#include "AllocationCounter.hpp"
 #include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
 #include "TempDirectory.hpp"
@@ -15,14 +17,19 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -34,11 +41,15 @@
 
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
+using tapeloop::EncodedPacket;
+using tapeloop::FileStep;
 using tapeloop::GopReader;
+using tapeloop::Nanoseconds;
 using tapeloop::ReplayCapture;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
 using tapeloop::ReplayWriterConfig;
+using tapeloop::SourceBuffer;
 using tapeloop::StoredSource;
 using tapeloop::test::captureOf;
 using tapeloop::test::Gops;
@@ -47,8 +58,11 @@ using tapeloop::test::SyntheticEncoder;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
+
+constexpr size_t kNoLimit = std::numeric_limits<size_t>::max();
 
 // GOPs of thirty frames at 60 fps, from one encoder run.
 Gops encode(size_t count, size_t keyframeSize, size_t frameSize)
@@ -79,6 +93,12 @@ ReplayCapture captureOfSources(const fs::path &folder, const Gops &gops, size_t 
 	return captureOf(folder, std::move(captured), stem);
 }
 
+Gops heldGops(const SourceBuffer &buffer)
+{
+	const Clip all = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+	return {all.gops().begin(), all.gops().end()};
+}
+
 // Every GOP of the replay reads back whole, with the bytes the encoder gave it.
 bool readsBackWhole(const fs::path &manifest)
 {
@@ -89,7 +109,7 @@ bool readsBackWhole(const fs::path &manifest)
 	GopReader reader(0);
 	for (const StoredSource &source : index->sources) {
 		for (size_t gop = 0; gop < source.gops.size(); ++gop) {
-			const auto read = reader.read(manifest, source, gop);
+			const auto read = reader.read(manifest, source, gop).gop;
 			if (!read || !tapeloop::test::hasExpectedBytes(*read)) {
 				return false;
 			}
@@ -97,6 +117,30 @@ bool readsBackWhole(const fs::path &manifest)
 	}
 	return true;
 }
+
+#ifndef _WIN32
+// Waits for the child to report one more capture. False once it is gone, however it ended.
+bool nextReport(int reports)
+{
+	unsigned char done = 0;
+	ssize_t got = 0;
+	do {
+		got = ::read(reports, &done, 1);
+	} while (got < 0 && errno == EINTR);
+	return got == 1;
+}
+
+// The last two GOPs of the replay's first source are in different segments.
+bool endsAcrossSegments(const fs::path &manifest)
+{
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	if (!index || index->sources.empty() || index->sources.front().gops.size() < 2) {
+		return false;
+	}
+	const auto &gops = index->sources.front().gops;
+	return gops[gops.size() - 2].segment != gops.back().segment;
+}
+#endif
 
 } // namespace
 
@@ -106,20 +150,47 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 	// Captures of three sources over a window of ten GOPs that moves two GOPs at a time,
 	// so each appends some GOPs and finds the others on disk. The parent kills the child
 	// at a random moment and reads back every replay the child had reported.
-	const Gops gops = encode(200, 40000, 9000);
+	//
+	// The parent waits for the child to report some captures and then for a share of the
+	// time a capture took, so that the moment of the kill follows the speed of the machine.
+	// The seed fixes both numbers of each round. It does not fix the instruction the kill
+	// lands on, which still depends on timing.
+	if (tapeloop::test::kThreadSanitizer) {
+		SKIP("a crash of the writer is no data race, and the thread sanitizer can fail after a fork");
+	}
+	// Small GOPs, since under ASan reading replays back takes most of the test's time. A
+	// segment takes thirteen, an odd number, so that the third capture ends one segment and
+	// starts the next.
+	const Gops gops = encode(200, 2500, 560);
 	constexpr size_t kCaptures = 95;
+	constexpr int kRounds = 40;
 	const uint32_t seed = std::random_device{}();
 	CAPTURE(seed);
 	std::mt19937 random(seed);
 	ReplayWriterConfig config;
-	config.segmentBytes = size_t{4} << 20;
-	config.writeBytes = size_t{1} << 20;
-	for (int round = 0; round < 20; ++round) {
-		CAPTURE(round);
+	config.segmentBytes = size_t{272} << 10;
+	config.writeBytes = size_t{64} << 10;
+	// The first capture creates the folder and writes all of its GOPs, so it takes longer.
+	std::chrono::steady_clock::duration firstTook{};
+	std::chrono::steady_clock::duration laterTook{};
+	int cutRounds = 0;
+	bool capturedAcrossSegments = false;
+	for (int round = 0; round < kRounds; ++round) {
+		// One round in ten is aimed at its first capture, and one round goes deeper than
+		// the others, past more changes of segment.
+		size_t waitFor = 1 + random() % 4;
+		if (round % 10 == 9) {
+			waitFor = 0;
+		} else if (round == kRounds / 2) {
+			waitFor = 16 + random() % 8;
+		}
+		const auto permille = static_cast<int>(random() % 1000);
+		CAPTURE(round, waitFor, permille);
 		TempDirectory dir;
 		const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
 		int finished[2] = {-1, -1};
 		REQUIRE(::pipe(finished) == 0);
+		auto last = std::chrono::steady_clock::now();
 		const pid_t child = ::fork();
 		REQUIRE(child >= 0);
 		if (child == 0) {
@@ -140,24 +211,46 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			::_exit(0);
 		}
 		::close(finished[1]);
-		std::this_thread::sleep_for(std::chrono::microseconds(random() % 150000));
+		size_t reported = 0;
+		while (reported < waitFor && nextReport(finished[0])) {
+			const auto now = std::chrono::steady_clock::now();
+			(reported == 0 ? firstTook : laterTook) = now - last;
+			last = now;
+			++reported;
+		}
+		std::this_thread::sleep_for((waitFor == 0 ? firstTook : laterTook) * permille / 1000);
 		::kill(child, SIGKILL);
 		int status = 0;
-		REQUIRE(::waitpid(child, &status, 0) == child);
-		REQUIRE((WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) == 0)));
-		size_t reported = 0;
-		unsigned char done = 0;
-		while (::read(finished[0], &done, 1) == 1) {
+		pid_t reaped = 0;
+		do {
+			reaped = ::waitpid(child, &status, 0);
+		} while (reaped < 0 && errno == EINTR);
+		REQUIRE(reaped == child);
+		// Any other signal is a crash of the writer itself.
+		const bool killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+		REQUIRE((killed || (WIFEXITED(status) && WEXITSTATUS(status) == 0)));
+		while (nextReport(finished[0])) {
 			++reported;
 		}
 		::close(finished[0]);
+		if (killed && reported > 0 && reported < kCaptures) {
+			++cutRounds;
+		}
 
 		for (size_t i = 0; i < reported; ++i) {
 			CAPTURE(i);
-			CHECK(readsBackWhole(folder / ("replay " + std::to_string(i) + ".tplp")));
+			const fs::path manifest = folder / ("replay " + std::to_string(i) + ".tplp");
+			CHECK(readsBackWhole(manifest));
+			// Every capture but the first appends two GOPs to each source.
+			capturedAcrossSegments = capturedAcrossSegments || (i > 0 && endsAcrossSegments(manifest));
 		}
 		// What the crash left is a half written manifest at most, and every manifest there
-		// is whole, the one the child had not reported yet included.
+		// is whole, the one the child had not reported yet included. The scan only looks
+		// for the segments, so that one is read back too.
+		const fs::path unreported = folder / ("replay " + std::to_string(reported) + ".tplp");
+		if (fs::exists(unreported)) {
+			CHECK(readsBackWhole(unreported));
+		}
 		const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir.path());
 		CHECK(scan.removed.size() <= 1);
 		CHECK(scan.errors.empty());
@@ -175,6 +268,9 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			CHECK(readsBackWhole(folder / ("replay " + std::to_string(i) + ".tplp")));
 		}
 	}
+	// A round that ends with nothing reported, or with everything, says little about a crash.
+	CHECK(cutRounds > kRounds / 2);
+	CHECK(capturedAcrossSegments);
 }
 #endif
 
@@ -216,7 +312,7 @@ TEST_CASE("a segment cut short loses only the GOPs past the cut")
 					const bool lost = tapeloop::segmentPath(manifest, source, stored.segment) ==
 								  cut &&
 							  stored.offset + stored.size > at;
-					const auto read = reader.read(manifest, source, gop);
+					const auto read = reader.read(manifest, source, gop).gop;
 					CHECK(static_cast<bool>(read) != lost);
 					if (read) {
 						CHECK(tapeloop::test::hasExpectedBytes(*read));
@@ -249,6 +345,329 @@ TEST_CASE("a manifest cut short anywhere is listed as damaged")
 		CHECK(scan.replays[1].manifest == kept);
 		CHECK(scan.replays[1].intact);
 		tapeloop::File(cut, tapeloop::File::Mode::ReadWrite).writeAt(0, whole);
+	}
+}
+
+namespace {
+
+constexpr size_t kNoStep = std::numeric_limits<size_t>::max();
+
+// The kind of a step and its size, which is 0 for a flush.
+using DiskStep = std::pair<FileStep, size_t>;
+
+std::vector<DiskStep> diskSteps;
+size_t failingStep = kNoStep;
+std::errc failingWith{};
+
+std::system_error diskError(std::errc error)
+{
+	return {std::make_error_code(error), "the disk refused"};
+}
+
+void takeDiskStep(FileStep kind, uint64_t, size_t size)
+{
+	diskSteps.emplace_back(kind, size);
+	if (diskSteps.size() - 1 == failingStep) {
+		throw diskError(failingWith);
+	}
+}
+
+// Records into diskSteps every write and flush of a File while it lives. The one numbered
+// failing, from 0, fails with the error, and only that one, so that a failure nobody
+// noticed is not covered up by the next.
+class DiskSteps {
+public:
+	explicit DiskSteps(size_t failing = kNoStep, std::errc error = {})
+	{
+		diskSteps.clear();
+		failingStep = failing;
+		failingWith = error;
+		tapeloop::setFileHook(takeDiskStep);
+	}
+	~DiskSteps() { tapeloop::setFileHook(nullptr); }
+	DiskSteps(const DiskSteps &) = delete;
+	DiskSteps &operator=(const DiskSteps &) = delete;
+};
+
+std::vector<DiskStep> sortedDiskSteps()
+{
+	std::vector<DiskStep> steps = diskSteps;
+	std::sort(steps.begin(), steps.end());
+	return steps;
+}
+
+// The GOPs of the capture the tests make fail.
+constexpr size_t kNextFrom = 6;
+constexpr size_t kNextCount = 12;
+
+ReplayWriterConfig smallSegments()
+{
+	ReplayWriterConfig config;
+	config.segmentBytes = size_t{40} << 10;
+	config.writeBytes = size_t{8} << 10;
+	return config;
+}
+
+// A broadcast of two sources with two replays. The capture the tests make fail comes
+// next: it finds some of its GOPs on disk, appends others to the segments left open, and
+// goes on in new ones.
+class Broadcast {
+public:
+	Broadcast()
+	{
+		capture(0, 6);
+		capture(3, 9);
+	}
+
+	tapeloop::WrittenReplay capture(size_t from, size_t to)
+	{
+		tapeloop::WrittenReplay written = writer_.write(
+			captureOfSources(folder_, slice(gops_, from, to), 2, "replay " + std::to_string(from)));
+		replays_.push_back(written.manifest);
+		return written;
+	}
+
+	tapeloop::WrittenReplay captureNext() { return capture(kNextFrom, kNextFrom + kNextCount); }
+
+	void checkNextFails(FileStep kind, size_t step, std::errc error)
+	{
+		const std::vector<std::string> names = namesInFolder();
+		const std::map<fs::path, uint64_t> sizes = segmentSizes();
+		std::optional<std::system_error> failure;
+		{
+			const DiskSteps disk(step, error);
+			try {
+				captureNext();
+			} catch (const std::system_error &e) {
+				failure = e;
+			}
+		}
+		REQUIRE(failure);
+		CHECK(diskSteps.at(step).first == kind);
+		CHECK(failure->code() == error);
+		CHECK(std::string(failure->what()) == diskError(error).what());
+		CHECK(namesInFolder() == names);
+
+		// What the capture wrote before it failed may never reach the disk. Dropping it
+		// shows a later replay that still counts on it.
+		for (const auto &[path, size] : segmentSizes()) {
+			const auto before = sizes.find(path);
+			fs::resize_file(path, before != sizes.end() ? before->second : 0);
+		}
+		checkReplays();
+	}
+
+	// The same writer takes the capture that failed again, and one that shares GOPs with it.
+	// The first takes the steps of a new writer, so nothing of the failed one is left in it:
+	// no file still to be flushed, no GOPs still to be written.
+	void checkWritesAgain(const std::vector<DiskStep> &stepsOfNew)
+	{
+		for (const size_t from : {kNextFrom, kNextFrom + 4}) {
+			CAPTURE(from);
+			const DiskSteps disk;
+			const tapeloop::WrittenReplay written = capture(from, from + kNextCount);
+			if (from == kNextFrom) {
+				CHECK(sortedDiskSteps() == stepsOfNew);
+			}
+			REQUIRE(written.index.sources.size() == 2);
+			for (const StoredSource &source : written.index.sources) {
+				tapeloop::test::requireReadsBack(written.manifest, source,
+								 slice(gops_, from, from + kNextCount));
+			}
+		}
+		checkReplays();
+	}
+
+private:
+	// The replays written are there, whole, and nothing else is.
+	void checkReplays() const
+	{
+		const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir_.path());
+		CHECK(scan.removed.empty());
+		CHECK(scan.errors.empty());
+		CHECK(scan.replays.size() == replays_.size());
+		for (const tapeloop::FoundReplay &found : scan.replays) {
+			CHECK(found.intact);
+		}
+		for (const fs::path &manifest : replays_) {
+			CAPTURE(tapeloop::utf8FromPath(manifest.filename()));
+			CHECK(readsBackWhole(manifest));
+		}
+	}
+
+	std::vector<std::string> namesInFolder() const
+	{
+		std::vector<std::string> names;
+		for (const auto &entry : fs::directory_iterator(folder_)) {
+			names.push_back(tapeloop::utf8FromPath(entry.path().filename()));
+		}
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	std::map<fs::path, uint64_t> segmentSizes() const
+	{
+		std::map<fs::path, uint64_t> sizes;
+		for (const auto &entry : fs::directory_iterator(folder_ / "data")) {
+			// Asked of the file itself: a directory can list an old size for one still open.
+			sizes.emplace(entry.path(),
+				      tapeloop::File(entry.path(), tapeloop::File::Mode::ReadOnly).size());
+		}
+		return sizes;
+	}
+
+	TempDirectory dir_;
+	fs::path folder_ = dir_.path() / "Liga 2026-10-09 21-00";
+	Gops gops_ = tapeloop::test::makeGops(kNextFrom + kNextCount + 4);
+	ReplayWriter writer_{smallSegments()};
+	std::vector<fs::path> replays_;
+};
+
+// The numbers of the writes and of the flushes in the capture the tests make fail.
+struct CaptureSteps {
+	std::vector<size_t> writes;
+	std::vector<size_t> flushes;
+};
+
+CaptureSteps stepsOfNextCapture()
+{
+	Broadcast broadcast;
+	const DiskSteps disk;
+	const tapeloop::WrittenReplay written = broadcast.captureNext();
+	REQUIRE(written.gopsShared > 0);
+	REQUIRE(written.gopsAppended > 0);
+	CaptureSteps steps;
+	for (size_t i = 0; i < diskSteps.size(); ++i) {
+		(diskSteps[i].first == FileStep::Write ? steps.writes : steps.flushes).push_back(i);
+	}
+	return steps;
+}
+
+// The steps a new writer takes for the same capture, sorted.
+std::vector<DiskStep> stepsOfNewWriter()
+{
+	TempDirectory dir;
+	const Gops gops = tapeloop::test::makeGops(kNextFrom + kNextCount);
+	ReplayWriter writer(smallSegments());
+	const DiskSteps disk;
+	writer.write(captureOfSources(dir.path(), slice(gops, kNextFrom, kNextFrom + kNextCount), 2, "replay"));
+	return sortedDiskSteps();
+}
+
+} // namespace
+
+TEST_CASE("a capture whose segment cannot be flushed fails, says why, and leaves earlier replays whole")
+{
+	// Each source rolls over at least once, and the manifest is flushed last.
+	const std::vector<size_t> flushes = stepsOfNextCapture().flushes;
+	REQUIRE(flushes.size() >= 5);
+	const std::vector<DiskStep> stepsOfNew = stepsOfNewWriter();
+	for (const size_t flush : flushes) {
+		CAPTURE(flush);
+		Broadcast broadcast;
+		broadcast.checkNextFails(FileStep::Flush, flush, std::errc::io_error);
+		broadcast.checkWritesAgain(stepsOfNew);
+	}
+}
+
+TEST_CASE("a disk that fills during a capture fails that capture, and the next one writes once there is room")
+{
+	// More writes than a header and one of GOPs for each file, so some disk fills in the
+	// middle of a segment's GOPs.
+	const CaptureSteps steps = stepsOfNextCapture();
+	REQUIRE(steps.writes.size() > 2 * steps.flushes.size());
+	const std::vector<DiskStep> stepsOfNew = stepsOfNewWriter();
+	for (const size_t write : steps.writes) {
+		CAPTURE(write);
+		Broadcast broadcast;
+		broadcast.checkNextFails(FileStep::Write, write, std::errc::no_space_on_device);
+		// Still full: not even the first write of the next one fits.
+		broadcast.checkNextFails(FileStep::Write, 0, std::errc::no_space_on_device);
+		broadcast.checkWritesAgain(stepsOfNew);
+	}
+}
+
+TEST_CASE("packets a replay on disk could not give back never enter a buffer")
+{
+	// Two GOPs of an encoder that shows each frame twenty ticks after its dts.
+	SyntheticEncoder encoder({.gopLength = 5});
+	SourceBuffer buffer({.window = 1h, .maxBytes = kNoLimit, .frameDuration = encoder.frameDuration()});
+	for (int frame = 0; frame < 10; ++frame) {
+		EncodedPacket packet = encoder.next();
+		packet.pts += 20;
+		buffer.push(packet);
+	}
+	CHECK(buffer.stats().gopCount == 0);
+	CHECK(buffer.stats().droppedBeforeKeyframe == 10);
+
+	// The same delay in the middle of a run ends the run there.
+	for (int frame = 10; frame < 20; ++frame) {
+		EncodedPacket packet = encoder.next();
+		packet.pts += frame == 17 ? 20 : 0;
+		buffer.push(packet);
+	}
+	CHECK(buffer.stats().discontinuities == 1);
+	CHECK(buffer.stats().droppedBeforeKeyframe == 13);
+	const Gops held = heldGops(buffer);
+	REQUIRE(held.size() == 2);
+	CHECK(held.back()->packets().size() == 2);
+
+	TempDirectory dir;
+	const fs::path manifest =
+		ReplayWriter().write(captureOf(dir.path(), {tapeloop::test::sourceOf("a", held)})).manifest;
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	REQUIRE(index);
+	tapeloop::test::requireReadsBack(manifest, index->sources.front(), held);
+}
+
+TEST_CASE("whatever a buffer keeps reads back from disk GOP for GOP")
+{
+	const uint32_t seed = std::random_device{}();
+	CAPTURE(seed);
+	std::mt19937 random(seed);
+	const auto below = [&random](uint32_t limit) {
+		return static_cast<int64_t>(random() % limit);
+	};
+	constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
+	constexpr int64_t kSmallest = std::numeric_limits<int64_t>::min();
+	for (int round = 0; round < 20; ++round) {
+		CAPTURE(round);
+		SyntheticEncoder encoder({.gopLength = 5, .keyframeSize = 300, .frameSize = 70});
+		SourceBuffer buffer({.window = 1h, .maxBytes = kNoLimit, .frameDuration = encoder.frameDuration()});
+		buffer.setCodecConfig(tapeloop::VideoCodec::H264, *tapeloop::test::h264Config());
+		const int64_t origin = below(2) == 0 ? 0 : -100;
+		for (int frame = 0; frame < 300; ++frame) {
+			EncodedPacket packet = encoder.next();
+			packet.dts += origin;
+			packet.pts = packet.dts + below(17);
+			// One packet in twelve comes with a timing of any kind.
+			switch (below(48)) {
+			case 0:
+				packet.pts = packet.dts + 15 + below(5);
+				break;
+			case 1:
+				packet.pts = packet.dts - below(3);
+				break;
+			case 2:
+				packet.pts = below(2) == 0 ? kLargest : kSmallest;
+				break;
+			case 3:
+				packet.pts = static_cast<int64_t>(uint64_t{random()} << 32 | random());
+				break;
+			default:
+				break;
+			}
+			buffer.push(packet);
+		}
+		const Gops held = heldGops(buffer);
+		REQUIRE(held.size() > 10);
+
+		TempDirectory dir;
+		const fs::path manifest =
+			ReplayWriter().write(captureOf(dir.path(), {tapeloop::test::sourceOf("a", held)})).manifest;
+		const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+		REQUIRE(index);
+		tapeloop::test::requireReadsBack(manifest, index->sources.front(), held);
 	}
 }
 
@@ -305,7 +724,7 @@ TEST_CASE("replay storage costs", "[.measure]")
 #endif
 			GopReader fresh(0);
 			start = std::chrono::steady_clock::now();
-			const auto read = fresh.read(again.manifest, source, gop);
+			const auto read = fresh.read(again.manifest, source, gop).gop;
 			took = std::chrono::steady_clock::now() - start;
 			REQUIRE(read);
 			total += took.count();

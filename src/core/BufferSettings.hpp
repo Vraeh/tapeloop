@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include "core/DecodePlanner.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/MediaTime.hpp"
 #include "core/OverlayLayout.hpp"
+#include "core/ReplaySequence.hpp"
 #include "core/ReplaySize.hpp"
 
 #include <chrono>
@@ -116,7 +118,14 @@ struct BufferSettings {
 	std::string playerGeometry;
 	// The memory every buffer may hold together, in MiB; zero for the automatic budget.
 	int64_t bufferMemoryMiB = 0;
+	// The memory the replay player may keep decoded frames in, in MiB. It may be more than
+	// this machine allows, as settings travel with the scene collection, so it is bounded
+	// where it is used.
+	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::map<std::string, SourceSettings> sources;
+	// The order the dock lists sources in and whether a replay shows each, by UUID.
+	// Sources it leaves out come after them, shown, by name.
+	std::vector<SequenceEntry> sequence;
 	AirSettings air;
 	OverlaySettings overlays;
 
@@ -144,6 +153,14 @@ struct SavedSource {
 	std::optional<std::string> resolution;
 	std::optional<int64_t> height;
 	std::optional<bool> activateOffAir;
+};
+
+// A place in the dock's list.
+struct SavedSequenceEntry {
+	std::string uuid;
+	// As SavedSource's.
+	std::string name;
+	bool shown = true;
 };
 
 // The intro or outro kinds are "none", "video" or "image", and times are milliseconds.
@@ -175,7 +192,9 @@ struct SavedSettings {
 	std::string playerShows = "both";
 	std::string playerGeometry;
 	int64_t bufferMemoryMiB = 0;
+	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
+	std::vector<SavedSequenceEntry> sequence;
 	SavedMedia intro;
 	SavedTransition into;
 	SavedMedia outro;
@@ -189,8 +208,9 @@ SavedSettings saveSettings(const BufferSettings &settings);
 // Empty when the version is not kSettingsVersion. Values out of range are brought
 // back into it, except an air channel, which becomes the default. A resolution this
 // build does not know becomes the canvas, an intro or outro of a kind it does not know
-// becomes none, and a player place or view it does not know becomes the default.
-// Overlays made at another canvas are rescaled to this one, as loadOverlays() says.
+// becomes none, and a player place or view it does not know becomes the default. A list
+// entry without a UUID, or with one listed before, is left out. Overlays made at another
+// canvas are rescaled to this one, as loadOverlays() says.
 std::optional<BufferSettings> loadSettings(const SavedSettings &saved, CanvasSize canvas);
 
 struct SourceIdentity {
@@ -207,6 +227,13 @@ struct SourceIdentity {
 std::map<std::string, std::string> matchSourcesByName(BufferSettings &settings,
 						      const std::map<std::string, std::string> &savedNames,
 						      const std::vector<SourceIdentity> &sources);
+
+// The same for the dock's list, whose entries keep their places: an entry for a UUID that
+// `sources` does not have moves to the source its saved name finds, by the rules above
+// with "the list does not have it" for "it has no settings of its own", and is dropped
+// when it finds none.
+void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<std::string, std::string> &savedNames,
+			 const std::vector<SourceIdentity> &sources);
 
 // The same for overlays, where `capturable` says whether a source can be shown as one.
 // An overlay whose UUID `sources` does not have shows the source of its saved name

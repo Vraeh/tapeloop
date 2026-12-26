@@ -29,6 +29,12 @@ void registerTestEncoders();
 void enableTestNvenc();
 // Every frame fails to encode while set.
 void failTestNvenc(bool fail);
+// While set, no frame is a keyframe and each one comes a second after the one before, so
+// that a GOP grows as long in a moment as it would in real time.
+void holdTestNvencKeyframes(bool hold);
+// An encoder destroyed while set waits until it is no longer: libobs's thread that stops
+// the encoder stays in there with the encoder's lock held.
+void holdTestNvencDestroy(bool hold);
 // The next keyframe makes the first allocation after it on the encoder's thread fail,
 // which is the one that stores it in the buffer.
 void failTestNvencStore();
