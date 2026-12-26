@@ -36,6 +36,7 @@
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.h>
 #include <obs.hpp>
 
@@ -1370,8 +1371,10 @@ struct UserScene {
 	UserScene()
 	{
 		registerReplayView("Replay view");
+		view = obs_source_create(kReplayViewId, "Replay view", nullptr, nullptr);
 		REQUIRE(scene);
-		REQUIRE(view);
+		// libobs makes a source of a type it does not know too, only without data.
+		REQUIRE(obs_obj_get_data(view));
 		REQUIRE(obs_scene_add(scene, view));
 	}
 
@@ -1393,7 +1396,7 @@ struct UserScene {
 	}
 
 	const OBSSceneAutoRelease scene = obs_scene_create("Replay scene");
-	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "Replay view", nullptr, nullptr);
+	OBSSourceAutoRelease view;
 };
 
 // Removes the scene a replay is on air in, which ends the replay as another source taking
@@ -1605,6 +1608,12 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air draws on every pass from its first
 	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 200ms};
 	setAir(*sequence, air);
 	setSize(sequence->air().partSource(AirPhase::Outro));
+	std::optional<UserScene> user;
+	if (GENERATE(false, true)) {
+		user.emplace();
+		sequence->setOverlays(user->overlays());
+	}
+	CAPTURE(user.has_value());
 	std::optional<PassWatch> passes(std::in_place, *sequence);
 
 	REQUIRE(sequence->putOnAir(captured.id()));
@@ -1675,6 +1684,12 @@ TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the rep
 	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
 	setAir(*sequence, air);
 	setSize(sequence->air().partSource(AirPhase::Intro));
+	std::optional<UserScene> user;
+	if (GENERATE(false, true)) {
+		user.emplace();
+		sequence->setOverlays(user->overlays());
+	}
+	CAPTURE(user.has_value());
 
 	int64_t first = 0;
 	int given = 0;
