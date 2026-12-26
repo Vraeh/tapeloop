@@ -156,8 +156,12 @@ public:
 	// Null before the first start. The object only changes at a start that needs a new
 	// buffer.
 	const SourceBuffer *buffer() const noexcept { return buffer_.get(); }
-	// Lets the buffer go of what ends before its window back from now; for a capture that
-	// is not running, whose buffer gets no packets to evict at.
+	// Whether the buffer holds something and the newest of it is older than its window back
+	// from now. While a capture runs, that is an encoder that sends no keyframes, or nothing.
+	bool bufferOutOfWindow(Nanoseconds now) const;
+	// Lets the buffer go of what ends before its window back from now; for a buffer that
+	// gets no keyframes to evict at, as its capture is not running or it is out of its
+	// window. From one that gets them it would take a GOP the window still needs.
 	void expireBuffer(Nanoseconds now);
 
 private:

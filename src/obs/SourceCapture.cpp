@@ -470,6 +470,15 @@ void SourceCapture::settleByteNeed(Nanoseconds now) noexcept
 	}
 }
 
+bool SourceCapture::bufferOutOfWindow(Nanoseconds now) const
+{
+	if (!buffer_) {
+		return false;
+	}
+	const SourceBufferStats held = buffer_->stats();
+	return held.gopCount != 0 && saturatingAdd(held.newestTime, buffer_->window()) <= now;
+}
+
 void SourceCapture::expireBuffer(Nanoseconds now)
 {
 	if (buffer_) {

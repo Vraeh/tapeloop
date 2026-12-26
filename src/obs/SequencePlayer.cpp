@@ -19,35 +19,12 @@
 namespace tapeloop::obs {
 namespace {
 
-// What the end of a clip hands to the UI thread.
-struct EndedTask {
-	std::weak_ptr<int> alive;
-	SequencePlayer *player = nullptr;
-	uint64_t clip = 0;
-};
-
 bool nameBefore(const std::string &a, const std::string &b)
 {
 	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
 					    [](unsigned char x, unsigned char y) {
 						    return std::tolower(x) < std::tolower(y);
 					    });
-}
-
-// Null when it has none and its manifest cannot be read.
-std::shared_ptr<const ReplayIndex> indexOf(const Replay &replay)
-{
-	if (replay.index) {
-		return replay.index;
-	}
-	if (replay.manifest.empty()) {
-		return nullptr;
-	}
-	std::optional<ReplayIndex> read = readReplayIndex(replay.manifest);
-	if (!read) {
-		return nullptr;
-	}
-	return std::make_shared<const ReplayIndex>(std::move(*read));
 }
 
 std::shared_ptr<const ReplayFiles> filesOf(const Replay &replay, const std::shared_ptr<const ReplayIndex> &index)
@@ -79,10 +56,12 @@ size_t framesOf(const StoredSource &source)
 
 } // namespace
 
-SequencePlayer::SequencePlayer(const ReplayLibrary &library)
+SequencePlayer::SequencePlayer(const ReplayLibrary &library, ReplayStore &store)
 	: library_(library),
+	  store_(store),
 	  source_(createReplaySource("Tapeloop replay")),
-	  air_(source_, *this)
+	  air_(source_, store, *this),
+	  seenReads_(store.readsDone())
 {
 	if (source_) {
 		player_ = replayPlayer(source_);
@@ -156,17 +135,36 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		refuseChannel(id);
 		return false;
 	}
-	std::shared_ptr<const ReplayIndex> index = indexOf(*replay);
+	lookAhead();
+	const bool ahead = ahead_.replay == id;
+	std::shared_ptr<const ReplayIndex> index = ahead ? ahead_.index : replay->index;
 	if (!index) {
-		refusal_ = AirRefusal::Unreadable;
-		blog(LOG_WARNING, "[tapeloop] Replay %llu cannot be read, so it cannot go on air",
+		if (!ahead) {
+			refusal_ = AirRefusal::Unreadable;
+			blog(LOG_WARNING, "[tapeloop] Replay %llu cannot be read, so it cannot go on air",
+			     static_cast<unsigned long long>(id));
+			return false;
+		}
+		if (ahead_.failed) {
+			// Whoever asks again may have brought the file back.
+			if (!ahead_.read) {
+				ahead_.read = store_.readIndex(replay->manifest);
+			}
+			refusal_ = AirRefusal::Unreadable;
+			blog(LOG_WARNING,
+			     "[tapeloop] Replay %llu could not be read, so it does not go on air; reading it again",
+			     static_cast<unsigned long long>(id));
+			return false;
+		}
+		refusal_ = AirRefusal::NotReady;
+		blog(LOG_INFO, "[tapeloop] Replay %llu is still being read, so it does not go on air",
 		     static_cast<unsigned long long>(id));
 		return false;
 	}
-	std::shared_ptr<const ReplayFiles> files = filesOf(*replay, index);
+	std::shared_ptr<const ReplayFiles> files = ahead ? ahead_.files : filesOf(*replay, index);
 	// Copied before the replay starts, since running out of memory after that would leave it
 	// partly on air.
-	std::vector<std::vector<std::weak_ptr<const Gop>>> live = replay->live;
+	std::vector<std::vector<std::weak_ptr<const Gop>>> live = ahead ? ahead_.live : replay->live;
 	// Read before anything changes the list, whose first source the cue follows.
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
@@ -269,7 +267,7 @@ void SequencePlayer::close()
 	closed_ = true;
 	refusal_ = AirRefusal::None;
 	// Off air first, so that nothing below shows the outro or starts the way back.
-	air_.cut();
+	air_.cut(true);
 	// cutShort() goes to the outro when there is one; cut short again, the replay is live.
 	while (state_.phase() != AirPhase::Live) {
 		state_.cutShort();
@@ -277,6 +275,7 @@ void SequencePlayer::close()
 	state_.setEntries({});
 	follow();
 	uncue();
+	ahead_ = {};
 	// The last frame a way back under way kept loaded goes too.
 	unloadClip();
 }
@@ -363,10 +362,62 @@ void SequencePlayer::follow()
 	}
 }
 
+void SequencePlayer::lookAhead()
+{
+	const uint64_t id = library_.current();
+	const Replay *replay = library_.find(id);
+	// A replay that was not saved has nothing left once the buffers let go of it.
+	const bool readable = replay && replay->state != ReplayState::Damaged &&
+			      (replay->index || !replay->manifest.empty());
+	if (!readable || ahead_.replay != id) {
+		ahead_ = {};
+		if (refusal_ == AirRefusal::NotReady) {
+			refusal_ = AirRefusal::None;
+		}
+		if (!readable) {
+			return;
+		}
+		ahead_.replay = id;
+	}
+	if (ahead_.index || (ahead_.failed && !ahead_.read)) {
+		return;
+	}
+	std::shared_ptr<const ReplayIndex> index = replay->index;
+	if (!index) {
+		if (!ahead_.read) {
+			ahead_.read = store_.readIndex(replay->manifest);
+			return;
+		}
+		if (!ahead_.read->done()) {
+			return;
+		}
+		index = ahead_.read->index();
+	}
+	if (index) {
+		ahead_.files = filesOf(*replay, index);
+		ahead_.live = replay->live;
+	}
+	const bool refused = refusal_ == AirRefusal::NotReady || (ahead_.failed && refusal_ == AirRefusal::Unreadable);
+	ahead_.read.reset();
+	ahead_.index = std::move(index);
+	ahead_.failed = !ahead_.index;
+	if (ahead_.failed) {
+		blog(LOG_WARNING, "[tapeloop] Replay %llu cannot be read, so it cannot go on air",
+		     static_cast<unsigned long long>(id));
+	}
+	if (refused) {
+		refusal_ = ahead_.failed ? AirRefusal::Unreadable : AirRefusal::None;
+	}
+}
+
 void SequencePlayer::cueCurrent()
 {
+	if (closed_ || !player_) {
+		return;
+	}
+	lookAhead();
 	// During the way back the replay source still shows the last frame on air.
-	if (closed_ || !player_ || state_.phase() != AirPhase::Live || air_.leaving()) {
+	if (state_.phase() != AirPhase::Live || air_.leaving()) {
 		return;
 	}
 	const uint64_t id = library_.current();
@@ -377,18 +428,14 @@ void SequencePlayer::cueCurrent()
 	}
 	if (id != replay_) {
 		uncue();
-		std::shared_ptr<const ReplayIndex> index = indexOf(*replay);
-		if (index) {
-			std::vector<std::vector<std::weak_ptr<const Gop>>> live = replay->live;
-			files_ = filesOf(*replay, index);
-			live_ = std::move(live);
-			index_ = std::move(index);
+		if (!ahead_.index) {
+			return;
 		}
+		live_ = ahead_.live;
+		files_ = ahead_.files;
+		index_ = ahead_.index;
 		// Last, so that a replay is looked at again after a failure on the way.
 		replay_ = id;
-	}
-	if (!index_) {
-		return;
 	}
 	std::optional<std::string> first = firstShown();
 	if (!first) {
@@ -564,10 +611,33 @@ void SequencePlayer::wentOffAir()
 	follow();
 }
 
+void SequencePlayer::onRead()
+{
+	air_.takeLooks();
+	cueCurrent();
+}
+
+bool SequencePlayer::queue(obs_task_t run, uint64_t clip) noexcept
+{
+	std::unique_ptr<Task> task(new (std::nothrow) Task);
+	if (!task) {
+		return false;
+	}
+	task->alive = alive_;
+	task->player = this;
+	task->clip = clip;
+	obs_queue_task(OBS_TASK_UI, run, task.release(), false);
+	return true;
+}
+
 void SequencePlayer::handleTick(void *data, float) noexcept
 {
 	// Ticks run before the sources', so this sees the state of the frame before.
 	auto &self = *static_cast<SequencePlayer *>(data);
+	const uint64_t reads = self.store_.readsDone();
+	if (reads != self.seenReads_ && self.queue(runRead, 0)) {
+		self.seenReads_ = reads;
+	}
 	if (!self.watching_.load(std::memory_order_relaxed)) {
 		return;
 	}
@@ -575,22 +645,14 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 	const bool newEnd = state.ended && !(self.seenEnded_ && self.seenClip_ == state.clip);
 	self.seenClip_ = state.clip;
 	self.seenEnded_ = state.ended;
-	if (!newEnd) {
-		return;
+	if (newEnd) {
+		self.queue(runEnded, state.clip);
 	}
-	std::unique_ptr<EndedTask> task(new (std::nothrow) EndedTask);
-	if (!task) {
-		return;
-	}
-	task->alive = self.alive_;
-	task->player = &self;
-	task->clip = state.clip;
-	obs_queue_task(OBS_TASK_UI, runEnded, task.release(), false);
 }
 
 void SequencePlayer::runEnded(void *param) noexcept
 {
-	const std::unique_ptr<EndedTask> task(static_cast<EndedTask *>(param));
+	const std::unique_ptr<Task> task(static_cast<Task *>(param));
 	if (!task->alive.lock()) {
 		return;
 	}
@@ -598,6 +660,19 @@ void SequencePlayer::runEnded(void *param) noexcept
 		task->player->onEnded(task->clip);
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Going on to the next source failed");
+	}
+}
+
+void SequencePlayer::runRead(void *param) noexcept
+{
+	const std::unique_ptr<Task> task(static_cast<Task *>(param));
+	if (!task->alive.lock()) {
+		return;
+	}
+	try {
+		task->player->onRead();
+	} catch (...) {
+		blog(LOG_ERROR, "[tapeloop] Taking what was read from disk failed");
 	}
 }
 

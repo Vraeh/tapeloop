@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/BufferSettings.hpp"
+#include "core/DecodeFallback.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayPlayerState.hpp"
@@ -118,6 +119,8 @@ struct DockPlayer {
 	Nanoseconds length{0};
 	// A number that changes with the clip the player holds.
 	uint64_t clip = 0;
+	// Why the replay drawn last was decoded in memory, kept while none is loaded.
+	DecodeFallback fallback = DecodeFallback::None;
 };
 
 // What the dock reads and changes. The plugin implements it on top of the capture
@@ -159,6 +162,8 @@ public:
 	virtual bool writesDropped() const = 0;
 	// Whether the current replay leaves the buffers less than the memory set for them.
 	virtual bool replayTakesMemory() const = 0;
+	// The sizes the memory for decoded frames may be set to on this computer.
+	virtual DecodedCacheBounds decodedCacheBounds() const = 0;
 
 	virtual bool running() const = 0;
 	virtual bool manualControlEnabled() const = 0;

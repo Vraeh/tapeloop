@@ -5,6 +5,7 @@
 
 #include "core/BufferLifecycle.hpp"
 #include "core/BufferSettings.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
@@ -209,6 +210,8 @@ public:
 	// far more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
+	// Reads the library's replays for whoever plays them.
+	ReplayStore &store() noexcept { return store_; }
 	// The memory every buffer may hold together, from the settings and the computer's
 	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;
@@ -298,6 +301,8 @@ private:
 		bool activationLeftOut = false;
 		bool budgetLimited = false;
 		Recovery recovery;
+		// Of the GOPs the buffer dropped for want of a keyframe.
+		CountedFailurePacer missingKeyframes;
 		ViewHistory viewHistory;
 		ViewTrouble viewTrouble = ViewTrouble::None;
 		// The last one logged, which a source that loses its size for a moment keeps.
@@ -372,6 +377,8 @@ private:
 	void releaseAll();
 	void followOutputs();
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
+	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
+					 Nanoseconds now);
 	void nameBroadcast();
 	// The folder of the broadcast named when the buffers started, once OBS has a
 	// recording folder.

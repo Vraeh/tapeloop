@@ -40,6 +40,9 @@ void enableTestNvenc();
 void failTestNvenc(bool fail);
 // The encoder of kNvencTextureId that failed on this thread, or null.
 obs_encoder_t *failedOnTextures() noexcept;
+// While set, no frame is a keyframe and each one comes a second after the one before, so
+// that a GOP grows as long in a moment as it would in real time.
+void holdTestNvencKeyframes(bool hold);
 // An encoder destroyed while set waits until it is no longer: libobs's thread that stops
 // the encoder stays in there with the encoder's lock held.
 void holdTestNvencDestroy(bool hold);

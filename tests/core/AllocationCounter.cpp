@@ -6,11 +6,29 @@
 #include <cstdlib>
 #include <new>
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
+
 namespace tapeloop::test {
 namespace {
 
 thread_local size_t *activeCount = nullptr;
+thread_local int64_t *activeBytes = nullptr;
 thread_local AllocationFailure *activeFailure = nullptr;
+
+int64_t blockSize(void *memory) noexcept
+{
+#if defined(_WIN32)
+	return static_cast<int64_t>(_msize(memory));
+#elif defined(__APPLE__)
+	return static_cast<int64_t>(malloc_size(memory));
+#else
+	return static_cast<int64_t>(malloc_usable_size(memory));
+#endif
+}
 
 } // namespace
 
@@ -27,9 +45,20 @@ void *allocate(std::size_t size)
 		--activeFailure->remaining_;
 	}
 	if (void *memory = std::malloc(size == 0 ? 1 : size)) {
+		if (activeBytes) {
+			*activeBytes += blockSize(memory);
+		}
 		return memory;
 	}
 	throw std::bad_alloc();
+}
+
+void release(void *memory) noexcept
+{
+	if (activeBytes && memory) {
+		*activeBytes -= blockSize(memory);
+	}
+	std::free(memory);
 }
 
 AllocationCounter::AllocationCounter() : previous_(activeCount)
@@ -40,6 +69,16 @@ AllocationCounter::AllocationCounter() : previous_(activeCount)
 AllocationCounter::~AllocationCounter()
 {
 	activeCount = previous_;
+}
+
+LiveBytes::LiveBytes() : previous_(activeBytes)
+{
+	activeBytes = &bytes_;
+}
+
+LiveBytes::~LiveBytes()
+{
+	activeBytes = previous_;
 }
 
 AllocationFailure::AllocationFailure(size_t skip) : remaining_(skip), previous_(activeFailure)
@@ -90,32 +129,32 @@ void *operator new[](std::size_t size, const std::nothrow_t &) noexcept
 
 void operator delete(void *memory) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 void operator delete[](void *memory) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 void operator delete(void *memory, std::size_t) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 void operator delete[](void *memory, std::size_t) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 void operator delete(void *memory, const std::nothrow_t &) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 void operator delete[](void *memory, const std::nothrow_t &) noexcept
 {
-	std::free(memory);
+	tapeloop::test::release(memory);
 }
 
 #endif

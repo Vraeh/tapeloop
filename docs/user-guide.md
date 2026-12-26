@@ -57,8 +57,7 @@ three columns, Source, Shown and Buffer.
   (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short. The same note shows below the list for the
-  selected row.
+  or video memory is short. The same note shows below the list for the selected row.
 
 Below the list are the settings every buffer shares:
 
@@ -102,9 +101,16 @@ Each source's clip reaches back as far as its own buffer holds, so the replay is
 long as the longest buffer. A source whose buffer holds nothing is left out.
 
 Replays are written to a folder named after the scene collection and the start time
-of the broadcast, inside a `Tapeloop` folder in the recording folder of OBS. Without
-a recording folder in OBS the replay is not saved, it is listed as "not saved", and it
-plays only while the buffers still hold it. Replays stay on disk across restarts.
+of the broadcast, inside a `Tapeloop` folder in the recording folder of OBS. They stay
+on disk across restarts.
+
+Without a recording folder in OBS the replay is not saved. When the disk cannot keep up,
+some older replays still waiting to be written may be left unsaved too, so that they do
+not fill the memory, and the dock then says so. An error while writing, such as a full
+disk, also leaves a replay unsaved. The OBS log gives the reason every time; see
+"Capture and saving" in [troubleshooting](troubleshooting.md#capture-and-saving). A
+replay that was not saved is listed as "not saved" and plays only while the buffers
+still hold it.
 
 The dock cannot delete a replay, and Tapeloop never deletes old ones. To free the
 space, close OBS and delete the folder of a whole broadcast, which takes the exports
@@ -120,8 +126,9 @@ nothing. Once a buffer starts again, it starts empty.
 ## The replay list
 
 The list shows the replays of every broadcast, newest first, under a heading row for
-each broadcast. The one selected is the one that goes on air next. A replay that
-cannot play is listed as damaged and cannot be selected. While one is being written
+each broadcast. The one selected is the one that goes on air next. A replay whose file
+is damaged, or whose footage files are missing when the list is read from disk, is
+listed as damaged and cannot be selected. While one is being written, or waits to be,
 the list says "saving".
 
 The hotkeys "Tapeloop: Newer replay" and "Tapeloop: Older replay" move through
@@ -172,7 +179,7 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
   quarter of a second and reaches 4x after a second and a half, and stops when
   released. With more than one scrub button or hotkey held, it goes the way of the last
   one pressed that is still held, and stops when none is. It also stops when the player
-  goes on to another source or replay.
+  goes on to another source or replay, or when the replay goes off air.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay
@@ -256,12 +263,15 @@ on as it was. The sound of an intro or outro video, or of a stinger transition w
 "Audio Monitoring" is not "Monitor Only (mute output)", is added to it, but this has not
 been tried yet.
 
-Only one replay can be on air at a time. A replay does not go on air if another
-source is already on the channel, if the replay cannot be read or is damaged, or if
-none of its shown sources can play. In each case the dock says why, for instance
-"Another source is on the replay's channel, so the replay did not go on air." When a
-replay is already on air, it goes on undisturbed and the dock says so until it goes back
-to live. With no replay to put on air, nothing happens.
+Only one replay can be on air at a time. A replay does not go on air if another source
+is already on the channel, if the replay cannot be read or is damaged, or if none of its
+shown sources can play. In each case the dock says why, for instance "Another source is
+on the replay's channel, so the replay did not go on air." A saved replay older than
+the buffer length, or from an earlier session, is read from disk when you select it,
+which a slow disk or network folder can delay: until it is read it does not go on air
+either, and you ask again once the dock stops saying so. When a replay is already on
+air, it goes on undisturbed and the dock says so until it goes back to live. With no
+replay to put on air, nothing happens.
 
 The replay goes back to live when its last source ends, or earlier with "Tapeloop:
 Take replay off air", which goes through the outro when there is one. "Tapeloop: Skip
@@ -300,6 +310,10 @@ program showing for up to 5 seconds, before the replay or before going back to l
 and an image does the same for its time. Check a new file by putting a replay on air
 before the match. These settings are saved with the scene collection.
 
+Once a missing file is back, save the on-air settings again to use it from the next
+replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
+the first replay after the file is back may still go without it.
+
 ## Export
 
 Both buttons work on the selected replay, once it is saved on disk, and write to an
@@ -320,7 +334,7 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows four more settings:
+"Advanced settings" shows five more settings:
 
 | Setting | What it does |
 |---|---|
@@ -328,6 +342,7 @@ replays are listed when the buffers next start.
 | Allow encoders on another graphics card | On by default. Lets the automatic order use a card other than the one OBS renders on. |
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
+| Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
@@ -336,12 +351,18 @@ buffers may use, so each buffer holds less time than its length." Shorter length
 fewer sources or more memory fix it. A budget above half the computer's memory shows a
 warning, since OBS and other programs may run short.
 
-The current replay takes part of this memory while it is cued or on air: a moment of
-its video at first and, as the video leaves the buffers and has to be read from disk, up
-to about 64 MiB. The buffers share the rest, so the dock can show less than you set, and
-says that the current replay takes part of it. The buffers always keep at least half of
-the memory you set. A replay that needs more than the other half still plays, and then
-the total goes over it.
+The current replay takes part of the memory for buffers while it is cued or on air: a
+moment of its video at first and, as the video leaves the buffers and has to be read
+from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. The
+buffers share the rest, so the dock can show less than you set, and says that the
+current replay takes part of it. The buffers always keep at least half of the memory you
+set. A replay that needs more than the other half still plays, and then the total goes
+over it.
+
+The total can also go over the memory you set while replays wait for a slow disk. The
+older ones take at most a quarter of that memory on top. The one being written, the
+newest one and the current one are not part of that quarter: each can take up to as much
+as the buffers do.
 
 Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
 with the scene collection. Replays are saved in the recording folder.

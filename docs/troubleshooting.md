@@ -248,6 +248,14 @@ Other reasons a buffer does not start:
 - `[tapeloop] A captured source changed size, restarting its capture` is informational.
   The buffer keeps what it holds, unless its length was changed since it started: then it
   starts empty with the new length.
+- `[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source
+  can be kept until one arrives`: a replay can only start at a keyframe, and the encoder
+  stopped making them. What it sent since its last keyframe is lost, and so is what it
+  sends before the next. The line is said once and not again while this lasts, and at most
+  once a minute when keyframes come and stop again. Once the length of the buffer has
+  passed, the dock shows 0.0 s for the source and new replays leave it out. If the seconds
+  do not go up again, or the line comes back, pick another encoder, then stop and start the
+  buffers, and send the log.
 - `[tapeloop] The encoder of '%s' (%s) never stopped and was left as it is. Captured
   replays are not affected and the source can be buffered again, but only restarting OBS
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
@@ -272,12 +280,15 @@ A source that restarts when it becomes active:
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
 - `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
   disk already` confirms the replay is on disk.
-- `[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss:
-  %s`, on macOS and Linux only: the replay is saved and plays as usual, but OBS is not
-  allowed to read the folder where Tapeloop made the new one, so Tapeloop could not make
-  sure that the new folder reached the disk. The line comes only when a folder is made.
-  Giving OBS permission to read the folder that the line names helps the next folder made
-  there, not the one already made.
+- `[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s`, right
+  after the line above, on macOS and Linux only: the replay is saved and plays as any
+  other, but the folder that the line names could not be flushed, so the system did not
+  confirm that what is new in it is on the disk. With "Permission denied" or "Operation
+  not permitted", give OBS permission to read that folder, which it needs to flush it.
+  With another error, check the disk if the line comes back. This covers a flush that
+  fails now and then: where the file system refuses to flush any folder, replays are not
+  saved at all, and the reason in the line about that below is `cannot flush the
+  directory`. Record to another disk then.
 - "%1, %2 sources, not saved" in the list with the tooltip "This replay could not be
   saved on disk; the OBS log says why. It plays only while the buffers still hold
   it." The log line is one of:
@@ -342,15 +353,46 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
 
 ## Playback
 
+Replays decoded on the CPU. When the graphics card could have kept a replay's pictures
+and did not, the dock says why in a note with an information icon. The note stays in the
+dock when the player is in its own window. It ends with "Replays work, but it costs CPU
+time: it is not the optimal path."
+
+- "Replays are decoded on the CPU, because this graphics card or OBS's renderer cannot
+  share their pictures with the decoder. ..." It stays until OBS restarts, and comes back
+  with the same card and renderer. On Windows, OBS has to render with Direct3D 11: look
+  at Renderer in OBS's Settings, Advanced.
+- "Replays are decoded on the CPU, because the textures that would keep their pictures
+  on the graphics card could not be made. ..." It stays until OBS restarts. Restart OBS
+  to try again.
+- "The replay shown last was decoded on the CPU, because the graphics card did not
+  decode it. ..." It goes away once a replay decoded on the graphics card is shown. The
+  card may not decode the codec or the picture size of that source, or it gave no
+  decoder. If it began after the graphics driver was updated or restarted, restart OBS:
+  Tapeloop looks up the graphics card only when OBS starts.
+
+In the log:
+
 - `[tapeloop] A replay player cannot show pictures decoded on the GPU, so it decodes
   them in memory from now on. Replays work, but this costs CPU time: it is not the
   optimal path`. From then on replays decode on the CPU, in the player and on
-  air, until OBS restarts.
+  air, until OBS restarts. The dock shows the note with one of the first two reasons
+  above, and one of the next three lines says more.
 - `[tapeloop] This graphics card or OBS's renderer gives no shared NV12 textures, so
   replay pictures are copied through memory. Replays work, but this costs CPU time
   and memory bandwidth: it is not the optimal path`.
 - `[tapeloop] Shared NV12 textures for replay pictures could not be made, so pictures
   are copied through memory until they can be`.
+- `[tapeloop] Shared textures for replay pictures have only even sizes, not %ux%u, so the
+  pictures are copied through memory`: a replay with an odd width or height, which
+  Tapeloop's own captures never have.
+- `[tapeloop] This graphics card or OBS's renderer cannot share pictures with the
+  decoder, so the CPU decodes replays. Replays work, but this costs CPU time: it is not
+  the optimal path`, once until OBS restarts: the first reason above, known before the
+  graphics card was asked for a picture.
+- `[tapeloop] The graphics card did not decode a replay, so the CPU does. Replays work,
+  but this costs CPU time: it is not the optimal path`, once until OBS restarts: the
+  third reason above.
 - `[tapeloop] A replay picture could not be handed over on the GPU: %s %s`, and the
   same with `, as it did %llu more times since this was last said`: the log repeats
   it at a limited rate. If playback stutters or freezes, send the log.
@@ -377,7 +419,16 @@ Dock messages:
   Something else uses the output channel the replay needs. See "Putting a replay on
   air" in the [user guide](user-guide.md#putting-a-replay-on-air).
 - "That replay cannot be read, so it did not go on air." Log: `Replay %llu cannot be
-  read, so it cannot go on air`. Check the replay in the list; its files may be gone.
+  read, so it cannot go on air`. Check the replay in the list; its files, or some of the
+  footage in its `data` folder, may be gone. Putting it on air again reads it again, and
+  the message goes if that works: then ask once more. Log at that press: `Replay %llu
+  could not be read, so it does not go on air; reading it again`. A replay listed as "not
+  saved" has no files: once the buffers no longer hold it, it cannot be brought back.
+- "That replay is still being read from disk, so it did not go on air. Try again in a
+  moment." A saved replay older than the buffer length, or from an earlier session, is
+  read from disk when you select it. The message goes once it is read, and it goes on
+  air only when you ask again. If it stays long, the disk or network folder is slow or
+  does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
   cannot go on air`. See "Replay list and files".
 - "That replay has no shown source that can play, so it did not go on air." Usually
@@ -392,7 +443,8 @@ Dock messages:
   already on air, so replay %llu does not go on air`.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
-  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro).
+  "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those
+  settings looks for the file again at once.
 
 Log lines:
 
@@ -404,9 +456,14 @@ Log lines:
 - `[tapeloop] OBS has no %s, so the replay cuts`: OBS could not make the transition.
 - `[tapeloop] A transition is not ready yet, so it may run short this once` is a
   one-off.
-- `[tapeloop] OBS has no %s, so the replay goes on air without %s` and
-  `[tapeloop] %s is not there, so the replay goes on air without %s`: the intro or
-  outro could not be made, or its file is missing.
+- `[tapeloop] OBS has no %s, so there is no %s` and
+  `[tapeloop] %s is not there, so there is no %s`: the intro or outro could not be made,
+  or its file is missing.
+- `[tapeloop] %s %s, so the replay goes on air without %s`: a replay went on air without
+  its intro or outro, because the file is missing or cannot be opened, or because the
+  disk had not answered yet whether it is there.
+- `[tapeloop] Taking what was read from disk failed` (error): something went wrong inside
+  Tapeloop and was caught. Send the log.
 - `[tapeloop] Following the replay on air failed` (error) and
   `[tapeloop] Letting go of the replay failed as OBS exits` (error): send the log.
 - `[tapeloop] Waiting for the replays being written failed as OBS exits` (error): send

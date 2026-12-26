@@ -60,8 +60,20 @@ protected:
 private:
 	// What refresh() updates on its own, so that one part that fails leaves the others
 	// following the backend.
-	enum class Part { StartStop, AirStatus, Sources, Settings, Player, Memory, Encoders, Replays, Exports };
-	static constexpr size_t kPartCount = 9;
+	enum class Part {
+		StartStop,
+		AirStatus,
+		Sources,
+		Settings,
+		Player,
+		DecodedCache,
+		Memory,
+		Encoders,
+		Replays,
+		Exports,
+		DecodeNote
+	};
+	static constexpr size_t kPartCount = 11;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -74,9 +86,11 @@ private:
 	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
+	void updateDecodeNote();
 	void updateAirStatus();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
+	void updateDecodedCache(int64_t settingMiB);
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
@@ -114,6 +128,7 @@ private:
 	QWidget *advancedSettings_;
 	QComboBox *replayEncoder_;
 	QCheckBox *otherAdapters_;
+	QSpinBox *decodedCache_;
 	QSpinBox *bufferMemory_;
 	QLabel *memoryWarning_;
 	QLabel *memoryShort_;
@@ -133,6 +148,8 @@ private:
 	QPushButton *exportReplay_;
 	QPushButton *showPlayer_;
 	QWidget *playerSlot_;
+	QWidget *decodeNote_;
+	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
 	QWidget *mainWindow_;

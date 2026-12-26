@@ -45,6 +45,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <initializer_list>
@@ -117,6 +118,7 @@ class FailingBackend : public FakeBackend {
 public:
 	bool sourcesFail = false;
 	bool settingsFail = false;
+	bool cacheFails = false;
 	bool encodersFail = false;
 	bool replaysFail = false;
 	bool runningFails = false;
@@ -131,6 +133,11 @@ public:
 	{
 		failIf(settingsFail);
 		return FakeBackend::settings();
+	}
+	tapeloop::DecodedCacheBounds decodedCacheBounds() const override
+	{
+		failIf(cacheFails);
+		return FakeBackend::decodedCacheBounds();
 	}
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override
 	{
@@ -299,7 +306,8 @@ TEST_CASE("the advanced settings choose the replay encoder and whether other car
 	CHECK(nextFocus(encoder) == "otherAdapters");
 	CHECK(nextFocus(otherAdapters) == "forceH264");
 	CHECK(nextFocus(forceH264) == "bufferMemory");
-	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "airSettings");
+	CHECK(nextFocus(child<QSpinBox>(dock, "bufferMemory")) == "decodedCache");
+	CHECK(nextFocus(child<QSpinBox>(dock, "decodedCache")) == "airSettings");
 	CHECK(nextFocus(child<QPushButton>(dock, "airSettings")) == "startStop");
 }
 
@@ -501,6 +509,104 @@ TEST_CASE("a memory for buffers set on a computer with more memory shows as it i
 	dock.refresh();
 	CHECK(memory->maximum() == 16384);
 	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("the advanced settings set the memory for decoded frames within what the computer allows")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->parentWidget() == child<QWidget>(dock, "advancedSettings"));
+	CHECK(cache->isVisible());
+	CHECK(cache->minimum() == 128);
+	CHECK(cache->maximum() == 2048);
+	CHECK(cache->value() == 512);
+	CHECK(cache->text() == "512 MiB");
+	// A screen reader names the control by its label.
+	const auto labels = dock.findChildren<QLabel *>();
+	CHECK(std::any_of(labels.begin(), labels.end(), [&](const QLabel *label) {
+		return label->buddy() == cache && label->text() == localeText()("Dock.DecodedCache");
+	}));
+
+	cache->stepUp();
+	CHECK(backend.current.decodedCacheMiB == 640);
+	cache->setValue(128);
+	cache->stepDown();
+	CHECK(backend.current.decodedCacheMiB == 128);
+	cache->setValue(1500);
+	CHECK(backend.current.decodedCacheMiB == 1500);
+
+	// The settings of another scene collection.
+	backend.current.decodedCacheMiB = 768;
+	dock.refresh();
+	CHECK(cache->value() == 768);
+}
+
+TEST_CASE("a memory for decoded frames set on a larger computer shows what this one uses and is kept")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	backend.current.decodedCacheMiB = 4096;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.refresh();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	CHECK(cache->value() == 2048);
+	// The computer allows less once its graphics card cannot be used.
+	backend.cacheBounds.mostMiB = 1024;
+	dock.refresh();
+	CHECK(cache->value() == 1024);
+	CHECK(backend.current.decodedCacheMiB == 4096);
+	CHECK(backend.settingsChanges == 0);
+	cache->setValue(896);
+	CHECK(backend.current.decodedCacheMiB == 896);
+	CHECK(backend.settingsChanges == 1);
+}
+
+TEST_CASE("a wheel or a refresh leaves the memory for decoded frames alone while it should")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	dock.activateWindow();
+	auto *cache = child<QSpinBox>(dock, "decodedCache");
+	const auto turnWheel = [&] {
+		const QPointF at(cache->rect().center());
+		QWheelEvent wheel(at, cache->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+				  Qt::NoScrollPhase, false);
+		QApplication::sendEvent(cache, &wheel);
+		QApplication::processEvents();
+	};
+	CHECK((cache->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
+	child<QSpinBox>(dock, "length")->setFocus();
+	QApplication::processEvents();
+	turnWheel();
+	CHECK_FALSE(cache->hasFocus());
+	CHECK(backend.current.decodedCacheMiB == 512);
+
+	cache->setFocus();
+	QApplication::processEvents();
+	REQUIRE(cache->hasFocus());
+	turnWheel();
+	CHECK(backend.current.decodedCacheMiB == 640);
+
+	// The dock refreshes every second, also while a value is being typed.
+	cache->selectAll();
+	for (const char digit : {'1', '0', '2', '4'}) {
+		QKeyEvent key(QEvent::KeyPress, Qt::Key_0 + (digit - '0'), Qt::NoModifier, QString(QChar(digit)));
+		QApplication::sendEvent(cache, &key);
+		dock.refresh();
+	}
+	CHECK(backend.current.decodedCacheMiB == 640);
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(cache, &enter);
+	CHECK(backend.current.decodedCacheMiB == 1024);
 }
 
 TEST_CASE("the encoder list holds still while it is open")
@@ -2204,12 +2310,13 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 		}
 		widget = widget->nextInFocusChain();
 	} while (widget != first);
-	CHECK(order ==
-	      QStringList{"sources",        "sourceSettings", "length",       "resolution",   "startWithOutputs",
-			  "activateOffAir", "playerPlace",    "playerShows",  "advanced",     "replayEncoder",
-			  "otherAdapters",  "forceH264",      "bufferMemory", "airSettings",  "startStop",
-			  "captureReplay",  "tagFilter",      "deleteTag",    "replays",      "tagName",
-			  "addTag",         "removeTag",      "exportMp4",    "exportReplay", "showPlayer"});
+	CHECK(order == QStringList{"sources",          "sourceSettings", "length",        "resolution",
+				   "startWithOutputs", "activateOffAir", "playerPlace",   "playerShows",
+				   "advanced",         "replayEncoder",  "otherAdapters", "forceH264",
+				   "bufferMemory",     "decodedCache",   "airSettings",   "startStop",
+				   "captureReplay",    "tagFilter",      "deleteTag",     "replays",
+				   "tagName",          "addTag",         "removeTag",     "exportMp4",
+				   "exportReplay",     "showPlayer"});
 
 	for (const QWidget *control : dock.findChildren<QWidget *>()) {
 		if (!partOfQt(control) &&
@@ -2306,12 +2413,28 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	tapeloop::ui::DockExport failed;
 	failed.state = tapeloop::ui::DockExport::State::Failed;
 	backend.exportList = {failed};
+	backend.playerState.fallback = tapeloop::DecodeFallback::TexturesFailed;
 	dock.refresh();
 	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
 	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
 	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(child<QLabel>(dock, "decodeNoteText")->text() == localeText()("Dock.Player.Fallback.TexturesFailed"));
 	CHECK(backend.logged.size() == 1);
+}
+
+TEST_CASE("the memory for smooth reverse failing leaves the memory for buffers updating")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	TapeloopDock dock(backend, localeText());
+	backend.cacheFails = true;
+	backend.current.bufferMemoryMiB = 3072;
+	dock.refresh();
+	CHECK(child<QSpinBox>(dock, "bufferMemory")->value() == 3072);
+	REQUIRE(backend.logged.size() == 1);
+	CHECK(backend.logged[0] == "The dock could not update the memory for smooth reverse: out of order");
 }
 
 TEST_CASE("the start and stop button failing leaves the rest of the dock working")
@@ -2721,6 +2844,7 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 	child<QCheckBox>(dock, "advanced")->setChecked(true);
 	CHECK(writesOnce([&] { child<QComboBox>(dock, "replayEncoder")->setCurrentIndex(1); }));
 	CHECK(writesOnce([&] { child<QCheckBox>(dock, "otherAdapters")->setChecked(false); }));
+	CHECK(writesOnce([&] { child<QSpinBox>(dock, "decodedCache")->setValue(1024); }));
 	CHECK(writesOnce([&] {
 		table->setCurrentCell(0, 0);
 		child<QPushButton>(dock, "sourceSettings")->click();
@@ -2903,10 +3027,56 @@ TEST_CASE("the dock says why a replay did not go on air")
 	CHECK(status->isVisible());
 	CHECK(status->text() == "A replay is already on air. Take it off air to put another one on.");
 
+	backend.refusal = AirRefusal::NotReady;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() ==
+	      "That replay is still being read from disk, so it did not go on air. Try again in a moment.");
+
 	backend.refusal = AirRefusal::None;
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says why replays are decoded on the CPU")
+{
+	using tapeloop::DecodeFallback;
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *note = child<QWidget>(dock, "decodeNote");
+	auto *text = child<QLabel>(dock, "decodeNoteText");
+	const auto *icon = child<QLabel>(dock, "decodeNoteIcon");
+	CHECK_FALSE(note->isVisible());
+
+	const std::pair<DecodeFallback, const char *> reasons[] = {
+		{DecodeFallback::NoSharedTextures, "cannot share their pictures"},
+		{DecodeFallback::TexturesFailed, "could not be made"},
+		{DecodeFallback::NotDecodedOnGpu, "the graphics card did not decode it"},
+	};
+	// With no replay loaded too, so that it does not come and go between replays.
+	for (const bool loaded : {true, false}) {
+		backend.playerState.loaded = loaded;
+		for (const auto &[reason, words] : reasons) {
+			CAPTURE(words);
+			backend.playerState.fallback = reason;
+			dock.refresh();
+			CHECK(note->isVisible());
+			CHECK(icon->isVisible());
+			CHECK_FALSE(icon->pixmap().isNull());
+			CHECK(text->text().contains(words));
+			CHECK(text->text().contains("Replays work"));
+			CHECK(text->text().contains("not the optimal path"));
+			CHECK_FALSE(text->text().contains("NV12"));
+		}
+	}
+
+	backend.playerState.fallback = DecodeFallback::None;
+	dock.refresh();
+	CHECK_FALSE(note->isVisible());
+	CHECK(text->text().isEmpty());
 }
 
 TEST_CASE("the dock says which intro or outro replays go on air without")

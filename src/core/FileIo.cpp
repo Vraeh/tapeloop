@@ -66,16 +66,16 @@ void beforeStep(FileStep step, uint64_t offset, size_t size)
 	}
 }
 
-std::atomic<DirectorySyncHook> &directorySyncHook() noexcept
+std::atomic<OpenHook> &openHook() noexcept
 {
-	static std::atomic<DirectorySyncHook> hook{nullptr};
+	static std::atomic<OpenHook> hook{nullptr};
 	return hook;
 }
 
-void afterDirectorySync(const std::filesystem::path &directory)
+void beforeReading(const std::filesystem::path &path)
 {
-	if (const DirectorySyncHook hook = directorySyncHook().load()) {
-		hook(directory);
+	if (const OpenHook hook = openHook().load()) {
+		hook(path);
 	}
 }
 
@@ -104,7 +104,7 @@ bool failedByHook(std::string_view call, const std::filesystem::path &path)
 
 #else
 
-void afterDirectorySync(const std::filesystem::path &) noexcept {}
+void beforeReading(const std::filesystem::path &) noexcept {}
 
 bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
@@ -120,6 +120,15 @@ bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
 	const auto code = static_cast<int>(GetLastError());
 	throw std::system_error(code, std::system_category(), path ? describe(what, *path) : std::string(what));
+}
+
+// There is nothing to flush here, so only a test's hook fails, with an errno.
+std::error_code flushDirectory(const std::filesystem::path &directory) noexcept
+{
+	if (failedByHook("directory flush", directory)) {
+		return {static_cast<int>(GetLastError()), std::generic_category()};
+	}
+	return {};
 }
 
 #else
@@ -150,8 +159,8 @@ int openFile(const std::filesystem::path &path, int flags)
 // A non-blocking open of a file under a lease fails at once while the kernel asks the
 // holder to let go, and NFS and Samba servers take leases for the clients that have a
 // file open. A blocking open would wait for as long as the kernel gives the holder, 45 s
-// by default, and Put on air can open a manifest on the UI thread, so the open is tried
-// again for this long at most.
+// by default, with the captures behind it waiting too, so the open is tried again for
+// this long at most.
 constexpr auto kLeaseBreakWait = std::chrono::seconds(2);
 constexpr auto kLeaseRetryEvery = std::chrono::milliseconds(10);
 
@@ -190,6 +199,47 @@ int openRegularFile(const std::filesystem::path &path, int flags)
 	return fd;
 }
 
+std::error_code flushDirectory(const std::filesystem::path &directory) noexcept
+{
+	const auto lastError = [] {
+		return std::error_code(errno, std::generic_category());
+	};
+	if (failedByHook("directory flush", directory)) {
+		return lastError();
+	}
+	const int fd = openFile(directory, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		return lastError();
+	}
+#ifdef __APPLE__
+	// As for a file: plain fsync leaves the rename in the drive's cache.
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl takes its argument as a variadic one.
+	int result = ::fcntl(fd, F_FULLFSYNC);
+	if (result != 0) {
+		result = ::fsync(fd);
+	}
+#else
+	const int result = ::fsync(fd);
+#endif
+	const std::error_code error = result != 0 ? lastError() : std::error_code();
+	::close(fd);
+	return error;
+}
+
+// Ends a rename that was made in the folder. Nothing after it may fail the call: the file
+// has its new name.
+RenameResult endRename(const std::filesystem::path &folder, std::error_code *flushError) noexcept
+{
+	const std::error_code error = flushDirectory(folder);
+	if (!error) {
+		return RenameResult::Durable;
+	}
+	if (flushError != nullptr) {
+		*flushError = error;
+	}
+	return RenameResult::NotDurable;
+}
+
 #endif
 
 } // namespace
@@ -200,9 +250,9 @@ void setFileHook(FileHook hook) noexcept
 	fileHook().store(hook);
 }
 
-void setDirectorySyncHook(DirectorySyncHook hook) noexcept
+void setOpenHook(OpenHook hook) noexcept
 {
-	directorySyncHook().store(hook);
+	openHook().store(hook);
 }
 #endif
 
@@ -253,6 +303,13 @@ std::string utf8FromPath(const std::filesystem::path &path)
 }
 
 #endif
+
+void syncDirectory(const std::filesystem::path &directory)
+{
+	if (const std::error_code error = flushDirectory(directory)) {
+		throw std::system_error(error, describe("cannot flush the directory", directory));
+	}
+}
 
 bool nameTaken(const std::filesystem::path &path) noexcept
 {
@@ -313,6 +370,9 @@ File::File(const std::filesystem::path &path, Mode mode)
 	// read, or written in place, are opened as before.
 	const DWORD flags = mode == Mode::CreateNew ? FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
 						    : FILE_ATTRIBUTE_NORMAL;
+	if (mode == Mode::ReadOnly) {
+		beforeReading(path);
+	}
 	HANDLE handle = mode == Mode::CreateNew && failedByHook("create", path)
 				? INVALID_HANDLE_VALUE
 				: CreateFileW(path.c_str(), access, share, nullptr, disposition, flags, nullptr);
@@ -407,26 +467,22 @@ void File::close() noexcept
 	}
 }
 
-void syncDirectory(const std::filesystem::path &directory)
-{
-	afterDirectorySync(directory);
-}
-
-void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code *)
 {
 	if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 		throwLastError("cannot rename", &from);
 	}
+	return RenameResult::Durable;
 }
 
-bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code *)
 {
 	if (!failedByHook("exclusive rename", to) && MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
-		return true;
+		return RenameResult::Durable;
 	}
 	const DWORD code = GetLastError();
 	if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 	throw std::system_error(static_cast<int>(code), std::system_category(), describe("cannot rename", from));
 }
@@ -446,6 +502,9 @@ File::File(const std::filesystem::path &path, Mode mode)
 		flags = O_RDWR | O_CREAT | O_EXCL;
 	} else if (mode == Mode::ReadWrite) {
 		flags = O_RDWR;
+	}
+	if (mode == Mode::ReadOnly) {
+		beforeReading(path);
 	}
 	if (mode == Mode::CreateNew && failedByHook("create", path)) {
 		throwErrno("cannot open", &path);
@@ -533,75 +592,53 @@ void File::close() noexcept
 	}
 }
 
-void syncDirectory(const std::filesystem::path &directory)
+RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code *flushError)
 {
-	const int fd = openFile(directory, O_RDONLY | O_DIRECTORY);
-	if (fd < 0) {
-		throwErrno("cannot open the directory", &directory);
-	}
-#ifdef __APPLE__
-	// As for a file: plain fsync leaves the rename in the drive's cache.
-	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl takes its argument as a variadic one.
-	int result = ::fcntl(fd, F_FULLFSYNC);
-	if (result != 0) {
-		result = ::fsync(fd);
-	}
-#else
-	const int result = ::fsync(fd);
-#endif
-	const int error = errno;
-	::close(fd);
-	if (result != 0) {
-		throw std::system_error(error, std::generic_category(),
-					describe("cannot flush the directory", directory));
-	}
-	afterDirectorySync(directory);
-}
-
-void renameFile(const std::filesystem::path &from, const std::filesystem::path &to)
-{
+	// Made before the rename, so that running out of memory never fails one that was made.
+	const std::filesystem::path folder = to.parent_path();
 	if (::rename(from.c_str(), to.c_str()) != 0) {
 		throwErrno("cannot rename", &from);
 	}
-	syncDirectory(to.parent_path());
+	return endRename(folder, flushError);
 }
 
 // Each way below claims the name, finds it taken, or fails otherwise, and then the next
 // way decides. File systems that lack a way refuse it with different errors (ENOSYS,
 // EINVAL, EPERM on FAT, EOPNOTSUPP, or whatever a FUSE daemon returns), so any error but
 // EEXIST goes on, down to the plain rename at the end, whose error is the one reported.
-bool renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to)
+RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to,
+			  std::error_code *flushError)
 {
+	// As in renameFile.
+	const std::filesystem::path folder = to.parent_path();
 #if defined(__linux__)
 	if (!failedByHook("exclusive rename", to) &&
 	    ::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
-		syncDirectory(to.parent_path());
-		return true;
+		return endRename(folder, flushError);
 	}
 	if (errno == EEXIST) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 #endif
 	// A hard link cannot land on a name that is taken, so it claims the name; the old one
-	// goes after.
+	// goes after. One that stays is a second name for a file that has the new one, and no
+	// reason to fail: both callers use temporary names, which a scan deletes.
 	if (!failedByHook("link", to) && ::link(from.c_str(), to.c_str()) == 0) {
-		if (::unlink(from.c_str()) != 0) {
-			throwErrno("cannot remove", &from);
+		if (!failedByHook("unlink", from)) {
+			::unlink(from.c_str());
 		}
-		syncDirectory(to.parent_path());
-		return true;
+		return endRename(folder, flushError);
 	}
 	if (errno == EEXIST) {
-		return false;
+		return RenameResult::NameTaken;
 	}
 	// Without either, all that is left is to look at the name itself, a link there taking
 	// it, and rename after. Whatever another writer puts at the name between the look and
 	// the rename is replaced: nothing on such a file system closes that gap.
 	if (nameTaken(to)) {
-		return false;
+		return RenameResult::NameTaken;
 	}
-	renameFile(from, to);
-	return true;
+	return renameFile(from, to, flushError);
 }
 
 bool lowerThreadIoPriority() noexcept
