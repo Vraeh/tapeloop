@@ -1144,11 +1144,15 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the captures although the writes
 
 namespace {
 
-// An export slow enough to be under way until it is told to stop, which calls onEnd on the
-// exporter's thread when it ends.
+// An export slow enough to be under way until it is told to stop. On the exporter's thread it
+// sets writing at its first packet and calls onEnd when it ends.
 class SlowWriter final : public tapeloop::VideoFileWriter {
 public:
-	explicit SlowWriter(std::function<void()> onEnd) : onEnd_(std::move(onEnd)) {}
+	SlowWriter(std::atomic<bool> &writing, std::function<void()> onEnd)
+		: writing_(writing),
+		  onEnd_(std::move(onEnd))
+	{
+	}
 	~SlowWriter() override { onEnd_(); }
 
 	void open(const fs::path &path, const tapeloop::Gop &) override
@@ -1159,11 +1163,13 @@ public:
 	bool fits(const tapeloop::Gop &) const override { return true; }
 	void write(const tapeloop::Gop &, size_t, tapeloop::Nanoseconds) override
 	{
+		writing_ = true;
 		std::this_thread::sleep_for(200ms);
 	}
 	void finish() override {}
 
 private:
+	std::atomic<bool> &writing_;
 	std::function<void()> onEnd_;
 };
 
@@ -1177,9 +1183,10 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the exports before it waits for 
 	FakeHost host;
 	const CaptureManager *closing = nullptr;
 	uint64_t queued = 0;
+	std::atomic<bool> writing = false;
 	std::optional<ReplayState> atEnd;
 	CaptureManager manager(host, [&] {
-		return std::make_unique<SlowWriter>([&] { atEnd = closing->library().find(queued)->state; });
+		return std::make_unique<SlowWriter>(writing, [&] { atEnd = closing->library().find(queued)->state; });
 	});
 	closing = &manager;
 	BufferSettings settings = selecting(uuid);
@@ -1190,7 +1197,9 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing stops the exports before it waits for 
 	const uint64_t exported = manager.captureReplay();
 	manager.finishWrites();
 	REQUIRE(manager.exportReplay(exported, ExportFormat::Mp4));
-	REQUIRE(waitFor([&] { return manager.exports().front().state == ExportStatus::State::Running; }, 5s));
+	// The export shows as running before its writer is made, and one stopped in between
+	// makes none.
+	REQUIRE(waitFor([&] { return writing.load(); }, 5s));
 	queued = manager.captureReplay();
 	REQUIRE(queued != 0);
 

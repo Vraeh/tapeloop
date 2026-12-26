@@ -1625,6 +1625,49 @@ TEST_CASE("DecodePlanner does not take an unavailable GOP for a pass that failed
 	}
 }
 
+TEST_CASE("DecodePlanner carries a pass on around an unavailable GOP while the decoder holds a frame back")
+{
+	FakeDecoder decoder = makeDecoder(1);
+	DecodePlanner planner(decoder, pacedConfig());
+	auto owned = std::make_unique<CopiedGops>(makeClip({{VideoCodec::H264, {1}, 3}}));
+	CopiedGops &gops = *owned;
+	gops.unavailable = {0, 2};
+	planner.load(std::move(owned));
+
+	// Frame 5 of the middle GOP is still inside the decoder while the GOP before cannot be
+	// read ahead, more often than a GOP the decoder refuses is tried.
+	REQUIRE(shows(planner, decoder, kGopLength + 4));
+	REQUIRE(planner.work().packetsSent == 6);
+	for (int i = 0; i < 5; ++i) {
+		CHECK(planner.prefetch(PlayDirection::Backward) == DecodeStatus::InvalidData);
+		testTime += tapeloop::kGopRetryInterval;
+	}
+	CHECK(gops.reads[0] == 5);
+	CHECK(shows(planner, decoder, kGopLength + 5));
+	CHECK(planner.work().packetsSent == 7);
+
+	// Frame 6 is inside while the GOP after cannot be read.
+	for (int i = 0; i < 5; ++i) {
+		CHECK(planner.frameAt(timeOf(2 * kGopLength)).retryAt);
+		testTime += tapeloop::kGopRetryInterval;
+	}
+	CHECK(gops.reads[2] == 5);
+	CHECK(shows(planner, decoder, kGopLength + 6));
+	CHECK(planner.work().packetsSent == 8);
+	CHECK(planner.work().resets == 0);
+
+	// Frame 7 is inside when the GOP after starts at last, and is not taken for one of its own.
+	gops.unavailable.clear();
+	const uint64_t received = planner.work().framesReceived;
+	CHECK(shows(planner, decoder, 2 * kGopLength));
+	CHECK(planner.work().framesReceived == received + 1);
+	CHECK(planner.work().packetsSent == 8 + 2);
+	CHECK(planner.work().resets == 1);
+	CHECK(shows(planner, decoder, 2 * kGopLength + 1));
+	CHECK(shows(planner, decoder, kGopLength - 1));
+	CHECK(shows(planner, decoder, kGopLength + 7));
+}
+
 TEST_CASE("DecodePlanner gives up on a refused GOP though a read fails between its passes")
 {
 	FakeDecoder decoder = makeDecoder();

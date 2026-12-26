@@ -44,6 +44,7 @@ using namespace std::chrono_literals;
 using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
+using tapeloop::DecodeFallback;
 using tapeloop::DecodeStatus;
 using tapeloop::FrameMemory;
 using tapeloop::GopFailure;
@@ -324,7 +325,8 @@ public:
 	bool prepare(uint32_t width, uint32_t height) noexcept override
 	{
 		++prepares;
-		if (refuse) {
+		refused_ = refuse;
+		if (refuse != DecodeFallback::None) {
 			return false;
 		}
 		if (luma_ && width == width_ && height == height_) {
@@ -351,6 +353,8 @@ public:
 		++generation_;
 		return true;
 	}
+
+	DecodeFallback refusal() const noexcept override { return refused_; }
 
 	bool publish(const Picture &picture, Tag tag) noexcept override
 	{
@@ -432,8 +436,15 @@ public:
 		generation_ += 2;
 	}
 
-	// The graphics thread's.
-	bool refuse = false;
+	// Refuses every prepare(), and says so before the first.
+	void refuseFromTheStart(DecodeFallback reason) noexcept
+	{
+		refuse = reason;
+		refused_ = reason;
+	}
+
+	// The graphics thread's, with what prepare() refuses.
+	DecodeFallback refuse = DecodeFallback::None;
 	int prepares = 0;
 	// The decoding thread's.
 	std::atomic<size_t> publishes{0};
@@ -471,6 +482,7 @@ private:
 	int ready_ = -1;
 	int drawing_ = -1;
 	uint64_t generation_ = 0;
+	DecodeFallback refused_ = DecodeFallback::None;
 };
 
 // Passes every call to the GpuPictures it wraps, and once asked holds the next draw()
@@ -482,6 +494,7 @@ public:
 	explicit HeldDraw(GpuPictures &pictures) : pictures_(pictures) {}
 
 	bool prepare(uint32_t width, uint32_t height) noexcept override { return pictures_.prepare(width, height); }
+	DecodeFallback refusal() const noexcept override { return pictures_.refusal(); }
 	bool publish(const Picture &picture, Tag tag) noexcept override { return pictures_.publish(picture, tag); }
 	std::optional<Tag> latch() noexcept override { return pictures_.latch(); }
 	uint64_t generation() const noexcept override { return pictures_.generation(); }
@@ -1692,7 +1705,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player decodes on its own thread once sta
 	for (const auto &[onGpu, refused] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}}) {
 		CAPTURE(onGpu, refused);
 		FakeGpuPictures gpu;
-		gpu.refuse = refused;
+		gpu.refuse = refused ? DecodeFallback::TexturesFailed : DecodeFallback::None;
 		GpuMeter meter;
 		ReplayPlayer player(onGpu ? GpuDecoder::factory(meter) : ReplayPlayer::DecoderFactory(makeDecoder), {},
 				    onGpu ? &gpu : nullptr);
@@ -1881,6 +1894,101 @@ TEST_CASE_METHOD(ObsFixture, "a replay player switches between pictures in memor
 	CHECK(checkTick(screen, blind, expected).frame == 4);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay player says why its pictures are decoded in memory", "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	Screen screen;
+
+	// Refused by the GpuPictures: nothing to say until a picture is drawn from memory,
+	// and the same from then on.
+	for (const DecodeFallback reason : {DecodeFallback::NoSharedTextures, DecodeFallback::TexturesFailed}) {
+		CAPTURE(static_cast<int>(reason));
+		FakeGpuPictures gpu;
+		gpu.refuse = reason;
+		GpuMeter meter;
+		const LogCounter said("The graphics card did not decode a replay");
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		Screen::decodeAll(player);
+		CHECK_FALSE(screen.draw(player).drawn);
+		CHECK(player.state().fallback == DecodeFallback::None);
+		Screen::decodeAll(player);
+		CHECK(screen.draw(player).drawn);
+		CHECK(player.state().fallback == reason);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		CHECK(player.state().fallback == reason);
+		checkTick(screen, player, expected, 0ns);
+		CHECK(player.state().fallback == reason);
+		CHECK(said.lines == 0);
+	}
+
+	// Decoded in memory though asked for on the GPU. It stays through a load, until a
+	// picture comes on the GPU.
+	{
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		meter.onGpu = false;
+		const LogCounter said("The graphics card did not decode a replay");
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		CHECK(player.state().fallback == DecodeFallback::None);
+		showFirst(screen, player, expected, false);
+		CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
+		player.step(1);
+		checkTick(screen, player, expected);
+		CHECK(said.lines == 1);
+
+		meter.onGpu = true;
+		REQUIRE(player.load(gopsOf(clip)));
+		player.tick(0ns);
+		CHECK_FALSE(screen.draw(player).drawn);
+		CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
+		showFirst(screen, player, expected, true);
+		CHECK(player.state().fallback == DecodeFallback::None);
+
+		meter.onGpu = false;
+		player.step(1);
+		checkTick(screen, player, expected);
+		CHECK(player.state().fallback == DecodeFallback::NotDecodedOnGpu);
+		CHECK(said.lines == 1);
+	}
+
+	// The same where the GpuPictures can take none, which is then the reason: the graphics
+	// card was not asked.
+	{
+		FakeGpuPictures gpu;
+		gpu.refuseFromTheStart(DecodeFallback::NoSharedTextures);
+		GpuMeter meter;
+		meter.onGpu = false;
+		const LogCounter blamed("The graphics card did not decode a replay");
+		const LogCounter said("cannot share pictures with the decoder");
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		CHECK(player.state().fallback == DecodeFallback::None);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, false);
+		CHECK(player.state().fallback == DecodeFallback::NoSharedTextures);
+		player.step(1);
+		checkTick(screen, player, expected);
+		CHECK(player.state().fallback == DecodeFallback::NoSharedTextures);
+		CHECK(gpu.prepares == 0);
+		CHECK(said.lines == 1);
+		CHECK(blamed.lines == 0);
+	}
+
+	// Without GpuPictures there is no better path to miss.
+	GpuMeter meter;
+	const LogCounter said("The graphics card did not decode a replay");
+	ReplayPlayer player(GpuDecoder::factory(meter));
+	REQUIRE(player.load(gopsOf(clip)));
+	showFirst(screen, player, expected, false);
+	CHECK(player.state().fallback == DecodeFallback::None);
+	CHECK(said.lines == 0);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay player shows no picture on the GPU of the clip before", "[obs][player]")
 {
 	const Clip clip = captureClip(4);
@@ -2026,7 +2134,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player whose GPU pictures cannot be prepa
 
 	Screen screen;
 	FakeGpuPictures gpu;
-	gpu.refuse = true;
+	gpu.refuse = DecodeFallback::TexturesFailed;
 	GpuMeter meter;
 	const LogCounter said("so it decodes them in memory from now on");
 	ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
@@ -2048,7 +2156,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player whose GPU pictures cannot be prepa
 	CHECK(meter.memoryDecoders == 1);
 
 	// The GpuPictures is not prepared again, even once it could be.
-	gpu.refuse = false;
+	gpu.refuse = DecodeFallback::None;
 	const size_t last = starts[0] + 2;
 	for (size_t frame = 3; frame <= last; ++frame) {
 		player.step(1);
@@ -2125,7 +2233,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay player bounds its decoded cache by the me
 		// And the decoder made in place of one whose pictures cannot be shown on the GPU,
 		// with the size the clip was loaded with.
 		FakeGpuPictures refusing;
-		refusing.refuse = true;
+		refusing.refuse = DecodeFallback::TexturesFailed;
 		ReplayPlayer player(GpuDecoder::factory(meter), discrete, &refusing);
 		player.setCacheSize(1024);
 		REQUIRE(player.load(gopsOf(clip)));
