@@ -346,9 +346,11 @@ audio received from" and its name, until audio comes. That can be normal: a medi
 sends nothing while it is stopped or paused, for instance. A muted source does not cause
 it. See "On air" in [troubleshooting](troubleshooting.md#on-air).
 
-If the source you chose is no longer in OBS, Tapeloop keeps the choice, the list shows it
-as "(not found)" and the dock says that no audio is received from it while the buffers
-run. On macOS the list is disabled and the dock shows neither message.
+If the source you chose is no longer in OBS, Tapeloop takes the one with audio that has
+the same name, as when you disable an audio device and enable it again. If there is none,
+or more than one, it keeps the choice, the list shows it as "(not found)" and the dock
+says that no audio is received from it while the buffers run. On macOS the list is
+disabled and the dock shows neither message.
 
 ## Export
 

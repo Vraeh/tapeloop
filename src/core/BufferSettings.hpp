@@ -223,8 +223,8 @@ struct SourceIdentity {
 
 // The same source again for replay audio: when `sources` does not have the UUID chosen,
 // the one input with audio that has its name is chosen instead. When none has it, or more
-// than one does, the choice stays as it is, so that it can be shown as missing and found
-// at a later load. Returns whether it changed.
+// than one does, the choice stays as it is, so that it can be shown as missing and looked
+// for again. Returns whether it changed.
 bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources);
 
 // A duplicated scene collection gives every source a new UUID. The settings saved for a

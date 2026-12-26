@@ -148,11 +148,11 @@ one would keep the device open.
 So a source can be on its way out while the callback is on it. libobs destroys sources
 one after another on a thread of its own, and one that is slow to close holds up those
 behind it: the UI thread never waits for that. AudioCapture and the source's `destroy`
-signal share a small block with the pointer to the source and a mutex. libobs frees
-nothing of a source before its signal comes back, and the signal clears the pointer under
-the mutex, so with the mutex held and the pointer set the callback can come off a source
-that has no reference left. The ring and the thread then end at once. The block stays
-until the signal has come, which can be after AudioCapture is gone.
+signal share a small block with the pointer to the source and a mutex. libobs keeps the
+source and its mutexes until its signal comes back, and the signal clears the pointer
+under the mutex, so with the mutex held and the pointer set the callback can come off a
+source that has no reference left. The ring and the thread then end at once. The block
+stays until the signal has come, which can be after AudioCapture is gone.
 
 The dock says when nothing has come from the chosen source for five seconds. The
 CaptureManager keeps when it began to wait for that source: when the buffers started or,

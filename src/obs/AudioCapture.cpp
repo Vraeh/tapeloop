@@ -115,8 +115,9 @@ void AudioCapture::leave() noexcept
 		return;
 	}
 	{
-		// Without a reference left the source can still be running its callbacks. It is
-		// whole until its destroy signal comes back, which needs this lock.
+		// Without a reference left the source can still be running its callbacks. libobs
+		// keeps it and its mutexes until its destroy signal comes back, which needs this
+		// lock.
 		const std::lock_guard lock(attachment_->mutex);
 		if (attachment_->source) {
 			obs_source_remove_audio_capture_callback(attachment_->source, captureAudio, &thread_->ring());

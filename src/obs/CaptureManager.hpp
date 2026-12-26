@@ -185,8 +185,8 @@ public:
 	// Loading finds a source whose UUID changed, as every UUID does in a duplicated
 	// collection, by its saved name (see matchReplayAudioByName and
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
-	// settings. The dock's list keeps only sources the collection has, found the same
-	// way.
+	// settings. poll() goes on looking for the one chosen for replay audio. The dock's
+	// list keeps only sources the collection has, found the same way.
 	void save(obs_data_t *collection) const;
 	void load(obs_data_t *collection);
 
