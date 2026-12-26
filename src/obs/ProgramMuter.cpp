@@ -8,6 +8,7 @@
 
 #include <util/base.h>
 
+#include <algorithm>
 #include <iterator>
 #include <new>
 #include <utility>
@@ -178,6 +179,9 @@ void ProgramMuter::poll() noexcept
 		tellNotices();
 		logChanges();
 	}
+	// After a crash the load would open what the user has muted since.
+	saveNeeded_ = saveNeeded_ || std::any_of(journaled_.begin(), journaled_.end(),
+						 [&](const std::string &uuid) { return !policy_.holds(uuid); });
 	askForSave();
 }
 
@@ -189,6 +193,7 @@ void ProgramMuter::save(obs_data_t *collection) noexcept
 		obs_data_set_array(collection, kMutedKey, unread_);
 		return;
 	}
+	std::vector<std::string> journaled;
 	try {
 		const OBSDataArrayAutoRelease entries = obs_data_array_create();
 		for (const MuteJournalEntry &held : policy_.journal()) {
@@ -196,6 +201,7 @@ void ProgramMuter::save(obs_data_t *collection) noexcept
 			obs_data_set_string(entry, kUuidKey, held.uuid.c_str());
 			obs_data_set_string(entry, kNameKey, held.name.c_str());
 			obs_data_array_push_back(entries, entry);
+			journaled.push_back(held.uuid);
 		}
 		// Empty too: OBS can hand over the data it loaded, with the journal of then in it.
 		obs_data_set_array(collection, kMutedKey, entries);
@@ -205,6 +211,7 @@ void ProgramMuter::save(obs_data_t *collection) noexcept
 		return;
 	}
 	policy_.saved();
+	journaled_.swap(journaled);
 	saveNeeded_ = false;
 }
 
@@ -222,6 +229,7 @@ void ProgramMuter::release() noexcept
 {
 	onAir_ = false;
 	unread_ = nullptr;
+	journaled_.clear();
 	saveNeeded_ = false;
 	// Each waits for a handler that is running, and none runs after it.
 	stopHearingProgram();

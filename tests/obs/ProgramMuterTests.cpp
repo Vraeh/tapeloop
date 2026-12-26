@@ -1543,6 +1543,71 @@ TEST_CASE_METHOD(ObsFixture, "a change made while OBS saves is not lost in a cra
 	CHECK(muted() == Names{});
 }
 
+TEST_CASE_METHOD(ObsFixture, "a source the user mutes on air stays muted after a crash", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	CollectionFile file;
+	{
+		const Match match;
+		const OBSSourceAutoRelease late = silence("Late");
+		int saves = 0;
+		ProgramMuter muter(kAirChannel, [&] { ++saves; });
+		const auto takeOver = [&](obs_source_t *source) {
+			doOn(anotherThread, [&] {
+				obs_source_set_muted(source, false);
+				obs_source_set_muted(source, true);
+			});
+		};
+		muter.start();
+		SECTION("before the save")
+		{
+			takeOver(match.camera);
+			ui.runPasses();
+			file.save(muter);
+		}
+		SECTION("after it")
+		{
+			file.save(muter);
+			REQUIRE(journalIn(file.data()) == Names{"Camera", "Desktop", "Guest"});
+			muter.poll();
+			REQUIRE(saves == 0);
+			takeOver(match.camera);
+			ui.runPasses();
+			muter.poll();
+			muter.poll();
+			CHECK(saves == 2);
+			file.save(muter);
+		}
+		SECTION("right before it, when nobody has said so yet")
+		{
+			takeOver(match.camera);
+			file.save(muter);
+			muter.poll();
+			CHECK(saves == 1);
+			file.save(muter);
+		}
+		CHECK(journalIn(file.data()) == Names{"Desktop", "Guest"});
+		saves = 0;
+		muter.poll();
+		CHECK(saves == 0);
+
+		// The file has it as theirs by now, or never had it as anything else.
+		takeOver(match.camera);
+		match.scene.add(late);
+		muter.poll();
+		REQUIRE(muted() == Names{"Camera", "Desktop", "Guest", "Late"});
+		takeOver(late);
+		muter.poll();
+		CHECK(saves == 0);
+	}
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == Names{"Camera"});
+}
+
 TEST_CASE_METHOD(ObsFixture, "a duplicated collection gives back what its original had muted", "[obs][mute]")
 {
 	const UiThread ui;

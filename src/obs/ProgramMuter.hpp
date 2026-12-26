@@ -59,7 +59,8 @@ public:
 	void programChanged() noexcept;
 	// Called every second or so. Between replays it only tells the changes that wait, reads
 	// again what load() could not and asks for the save that takes the mutes made here out
-	// of the collection's file.
+	// of the collection's file. During one it also asks for the save after which the file no
+	// longer names a source that the user took over.
 	void poll() noexcept;
 	// Writes what is held muted. OBS calls back to save after it has written the sources,
 	// so the two go together.
@@ -125,6 +126,9 @@ private:
 	bool onAir_ = false;
 	// What the collection's file says was muted, until the policy has it.
 	OBSDataArrayAutoRelease unread_;
+	// The UUIDs in the journal of the last save, to tell when it names one that is no longer
+	// held.
+	std::vector<std::string> journaled_;
 	// The file has mutes that were given back, or a journal that is not the one of now.
 	bool saveNeeded_ = false;
 	// By UUID.

@@ -170,6 +170,8 @@ public:
 	std::vector<MuteJournalEntry> journal() const;
 	// The collection was saved with the journal as it is now.
 	void saved();
+	// Whether the source is muted here and still to be given back.
+	bool holds(const std::string &uuid) const noexcept { return held_.contains(uuid); }
 
 private:
 	struct MutedSource {

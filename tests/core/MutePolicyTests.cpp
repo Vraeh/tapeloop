@@ -1008,6 +1008,20 @@ TEST_CASE("a private copy of a source renamed since its mute is given back")
 	CHECK(program.sources.calls == Calls{"-a", "-copy"});
 }
 
+TEST_CASE("a source is held until it is given back or someone else changes its mute")
+{
+	Program program;
+	CHECK_FALSE(program.mute.holds("a"));
+	program.mute.start(program.sources.walk({"a", "b"}));
+	CHECK(program.mute.holds("a"));
+	CHECK_FALSE(program.mute.holds("c"));
+	program.changeOutside("a", true);
+	CHECK_FALSE(program.mute.holds("a"));
+	CHECK(program.mute.holds("b"));
+	program.mute.restore({});
+	CHECK_FALSE(program.mute.holds("b"));
+}
+
 TEST_CASE("the journal has the names of when it is asked for")
 {
 	Program program;

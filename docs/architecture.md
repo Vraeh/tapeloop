@@ -429,7 +429,10 @@ mutes what went live meanwhile. The AirComposition says when the program returns
 way back starts or as the replay is cut for any reason, and the muter then gives back
 what it muted, but for what someone else muted or unmuted meanwhile. OBS saves the
 sources muted here as muted, so the scene collection says which ones they are, under
-`tapeloop_muted`, and loading it gives back what a crash left muted.
+`tapeloop_muted`, and loading it gives back what a crash left muted. When the user takes
+over a source that the last save named there, the muter asks for another save, so that a
+crash does not undo what they did. The sources of that list still muted at the load are
+opened, also when somebody muted them on purpose in a run without the plugin.
 
 What the sequence answers, all on the UI thread:
 
