@@ -81,6 +81,7 @@ target_sources(
     core/NalUnitWriter.hpp
     core/ParameterSetsTests.cpp
     core/PlayheadTests.cpp
+    core/RawAudioRingTests.cpp
     core/ReplayExportTests.cpp
     core/ReplayFormatTests.cpp
     core/ReplayLibraryTests.cpp

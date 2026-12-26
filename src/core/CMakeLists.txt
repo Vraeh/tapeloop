@@ -53,6 +53,8 @@ target_sources(
     ParameterSets.hpp
     Playhead.cpp
     Playhead.hpp
+    RawAudioRing.cpp
+    RawAudioRing.hpp
     ReplayExport.cpp
     ReplayExport.hpp
     ReplayFormat.cpp
