@@ -88,10 +88,11 @@ on it:
 - the dock's player picture, an `obs_display` that draws the replay source;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
-  removed sources, collects the store's results and lets the library forget what the
-  buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
-  its end and for the store to end a read. The AirComposition's, while it is on the
-  channel, watches for what its signals noted and the deadline of a part;
+  removed sources, looks for the replay audio source if OBS did not have it, collects
+  the store's results and lets the library forget what the buffers no longer hold. The
+  SequencePlayer's watches for the clip on air to reach its end and for the store to
+  end a read. The AirComposition's, while it is on the channel, watches for what its
+  signals noted and the deadline of a part;
 - a callback of each of those two after libobs has drawn the program, which hands what
   their ticks saw of the part on air to the UI thread.
 
@@ -123,6 +124,27 @@ its output both own, has the atomic flags and the pointer to the buffer; its mut
 the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
 the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
 eviction never invalidates a clip.
+
+### The replay audio source's thread and the audio thread
+
+While the buffers run, AudioCapture has a capture callback on the source chosen for the
+replay audio. libobs calls it with each packet of the source, on whatever thread the
+source sends its audio from, and with three of the source's mutexes held. So it only
+asks libobs for where the source's audio buffer starts, its sync offset and the time,
+copies the packet into a ring and returns: it takes no lock and never allocates, waits
+or logs.
+
+An AudioThread owns the ring. Every 20 ms its thread empties it and has the AudioClock
+work out when the program plays each packet. The ring has one writer and one reader and
+needs no lock. A change of source, or the source going away, keeps the thread and the
+ring. They end when the buffers stop, no source is chosen or the collection goes.
+
+The callback is put on and taken off on the UI thread, and taking it off waits for one
+that is running. Everything ends in the same order: the callback comes off, the thread
+ends, and the source is forgotten. AudioCapture keeps only a weak reference, because OBS
+lets go of a global audio device that is switched off without removing it, and a strong
+one would keep the device open. The source's `destroy` signal, which comes on a thread
+of libobs, sets an atomic flag to say that its callback cannot run any more.
 
 ### The store's two threads
 
@@ -180,8 +202,9 @@ the UI thread for it from the graphics thread. The handlers make no libobs call 
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
-The plugin runs no code on libobs's audio thread: the capture views mix no audio and
-the plugin registers no audio processing.
+The plugin runs no code on libobs's audio thread, the one that mixes: the capture views
+mix no audio, the plugin registers no audio processing, and the replay audio is taken on
+the thread of its source.
 
 ## Buffers and storage
 
@@ -422,7 +445,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops, the one of the audio included, and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |

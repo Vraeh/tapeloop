@@ -10,6 +10,7 @@
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
 #include "core/ViewMemory.hpp"
+#include "obs/AudioCapture.hpp"
 #include "obs/SourceCapture.hpp"
 
 #include <obs.hpp>
@@ -136,7 +137,7 @@ public:
 	// buffers run start at once and unselected ones stop and free their buffer, and
 	// activation off air reaches running captures at once; any other change reaches a
 	// capture at its next start. The source replay audio comes from is no capture's
-	// setting: changing it leaves them all as they are.
+	// setting: changing it leaves them all as they are, and only moves the audio captured.
 	void setSettings(BufferSettings settings);
 	// An edit of the dock's list alone, saved as setSettings() saves.
 	void setSequence(std::vector<SequenceEntry> sequence);
@@ -174,7 +175,8 @@ public:
 	// keeping their buffers, retries selected sources that had no size, were not found,
 	// were too large or wait for video memory, catches up with output changes the frontend
 	// did not report, takes in what the store did, follows a new name of the replay audio
-	// source, and lets the library forget the frames of replays the buffers no longer hold.
+	// source, finds it again by its name and captures its audio once it is there, and lets
+	// the library forget the frames of replays the buffers no longer hold.
 	// Meant to run every second or so.
 	void poll();
 
@@ -191,6 +193,9 @@ public:
 	SourceStatus status(const std::string &uuid) const;
 	// Null when the source has no buffer.
 	const SourceBuffer *buffer(const std::string &uuid) const;
+	// Of the audio captured for the replays since the buffers started. Empty while nothing
+	// has been.
+	std::optional<AudioIntakeStats> replayAudioStats() const noexcept { return audio_.stats(); }
 
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer
@@ -347,6 +352,9 @@ private:
 	void updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source);
 	void releaseAll();
 	void followOutputs();
+	// Has the audio captured be that of the chosen source, or none while the buffers are
+	// stopped, no source is chosen or OBS does not have it.
+	void followReplayAudio();
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
 	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
 					 Nanoseconds now);
@@ -378,6 +386,7 @@ private:
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;
 	std::map<std::string, std::unique_ptr<Entry>> entries_;
+	AudioCapture audio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
 	std::map<std::string, std::string> savedNames_;

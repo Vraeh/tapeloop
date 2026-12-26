@@ -79,14 +79,25 @@ OBSSourceAutoRelease sourceByUuid(const std::string &uuid)
 	return obs_get_source_by_uuid(uuid.c_str());
 }
 
-// Follows a rename in OBS. A source OBS does not have keeps the name it had.
-void updateName(ReplayAudioSource &chosen)
+// Follows a rename in OBS. False for a source OBS does not have, which keeps the name it had.
+bool updateName(ReplayAudioSource &chosen)
 {
 	OBSSourceAutoRelease source = sourceByUuid(chosen.uuid);
-	if (source) {
-		const char *name = obs_source_get_name(source);
-		chosen.name = name ? name : "";
+	if (!source) {
+		return false;
 	}
+	const char *name = obs_source_get_name(source);
+	chosen.name = name ? name : "";
+	return true;
+}
+
+// Finds the source again by its name once its UUID is gone, and its name as it is now.
+void findAgain(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &inputs)
+{
+	if (matchReplayAudioByName(chosen, inputs)) {
+		blog(LOG_INFO, "[tapeloop] Found the replay audio source '%s' again by its name", chosen.name.c_str());
+	}
+	updateName(chosen);
 }
 
 // Sources that restart, unpause or refresh when they become active. Holding one active
@@ -293,8 +304,13 @@ void CaptureManager::poll()
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
-	// Once the source is gone its name can no longer be asked for.
-	updateName(settings_.replayAudio);
+	// Once the source is gone its name can no longer be asked for. A global audio device
+	// switched off and on again comes back with that name and another UUID.
+	if (!updateName(settings_.replayAudio) && settings_.replayAudio.chosen()) {
+		std::vector<SourceIdentity> inputs;
+		obs_enum_sources(addInput, &inputs);
+		findAgain(settings_.replayAudio, inputs);
+	}
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		if (it->second->removed) {
@@ -320,6 +336,7 @@ void CaptureManager::poll()
 	if (!lifecycle_.running()) {
 		return;
 	}
+	followReplayAudio();
 
 	std::optional<std::vector<EncoderInfo>> candidates;
 	roundRoom_.reset();
@@ -422,11 +439,7 @@ void CaptureManager::load(obs_data_t *collection)
 
 	std::vector<SourceIdentity> inputs;
 	obs_enum_sources(addInput, &inputs);
-	if (matchReplayAudioByName(settings.replayAudio, inputs)) {
-		blog(LOG_INFO, "[tapeloop] Found the replay audio source '%s' again by its name",
-		     settings.replayAudio.name.c_str());
-	}
-	updateName(settings.replayAudio);
+	findAgain(settings.replayAudio, inputs);
 	for (const auto &move : matchSourcesByName(settings, savedNames_, inputs)) {
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());
@@ -815,6 +828,7 @@ void CaptureManager::reconcile()
 		}
 	}
 	wasRunning_ = lifecycle_.running();
+	followReplayAudio();
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		const auto source = settings_.sources.find(it->first);
@@ -1237,6 +1251,7 @@ void CaptureManager::Activation::reset() noexcept
 
 void CaptureManager::releaseAll()
 {
+	audio_.stop();
 	for (auto &[uuid, entry] : entries_) {
 		stop(uuid, *entry);
 	}
@@ -1253,6 +1268,16 @@ void CaptureManager::followOutputs()
 	if (recording != lifecycle_.recording()) {
 		onRecording(recording);
 	}
+}
+
+void CaptureManager::followReplayAudio()
+{
+	if (!kReplayAudioSupported || !lifecycle_.running() || !settings_.replayAudio.chosen()) {
+		audio_.stop();
+		return;
+	}
+	OBSSourceAutoRelease source = sourceByUuid(settings_.replayAudio.uuid);
+	audio_.follow(source);
 }
 
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept
