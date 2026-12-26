@@ -13,6 +13,7 @@
 #include "obs/ObsEncoders.hpp"
 #include "obs/RenderAdapter.hpp"
 #include "obs/SettingsData.hpp"
+#include "obs/SourceLookup.hpp"
 
 #include <obs.hpp>
 #include <util/base.h>
@@ -64,17 +65,6 @@ bool addInput(void *param, obs_source_t *source) noexcept
 		return false;
 	}
 	return true;
-}
-
-// libobs reads a whole UUID's length from the key it is given, whatever the key's own
-// length, and gives sources UUIDs of that length only. Saved settings can hold any
-// string, so a key of another length is a source not found.
-OBSSourceAutoRelease sourceByUuid(const std::string &uuid)
-{
-	if (uuid.size() != UUID_STR_LENGTH) {
-		return nullptr;
-	}
-	return obs_get_source_by_uuid(uuid.c_str());
 }
 
 // Sources that restart, unpause or refresh when they become active. Holding one active

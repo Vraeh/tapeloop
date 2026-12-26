@@ -24,6 +24,8 @@ target_sources(
     PictureRenderer.hpp
     ProfileHotkeys.cpp
     ProfileHotkeys.hpp
+    ProgramMuter.cpp
+    ProgramMuter.hpp
     ProgramWalk.cpp
     ProgramWalk.hpp
     RenderAdapter.cpp
@@ -42,6 +44,8 @@ target_sources(
     SourceCapture.hpp
     SourceDisplay.cpp
     SourceDisplay.hpp
+    SourceLookup.cpp
+    SourceLookup.hpp
     ViewRehearsal.cpp
     ViewRehearsal.hpp
 )

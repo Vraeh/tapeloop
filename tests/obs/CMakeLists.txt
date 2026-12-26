@@ -149,6 +149,9 @@ target_sources(
     PlayerClips.hpp
     PlayerTests.cpp
     ProfileHotkeyTests.cpp
+    ProgramMuterTests.cpp
+    ProgramScenes.cpp
+    ProgramScenes.hpp
     ProgramWalkTests.cpp
     ReplaySourceTests.cpp
     SequencePlayerTests.cpp

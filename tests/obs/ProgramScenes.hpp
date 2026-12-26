@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
+
+#pragma once
+
+#include <obs.hpp>
+
+#include <cstdint>
+
+namespace tapeloop::test {
+
+// A scene of the user's, which OBS keeps until it is removed.
+class Scene {
+public:
+	explicit Scene(const char *name);
+	~Scene();
+
+	Scene(const Scene &) = delete;
+	Scene &operator=(const Scene &) = delete;
+	Scene(Scene &&) = delete;
+	Scene &operator=(Scene &&) = delete;
+
+	obs_source_t *source() const { return obs_scene_get_source(scene_); }
+	obs_sceneitem_t *add(obs_source_t *source) const { return obs_scene_add(scene_, source); }
+
+	// Puts the source in a group of the scene.
+	void addInGroup(const char *group, obs_source_t *source) const;
+
+private:
+	OBSSceneAutoRelease scene_;
+};
+
+// Shows a source on an output channel of OBS.
+class OnChannel {
+public:
+	OnChannel(uint32_t channel, obs_source_t *source);
+	~OnChannel();
+
+	OnChannel(const OnChannel &) = delete;
+	OnChannel &operator=(const OnChannel &) = delete;
+	OnChannel(OnChannel &&) = delete;
+	OnChannel &operator=(OnChannel &&) = delete;
+
+private:
+	uint32_t channel_;
+};
+
+// An input with audio only and no samples.
+OBSSourceAutoRelease silence(const char *name);
+
+} // namespace tapeloop::test

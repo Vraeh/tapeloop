@@ -3,6 +3,7 @@
 
 #include "../core/AllocationCounter.hpp"
 #include "ObsFixture.hpp"
+#include "ProgramScenes.hpp"
 #include "TestPattern.hpp"
 
 #include "obs/AirComposition.hpp"
@@ -25,10 +26,12 @@ using tapeloop::WalkedSource;
 using tapeloop::obs::kAirChannel;
 using tapeloop::obs::programSources;
 using tapeloop::obs::walkedSource;
-using tapeloop::test::kSilenceId;
 using tapeloop::test::kTestPatternId;
 using tapeloop::test::kToneId;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::OnChannel;
+using tapeloop::test::Scene;
+using tapeloop::test::silence;
 using tapeloop::test::waitFor;
 
 namespace {
@@ -73,47 +76,6 @@ void registerTransition()
 	obs_register_source(&info);
 }
 
-// A scene of the user's, which OBS keeps until it is removed.
-class Scene {
-public:
-	explicit Scene(const char *name) : scene_(obs_scene_create(name)) { REQUIRE(scene_); }
-	~Scene() { obs_source_remove(source()); }
-
-	Scene(const Scene &) = delete;
-	Scene &operator=(const Scene &) = delete;
-	Scene(Scene &&) = delete;
-	Scene &operator=(Scene &&) = delete;
-
-	obs_source_t *source() const { return obs_scene_get_source(scene_); }
-	obs_sceneitem_t *add(obs_source_t *source) const { return obs_scene_add(scene_, source); }
-
-	// Puts the source in a group of the scene.
-	void addInGroup(const char *group, obs_source_t *source) const
-	{
-		obs_sceneitem_group_add_item(obs_scene_add_group(scene_, group), add(source));
-	}
-
-private:
-	OBSSceneAutoRelease scene_;
-};
-
-class OnChannel {
-public:
-	OnChannel(uint32_t channel, obs_source_t *source) : channel_(channel)
-	{
-		obs_set_output_source(channel_, source);
-	}
-	~OnChannel() { obs_set_output_source(channel_, nullptr); }
-
-	OnChannel(const OnChannel &) = delete;
-	OnChannel &operator=(const OnChannel &) = delete;
-	OnChannel(OnChannel &&) = delete;
-	OnChannel &operator=(OnChannel &&) = delete;
-
-private:
-	uint32_t channel_;
-};
-
 // Holds a source active, as a capture does with a source that nothing shows.
 class HeldActive {
 public:
@@ -139,13 +101,6 @@ public:
 	GraphicsContext(GraphicsContext &&) = delete;
 	GraphicsContext &operator=(GraphicsContext &&) = delete;
 };
-
-OBSSourceAutoRelease silence(const char *name)
-{
-	OBSSourceAutoRelease source = obs_source_create(kSilenceId, name, nullptr, nullptr);
-	REQUIRE(source);
-	return source;
-}
 
 std::vector<WalkedSource> walk(uint32_t airChannel = kAirChannel)
 {
