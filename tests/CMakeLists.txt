@@ -57,6 +57,8 @@ target_sources(
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
     core/AudioClockTests.cpp
+    core/AudioEncoderTests.cpp
+    core/AudioRunTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
@@ -69,6 +71,7 @@ target_sources(
     core/DecodePlannerTests.cpp
     core/EncoderPolicyTests.cpp
     core/FailurePacerTests.cpp
+    core/FakeAudioEncoder.hpp
     core/FakeDecoder.hpp
     core/FifoWatchdog.hpp
     core/FileIoTests.cpp
