@@ -116,6 +116,15 @@ void ReplayPlayerState::cutShort() noexcept
 	}
 }
 
+std::string_view ReplayPlayerState::afterIntro() const noexcept
+{
+	if (phase_ != AirPhase::Intro) {
+		return {};
+	}
+	const std::optional<size_t> first = sequence_.nextShown(0, available_);
+	return first ? std::string_view(sequence_.entries()[*first].sourceKey) : std::string_view();
+}
+
 bool ReplayPlayerState::setRate(int32_t rate) noexcept
 {
 	if (rate < kMinRate || rate > kMaxRate) {

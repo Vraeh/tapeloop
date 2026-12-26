@@ -16,7 +16,7 @@ namespace tapeloop::obs {
 // Where the replay player puts pictures a decoder keeps on the GPU, which it cannot copy
 // into memory of its own, for render() to draw: SharedPictures on Direct3D 11. publish()
 // runs on the decoding thread; everything else inside the graphics context, on whichever
-// thread draws the player.
+// thread makes, ticks or draws the player.
 class GpuPictures {
 public:
 	// What a picture was published as, given back while it is the one on screen.
@@ -36,7 +36,8 @@ public:
 	GpuPictures &operator=(GpuPictures &&) = delete;
 
 	// Makes room for pictures of this size, if there is none yet. False when pictures of
-	// this size cannot be taken.
+	// this size cannot be taken. Whatever it returns, the picture on screen can be drawn
+	// until latch() switches to one published after this.
 	virtual bool prepare(uint32_t width, uint32_t height) noexcept = 0;
 	// Why the last prepare() gave false; None after one that gave true. Before the first,
 	// why every one will, where that is known from the start.
@@ -50,7 +51,8 @@ public:
 	// Draws the picture on screen. False when there is none.
 	virtual bool draw(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept = 0;
 	// Changes whenever the pictures published before are gone, as when the room for
-	// them is made again or the device they were on is rebuilt.
+	// them is made again, which leaves only the one on screen, or the device they were on
+	// is rebuilt, which leaves none.
 	virtual uint64_t generation() const noexcept = 0;
 };
 

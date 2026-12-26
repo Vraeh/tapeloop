@@ -96,13 +96,15 @@ SequencePlayer::SequencePlayer(const ReplayLibrary &library, ReplayStore &store)
 	if (source_) {
 		player_ = replayPlayer(source_);
 	}
+	obs_add_main_rendered_callback(handleRendered, this);
 	obs_add_tick_callback(handleTick, this);
 }
 
 SequencePlayer::~SequencePlayer()
 {
-	// Waits for a tick running now, after which no end is handed over.
+	// Each waits for a tick or a pass running now, after which nothing is handed over.
 	obs_remove_tick_callback(handleTick, this);
+	obs_remove_main_rendered_callback(handleRendered, this);
 	alive_.reset();
 	if (source_) {
 		obs_source_release(source_);
@@ -239,7 +241,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	anyLoaded_ = false;
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
-	// replay off air by the next tick at the latest, and only this press can say why.
+	// replay off air by the next pass at the latest, and only this press can say why.
 	if (!air_.channelFree()) {
 		refuseChannel(id);
 		return false;
@@ -374,7 +376,7 @@ void SequencePlayer::follow()
 		if (token_ != token) {
 			continue;
 		}
-		if (phase == AirPhase::Intro && carriedClip_ != 0) {
+		if (phase == AirPhase::Intro) {
 			continue;
 		}
 		carriedClip_ = 0;
@@ -383,6 +385,30 @@ void SequencePlayer::follow()
 	}
 	if (state_.phase() == AirPhase::Live) {
 		cueCurrent();
+	} else if (state_.phase() == AirPhase::Intro) {
+		carryFirst();
+	}
+}
+
+void SequencePlayer::carryFirst() noexcept
+{
+	const std::string_view first = state_.afterIntro();
+	if (first.empty() || (carriedClip_ != 0 && first == carriedSource_)) {
+		return;
+	}
+	std::string source;
+	try {
+		source = first;
+	} catch (const std::bad_alloc &) {
+		// It is loaded once the intro ends.
+		return;
+	}
+	carriedClip_ = load(source);
+	carriedSource_ = std::move(source);
+	if (carriedClip_ != 0) {
+		player_->setRate(state_.rate());
+	} else {
+		unloadClip();
 	}
 }
 
@@ -535,7 +561,7 @@ std::optional<std::string> SequencePlayer::firstShown() const
 	return std::nullopt;
 }
 
-uint64_t SequencePlayer::load(std::string_view sourceKey)
+uint64_t SequencePlayer::load(std::string_view sourceKey, UntilReady untilReady)
 {
 	if (!player_ || !index_ || !files_) {
 		return 0;
@@ -558,7 +584,7 @@ uint64_t SequencePlayer::load(std::string_view sourceKey)
 		} catch (const std::bad_alloc &) {
 			return 0;
 		}
-		const uint64_t clip = player_->load(std::move(gops));
+		const uint64_t clip = player_->load(std::move(gops), untilReady);
 		if (clip != 0) {
 			loaded_ = std::move(loading);
 		}
@@ -585,7 +611,11 @@ uint64_t SequencePlayer::playbackBytes() const
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)
 {
-	const uint64_t clip = load(sourceKey);
+	// With a source of this replay on air already, its last picture stays until this one
+	// has one to show, or the program would show through. The first source has none before
+	// it but those of whatever was loaded last, which must not show again.
+	const bool following = air_.shown() == AirPhase::Source;
+	const uint64_t clip = load(sourceKey, following ? UntilReady::HoldPicture : UntilReady::DrawNothing);
 	if (clip != 0) {
 		// The player keeps the speed and direction of the clip before; the sequence
 		// always plays forward.
@@ -667,6 +697,9 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 {
 	// Ticks run before the sources', so this sees the state of the frame before.
 	auto &self = *static_cast<SequencePlayer *>(data);
+	// Of the tick before, should libobs have drawn no pass since.
+	self.handOver();
+	// Nothing on air changes for a read, so this one does not wait for the pass.
 	const uint64_t reads = self.store_.readsDone();
 	if (reads != self.seenReads_ && self.queue(runRead, 0)) {
 		self.seenReads_ = reads;
@@ -679,7 +712,20 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 	self.seenClip_ = state.clip;
 	self.seenEnded_ = state.ended;
 	if (newEnd) {
-		self.queue(runEnded, state.clip);
+		self.endedClip_ = state.clip;
+	}
+}
+
+void SequencePlayer::handleRendered(void *data) noexcept
+{
+	static_cast<SequencePlayer *>(data)->handOver();
+}
+
+void SequencePlayer::handOver() noexcept
+{
+	// Should it fail, the next tick or pass tries again.
+	if (endedClip_ != 0 && queue(runEnded, endedClip_)) {
+		endedClip_ = 0;
 	}
 }
 

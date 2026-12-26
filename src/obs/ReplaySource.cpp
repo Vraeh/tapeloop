@@ -107,8 +107,8 @@ void tick(void *data, float seconds) noexcept
 void render(void *data, gs_effect_t *) noexcept
 {
 	auto &replay = *static_cast<ReplaySource *>(data);
-	// At the size of the frame drawn last, which is the size the source reports; before
-	// the first one that is zero, which draws a picture at its own size.
+	// At the size the source reports, which is what it was placed by. That is zero until a
+	// tick finds a picture to draw, and one that came since is drawn at its own size.
 	const PlayerState state = replay.player.state();
 	replay.player.render(replay.renderer, state.width, state.height);
 }

@@ -39,6 +39,7 @@
 #include <obs.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -114,24 +115,27 @@ using tapeloop::test::waitFor;
 namespace {
 
 // A replay just captured, with a clip of every source the GOPs given: the buffer's GOPs,
-// which the test holds, so nothing is read from disk.
+// which the test holds, so nothing is read from disk. The frames of each source are numbered
+// that many apart from those of the one before.
 class Captured {
 public:
-	Captured(ReplayLibrary &library, const std::vector<std::string> &keys, size_t gops) : gops_(makeGops(gops))
+	Captured(ReplayLibrary &library, const std::vector<std::string> &keys, size_t gops, int64_t apart = 0)
 	{
 		std::vector<tapeloop::CaptureSource> sources;
 		for (const std::string &key : keys) {
-			sources.push_back(sourceOf(key, gops_));
+			gops_.push_back(makeGops(gops, static_cast<int64_t>(gops_.size()) * apart));
+			sources.push_back(sourceOf(key, gops_.back()));
 		}
 		id_ = library.addCaptured(captureOf("unused", std::move(sources)), "Broadcast");
 		REQUIRE(id_ != 0);
 	}
 
 	uint64_t id() const noexcept { return id_; }
-	Nanoseconds lastFrame() const { return gops_.back()->lastTime(); }
+	// Of the first source.
+	Nanoseconds lastFrame() const { return gops_.front().back()->lastTime(); }
 
 private:
-	Gops gops_;
+	std::vector<Gops> gops_;
 	uint64_t id_ = 0;
 };
 
@@ -182,6 +186,257 @@ private:
 	std::atomic<int64_t> &newest_;
 	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
 };
+
+// How far apart the frames of the sources of a replay are numbered for a ColorDecoder.
+constexpr int64_t kColorApart = 1000;
+
+// Where the ColorDecoders of a test wait while it is closed. Waits are bounded, so that a
+// test gone wrong fails instead of hanging.
+class DecodeGate {
+public:
+	// Nothing is decoded of the sources from that one on, counting from zero.
+	void close(int64_t source) noexcept
+	{
+		const std::lock_guard lock(mutex_);
+		closedFrom_ = source;
+	}
+
+	void open() noexcept
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			closedFrom_.reset();
+		}
+		changed_.notify_all();
+	}
+
+	void pass(int64_t source) noexcept
+	{
+		std::unique_lock lock(mutex_);
+		changed_.wait_for(lock, 10s, [&] { return !closedFrom_ || source < *closedFrom_; });
+	}
+
+	void given(int64_t source) noexcept
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			++given_[static_cast<size_t>(source) % given_.size()];
+		}
+		changed_.notify_all();
+	}
+
+	// Waits until a player was given that many pictures of the source.
+	bool untilGiven(int64_t source, int pictures)
+	{
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, 10s, [&] { return given_[static_cast<size_t>(source)] >= pictures; });
+	}
+
+private:
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	std::optional<int64_t> closedFrom_;
+	std::array<int, 3> given_{};
+};
+
+// Decodes as a FakeDecoder does, into small pictures of one color for each source of the
+// replay: red for the first one, then green and blue.
+class ColorDecoder final : public PictureDecoder {
+public:
+	explicit ColorDecoder(DecodeGate &gate) : gate_(gate)
+	{
+		// In BT.709, limited range.
+		constexpr std::array<std::array<uint8_t, 3>, 3> kYuv{{{63, 102, 240}, {173, 42, 26}, {32, 240, 118}}};
+		for (size_t color = 0; color < kYuv.size(); ++color) {
+			luma_[color].fill(kYuv[color][0]);
+			for (size_t i = 0; i < chroma_[color].size(); ++i) {
+				chroma_[color][i] = kYuv[color][1 + i % 2];
+			}
+		}
+	}
+
+	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
+	{
+		return decoder_.open(codec, config);
+	}
+
+	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
+	{
+		gate_.pass(pts / kColorApart);
+		return decoder_.send(data, pts, dts);
+	}
+
+	DecodeStatus receive(DecodedFrame &frame) noexcept override { return decoder_.receive(frame); }
+	DecodeStatus flush() noexcept override { return decoder_.flush(); }
+	void reset() noexcept override { decoder_.reset(); }
+	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
+	void close() noexcept override { decoder_.close(); }
+
+	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override
+	{
+		gate_.given(frame.pts / kColorApart);
+		const auto color = static_cast<size_t>(frame.pts / kColorApart) % luma_.size();
+		Picture picture;
+		picture.width = kWidth;
+		picture.height = kHeight;
+		picture.matrix = tapeloop::decode::ColorMatrix::Bt709;
+		picture.layout = tapeloop::decode::PixelLayout::Nv12;
+		picture.planes = {luma_[color].data(), chroma_[color].data(), nullptr};
+		picture.strides = {kWidth, kWidth, 0};
+		return picture;
+	}
+
+private:
+	static constexpr uint32_t kWidth = 64;
+	static constexpr uint32_t kHeight = 36;
+
+	DecodeGate &gate_;
+	FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
+	std::array<std::array<uint8_t, size_t{kWidth} * kHeight>, 3> luma_{};
+	std::array<std::array<uint8_t, size_t{kWidth} * kHeight / 2>, 3> chroma_{};
+};
+
+// Notes, on the graphics thread, what each pass of libobs drew at that many pixels from
+// the top and the left of the canvas, once per pass and whatever it was: 1, 2 or 3 for the
+// source a picture of a ColorDecoder is of, i for an intro or outro, which the test pattern
+// stands in for, and - for nothing. Unless told otherwise it looks near the corner, which a
+// picture covers also where nothing fits it to the canvas.
+class PassWatch {
+public:
+	explicit PassWatch(const SequencePlayer &sequence, uint32_t at = 8) : player_(*sequence.player()), at_(at)
+	{
+		obs_add_main_rendered_callback(rendered, this);
+	}
+
+	~PassWatch()
+	{
+		obs_remove_main_rendered_callback(rendered, this);
+		obs_enter_graphics();
+		gs_stagesurface_destroy(stage_);
+		obs_leave_graphics();
+	}
+
+	PassWatch(const PassWatch &) = delete;
+	PassWatch &operator=(const PassWatch &) = delete;
+	PassWatch(PassWatch &&) = delete;
+	PassWatch &operator=(PassWatch &&) = delete;
+
+	// A letter for each pass so far.
+	std::string drawn() const
+	{
+		const std::lock_guard lock(mutex_);
+		return drawn_;
+	}
+
+	// Waits for the last pass to draw that.
+	bool untilDrawn(char what)
+	{
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, 10s, [&] { return !drawn_.empty() && drawn_.back() == what; });
+	}
+
+	// Waits for that many passes in a row in which the player held a clip loaded after that
+	// one, and returns what they drew, or nothing should they not come.
+	std::string afterClip(uint64_t clip, size_t passes)
+	{
+		std::unique_lock lock(mutex_);
+		after_ = clip;
+		afterDrawn_.clear();
+		changed_.wait_for(lock, 10s, [&] { return afterDrawn_.size() >= passes; });
+		return afterDrawn_.size() >= passes ? afterDrawn_ : std::string();
+	}
+
+private:
+	static void rendered(void *param) noexcept
+	{
+		auto &self = *static_cast<PassWatch *>(param);
+		const char drawn = self.read();
+		const uint64_t clip = self.player_.state().clip;
+		{
+			const std::lock_guard lock(self.mutex_);
+			self.drawn_ += drawn;
+			if (clip > self.after_) {
+				self.afterDrawn_ += drawn;
+			}
+		}
+		self.changed_.notify_all();
+	}
+
+	char read() noexcept
+	{
+		gs_texture_t *canvas = obs_get_main_texture();
+		if (!stage_) {
+			stage_ = gs_stagesurface_create(gs_texture_get_width(canvas), gs_texture_get_height(canvas),
+							gs_texture_get_color_format(canvas));
+		}
+		gs_stage_texture(stage_, canvas);
+		uint8_t *data = nullptr;
+		uint32_t stride = 0;
+		if (!gs_stagesurface_map(stage_, &data, &stride)) {
+			return '?';
+		}
+		// BGRA, as the canvas of an 8-bit output is.
+		const std::span<const uint8_t> pixel(data + size_t{at_} * stride + size_t{at_} * 4, 4);
+		const int blue = pixel[0];
+		const int green = pixel[1];
+		const int red = pixel[2];
+		gs_stagesurface_unmap(stage_);
+		constexpr int kClear = 100;
+		if (std::max({red, green, blue}) < 16) {
+			return '-';
+		}
+		if (red > green + kClear && red > blue + kClear) {
+			return '1';
+		}
+		if (green > red + kClear && green > blue + kClear) {
+			return '2';
+		}
+		if (blue > red + kClear && blue > green + kClear) {
+			return '3';
+		}
+		return 'i';
+	}
+
+	const tapeloop::obs::ReplayPlayer &player_;
+	const uint32_t at_;
+	// The graphics thread's.
+	gs_stagesurf_t *stage_ = nullptr;
+	mutable std::mutex mutex_;
+	std::condition_variable changed_;
+	std::string drawn_;
+	uint64_t after_ = UINT64_MAX;
+	std::string afterDrawn_;
+};
+
+// Gives the stand-in of an intro or outro something to draw.
+void setSize(obs_source_t *media)
+{
+	const OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "width", 320);
+	obs_data_set_int(settings, "height", 180);
+	obs_source_update(media, settings);
+}
+
+// Draws the replay source away from the canvas, as the mini player does.
+void drawOffAir(obs_source_t *source)
+{
+	obs_enter_graphics();
+	gs_texrender_t *target = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	if (gs_texrender_begin(target, 64, 36)) {
+		obs_source_video_render(source);
+		gs_texrender_end(target);
+	}
+	gs_texrender_destroy(target);
+	obs_leave_graphics();
+}
+
+// Whether nothing was drawn at some pass between the first and the last that drew.
+bool hasGap(const std::string &drawn)
+{
+	const size_t first = drawn.find_first_not_of('-');
+	const size_t last = drawn.find_last_not_of('-');
+	return first != std::string::npos && drawn.find('-', first) < last;
+}
 
 // Runs the UI thread's tasks until the condition holds, as OBS ticks on its own.
 bool runUntil(const std::function<bool()> &condition)
@@ -337,6 +592,47 @@ private:
 	std::function<bool()> condition_;
 	bool holding_ = false;
 	bool released_ = false;
+};
+
+// Counts the UI tasks queued between a tick and the pass that follows it, where a cut has
+// that pass drawn out of place. Made before the sequence, for its tick to come first, and
+// right only while nothing runs those tasks between the two.
+class TasksMidPass {
+public:
+	TasksMidPass()
+	{
+		obs_add_tick_callback(tick, this);
+		obs_add_main_render_callback(render, this);
+	}
+
+	~TasksMidPass()
+	{
+		obs_remove_main_render_callback(render, this);
+		obs_remove_tick_callback(tick, this);
+	}
+
+	TasksMidPass(const TasksMidPass &) = delete;
+	TasksMidPass &operator=(const TasksMidPass &) = delete;
+	TasksMidPass(TasksMidPass &&) = delete;
+	TasksMidPass &operator=(TasksMidPass &&) = delete;
+
+	size_t value() const noexcept { return count_; }
+
+private:
+	static void tick(void *param, float) noexcept
+	{
+		static_cast<TasksMidPass *>(param)->before_ = UiTasks::pending();
+	}
+
+	static void render(void *param, uint32_t, uint32_t) noexcept
+	{
+		auto &self = *static_cast<TasksMidPass *>(param);
+		self.count_ += UiTasks::pending() - self.before_;
+	}
+
+	// The graphics thread only.
+	size_t before_ = 0;
+	std::atomic<size_t> count_{0};
 };
 
 // The source on air once the player has its clip and plays it.
@@ -837,6 +1133,72 @@ struct SlowSetup : AirSetup {
 	const HeldRead slow{manifest};
 };
 
+// A sequence whose sources a ColorDecoder draws, and a replay of three of them found on disk,
+// whose manifest nobody reads until the test lets it go.
+struct ColorSetup {
+	ColorSetup()
+	{
+		registerReplaySource([this](bool) { return std::make_unique<ColorDecoder>(gate); });
+		registerFade();
+		sequence.emplace(library, store);
+		REQUIRE(sequence->player());
+	}
+
+	~ColorSetup()
+	{
+		// The player waits for its read as it goes.
+		HeldRead::letGo();
+		gate.open();
+		sequence.reset();
+		obs_wait_for_destroy_queue();
+	}
+
+	ColorSetup(const ColorSetup &) = delete;
+	ColorSetup &operator=(const ColorSetup &) = delete;
+	ColorSetup(ColorSetup &&) = delete;
+	ColorSetup &operator=(ColorSetup &&) = delete;
+
+	// Picks the replay, as the dock does, and returns once the store is reading it.
+	void pickFound()
+	{
+		REQUIRE(library.pick(found));
+		sequence->cueCurrent();
+		REQUIRE(HeldRead::waitAsked());
+	}
+
+	// Lets go of the read the store is at, and has the UI thread told that it ended.
+	void endRead()
+	{
+		const uint64_t before = store.readsDone();
+		HeldRead::letGo();
+		REQUIRE(waitFor([&] { return store.readsDone() > before; }, 10s));
+		waitForPasses(2);
+		REQUIRE(UiTasks::run() > 0);
+	}
+
+	// Of the clip the player holds, once a tick has seen it.
+	uint64_t clip() const
+	{
+		waitForPasses(1);
+		return sequence->player()->state().clip;
+	}
+
+	DecodeGate gate;
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	ReplayStore store;
+	const std::filesystem::path manifest =
+		tapeloop::ReplayWriter()
+			.write(captureOf(folder.path(),
+					 {sourceOf("a", makeGops(120)), sourceOf("b", makeGops(120, kColorApart)),
+					  sourceOf("c", makeGops(120, 2 * kColorApart))}))
+			.manifest;
+	const uint64_t found = addFound(library, manifest, {"a", "b", "c"});
+	std::optional<SequencePlayer> sequence;
+	const HeldRead slow{manifest};
+};
+
 // OBS's program: its transition on channel 0, showing a scene.
 struct ProgramSetup : EventSetup {
 	ProgramSetup()
@@ -1140,6 +1502,265 @@ TEST_CASE_METHOD(ObsFixture, "a speed given in the frame of a skip or an end car
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay on air draws on every pass from its first source to the way back",
+		 "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const Captured captured(library, {"a", "b", "c"}, 120, kColorApart);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 200ms};
+	setAir(*sequence, air);
+	setSize(sequence->air().partSource(AirPhase::Outro));
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(passes->untilDrawn('1'));
+	const uint64_t first = sequence->player()->state().clip;
+
+	// The next source takes its time to decode, as on a loaded machine.
+	gate.close(1);
+	char next = '2';
+	SECTION("as a source ends")
+	{
+		sequence->player()->seek(captured.lastFrame() - 50ms);
+		REQUIRE(runUntil([&] { return sequence->state().source() == "b"; }));
+	}
+	SECTION("as a source is skipped")
+	{
+		sequence->skip();
+	}
+	SECTION("as a source is hidden")
+	{
+		REQUIRE(sequence->setShown("a", false));
+	}
+	SECTION("as the next is skipped before it shows")
+	{
+		sequence->skip();
+		REQUIRE_FALSE(passes->afterClip(first, 1).empty());
+		sequence->skip();
+		REQUIRE(sequence->state().source() == "c");
+		next = '3';
+	}
+	const std::string waiting = passes->afterClip(first, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '1'));
+	CHECK_FALSE(sequence->player()->state().drawn);
+	gate.open();
+	REQUIRE(passes->untilDrawn(next));
+
+	while (sequence->state().phase() == AirPhase::Source) {
+		sequence->skip();
+	}
+	REQUIRE(sequence->state().phase() == AirPhase::Outro);
+	REQUIRE(passes->untilDrawn('i'));
+	REQUIRE(runUntil([&] { return !sequence->air().onAir(); }));
+	REQUIRE(passes->untilDrawn('-'));
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK_FALSE(hasGap(drawn));
+
+	passes.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "an intro gives way to the first picture of the replay on the same pass",
+		 "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	registerFade();
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const Captured captured(library, {"a", "b", "c"}, 120, kColorApart);
+	std::optional<Captured> newer;
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
+	setAir(*sequence, air);
+	setSize(sequence->air().partSource(AirPhase::Intro));
+
+	int64_t first = 0;
+	int given = 0;
+	bool hidden = false;
+	SECTION("with nothing cued") {}
+	SECTION("with another replay cued")
+	{
+		newer.emplace(library, std::vector<std::string>{"z"}, 2);
+		sequence->cueCurrent();
+		REQUIRE(sequence->cuedReplay() == newer->id());
+		// Its frames are numbered as those of the first source.
+		given = 1;
+		REQUIRE(gate.untilGiven(first, given));
+		// It is looked at slower, which is not for the one that goes on air.
+		sequence->player()->setRate(500);
+	}
+	SECTION("with another source first once the intro plays")
+	{
+		hidden = true;
+	}
+	SECTION("with the replay cued, and another source first once the intro plays")
+	{
+		sequence->cueCurrent();
+		REQUIRE(sequence->cuedReplay() == captured.id());
+		hidden = true;
+	}
+	// Where only a picture that fills the canvas is.
+	std::optional<PassWatch> passes(std::in_place, *sequence, 200);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	CHECK(sequence->player()->rateAhead() == 1000);
+	REQUIRE(passes->untilDrawn('i'));
+	if (hidden) {
+		REQUIRE(sequence->setShown("a", false));
+		first = 1;
+	}
+	REQUIRE(sequence->state().phase() == AirPhase::Intro);
+	// Nobody draws the replay source yet. A second picture asked for says that the player
+	// is done with the first.
+	REQUIRE(gate.untilGiven(first, given + 1));
+	const PlayerState waiting = sequence->player()->state();
+	CHECK(waiting.frame == 0);
+	CHECK_FALSE(waiting.playing);
+	sequence->player()->step(1);
+	REQUIRE(gate.untilGiven(first, given + 2));
+	const uint64_t clip = sequence->player()->state().clip;
+
+	gate.close(0);
+	// The player sees at a tick what waits to be drawn. Ended between two passes, the intro
+	// leaves the transition a tick to place the replay before it draws it.
+	waitForPasses(1);
+	{
+		const TicksHeld held;
+		sequence->skip();
+	}
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(passes->untilDrawn(static_cast<char>('1' + first)));
+	CHECK(sequence->player()->state().clip == clip);
+	CHECK(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK_FALSE(hasGap(drawn));
+	gate.open();
+
+	passes.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a part that plays out reaches the UI thread once, after a pass is drawn",
+		 "[obs][sequence][air]")
+{
+	registerReplaySource({});
+	registerFade();
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	// A clip of a sixth of a second.
+	const Captured captured(library, {"a"}, 2);
+	std::optional<TasksMidPass> early(std::in_place);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 100ms};
+	air.outro = {AirMediaKind::Image, fileIn(folder, "outro.png"), 100ms};
+	air.back.duration = 100ms;
+	setAir(*sequence, air);
+	// The looks for both files are told at a tick, as nothing on air waits for them.
+	waitForPasses(2);
+	size_t looks = 0;
+	{
+		const TicksHeld held;
+		UiTasks::run();
+		looks = early->value();
+	}
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(sequence->state().phase() == AirPhase::Intro);
+	for (const AirPhase next : {AirPhase::Source, AirPhase::Outro, AirPhase::Live}) {
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+		// The pass that had it queued is over.
+		const TicksHeld held;
+		CHECK(UiTasks::run() == 1);
+		CHECK(sequence->state().phase() == next);
+	}
+	CHECK(sequence->air().leaving());
+	REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+	{
+		const TicksHeld held;
+		CHECK(UiTasks::run() == 1);
+	}
+	CHECK_FALSE(sequence->air().onAir());
+	waitForPasses(2);
+	CHECK(UiTasks::pending() == 0);
+	CHECK(early->value() == looks);
+
+	sequence.reset();
+	early.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air shows nothing of what was cued before", "[obs][sequence][air]")
+{
+	DecodeGate gate;
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate); });
+	const UiTasks ui;
+	ReplayLibrary library;
+	const Captured older(library, {"a", "b"}, 120, kColorApart);
+	const Captured newer(library, {"a", "b", "c"}, 120, kColorApart);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+	sequence->setEntries({{"c", true}, {"a", true}, {"b", true}});
+	sequence->cueCurrent();
+	REQUIRE(sequence->cuedSource() == "c");
+	REQUIRE(runUntil([&] {
+		drawOffAir(sequence->source());
+		return sequence->player()->state().drawn.has_value();
+	}));
+	const uint64_t before = sequence->player()->state().clip;
+
+	// Nothing is decoded of the first source while it is on air, nor of the one after it.
+	gate.close(0);
+	SECTION("the replay cued, on another source by then")
+	{
+		REQUIRE(sequence->setShown("c", false));
+		REQUIRE(sequence->cuedSource() == "a");
+		const TicksHeld held;
+		REQUIRE(sequence->putOnAir(newer.id()));
+	}
+	SECTION("another replay")
+	{
+		const TicksHeld held;
+		REQUIRE(sequence->putOnAir(older.id()));
+	}
+	CHECK(playing(*sequence) == "a");
+	const std::string started = passes->afterClip(before, 3);
+	CHECK(started == std::string(std::max<size_t>(started.size(), 3), '-'));
+	const uint64_t first = sequence->player()->state().clip;
+	sequence->skip();
+	REQUIRE(playing(*sequence) == "b");
+	const std::string waiting = passes->afterClip(first, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '-'));
+	gate.open();
+	CHECK(passes->untilDrawn('2'));
+
+	passes.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a sequence goes back to live when cut short, and not before", "[obs][sequence]")
 {
 	registerReplaySource({});
@@ -1160,7 +1781,7 @@ TEST_CASE_METHOD(ObsFixture, "a sequence goes back to live when cut short, and n
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.ended; }));
 	sequence->player()->step(-1);
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return !state.ended; }));
-	REQUIRE(UiTasks::pending() > 0);
+	REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
 	UiTasks::run();
 	CHECK(sequence->state().phase() == AirPhase::Source);
 	CHECK(sequence->state().source() == "a");
@@ -1575,6 +2196,216 @@ TEST_CASE_METHOD(ObsFixture, "closing with a read under way leaves the read to t
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a read that ends during an intro leaves the source that waits for its end alone",
+		 "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 60000ms};
+	setAir(sequence, air);
+	setSize(sequence.air().partSource(AirPhase::Intro));
+	const Captured captured(setup.library, {"a", "b", "c"}, 120, kColorApart);
+	setup.pickFound();
+
+	uint64_t onAir = captured.id();
+	int64_t first = 0;
+	bool readable = true;
+	SECTION("of the replay itself, which went on air before the UI thread was told")
+	{
+		onAir = setup.found;
+		HeldRead::letGo();
+		REQUIRE(waitFor([] { return UiTasks::pending() > 0; }, 10s));
+	}
+	SECTION("of another replay") {}
+	SECTION("of another replay, with another source first by then")
+	{
+		first = 1;
+	}
+	SECTION("of another replay, which cannot be read")
+	{
+		readable = false;
+		REQUIRE(std::filesystem::remove(setup.manifest));
+	}
+	std::optional<PassWatch> passes(std::in_place, sequence, 200);
+	REQUIRE(sequence.putOnAir(onAir));
+	REQUIRE(passes->untilDrawn('i'));
+	if (first != 0) {
+		REQUIRE(sequence.setShown("a", false));
+	}
+	REQUIRE(setup.gate.untilGiven(first, 1));
+	const uint64_t clip = setup.clip();
+
+	if (onAir == setup.found) {
+		REQUIRE(UiTasks::run() > 0);
+	} else {
+		setup.endRead();
+	}
+	CHECK(sequence.state().phase() == AirPhase::Intro);
+	CHECK(sequence.cuedReplay() == 0);
+	CHECK(setup.clip() == clip);
+	REQUIRE(sequence.setShown("c", false));
+	CHECK(setup.clip() == clip);
+
+	// A second picture asked for says that the player is done with the first.
+	sequence.player()->step(1);
+	REQUIRE(setup.gate.untilGiven(first, 2));
+	setup.gate.close(0);
+	waitForPasses(1);
+	{
+		const TicksHeld held;
+		sequence.skip();
+	}
+	REQUIRE(sequence.state().phase() == AirPhase::Source);
+	CHECK(passes->untilDrawn(static_cast<char>('1' + first)));
+	CHECK(sequence.player()->state().clip == clip);
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK_FALSE(hasGap(drawn));
+	setup.gate.open();
+
+	// What was read is there once the replay is over.
+	sequence.takeOffAir();
+	REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+	if (readable) {
+		CHECK(cuedOn(sequence, setup.found, first == 0 ? "a" : "b", clip));
+	} else {
+		CHECK(sequence.cuedReplay() == 0);
+	}
+	passes.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source still being read from disk as the intro ends shows once it is read",
+		 "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 60000ms};
+	setAir(sequence, air);
+	setSize(sequence.air().partSource(AirPhase::Intro));
+	HeldRead::letGo();
+	REQUIRE(setup.library.pick(setup.found));
+	sequence.cueCurrent();
+	REQUIRE(cuedOn(sequence, setup.found, "a"));
+	const uint64_t cued = setup.clip();
+	const std::optional<tapeloop::ReplayIndex> index = tapeloop::readReplayIndex(setup.manifest);
+	REQUIRE(index);
+	const tapeloop::StoredSource &first = index->sources[1];
+	REQUIRE(first.key == "b");
+
+	std::optional<PassWatch> passes(std::in_place, sequence, 200);
+	REQUIRE(sequence.putOnAir(setup.found));
+	REQUIRE(passes->untilDrawn('i'));
+	HeldRead::holdInstead(tapeloop::segmentPath(setup.manifest, first, first.gops.front().segment));
+	REQUIRE(sequence.setShown("a", false));
+	REQUIRE(HeldRead::waitAsked());
+	const uint64_t clip = setup.clip();
+	CHECK(clip == cued + 1);
+
+	sequence.skip();
+	REQUIRE(playing(sequence) == "b");
+	REQUIRE(passes->untilDrawn('-'));
+	const std::string waiting = passes->afterClip(cued, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '-'));
+	HeldRead::letGo();
+	CHECK(passes->untilDrawn('2'));
+	CHECK(sequence.player()->state().clip == clip);
+	const std::string drawn = passes->drawn();
+	CAPTURE(drawn);
+	CHECK(drawn.find('1') == std::string::npos);
+	passes.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "the last picture of a source stays while the next one is read from disk",
+		 "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	const std::filesystem::path other =
+		tapeloop::ReplayWriter()
+			.write(captureOf(setup.folder.path() / "other", {sourceOf("a", makeGops(120))}))
+			.manifest;
+	HeldRead::letGo();
+	REQUIRE(setup.library.pick(setup.found));
+	sequence.cueCurrent();
+	REQUIRE(cuedOn(sequence, setup.found, "a"));
+	const std::optional<tapeloop::ReplayIndex> index = tapeloop::readReplayIndex(setup.manifest);
+	REQUIRE(index);
+	const tapeloop::StoredSource &next = index->sources[1];
+	REQUIRE(next.key == "b");
+
+	std::optional<PassWatch> passes(std::in_place, sequence);
+	REQUIRE(sequence.putOnAir(setup.found));
+	REQUIRE(passes->untilDrawn('1'));
+	const uint64_t first = setup.clip();
+	HeldRead::holdInstead(tapeloop::segmentPath(setup.manifest, next, next.gops.front().segment));
+	sequence.player()->seek(index->sources[0].out - 50ms);
+	REQUIRE(runUntil([&] { return sequence.state().source() == "b"; }));
+	REQUIRE(HeldRead::waitAsked());
+	const std::string waiting = passes->afterClip(first, 3);
+	CHECK(waiting == std::string(std::max<size_t>(waiting.size(), 3), '1'));
+	CHECK_FALSE(sequence.player()->state().drawn);
+	const uint64_t second = setup.clip();
+
+	SECTION("until it has one to show, whatever else is read meanwhile")
+	{
+		const uint64_t before = setup.store.readsDone();
+		const uint64_t picked = addFound(setup.library, other);
+		REQUIRE(setup.library.pick(picked));
+		sequence.cueCurrent();
+		REQUIRE(waitFor([&] { return setup.store.readsDone() > before; }, 10s));
+		waitForPasses(2);
+		REQUIRE(UiTasks::run() > 0);
+		CHECK(setup.clip() == second);
+		CHECK(passes->drawn().back() == '1');
+		HeldRead::letGo();
+		CHECK(passes->untilDrawn('2'));
+		CHECK(sequence.player()->state().clip == second);
+		const std::string drawn = passes->drawn();
+		CAPTURE(drawn);
+		CHECK_FALSE(hasGap(drawn));
+	}
+	SECTION("and not after the replay, which the next one on air does not show either")
+	{
+		sequence.takeOffAir();
+		REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+		REQUIRE(passes->untilDrawn('-'));
+		const Captured captured(setup.library, {"a"}, 120);
+		const uint64_t cued = setup.clip();
+		REQUIRE(sequence.putOnAir(captured.id()));
+		const std::string started = passes->afterClip(cued, 3);
+		CHECK(started == std::string(std::max<size_t>(started.size(), 3), '-'));
+		HeldRead::letGo();
+		CHECK(passes->untilDrawn('1'));
+	}
+	passes.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a read that ends during the way back waits for its end", "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	AirSettings air;
+	air.back.duration = 60000ms;
+	setAir(sequence, air);
+	const Captured captured(setup.library, {"a"}, 120);
+	setup.pickFound();
+	REQUIRE(sequence.putOnAir(captured.id()));
+	REQUIRE(playing(sequence) == "a");
+	sequence.takeOffAir();
+	REQUIRE(sequence.air().leaving());
+	const uint64_t clip = setup.clip();
+
+	setup.endRead();
+	CHECK(sequence.air().leaving());
+	CHECK(sequence.cuedReplay() == 0);
+	CHECK(setup.clip() == clip);
+
+	sequence.programWentBlack();
+	CHECK(cuedOn(sequence, setup.found, "a", clip));
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay goes on air without an intro still being looked for", "[obs][sequence][air]")
 {
 	SlowSetup setup;
@@ -1845,17 +2676,28 @@ TEST_CASE_METHOD(ObsFixture, "a replay that cannot be loaded after its intro goe
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
-	// Cued instead of the replays put on air, so that these load their clips after the intro.
 	const Captured pair(setup.library, {"a", "b"}, 120);
+	// Cued instead of the replay put on air, so that this one loads its clip during the intro.
 	const Captured newer(setup.library, {"z"}, 2);
 	setAir(*setup.sequence, air);
 	const tapeloop::test::LogCounter logged("could be loaded");
 	bool failed = false;
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
-		setup.putOnAir();
+		REQUIRE(setup.sequence->putOnAir(pair.id()));
 		REQUIRE(setup.phase() == AirPhase::Intro);
+		// Loaded and never shown, so it does not bring the outro.
+		CHECK(setup.sequence->playbackBytes() > 0);
 		const int before = logged.lines;
+		{
+			const tapeloop::test::AllocationFailure failure;
+			setup.sequence->setShown("a", false);
+		}
+		// Another try waits for the end of the intro.
+		REQUIRE(setup.sequence->playbackBytes() == 0);
+		CHECK(setup.phase() == AirPhase::Intro);
+		CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+		CHECK(logged.lines == before);
 		bool triggered = false;
 		{
 			const tapeloop::test::AllocationFailure failure(skip);
@@ -1867,17 +2709,20 @@ TEST_CASE_METHOD(ObsFixture, "a replay that cannot be loaded after its intro goe
 		CHECK(setup.sequence->airRefusal() == (live ? AirRefusal::CannotPlay : AirRefusal::None));
 		CHECK(logged.lines - before == (live ? 1 : 0));
 		CHECK(setup.sequence->air().onAir() == !live);
-		CHECK(setup.sequence->replayPlaying() == (live ? newer.id() : setup.captured.id()));
+		CHECK(setup.sequence->replayPlaying() == (live ? newer.id() : pair.id()));
 		failed = failed || live;
 		setup.sequence->programWentBlack();
+		setup.sequence->setShown("a", true);
 		if (!triggered) {
+			CHECK_FALSE(live);
 			break;
 		}
 	}
 	CHECK(failed);
 
-	// One of its sources was shown, so the outro follows.
+	// The clip loaded during the intro was shown, so the outro follows.
 	REQUIRE(setup.sequence->putOnAir(pair.id()));
+	CHECK(setup.sequence->playbackBytes() > 0);
 	const int before = logged.lines;
 	setup.sequence->skip();
 	REQUIRE(setup.phase() == AirPhase::Source);
@@ -1900,7 +2745,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose first source cannot be loaded after
 	AirSettings air;
 	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
 	const Captured pair(setup.library, {"a", "b"}, 120);
-	// Cued instead of the replay put on air, so that this one loads its clips after the intro.
+	// Cued instead of the replay put on air, so that this one loads its clip during the intro.
 	const Captured newer(setup.library, {"z"}, 2);
 	setAir(*setup.sequence, air);
 	const tapeloop::test::LogCounter logged("could be loaded");
@@ -1908,6 +2753,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose first source cannot be loaded after
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		REQUIRE(setup.sequence->putOnAir(pair.id()));
+		REQUIRE(setup.phase() == AirPhase::Intro);
+		setup.sequence->setShown("a", false);
+		{
+			const tapeloop::test::AllocationFailure failure;
+			setup.sequence->setShown("a", true);
+		}
+		// Another try waits for the end of the intro.
+		REQUIRE(setup.sequence->playbackBytes() == 0);
 		REQUIRE(setup.phase() == AirPhase::Intro);
 		bool triggered = false;
 		{
@@ -2513,9 +3366,13 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air through its intro and outro a
 	CHECK(sequence->state().phase() == AirPhase::Intro);
 	CHECK(channelName() == "Tapeloop in");
 	CHECK(shownName() == "Tapeloop intro");
-	CHECK_FALSE(sequence->player()->state().loaded);
+	// Its first source waits for the intro to end.
+	CHECK(playerUntil(*sequence, [](const PlayerState &state) { return state.loaded; }));
 	REQUIRE(runUntil([&] { return started->value() > 0; }));
 	CHECK(sequence->state().phase() == AirPhase::Intro);
+	const PlayerState waiting = sequence->player()->state();
+	CHECK_FALSE(waiting.playing);
+	CHECK(waiting.frame == 0);
 
 	obs_source_media_ended(intro);
 	REQUIRE(runUntil([&] { return sequence->state().phase() != AirPhase::Intro; }));
@@ -2941,25 +3798,15 @@ TEST_CASE_METHOD(ObsFixture, "a video intro put on air as soon as a way back tha
 {
 	registerFade();
 	VideoIntroSetup setup;
-	OBSSourceAutoRelease out;
-	SourcesHeld sources;
 	setup.playIntro();
-	{
-		// So that the way back cannot end before the hold is set.
-		const TicksHeld held;
-		setup.sequence->takeOffAir();
-		REQUIRE(setup.leaving());
-		out = obs_get_output_source(kAirChannel);
-		sources.holdWhen(
-			[&] { return !OBSSourceAutoRelease(obs_transition_get_source(out, OBS_TRANSITION_SOURCE_A)); });
-	}
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
 
-	// The tick that hands the end to the UI thread has yet to reach the intro's own.
-	REQUIRE(sources.waitHeld());
+	// The tick that saw the end was over before the UI thread heard of it, so libobs saw the
+	// intro go inactive and starts it again too, a tick apart.
 	REQUIRE(runUntil([&] { return !setup.leaving(); }));
 	setup.putOnAir();
-	sources.release();
-	REQUIRE(setup.startedTwice());
+	REQUIRE(runUntil([&] { return setup.started->value() >= 2; }));
 	CHECK(holdsFor(5500ms, [&] { return setup.phase() == AirPhase::Intro; }));
 }
 
