@@ -48,7 +48,7 @@ constexpr int64_t kFade = 480;
 constexpr int64_t kFirstFrame = 24'800;
 // What libobs closes by itself, and a margin.
 constexpr Nanoseconds kLibobsCloses = 70ms;
-constexpr Nanoseconds kGap = kLibobsCloses + 5ms;
+constexpr Nanoseconds kGap = kLibobsCloses + 10ms;
 constexpr uint32_t kOutputRate = 48'000;
 // What goes out ahead of a tick, past the two intervals.
 constexpr Nanoseconds kLeadMargin = 1ms;

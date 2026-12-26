@@ -107,9 +107,10 @@ struct AudioTimelineConfig {
 	// libobs moves audio stamped closer than this to the end of the last back onto that end.
 	Nanoseconds gap = std::chrono::milliseconds(70);
 	// Added to the gap. libobs counts that end by itself, without what its resampler holds
-	// back. What is taken off here for that is half a frame off at each change of rate, either
-	// way, so after some hundreds of them its end may be a few milliseconds later than ours.
-	Nanoseconds gapMargin = std::chrono::milliseconds(5);
+	// back. What is taken off here for that is up to a frame off at each change of rate, and
+	// for the same rates always to the same side: 600 changes with no gap between them can
+	// leave its end almost 10 ms later than ours.
+	Nanoseconds gapMargin = std::chrono::milliseconds(10);
 };
 
 // Turns the ticks of a player into the audio to push to OBS, so that each sample plays when
