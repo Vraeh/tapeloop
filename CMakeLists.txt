@@ -115,6 +115,7 @@ target_sources(
     src/ui/SourceSettingsDialog.hpp
     src/ui/TapeloopDock.cpp
     src/ui/TapeloopDock.hpp
+    src/ui/WheelGuard.hpp
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

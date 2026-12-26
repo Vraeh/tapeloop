@@ -11,6 +11,7 @@
 #include "ui/MiniPlayer.hpp"
 #include "ui/OverlayDialog.hpp"
 #include "ui/SourceSettingsDialog.hpp"
+#include "ui/WheelGuard.hpp"
 
 #include <QAbstractItemView>
 #include <QByteArray>
@@ -278,26 +279,6 @@ protected:
 private:
 	std::function<void(int from, int to)> moved_;
 	int heightAtPress_ = 0;
-};
-
-// A wheel turned over the dock does not change a setting that lacks the focus, nor give it
-// the focus: it could cut the buffers short in the middle of a match, or move the replay
-// above or below a keyer.
-class WheelGuard : public QObject {
-public:
-	using QObject::QObject;
-
-	void guard(QWidget &setting)
-	{
-		setting.setFocusPolicy(Qt::StrongFocus);
-		setting.installEventFilter(this);
-	}
-
-protected:
-	bool eventFilter(QObject *watched, QEvent *event) override
-	{
-		return event->type() == QEvent::Wheel && !static_cast<QWidget *>(watched)->hasFocus();
-	}
 };
 
 } // namespace

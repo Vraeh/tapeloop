@@ -5,6 +5,7 @@
 
 #include "ui/Guarded.hpp"
 #include "ui/OverlayPreview.hpp"
+#include "ui/WheelGuard.hpp"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -22,6 +23,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <initializer_list>
 #include <utility>
 
 namespace tapeloop::ui {
@@ -180,6 +182,13 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	sceneWarning_->setTextFormat(Qt::PlainText);
 	preview_->setObjectName("overlayPreview");
 	buttons_->setObjectName("overlayButtons");
+
+	auto *wheelGuard = new WheelGuard(this);
+	for (QWidget *setting : std::initializer_list<QWidget *>{
+		     preset_, x_, y_, width_, height_, opacitySlider_, opacity_, anchor_, distanceX_, distanceY_, fit_,
+		     cropLeft_, cropTop_, cropRight_, cropBottom_, blend_, scene_}) {
+		wheelGuard->guard(*setting);
+	}
 
 	auto *listButtons = new QVBoxLayout;
 	listButtons->addWidget(add_);

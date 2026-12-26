@@ -10,12 +10,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <QAbstractItemView>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QList>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPointer>
@@ -77,6 +79,14 @@ void press(QWidget *widget, int key, Qt::KeyboardModifiers modifiers = Qt::NoMod
 {
 	QKeyEvent event(QEvent::KeyPress, key, modifiers, text);
 	QApplication::sendEvent(widget, &event);
+}
+
+void turnWheel(QWidget *widget, int delta)
+{
+	const QPointF at = widget->rect().center();
+	QWheelEvent wheel(at, widget->mapToGlobal(at), QPoint(), QPoint(0, delta), Qt::NoButton, Qt::NoModifier,
+			  Qt::NoScrollPhase, false);
+	QApplication::sendEvent(widget, &wheel);
 }
 
 QPushButton *dialogButton(const QWidget &dialog, QDialogButtonBox::StandardButton which)
@@ -672,11 +682,12 @@ TEST_CASE("the replay scene list is read again when the combo is reached")
 	}
 	SECTION("by the wheel, which moves a combo that has the focus already")
 	{
+		dialog.activateWindow();
+		QApplication::processEvents();
+		scene->setFocus();
+		REQUIRE(scene->hasFocus());
 		backend.sceneList = {{"uuid-highlights", "Highlights"}, {"uuid-intro", "Intro"}};
-		const QPointF center = scene->rect().center();
-		QWheelEvent wheel(center, scene->mapToGlobal(center), {}, {0, -120}, Qt::NoButton, Qt::NoModifier,
-				  Qt::NoScrollPhase, false);
-		QApplication::sendEvent(scene, &wheel);
+		turnWheel(scene, -120);
 		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-highlights", "Highlights"});
 	}
 	SECTION("but not before a pick in its open list is set")
@@ -693,6 +704,50 @@ TEST_CASE("the replay scene list is read again when the combo is reached")
 		press(scene->view(), Qt::Key_Return);
 		CHECK(dialog.editing().settings().mode == OverlayMode::Scene);
 		CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-intro", "Intro"});
+	}
+}
+
+TEST_CASE("a wheel over a setting of the overlay dialog changes it only once it has the focus")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}, {"uuid-intro", "Intro"}};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	dialog.activateWindow();
+	QApplication::processEvents();
+	// Every one the dialog has, so that a setting added later is covered too.
+	QList<QWidget *> settings;
+	for (auto *box : dialog.findChildren<QAbstractSpinBox *>()) {
+		settings.append(box);
+	}
+	for (auto *box : dialog.findChildren<QComboBox *>()) {
+		settings.append(box);
+	}
+	for (auto *slider : dialog.findChildren<QSlider *>()) {
+		settings.append(slider);
+	}
+	REQUIRE(settings.size() >= 17);
+	// Both ways: at an end of its range a setting takes only one.
+	const auto wheelChanges = [&](QWidget *setting) {
+		const tapeloop::OverlaySettings before = dialog.editing().settings();
+		turnWheel(setting, 120);
+		const bool changed = dialog.editing().settings() != before;
+		turnWheel(setting, -120);
+		return changed || dialog.editing().settings() != before;
+	};
+	for (QWidget *setting : settings) {
+		INFO(setting->objectName().toStdString());
+		CHECK((setting->focusPolicy() & Qt::WheelFocus) != Qt::WheelFocus);
+		child<QListWidget>(dialog, "overlays")->setFocus();
+		REQUIRE_FALSE(setting->hasFocus());
+		CHECK_FALSE(wheelChanges(setting));
+		CHECK_FALSE(setting->hasFocus());
+
+		setting->setFocus();
+		REQUIRE(setting->hasFocus());
+		CHECK(wheelChanges(setting));
 	}
 }
 

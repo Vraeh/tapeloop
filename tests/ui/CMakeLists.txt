@@ -49,6 +49,7 @@ target_sources(
     ../../src/ui/SourceSettingsDialog.hpp
     ../../src/ui/TapeloopDock.cpp
     ../../src/ui/TapeloopDock.hpp
+    ../../src/ui/WheelGuard.hpp
     DockTests.cpp
     FakeBackend.hpp
     FakeOverlayView.hpp
