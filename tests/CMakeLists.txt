@@ -57,6 +57,7 @@ target_sources(
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
     core/AudioClockTests.cpp
+    core/AudioIntakeTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp

@@ -11,6 +11,8 @@ target_sources(
     AirComposition.hpp
     AirEvents.cpp
     AirEvents.hpp
+    AudioThread.cpp
+    AudioThread.hpp
     CaptureManager.cpp
     CaptureManager.hpp
     CaptureOutput.cpp

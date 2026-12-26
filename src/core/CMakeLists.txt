@@ -16,6 +16,8 @@ target_sources(
   PRIVATE
     AudioClock.cpp
     AudioClock.hpp
+    AudioIntake.cpp
+    AudioIntake.hpp
     BroadcastGroups.cpp
     BroadcastGroups.hpp
     BufferBudget.cpp
