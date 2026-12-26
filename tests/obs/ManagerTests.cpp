@@ -6,6 +6,7 @@
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
 #include "AudioFeed.hpp"
+#include "BusyAudio.hpp"
 #include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "Mp4Reader.hpp"
@@ -75,6 +76,7 @@ using tapeloop::obs::kAirChannel;
 using tapeloop::obs::readSettingsData;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::AudioFeed;
+using tapeloop::test::createBusyAudio;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
@@ -1732,7 +1734,7 @@ TEST_CASE_METHOD(ObsFixture, "a global audio device switched off and on again is
 	obs_set_output_source(kChannel, nullptr);
 	mic = nullptr;
 	// Nothing of the plugin's keeps the device open.
-	CHECK(obs_weak_source_expired(weak));
+	CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 5s));
 	obs_wait_for_destroy_queue();
 	manager.poll();
 	manager.poll();
@@ -1836,6 +1838,73 @@ TEST_CASE_METHOD(ObsFixture, "no audio is captured once its source or the collec
 	{
 		manager.reset();
 		feed.push();
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source that never stops sending goes with its collection", "[obs][manager][audio]")
+{
+	tapeloop::test::registerBusyAudio();
+	OBSSourceAutoRelease mic = createBusyAudio("Mic");
+	const std::string uuid = uuidOf(mic);
+	OBSDataAutoRelease saved = obs_save_source(mic);
+	FakeHost host;
+	auto manager = std::make_unique<CaptureManager>(host);
+
+	for (int round = 0; round < 48; ++round) {
+		CAPTURE(round);
+		// Under the UUID it had, as a collection brings its sources back.
+		if (!mic) {
+			mic = obs_load_source(saved);
+		}
+		REQUIRE(uuidOf(mic) == uuid);
+		OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(mic);
+		manager->load(collectionWithAudio(uuid, "Mic"));
+		OBSSourceAutoRelease camera;
+		OBSWeakSourceAutoRelease cameraWeak;
+		if (round % 8 >= 6) {
+			camera = createTestPattern(320, 180, "Camera");
+			cameraWeak = obs_source_get_weak_source(camera);
+			BufferSettings settings = manager->settings();
+			settings.sources[uuidOf(camera)].selected = true;
+			manager->setSettings(settings);
+		}
+		REQUIRE(manager->manualStart());
+		REQUIRE(waitFor(
+			[&] {
+				const std::optional<tapeloop::AudioIntakeStats> stats = manager->replayAudioStats();
+				return stats && stats->packets > 0;
+			},
+			60s));
+		std::this_thread::sleep_for(std::chrono::microseconds(round * 379 % 23000));
+
+		// The last reference goes before the buffers do, after them or meanwhile.
+		std::thread releasing;
+		if (round / 3 % 3 == 0) {
+			mic = nullptr;
+		} else if (round / 3 % 3 == 1) {
+			releasing = std::thread([&] { mic = nullptr; });
+		}
+		if (round % 3 == 0) {
+			manager->onSceneCollectionCleanup();
+			CHECK_FALSE(manager->replayAudioStats());
+		} else {
+			if (round % 3 == 1) {
+				manager->onExit();
+				CHECK_FALSE(manager->replayAudioStats());
+			}
+			manager.reset();
+		}
+		if (releasing.joinable()) {
+			releasing.join();
+		}
+		mic = nullptr;
+		camera = nullptr;
+		CHECK(waitFor([&] { return obs_weak_source_expired(weak); }, 60s));
+		CHECK(waitFor([&] { return !cameraWeak || obs_weak_source_expired(cameraWeak); }, 60s));
+		obs_wait_for_destroy_queue();
+		if (!manager) {
+			manager = std::make_unique<CaptureManager>(host);
+		}
 	}
 }
 

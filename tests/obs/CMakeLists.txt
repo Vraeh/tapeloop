@@ -132,6 +132,7 @@ target_sources(
     AudioThreadTests.cpp
     BufferOutput.cpp
     BufferOutput.hpp
+    BusyAudio.hpp
     CaptureTests.cpp
     ClipDecoder.cpp
     ClipDecoder.hpp

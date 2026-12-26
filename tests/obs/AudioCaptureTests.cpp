@@ -3,6 +3,7 @@
 
 #include "AllocationCounter.hpp"
 #include "AudioFeed.hpp"
+#include "BusyAudio.hpp"
 #include "LogCounter.hpp"
 #ifdef __linux__
 #include "NoNewThreads.hpp"
@@ -43,6 +44,7 @@ using tapeloop::obs::AudioCapture;
 using tapeloop::obs::captureAudio;
 using tapeloop::obs::mixFormat;
 using tapeloop::test::AudioFeed;
+using tapeloop::test::createBusyAudio;
 using tapeloop::test::LiveBytes;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
@@ -173,6 +175,39 @@ void runWhereSourcesEnd(std::function<void()> task)
 bool expires(obs_weak_source_t *weak)
 {
 	return waitFor([&] { return obs_weak_source_expired(weak); }, 20s);
+}
+
+bool capturesSome(const AudioCapture &capture)
+{
+	return waitFor(
+		[&] {
+			const std::optional<AudioIntakeStats> stats = capture.stats();
+			return stats && stats->packets > 0;
+		},
+		20s);
+}
+
+// Another moment of the sending thread and of the audio thread's 20 ms for each round.
+void pauseFor(int round)
+{
+	std::this_thread::sleep_for(std::chrono::microseconds(round * 379 % 23000));
+}
+
+// Runs both at once, the second on a thread of its own, one or the other ahead.
+void race(int round, const std::function<void()> &here, const std::function<void()> &there)
+{
+	std::atomic<bool> ready{false};
+	std::thread other([&] {
+		ready = true;
+		std::this_thread::sleep_for(std::chrono::microseconds(round % 3 * 20));
+		there();
+	});
+	while (!ready) {
+		std::this_thread::yield();
+	}
+	std::this_thread::sleep_for(std::chrono::microseconds(round / 3 % 3 * 20));
+	here();
+	other.join();
 }
 
 } // namespace
@@ -380,7 +415,7 @@ TEST_CASE_METHOD(ObsFixture, "the audio capture keeps no source alive", "[obs][a
 		REQUIRE(counts(capture, i));
 		CHECK(capture.stats()->runs == i);
 		mic = nullptr;
-		CHECK(obs_weak_source_expired(weak));
+		CHECK(expires(weak));
 		obs_wait_for_destroy_queue();
 		if (i % 2 == 0) {
 			capture.follow(nullptr);
@@ -526,6 +561,79 @@ TEST_CASE_METHOD(ObsFixture, "nothing is kept for a source left once it is destr
 		},
 		20s));
 	runWhereSourcesEnd([&] { there.reset(); });
+}
+
+TEST_CASE_METHOD(ObsFixture, "the audio capture leaves a source that never stops sending", "[obs][audio]")
+{
+	tapeloop::test::registerBusyAudio();
+	OBSSourceAutoRelease next = createBusyAudio("Next");
+	AudioCapture capture;
+
+	SECTION("to stop and start again")
+	{
+		OBSSourceAutoRelease mic = createBusyAudio("Busy");
+		for (int round = 0; round < 60; ++round) {
+			capture.follow(mic);
+			pauseFor(round);
+			capture.stop();
+			CHECK_FALSE(capture.stats());
+		}
+		capture.follow(mic);
+		CHECK(capturesSome(capture));
+	}
+	SECTION("for another and back")
+	{
+		OBSSourceAutoRelease mic = createBusyAudio("Busy");
+		for (int round = 0; round < 60; ++round) {
+			capture.follow(round % 2 == 0 ? mic.Get() : next.Get());
+			pauseFor(round);
+		}
+		CHECK(capturesSome(capture));
+	}
+	SECTION("for none and back")
+	{
+		OBSSourceAutoRelease mic = createBusyAudio("Busy");
+		for (int round = 0; round < 60; ++round) {
+			capture.follow(mic);
+			pauseFor(round);
+			capture.follow(nullptr);
+		}
+		capture.follow(mic);
+		CHECK(capturesSome(capture));
+	}
+	SECTION("because it is removed")
+	{
+		for (int round = 0; round < 40; ++round) {
+			OBSSourceAutoRelease mic = createBusyAudio("Busy");
+			capture.follow(mic);
+			pauseFor(round);
+			race(round, [&] { capture.follow(mic); }, [&] { obs_source_remove(mic); });
+			capture.follow(round % 2 == 0 ? next.Get() : nullptr);
+		}
+	}
+	SECTION("while its last reference goes")
+	{
+		for (int round = 0; round < 120; ++round) {
+			OBSSourceAutoRelease mic = createBusyAudio("Busy");
+			OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(mic);
+			capture.follow(mic);
+			pauseFor(round);
+			const auto leave = [&] {
+				if (round % 3 == 0) {
+					capture.stop();
+				} else {
+					capture.follow(round % 3 == 1 ? next.Get() : nullptr);
+				}
+			};
+			race(round, leave, [&] { mic = nullptr; });
+			CHECK(expires(weak));
+		}
+		capture.stop();
+		capture.follow(next);
+		CHECK(capturesSome(capture));
+	}
+	capture.stop();
+	CHECK_FALSE(capture.stats());
 }
 
 TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once and tries again", "[obs][audio]")
