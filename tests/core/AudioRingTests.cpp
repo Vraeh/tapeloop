@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "core/AudioRing.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/SourceBuffer.hpp"
 
 #include "AllocationCounter.hpp"
@@ -37,6 +38,7 @@ using tapeloop::AudioPacketSink;
 using tapeloop::AudioRing;
 using tapeloop::AudioRingStats;
 using tapeloop::AudioRun;
+using tapeloop::AudioSlice;
 using tapeloop::Clip;
 using tapeloop::earliestStart;
 using tapeloop::EncodedAudioPacket;
@@ -267,7 +269,7 @@ bool covers(const AudioRing &ring, const Gop &gop)
 	const AudioRun *run = nullptr;
 	uint64_t next = 0;
 	Nanoseconds covered = from;
-	for (const auto &block : ring.clip(from - 100ms, to)) {
+	for (const auto &block : ring.clip(from, to)) {
 		for (size_t i = 0; i < block->packets().size(); ++i) {
 			const AudioPacketRecord &packet = block->packets()[i];
 			const bool follows = &block->run() == run && block->firstIndex() + i == next;
@@ -314,23 +316,38 @@ public:
 
 	const std::vector<Packet> &packets() const { return packets_; }
 
-	// The first packet that a GOP in [from, to) needs, or how many there are if it needs none:
-	// what is heard in it, the packet before in the same run, and the priming of the runs that
-	// start in it.
+	// Whether a GOP in [from, to) needs a packet: what is heard in it, the packet before in the
+	// same run, and the priming of the runs that start in it.
+	bool needs(size_t i, Nanoseconds from, Nanoseconds to) const
+	{
+		const Packet &packet = packets_[i];
+		const Nanoseconds start = packet.place.run->start;
+		return (packet.preroll ? start >= from && start < to : heard(packet, from, to)) ||
+		       (i + 1 < packets_.size() && packets_[i + 1].place.run == packet.place.run &&
+			heard(packets_[i + 1], from, to));
+	}
+
+	// The first packet that a GOP in [from, to) needs, or how many there are if it needs none.
 	size_t firstNeeded(Nanoseconds from, Nanoseconds to) const
 	{
+		size_t i = 0;
+		while (i < packets_.size() && !needs(i, from, to)) {
+			++i;
+		}
+		return i;
+	}
+
+	// The first packet of each block with one that a GOP in [from, to) needs.
+	std::vector<Place> blocksNeeded(Nanoseconds from, Nanoseconds to) const
+	{
+		std::vector<Place> result;
 		for (size_t i = 0; i < packets_.size(); ++i) {
-			const Packet &packet = packets_[i];
-			const Nanoseconds start = packet.place.run->start;
-			if (packet.preroll ? start >= from && start < to : heard(packet, from, to)) {
-				return i;
-			}
-			if (i + 1 < packets_.size() && packets_[i + 1].place.run == packet.place.run &&
-			    heard(packets_[i + 1], from, to)) {
-				return i;
+			const Place first = packets_[packets_[i].blockStart].place;
+			if (needs(i, from, to) && (result.empty() || result.back() != first)) {
+				result.push_back(first);
 			}
 		}
-		return packets_.size();
+		return result;
 	}
 
 private:
@@ -424,7 +441,7 @@ TEST_CASE("AudioRing keeps a run in blocks of twenty-four packets")
 	CHECK(stats.runs == 1);
 }
 
-TEST_CASE("AudioRing clips the blocks that meet a range")
+TEST_CASE("AudioRing clips the blocks a range needs")
 {
 	AudioRing ring;
 	Recorder recorder(ring);
@@ -432,9 +449,10 @@ TEST_CASE("AudioRing clips the blocks that meet a range")
 	const Blocks all = allBlocks(ring);
 	REQUIRE(all.size() == 3);
 
-	// The second block goes from the packet 23 of what is heard to the end of the 46.
-	const Nanoseconds second = run->timeOf(23 * kPacket);
-	const Nanoseconds third = run->timeOf(47 * kPacket);
+	// The blocks start with the priming, the packet 23 of what is heard and the 47.
+	const auto timeOf = [&](int64_t packet) {
+		return run->timeOf(packet * kPacket);
+	};
 	const auto firsts = [&](Nanoseconds from, Nanoseconds to) {
 		std::vector<uint64_t> indexes;
 		for (const auto &block : ring.clip(from, to)) {
@@ -444,25 +462,29 @@ TEST_CASE("AudioRing clips the blocks that meet a range")
 	};
 	using Firsts = std::vector<uint64_t>;
 
-	CHECK(firsts(second + 1ms, third) == Firsts{24});
-	CHECK(firsts(second + 1ms, third + 1ns) == Firsts{24, 48});
-	CHECK(firsts(second + 1ns, second + 2ns) == Firsts{24});
-	CHECK(firsts(third - 1ns, third) == Firsts{24});
-	CHECK(firsts(second - 1ms, third) == Firsts{0, 24});
-	CHECK(firsts(second - 1ms, second) == Firsts{0});
-	CHECK(firsts(run->timeOf(59 * kPacket), Nanoseconds::max()) == Firsts{48});
-	CHECK(firsts(run->timeOf(60 * kPacket) + 1ns, Nanoseconds::max()).empty());
-	// The priming is part of the first block.
-	CHECK(firsts(kStart - 1ms, kStart) == Firsts{0});
-	CHECK(firsts(Nanoseconds::min(), kStart - 21'333'333ns).empty());
-	CHECK(firsts(Nanoseconds::min(), kStart - 21'333'332ns) == Firsts{0});
+	CHECK(firsts(timeOf(24) + 1ms, timeOf(47)) == Firsts{24});
+	CHECK(firsts(timeOf(24) + 1ms, timeOf(47) + 1ns) == Firsts{24, 48});
+	CHECK(firsts(timeOf(47) - 1ns, timeOf(47)) == Firsts{24});
+	CHECK(firsts(timeOf(22), timeOf(23)) == Firsts{0});
+	CHECK(firsts(timeOf(48) + 1ms, Nanoseconds::max()) == Firsts{48});
+	CHECK(firsts(timeOf(60) + 1ns, Nanoseconds::max()).empty());
 
-	CHECK(firsts(third, third).empty());
-	CHECK(firsts(third, second).empty());
+	// The first packet of a block needs the last one of the block before.
+	CHECK(firsts(timeOf(23), timeOf(23) + 1ns) == Firsts{0, 24});
+	CHECK(firsts(timeOf(24) - 2ns, timeOf(47)) == Firsts{0, 24});
+	CHECK(firsts(timeOf(47) + 1ms, Nanoseconds::max()) == Firsts{24, 48});
+
+	// Nothing is heard before the run starts, though the priming is timed there.
+	CHECK(firsts(Nanoseconds::min(), kStart).empty());
+	CHECK(firsts(Nanoseconds::min(), kStart + 1ns) == Firsts{0});
+	CHECK(firsts(kStart, timeOf(23)) == Firsts{0});
+
+	CHECK(firsts(timeOf(47), timeOf(47)).empty());
+	CHECK(firsts(timeOf(47), timeOf(23)).empty());
 	CHECK(firsts(Nanoseconds::max(), Nanoseconds::min()).empty());
 
 	// Blocks that are full are shared, not copied.
-	CHECK(ring.clip(second, third)[1] == all[1]);
+	CHECK(ring.clip(timeOf(23), timeOf(47))[1] == all[1]);
 }
 
 TEST_CASE("AudioRing clips a block whose end was rounded down")
@@ -497,7 +519,26 @@ TEST_CASE("AudioRing clips reach into the block being filled")
 	CHECK(placesIn(ring.clip(from, Nanoseconds::max())) == places(*run, 23, 32));
 }
 
-TEST_CASE("AudioRing clips every block that meets the range where runs are short")
+TEST_CASE("AudioRing clips a packet that outlasts the ones after it")
+{
+	// Its end is a second after the start of the run, and the others end within 70 ms.
+	AudioRing ring;
+	const std::shared_ptr<const AudioRun> run = runAt(kStart);
+	ring.startRun(run);
+	ring.push(packetAt(kStart, 48000));
+	for (int i = 1; i <= 60; ++i) {
+		ring.push(packetAt(kStart + i * 1ms, 480));
+	}
+	REQUIRE(sizesOf(allBlocks(ring)) == std::vector<size_t>{24, 24, 13});
+
+	CHECK(placesIn(ring.clip(kStart + 500ms, kStart + 501ms)) == places(*run, -1, 22));
+	CHECK(ring.clip(kStart + 1s + 1ns, kStart + 2s).empty());
+
+	CHECK(heldAfter(ring, kStart + 500ms) == places(*run, -1, 59));
+	CHECK(heldAfter(ring, kStart + 1s + 1ns) == places(*run, 47, 59));
+}
+
+TEST_CASE("AudioRing clips every block the range needs where runs are short")
 {
 	// A run that starts within the last packet of another and ends before it does, and then a
 	// third one. Neither their starts nor their ends are in order.
@@ -511,7 +552,68 @@ TEST_CASE("AudioRing clips every block that meets the range where runs are short
 
 	CHECK(placesIn(ring.clip(kStart + 10ms, kStart + 11ms)) == places(*first, -1, 0) + places(*third, -1, 0));
 	CHECK(placesIn(ring.clip(kStart + 22ms, kStart + 23ms)) == places(*third, -1, 0));
-	CHECK(placesIn(ring.clip(kStart + 2500us, kStart + 2600us)) == held(ring));
+	CHECK(placesIn(ring.clip(kStart + 2500us, kStart + 2600us)) == places(*first, -1, 0) + places(*second, -1, 0));
+	CHECK(placesIn(ring.clip(kStart + 2500us, kStart + 3001us)) == held(ring));
+}
+
+TEST_CASE("AudioRing clips all that the slices of a range need and no more")
+{
+	AudioRing ring;
+	UnevenAudio audio(ring);
+	audio.record(12);
+	const Blocks all = allBlocks(ring);
+
+	// Around where the packets, and with them the blocks and the runs, start and end.
+	std::set<Nanoseconds> edges;
+	for (const UnevenAudio::Packet &packet : audio.packets()) {
+		for (const Nanoseconds edge : {packet.time, packet.end, packet.place.run->start}) {
+			edges.insert({edge - 1ns, edge, edge + 1ns});
+		}
+	}
+	const auto same = [](const AudioSlice &a, const AudioSlice &b) {
+		return a.endTime == b.endTime && a.byteSize == b.byteSize && a.run() == b.run() &&
+		       placesIn(a.blocks) == placesIn(b.blocks) &&
+		       std::equal(a.packets.begin(), a.packets.end(), b.packets.begin(), b.packets.end(),
+				  [](const EncodedAudioPacket &x, const EncodedAudioPacket &y) {
+					  return x.time == y.time && x.samples == y.samples && x.preroll == y.preroll;
+				  });
+	};
+	int different = 0;
+	int partsDifferent = 0;
+	int lacking = 0;
+	int tooMany = 0;
+	int heard = 0;
+	for (const Nanoseconds from : edges) {
+		for (const Nanoseconds length : {1ns, 2ns, 21'333'333ns, 400'000'000ns}) {
+			const Nanoseconds to = from + length;
+			const Blocks clip = ring.clip(from, to);
+			const AudioSlice slice = sliceAudio(clip, from, to);
+			different += !same(slice, sliceAudio(all, from, to));
+			heard += !slice.empty();
+			const Nanoseconds third = length / 3;
+			partsDifferent += !same(sliceAudio(clip, from + third, to - third),
+						sliceAudio(all, from + third, to - third));
+
+			std::vector<Place> given;
+			for (const auto &block : clip) {
+				given.push_back({&block->run(), static_cast<int64_t>(block->firstIndex()) - 1});
+			}
+			const std::vector<Place> needed = audio.blocksNeeded(from, to);
+			const std::vector<Place> allowed = audio.blocksNeeded(from - 1ns, to);
+			const auto within = [](const std::vector<Place> &some, const std::vector<Place> &others) {
+				return std::all_of(some.begin(), some.end(), [&](const Place &place) {
+					return std::find(others.begin(), others.end(), place) != others.end();
+				});
+			};
+			lacking += !within(needed, given);
+			tooMany += !within(given, allowed);
+		}
+	}
+	CHECK(different == 0);
+	CHECK(partsDifferent == 0);
+	CHECK(lacking == 0);
+	CHECK(tooMany == 0);
+	CHECK(heard > 1000);
 }
 
 TEST_CASE("AudioRing starts another block with every run")

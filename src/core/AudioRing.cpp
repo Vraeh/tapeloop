@@ -3,6 +3,8 @@
 
 #include "core/AudioRing.hpp"
 
+#include "core/AudioSlice.hpp"
+
 #include <algorithm>
 #include <iterator>
 #include <mutex>
@@ -25,22 +27,6 @@ size_t countStaying(std::span<const AudioPacketRecord> packets, const AudioRun &
 		--count;
 	}
 	return count;
-}
-
-// Whether a block, or the one being filled, has audio in [from, to). Its end can be 1 ns
-// early, so one that ends at `from` can still reach into it.
-template<typename Packets> bool meets(const Packets &packets, Nanoseconds from, Nanoseconds to) noexcept
-{
-	return packets.startTime() < to && packets.endTime() >= from;
-}
-
-// Whether a GOP that starts at `from` or later can need a block of this run: all of a run
-// that starts there too, for its priming, and what is heard from there on, with the packet
-// before it. So `end` is that of the packet after the block in its run, if there is one, and
-// otherwise that of its last one. It can be 1 ns early here too.
-bool needed(const AudioRun &run, Nanoseconds end, Nanoseconds from) noexcept
-{
-	return run.start >= from || end >= from;
 }
 
 } // namespace
@@ -135,19 +121,26 @@ void AudioRing::push(const EncodedAudioPacket &packet)
 std::vector<std::shared_ptr<const AudioBlock>> AudioRing::clip(Nanoseconds from, Nanoseconds to) const
 {
 	std::vector<std::shared_ptr<const AudioBlock>> blocks;
-	if (from >= to) {
-		return blocks;
-	}
+	std::lock_guard lock(mutex_);
 
 	// Where two runs meet, neither the starts nor the ends of the blocks have to be in order,
 	// so there is nothing to search by.
-	const auto wanted = [from, to](const auto &block) {
-		return meets(*block, from, to);
+	const auto wanted = [&](size_t i) {
+		return sliceNeeds(blocks_[i]->packets(), blocks_[i]->run(), packetAfterLocked(i), from, to);
 	};
-	std::lock_guard lock(mutex_);
-	blocks.reserve(static_cast<size_t>(std::count_if(blocks_.begin(), blocks_.end(), wanted)) + 1);
-	std::copy_if(blocks_.begin(), blocks_.end(), std::back_inserter(blocks), wanted);
-	if (!builder_.empty() && meets(builder_, from, to)) {
+	size_t count = 0;
+	for (size_t i = 0; i < blocks_.size(); ++i) {
+		if (wanted(i)) {
+			++count;
+		}
+	}
+	blocks.reserve(count + 1);
+	for (size_t i = 0; i < blocks_.size(); ++i) {
+		if (wanted(i)) {
+			blocks.push_back(blocks_[i]);
+		}
+	}
+	if (!builder_.empty() && sliceNeeds(builder_.packets(), *builder_.run(), nullptr, from, to)) {
 		blocks.push_back(builder_.snapshot());
 	}
 	return blocks;
@@ -207,32 +200,20 @@ bool AudioRing::evictOldest(Nanoseconds from) noexcept
 		if (builder_.empty()) {
 			return false;
 		}
-		Nanoseconds end = builder_.endTime();
-		if (open_) {
-			// The next packet can be of any length, and start 1 ns after this end.
-			end = saturatingAdd(end,
-					    framesToTime(kMaxAudioPacketSamples, builder_.run()->format.sampleRate) +
-						    Nanoseconds{1});
-		}
-		if (needed(*builder_.run(), end, from)) {
+		// While the run is open its next packet can be of any length, and start 1 ns after
+		// the end of the last one.
+		const AudioPacketRecord next{.time = saturatingAdd(builder_.endTime(), Nanoseconds{1}),
+					     .samples = kMaxAudioPacketSamples};
+		if (sliceNeeds(builder_.packets(), *builder_.run(), open_ ? &next : nullptr, from,
+			       Nanoseconds::max())) {
 			return false;
 		}
 		releasedBytes = builder_.release();
 		return true;
 	}
 
-	// A run that goes on has a packet being filled after its last full block, so with nothing
-	// after it this block is the last of a run that is over.
 	const AudioBlock &oldest = *blocks_.front();
-	Nanoseconds end = oldest.endTime();
-	if (blocks_.size() > 1) {
-		if (&blocks_[1]->run() == &oldest.run()) {
-			end = endTimeOf(blocks_[1]->packets().front(), oldest.run().format);
-		}
-	} else if (!builder_.empty() && builder_.run() == &oldest.run()) {
-		end = endTimeOf(builder_.packets().front(), oldest.run().format);
-	}
-	if (needed(oldest.run(), end, from)) {
+	if (sliceNeeds(oldest.packets(), oldest.run(), packetAfterLocked(0), from, Nanoseconds::max())) {
 		return false;
 	}
 	released = std::move(blocks_.front());
@@ -250,6 +231,18 @@ void AudioRing::clear()
 	releasedBytes = builder_.release();
 	refusedPackets_ = 0;
 	runs_ = 0;
+}
+
+const AudioPacketRecord *AudioRing::packetAfterLocked(size_t block) const noexcept
+{
+	// A run that goes on has a packet being filled after its last full block, so with nothing
+	// after it that block is the last of a run that is over.
+	const AudioRun *run = &blocks_[block]->run();
+	if (block + 1 < blocks_.size()) {
+		const AudioBlock &after = *blocks_[block + 1];
+		return &after.run() == run ? &after.packets().front() : nullptr;
+	}
+	return !builder_.empty() && builder_.run() == run ? &builder_.packets().front() : nullptr;
 }
 
 void AudioRing::sealLocked()

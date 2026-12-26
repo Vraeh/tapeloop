@@ -92,4 +92,28 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 	return sliceAudio(blocks, gop.startTime(), gop.endTime());
 }
 
+bool sliceNeeds(std::span<const AudioPacketRecord> packets, const AudioRun &run, const AudioPacketRecord *next,
+		Nanoseconds from, Nanoseconds to) noexcept
+{
+	if (from >= to || run.start >= to || packets.front().time >= to) {
+		return false;
+	}
+	if (run.start >= from) {
+		return true;
+	}
+	const auto reaches = [&](const AudioPacketRecord &packet) {
+		return endTimeOf(packet, run.format) >= from;
+	};
+	if (next && reaches(*next)) {
+		return true;
+	}
+	// Most blocks end long before the span, and with the longest packet one division tells.
+	const AudioPacketRecord &longest = *std::max_element(
+		packets.begin(), packets.end(),
+		[](const AudioPacketRecord &a, const AudioPacketRecord &b) { return a.samples < b.samples; });
+	const Nanoseconds length = framesToTime(longest.samples, run.format.sampleRate);
+	return saturatingAdd(packets.back().time, length) >= from &&
+	       std::any_of(packets.begin(), packets.end(), reaches);
+}
+
 } // namespace tapeloop

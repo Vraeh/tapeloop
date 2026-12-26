@@ -45,8 +45,7 @@ struct AudioSlice {
 // The packet before the first one heard in its run comes too, as pre-roll. A run that starts
 // in the span brings all its priming, which tells a decoder that another run starts there. If
 // the packet before one is not in the blocks, that one cannot be decoded right, so it is not
-// heard and can only be pre-roll. Clip from a packet earlier than the span to have it: a clip
-// from its start can leave out the block that ends there.
+// heard and can only be pre-roll. A clip of the span, or of a wider one, has it.
 //
 // A slice has one codec, format and configuration. If what is heard has several, only the
 // packets of the last are in it.
@@ -56,5 +55,14 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 
 // The audio of a GOP, from its first frame to the end of its last one.
 AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, const Gop &gop);
+
+// Whether the slice of [from, to), or of any part of it, can need one of these packets, some
+// that follow each other in a run: those heard in it, the one before each, and all the priming
+// of a run that starts in it. `next` is the packet after them in their run, null if there is
+// none. A slice of the blocks this gives is the one of all there are.
+//
+// It counts what ends right at `from`, since an end can be 1 ns early.
+bool sliceNeeds(std::span<const AudioPacketRecord> packets, const AudioRun &run, const AudioPacketRecord *next,
+		Nanoseconds from, Nanoseconds to) noexcept;
 
 } // namespace tapeloop

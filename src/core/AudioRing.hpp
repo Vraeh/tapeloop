@@ -81,8 +81,9 @@ public:
 	// for another run just the same.
 	void push(const EncodedAudioPacket &packet);
 
-	// The blocks with audio in [from, to), priming included, in order, with a copy of the one
-	// being filled if it has any. They are whole, so they can have packets outside it.
+	// The blocks that slices of [from, to), or of any part of it, need, in order: a slice of
+	// them is the one of all the ring holds. The one being filled is a copy. Blocks are whole,
+	// so they can have packets that no slice needs.
 	std::vector<std::shared_ptr<const AudioBlock>> clip(Nanoseconds from, Nanoseconds to) const;
 
 	AudioRingStats stats() const;
@@ -111,6 +112,8 @@ public:
 
 private:
 	void sealLocked();
+	// The packet after a full block in its run, null if there is none.
+	const AudioPacketRecord *packetAfterLocked(size_t block) const noexcept;
 	// Lets go of the oldest block unless a GOP that starts at `from` or later can need it.
 	// False when there is none to let go of.
 	bool evictOldest(Nanoseconds from) noexcept;
