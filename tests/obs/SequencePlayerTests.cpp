@@ -6601,9 +6601,12 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro stopped and started in the sa
 	CHECK(air.outroPending());
 	CHECK(air.shown() == AirPhase::Source);
 
+	// Nor does the end of that play shorten the wait.
 	REQUIRE(outro.finishStopped());
-	pass();
-	pass();
+	const auto until = std::chrono::steady_clock::now() + 600ms;
+	while (std::chrono::steady_clock::now() < until) {
+		pass();
+	}
 	CHECK(air.outroPending());
 	CHECK(setup.listener.ends == 0);
 
@@ -6618,6 +6621,61 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro stopped and started in the sa
 	pass();
 	pass();
 	CHECK(setup.listener.ends == 1);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro that ended with no picture leaves the next to play whole",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	// Its time stands still through each play.
+	outro.setFrameTime(60'000);
+	air.prepare();
+	Passes passes;
+	const auto pass = [&] {
+		passes.next([] {});
+		UiTasks::run();
+	};
+	const auto passToEnd = [&](std::chrono::milliseconds limit) {
+		const int ends = setup.listener.ends;
+		const auto until = std::chrono::steady_clock::now() + limit;
+		while (setup.listener.ends == ends && std::chrono::steady_clock::now() < until) {
+			pass();
+		}
+		return setup.listener.ends > ends;
+	};
+	air.show(AirPhase::Outro);
+	pass();
+	REQUIRE(outro.starts() == 1);
+	REQUIRE(outro.finish());
+	REQUIRE(passToEnd(4s));
+
+	// Slower to its first frame than that one took to end.
+	air.cut();
+	pass();
+	air.show(AirPhase::Outro);
+	pass();
+	REQUIRE(outro.starts() == 2);
+	CHECK_FALSE(passToEnd(600ms));
+	REQUIRE(outro.give(kFirstColor));
+	pass();
+	REQUIRE(obs_source_get_width(setup.source) != 0);
+
+	// Stopped and started in the same tick, it says the end of that stop.
+	air.cut();
+	air.show(AirPhase::Outro);
+	pass();
+	REQUIRE(outro.starts() == 3);
+	REQUIRE(outro.finishStopped());
+	for (int i = 0; i < 4; ++i) {
+		pass();
+	}
+	CHECK(setup.listener.ends == 1);
+	REQUIRE(outro.give(kLastColor));
+	CHECK_FALSE(passToEnd(600ms));
+	REQUIRE(outro.finish());
+	CHECK(passToEnd(4s));
 }
 
 TEST_CASE_METHOD(AsyncMediaFixture, "a video outro of a single frame shows before it ends", "[obs][sequence][air]")
