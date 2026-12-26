@@ -100,6 +100,8 @@ list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 include(Catch)
 if(WIN32)
   target_compile_definitions(tapeloop-ui-tests PRIVATE TAPELOOP_QT_DIR="${_qt_dir}")
+  # For the platform's events, see main.cpp. Only the tests use Qt's private headers.
+  target_link_libraries(tapeloop-ui-tests PRIVATE Qt6::GuiPrivate)
   catch_discover_tests(tapeloop-ui-tests TEST_SPEC "~[picture]~[window]" DL_PATHS "${_qt_dir}/bin")
   # The picture lives on native windows, which Qt's minimal platform does not have, and the
   # mini player's window does not fit its screen of 240x320.

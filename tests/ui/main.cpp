@@ -5,6 +5,12 @@
 
 #include <QApplication>
 
+#ifdef _WIN32
+#include <QAbstractEventDispatcher>
+
+#include <qpa/qwindowsysteminterface.h>
+#endif
+
 #ifdef TAPELOOP_QT_DIR
 #include <catch2/catch_test_macros.hpp>
 
@@ -35,6 +41,14 @@ int main(int argc, char *argv[])
 	qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
 	QApplication app(argc, argv);
+#ifdef _WIN32
+	// Under the minimal platform, Qt's event loop on Windows leaves out what the platform
+	// reports, such as an activation, until a window is next shown. On Linux it does not.
+	if (QApplication::platformName() == "minimal") {
+		QObject::connect(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::awake, &app,
+				 [] { QWindowSystemInterface::flushWindowSystemEvents(); });
+	}
+#endif
 	// The same style on every system. OBS uses Fusion only on Linux and the system's own style
 	// on Windows, so what the dock does in that one is not tested here.
 	QApplication::setStyle("Fusion");

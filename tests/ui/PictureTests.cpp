@@ -200,8 +200,12 @@ TEST_CASE("the picture waits for a size before it draws", "[ui][picture]")
 	QWidget window;
 	window.resize(400, 300);
 	auto *picture = new PlayerPicture(std::make_unique<FakeSurface>(log), &window);
+	// Its native window comes first: Windows makes one asked for with no size 160 by 160,
+	// and Qt gives the widget that size.
+	picture->winId();
 	picture->setGeometry(0, 0, 0, 0);
 	showOnScreen(window);
+	REQUIRE(picture->size().isEmpty());
 	CHECK(log.attaches == 0);
 
 	// A native window with no size is not on screen until the platform has its new one.
