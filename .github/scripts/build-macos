@@ -136,6 +136,9 @@ build() {
     -configuration ${config}
     -parallelizeTargets
     -hideShellScriptEnvironment
+    # Xcode writes this file anew in every build and ccache hashes its time, so nothing
+    # would ever hit. Without it clang checks its modules in every compile instead.
+    CLANG_MODULES_BUILD_SESSION_FILE=
     build
   )
 

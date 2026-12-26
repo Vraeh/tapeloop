@@ -79,9 +79,11 @@ target_compile_options(
   ${CMAKE_PROJECT_NAME}
   PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
 )
+# What moc and uic generate is not a system header: ccache overlooks changes in those on
+# macOS, and would give back objects of an older version.
 set_target_properties(
   ${CMAKE_PROJECT_NAME}
-  PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
+  PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON AUTOGEN_USE_SYSTEM_INCLUDE OFF
 )
 tapeloop_core_warnings(${CMAKE_PROJECT_NAME})
 

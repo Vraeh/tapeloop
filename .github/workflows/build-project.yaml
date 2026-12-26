@@ -123,10 +123,11 @@ jobs:
           print "pluginName=${product_name}" >> $GITHUB_OUTPUT
           print "pluginVersion=${product_version}" >> $GITHUB_OUTPUT
 
-      # A cache is never written again once saved, so each run saves its own and starts from
-      # the newest of its configuration. Another attempt of a run finds the one it saved.
-      # The compiler launcher has ccache overlook changes in system headers, which libobs's
-      # are here, under a path that does not name the version: only the key tells a new OBS.
+      # A cache is never written again once saved, so each run outside a pull request
+      # saves its own, and every run starts from the newest of its configuration. Another
+      # attempt of a run finds the one it saved. The compiler launcher has ccache overlook
+      # changes in system headers, which libobs's are here, under a path that does not name
+      # the version: only the key tells a new OBS.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: ccache-cache
         with:
@@ -225,8 +226,10 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}-${{ github.run_id }}
+          # The first ends in a dash: without it, it is the whole name of an older cache, and
+          # a whole match wins over the newest of the partial ones.
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}
+            ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-${{ needs.check-event.outputs.config }}-
             ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-
 
       # FFmpeg is built at configure time into .deps, keyed on its build script and the
