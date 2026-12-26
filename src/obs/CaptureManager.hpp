@@ -5,6 +5,7 @@
 
 #include "core/BufferLifecycle.hpp"
 #include "core/BufferSettings.hpp"
+#include "core/FailurePacer.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
@@ -156,6 +157,9 @@ public:
 	}
 	// How many times it went to one. It does not rise while one is still loading.
 	uint64_t collectionsOpened() const noexcept { return collectionsOpened_; }
+	// OBS is closing: the exports stop, the replays being written are finished, the captures
+	// stop, and nothing starts again. The settings stay as they are. Called again, it only
+	// finishes writing the tags edited meanwhile.
 	void onExit();
 
 	// Stops the captures of removed sources, restarts captures whose source changed size
@@ -196,6 +200,8 @@ public:
 	// far more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
+	// Reads the library's replays for whoever plays them.
+	ReplayStore &store() noexcept { return store_; }
 	// The memory every buffer may hold together, from the settings and the computer's
 	// memory, which is zero when it cannot be read, less what playback may hold.
 	uint64_t memoryBudget() const;
@@ -267,6 +273,8 @@ private:
 		Activation activation;
 		bool activationLeftOut = false;
 		bool budgetLimited = false;
+		// Of the GOPs the buffer dropped for want of a keyframe.
+		CountedFailurePacer missingKeyframes;
 		ViewHistory viewHistory;
 		ViewTrouble viewTrouble = ViewTrouble::None;
 		// The last one logged, which a source that loses its size for a moment keeps.
@@ -330,6 +338,8 @@ private:
 	void releaseAll();
 	void followOutputs();
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
+	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
+					 Nanoseconds now);
 	void nameBroadcast();
 	// The folder of the broadcast named when the buffers started, once OBS has a
 	// recording folder.

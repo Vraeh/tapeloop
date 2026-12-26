@@ -82,6 +82,21 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+const char *fallbackNote(DecodeFallback fallback)
+{
+	switch (fallback) {
+	case DecodeFallback::NoSharedTextures:
+		return "Dock.Player.Fallback.NoSharedTextures";
+	case DecodeFallback::TexturesFailed:
+		return "Dock.Player.Fallback.TexturesFailed";
+	case DecodeFallback::NotDecodedOnGpu:
+		return "Dock.Player.Fallback.NotDecodedOnGpu";
+	case DecodeFallback::None:
+		break;
+	}
+	return nullptr;
+}
+
 // Why a buffer that should run has not started.
 const char *notStartedNote(SourceState state)
 {
@@ -307,6 +322,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  advancedSettings_(new QWidget(this)),
 	  replayEncoder_(new QComboBox(this)),
 	  otherAdapters_(new QCheckBox(text_("Dock.OtherAdapters"), this)),
+	  decodedCache_(new QSpinBox(this)),
 	  bufferMemory_(new QSpinBox(this)),
 	  memoryWarning_(new QLabel(text_("Dock.BufferMemory.Unsafe"), this)),
 	  memoryShort_(new QLabel(this)),
@@ -326,6 +342,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  exportReplay_(new QPushButton(text_("Dock.ExportReplay"), this)),
 	  showPlayer_(new QPushButton(text_("Dock.Player.ShowWindow"), this)),
 	  playerSlot_(new QWidget(this)),
+	  decodeNote_(new QWidget(this)),
+	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
 	  mainWindow_(mainWindow),
@@ -390,6 +408,11 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	memoryShort_->setObjectName("memoryShort");
 	memoryShort_->setWordWrap(true);
 	memoryShort_->hide();
+	decodedCache_->setObjectName("decodedCache");
+	decodedCache_->setToolTip(text_("Dock.DecodedCache.Tooltip"));
+	decodedCache_->setSuffix(text_("Dock.MiBSuffix"));
+	decodedCache_->setKeyboardTracking(false);
+	decodedCache_->setSingleStep(static_cast<int>(kLeastDecodedCacheMiB));
 	writesDropped_->setObjectName("writesDropped");
 	writesDropped_->setWordWrap(true);
 	writesDropped_->hide();
@@ -426,6 +449,18 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Names and errors come from files and the system, and are not markup.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
+	decodeNote_->setObjectName("decodeNote");
+	auto *decodeIcon = new QLabel(decodeNote_);
+	decodeIcon->setObjectName("decodeNoteIcon");
+	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
+	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
+	decodeNoteText_->setObjectName("decodeNoteText");
+	decodeNoteText_->setWordWrap(true);
+	auto *decodeRow = new QHBoxLayout(decodeNote_);
+	decodeRow->setContentsMargins(0, 0, 0, 0);
+	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
+	decodeRow->addWidget(decodeNoteText_, 1);
+	decodeNote_->hide();
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -455,7 +490,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 
 	auto *wheelGuard = new WheelGuard(this);
 	for (QWidget *setting : std::initializer_list<QWidget *>{length_, resolution_, playerPlace_, playerShows_,
-								 replayEncoder_, bufferMemory_}) {
+								 replayEncoder_, bufferMemory_, decodedCache_}) {
 		wheelGuard->guard(*setting);
 	}
 
@@ -476,6 +511,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	advanced->addRow(forceH264_);
 	advanced->addRow(text_("Dock.BufferMemory"), bufferMemory_);
 	advanced->addRow(memoryWarning_);
+	advanced->addRow(text_("Dock.DecodedCache"), decodedCache_);
 
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(sources_, 1);
@@ -506,6 +542,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addLayout(exporting);
 	layout->addWidget(showPlayer_);
 	layout->addWidget(playerSlot_);
+	layout->addWidget(decodeNote_);
 	layout->addWidget(airStatus_);
 	layout->addWidget(exportStatus_);
 
@@ -514,8 +551,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 			return;
 		}
 		guarded([&] {
-			const std::string uuid =
-				sources_->item(item->row(), kSourceColumn)->data(Qt::UserRole).toString().toStdString();
+			const std::string uuid = uuidAt(item->row());
 			const bool checked = item->checkState() == Qt::Checked;
 			if (item->column() == kShownColumn) {
 				backend_.setShown(uuid, checked);
@@ -527,9 +563,10 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 		});
 		refresh();
 	});
-	// The current cell stays on a checkbox, so that Space always toggles one.
+	// The current cell stays off the status, so that Space toggles a checkbox: on every cell
+	// but the name of a missing source, which has none and where Space does nothing.
 	connect(sources_, &QTableWidget::currentCellChanged, this, [this](int row, int column) {
-		sourceSettings_->setEnabled(row >= 0);
+		sourceSettings_->setEnabled(hasSettings(row));
 		if (row >= 0 && column == kStatusColumn) {
 			sources_->setCurrentCell(row, kShownColumn);
 		}
@@ -582,9 +619,13 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	setTabOrder(replayEncoder_, otherAdapters_);
 	setTabOrder(otherAdapters_, forceH264_);
 	setTabOrder(forceH264_, bufferMemory_);
-	setTabOrder(bufferMemory_, airSettings_);
+	setTabOrder(bufferMemory_, decodedCache_);
+	setTabOrder(decodedCache_, airSettings_);
 	setTabOrder(airSettings_, startStop_);
 	connect(airSettings_, &QPushButton::clicked, this, [this] { openAirSettings(); });
+	connect(decodedCache_, &QSpinBox::valueChanged, this, [this](int value) {
+		changeSettings([](BufferSettings &settings, int set) { settings.decodedCacheMiB = set; }, value);
+	});
 	connect(bufferMemory_, &QSpinBox::valueChanged, this, [this](int value) {
 		const int mib = value == 0 ? 0 : std::max(value, kMinBufferMemoryMiB);
 		if (mib != value) {
@@ -722,14 +763,17 @@ void TapeloopDock::refresh()
 		const std::vector<DockSource> sources = backend_.sources();
 		std::vector<std::string> uuids;
 		std::vector<std::string> names;
+		std::vector<bool> missing;
 		for (const DockSource &source : sources) {
 			uuids.push_back(source.uuid);
 			names.push_back(source.name);
+			missing.push_back(source.missing);
 		}
-		if (uuids != shownUuids_ || names != shownNames_) {
+		if (uuids != shownUuids_ || names != shownNames_ || missing != shownMissing_) {
 			rebuildSources(sources);
 			shownUuids_ = std::move(uuids);
 			shownNames_ = std::move(names);
+			shownMissing_ = std::move(missing);
 		} else {
 			updateSources(sources);
 			updateSourceNote();
@@ -745,6 +789,7 @@ void TapeloopDock::refresh()
 		const QSignalBlocker blockEncoder(replayEncoder_);
 		const QSignalBlocker blockOtherAdapters(otherAdapters_);
 		const QSignalBlocker blockAdvanced(advanced_);
+		const QSignalBlocker blockCache(decodedCache_);
 		const QSignalBlocker blockMemory(bufferMemory_);
 		const QSignalBlocker blockPlace(playerPlace_);
 		const QSignalBlocker blockShows(playerShows_);
@@ -764,6 +809,7 @@ void TapeloopDock::refresh()
 		playerShows_->setCurrentIndex(indexOfShows(settings.playerShows));
 		refreshPart(Part::Player, [&] { updatePlayer(settings); });
 		advancedSettings_->setVisible(settings.showAdvanced);
+		refreshPart(Part::DecodedCache, [&] { updateDecodedCache(settings.decodedCacheMiB); });
 		refreshPart(Part::Memory, [&] { updateMemory(settings.bufferMemoryMiB); });
 		// The encoders are looked up only while the advanced settings show them.
 		if (settings.showAdvanced) {
@@ -772,6 +818,7 @@ void TapeloopDock::refresh()
 	});
 	refreshPart(Part::Replays, [this] { updateReplays(); });
 	refreshPart(Part::Exports, [this] { updateExports(); });
+	refreshPart(Part::DecodeNote, [this] { updateDecodeNote(); });
 }
 
 template<typename Update> void TapeloopDock::refreshPart(Part part, Update &&update) noexcept
@@ -799,6 +846,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the settings";
 	case Part::Player:
 		return "the replay player";
+	case Part::DecodedCache:
+		return "the memory for smooth reverse";
 	case Part::Memory:
 		return "the memory for buffers";
 	case Part::Encoders:
@@ -807,6 +856,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the replays";
 	case Part::Exports:
 		return "the exports";
+	case Part::DecodeNote:
+		return "the note about decoding";
 	}
 	return "one of its parts";
 }
@@ -1044,11 +1095,16 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 	int restored = -1;
 	for (size_t i = 0; i < sources.size(); ++i) {
 		const int row = static_cast<int>(i);
-		auto *name = new QTableWidgetItem(QString::fromStdString(sources[i].name));
-		name->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable |
-			       Qt::ItemIsDragEnabled);
-		name->setData(Qt::UserRole, QString::fromStdString(sources[i].uuid));
-		name->setData(Qt::AccessibleDescriptionRole, text_("Dock.Source.Capture.Description"));
+		const bool missing = sources[i].missing;
+		auto *name = new QTableWidgetItem(shownSourceName(sources[i].name, text_));
+		// A missing source cannot be captured, so it has no checkbox for it.
+		name->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled |
+			       (missing ? Qt::NoItemFlags : Qt::ItemIsUserCheckable));
+		if (!missing) {
+			name->setData(Qt::AccessibleDescriptionRole, text_("Dock.Source.Capture.Description"));
+		}
+		// As bytes: the key of a missing source comes from a file and may not be UTF-8.
+		name->setData(Qt::UserRole, QByteArray::fromStdString(sources[i].uuid));
 		sources_->setItem(row, kSourceColumn, name);
 		auto *shown = new QTableWidgetItem;
 		shown->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable |
@@ -1069,7 +1125,7 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 	} else {
 		sources_->setCurrentCell(-1, -1);
 	}
-	sourceSettings_->setEnabled(restored >= 0);
+	sourceSettings_->setEnabled(restored >= 0 && !sources[static_cast<size_t>(restored)].missing);
 	updateSourceNote();
 }
 
@@ -1078,9 +1134,16 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 	const QSignalBlocker block(sources_);
 	for (size_t i = 0; i < sources.size() && static_cast<int>(i) < sources_->rowCount(); ++i) {
 		const int row = static_cast<int>(i);
-		sources_->item(row, kSourceColumn)->setCheckState(sources[i].selected ? Qt::Checked : Qt::Unchecked);
 		sources_->item(row, kShownColumn)->setCheckState(sources[i].shown ? Qt::Checked : Qt::Unchecked);
 		QTableWidgetItem *status = sources_->item(row, kStatusColumn);
+		if (sources[i].missing) {
+			status->setText(text_("Dock.Status.Missing"));
+			status->setIcon(style()->standardIcon(QStyle::SP_MessageBoxInformation));
+			status->setToolTip(text_("Dock.Status.Missing.Tooltip"));
+			status->setData(Qt::AccessibleDescriptionRole, text_("Dock.Status.Missing.Tooltip"));
+			continue;
+		}
+		sources_->item(row, kSourceColumn)->setCheckState(sources[i].selected ? Qt::Checked : Qt::Unchecked);
 		status->setText(statusText(sources[i]));
 		// Left out of activation explains waiting for a picture too, so it takes its place,
 		// but not the memory or the size.
@@ -1347,6 +1410,22 @@ void TapeloopDock::updateMemory(int64_t settingMiB)
 	writesDropped_->setVisible(backend_.writesDropped());
 }
 
+void TapeloopDock::updateDecodedCache(int64_t settingMiB)
+{
+	const DecodedCacheBounds bounds = backend_.decodedCacheBounds();
+	const int least = static_cast<int>(bounds.leastMiB);
+	const int most = static_cast<int>(bounds.mostMiB);
+	// Setting the range rewrites the text being typed, so it is set only when it changes.
+	if (decodedCache_->minimum() != least || decodedCache_->maximum() != most) {
+		decodedCache_->setRange(least, most);
+	}
+	// A setting made on a computer with more memory shows as what this one uses of it, and
+	// stays as it was until another is entered here.
+	if (!decodedCache_->hasFocus()) {
+		decodedCache_->setValue(static_cast<int>(std::clamp<int64_t>(settingMiB, least, most)));
+	}
+}
+
 void TapeloopDock::updateExports()
 {
 	const std::vector<DockExport> exports = backend_.exports();
@@ -1390,6 +1469,16 @@ void TapeloopDock::updateExports()
 	}
 }
 
+void TapeloopDock::updateDecodeNote()
+{
+	const char *note = fallbackNote(backend_.player().fallback);
+	const QString text = note ? text_(note) : QString();
+	decodeNote_->setVisible(note != nullptr);
+	if (decodeNoteText_->text() != text) {
+		decodeNoteText_->setText(text);
+	}
+}
+
 void TapeloopDock::updateAirStatus()
 {
 	QStringList lines;
@@ -1411,6 +1500,9 @@ void TapeloopDock::updateAirStatus()
 	case AirRefusal::AlreadyOnAir:
 		lines << text_("Dock.Air.AlreadyOnAir");
 		break;
+	case AirRefusal::NotReady:
+		lines << text_("Dock.Air.NotReady");
+		break;
 	}
 	const auto fileName = [](const std::string &path) {
 		return QFileInfo(shownName(path)).fileName();
@@ -1422,6 +1514,14 @@ void TapeloopDock::updateAirStatus()
 	const std::string outro = backend_.missingOutro();
 	if (!outro.empty()) {
 		lines << text_("Dock.Air.OutroMissing").arg(fileName(outro));
+	}
+	const std::string unplayableIntro = backend_.unplayableIntro();
+	if (!unplayableIntro.empty()) {
+		lines << text_("Dock.Air.IntroUnplayable").arg(fileName(unplayableIntro));
+	}
+	const std::string unplayableOutro = backend_.unplayableOutro();
+	if (!unplayableOutro.empty()) {
+		lines << text_("Dock.Air.OutroUnplayable").arg(fileName(unplayableOutro));
 	}
 	const QString text = breakLongWords(lines.join('\n'));
 	airStatus_->setVisible(!text.isEmpty());
@@ -1474,23 +1574,28 @@ void TapeloopDock::moveSource(int from, int to)
 	if (from < 0 || to < 0 || from >= sources_->rowCount() || to >= sources_->rowCount()) {
 		return;
 	}
-	guarded([&] {
-		const auto uuidAt = [this](int row) {
-			return sources_->item(row, kSourceColumn)->data(Qt::UserRole).toString().toStdString();
-		};
-		backend_.moveSource(uuidAt(from), uuidAt(to));
-	});
+	guarded([&] { backend_.moveSource(uuidAt(from), uuidAt(to)); });
 	refresh();
+}
+
+std::string TapeloopDock::uuidAt(int row) const
+{
+	return sources_->item(row, kSourceColumn)->data(Qt::UserRole).toByteArray().toStdString();
+}
+
+bool TapeloopDock::hasSettings(int row) const
+{
+	return row >= 0 && static_cast<size_t>(row) < shownMissing_.size() && !shownMissing_[static_cast<size_t>(row)];
 }
 
 void TapeloopDock::openSourceSettings(int row)
 {
-	if (row < 0 || row >= sources_->rowCount()) {
+	if (row >= sources_->rowCount() || !hasSettings(row)) {
 		return;
 	}
 	guarded([&] {
 		const QTableWidgetItem *item = sources_->item(row, kSourceColumn);
-		const std::string uuid = item->data(Qt::UserRole).toString().toStdString();
+		const std::string uuid = uuidAt(row);
 		const BufferSettings settings = backend_.settings();
 		const auto found = settings.sources.find(uuid);
 		const SourceSettings current = found != settings.sources.end() ? found->second : SourceSettings{};
@@ -1511,7 +1616,8 @@ void TapeloopDock::applySourceSettings(const std::string &uuid, const SourceSett
 	// The scene collection can change while the dialog is open, even while the dock is
 	// hidden and not refreshing.
 	refresh();
-	if (std::find(shownUuids_.begin(), shownUuids_.end(), uuid) == shownUuids_.end()) {
+	const auto found = std::find(shownUuids_.begin(), shownUuids_.end(), uuid);
+	if (found == shownUuids_.end() || !hasSettings(static_cast<int>(found - shownUuids_.begin()))) {
 		return;
 	}
 	guarded([&] {

@@ -273,12 +273,14 @@ TEST_CASE_METHOD(ObsFixture, "the picture renderer draws NV12 planes held elsewh
 	obs_leave_graphics();
 }
 
-TEST_CASE_METHOD(ObsFixture, "only Direct3D 11 names an adapter for the decoder", "[obs][picture]")
+TEST_CASE_METHOD(ObsFixture, "only Direct3D 11 names an adapter for the decoder and tells its memory", "[obs][picture]")
 {
 	obs_enter_graphics();
 	// On Windows the harness renders with Direct3D 11, on WARP when there is no GPU, which
 	// is an adapter with a LUID too.
-	CHECK(tapeloop::obs::renderAdapterLuid().has_value() == (gs_get_device_type() == GS_DEVICE_DIRECT3D_11));
+	const bool direct3D11 = gs_get_device_type() == GS_DEVICE_DIRECT3D_11;
+	CHECK(tapeloop::obs::renderAdapterLuid().has_value() == direct3D11);
+	CHECK(tapeloop::obs::renderAdapterMemory().has_value() == direct3D11);
 	obs_leave_graphics();
 }
 
@@ -534,22 +536,29 @@ TEST_CASE_METHOD(ObsFixture, "shared pictures say when pictures have to go throu
 	{
 		LogCounter said("no shared NV12 textures");
 
-		// An odd size is the caller's mistake, not the adapter's.
-		tapeloop::obs::SharedPictures odd;
-		CHECK_FALSE(odd.prepare(63, 36));
-		CHECK_FALSE(odd.copiesThroughMemory());
+		// NV12 has no odd sizes, whatever the adapter has. The log says so once.
+		{
+			const LogCounter refused("have only even sizes");
+			tapeloop::obs::SharedPictures odd;
+			CHECK_FALSE(odd.prepare(63, 36));
+			CHECK_FALSE(odd.prepare(63, 36));
+			CHECK(odd.refusal() == tapeloop::DecodeFallback::TexturesFailed);
+			CHECK(refused.lines == 1);
+		}
 
 		// WARP, which the CI runs on, has no NV12 textures; a real adapter usually has.
 		tapeloop::obs::SharedPictures shared;
+		CHECK(shared.refusal() == (gs_nv12_available() ? tapeloop::DecodeFallback::None
+							       : tapeloop::DecodeFallback::NoSharedTextures));
 		const bool prepared = shared.prepare(64, 36);
-		CHECK(shared.copiesThroughMemory() == !prepared);
+		CHECK((shared.refusal() == tapeloop::DecodeFallback::None) == prepared);
 		if (!gs_nv12_available()) {
 			CHECK_FALSE(prepared);
 			// Said once, however many replays and attempts.
 			tapeloop::obs::SharedPictures another;
 			CHECK_FALSE(another.prepare(64, 36));
 			CHECK_FALSE(shared.prepare(64, 36));
-			CHECK(another.copiesThroughMemory());
+			CHECK(another.refusal() == tapeloop::DecodeFallback::NoSharedTextures);
 			CHECK(said.lines == 1);
 		}
 	}

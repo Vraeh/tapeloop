@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -39,8 +40,10 @@ struct SyncModel {
 	bool synced = false;
 	Nanoseconds lastTime{0};
 	int64_t lastDts = 0;
+	Nanoseconds gopStart{0};
 	uint64_t dropped = 0;
 	uint64_t discontinuities = 0;
+	uint64_t droppedOpenGops = 0;
 	VideoCodec codec = VideoCodec::H264;
 	CodecConfig codecConfig;
 	// Every codec and configuration set so far, and which of them each kept frame was
@@ -61,9 +64,27 @@ struct SyncModel {
 		configs.push_back(codecConfig);
 	}
 
+	// Shown at its dts or up to kMaxDecodeDelayTicks ticks after, written apart from the
+	// buffer's own check.
+	static bool wellTimed(const EncodedPacket &packet)
+	{
+		constexpr auto kDelay = static_cast<int64_t>(tapeloop::kMaxDecodeDelayTicks);
+		const int64_t latest = packet.dts > std::numeric_limits<int64_t>::max() - kDelay
+					       ? std::numeric_limits<int64_t>::max()
+					       : packet.dts + kDelay;
+		return packet.pts >= packet.dts && packet.pts <= latest;
+	}
+
 	bool breaksRun(const EncodedPacket &packet) const
 	{
-		return synced && (packet.time <= lastTime || packet.dts < lastDts);
+		return synced && (!wellTimed(packet) || packet.time <= lastTime || packet.dts < lastDts);
+	}
+
+	// The GOP being built would span too long with the packet.
+	bool outgrowsGop(const EncodedPacket &packet) const
+	{
+		return synced && !breaksRun(packet) && !packet.keyframe &&
+		       tapeloop::saturatingSub(packet.time, gopStart) > tapeloop::kMaxOpenGop;
 	}
 
 	// True when the buffer must keep the packet.
@@ -72,10 +93,17 @@ struct SyncModel {
 		if (breaksRun(packet)) {
 			++discontinuities;
 			synced = false;
+		} else if (outgrowsGop(packet)) {
+			++discontinuities;
+			++droppedOpenGops;
+			synced = false;
 		}
-		if (!synced && !packet.keyframe) {
+		if (!synced && (!packet.keyframe || !wellTimed(packet))) {
 			++dropped;
 			return false;
+		}
+		if (packet.keyframe) {
+			gopStart = packet.time;
 		}
 		synced = true;
 		lastTime = packet.time;
@@ -177,6 +205,7 @@ void checkBuffer(const SourceBuffer &buffer, const SyncModel &model)
 
 	require(stats.droppedBeforeKeyframe == model.dropped);
 	require(stats.discontinuities == model.discontinuities);
+	require(stats.droppedOpenGops == model.droppedOpenGops);
 	require(all.gops().size() == stats.gopCount);
 	require(all.byteSize() == stats.bytes);
 	checkCodecConfigs(all, stats, model);
@@ -201,6 +230,7 @@ void checkBuffer(const SourceBuffer &buffer, const SyncModel &model)
 			first = false;
 		}
 		require(offset == gop->byteSize());
+		require(tapeloop::saturatingSub(gop->lastTime(), gop->startTime()) <= tapeloop::kMaxOpenGop);
 	}
 }
 
@@ -314,7 +344,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 					time, Nanoseconds{static_cast<int64_t>(input.below(50'000'000))});
 				dts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 1);
 			}
-			const int64_t pts = input.byte() % 16 == 0 ? input.i64() : dts;
+			// Mostly pts at dts, sometimes around either end of what the buffer keeps.
+			const uint8_t offset = input.byte();
+			int64_t pts = dts;
+			if (offset % 16 == 0) {
+				pts = input.i64();
+			} else if (offset % 16 == 2) {
+				pts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 3 + offset / 16);
+			} else if (offset % 16 == 3) {
+				pts = static_cast<int64_t>(static_cast<uint64_t>(dts) + 1 - offset / 16);
+			}
 			const bool keyframe = input.byte() % 8 == 0;
 			const std::span<const uint8_t> payload = input.bytes(input.below(256));
 			const EncodedPacket packet{payload, pts, dts, time, keyframe};
@@ -329,7 +368,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				before.pop_back();
 			}
 
+			const bool dropsOpen = model.outgrowsGop(packet);
 			buffer.push(packet);
+			if (dropsOpen) {
+				// Only the GOP being built goes.
+				require(heldGops(buffer) == before);
+			}
 			if (model.push(packet)) {
 				checkKept(buffer, packet, model.codec, model.codecConfig);
 				if (keyframe) {
@@ -363,6 +407,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			model.synced = false;
 			model.dropped = 0;
 			model.discontinuities = 0;
+			model.droppedOpenGops = 0;
 			model.configOfFrame.clear();
 			break;
 		}

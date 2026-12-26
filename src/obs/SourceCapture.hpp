@@ -11,6 +11,7 @@
 
 #include <obs.hpp>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -30,7 +31,8 @@ struct CaptureSettings {
 	std::function<bool(const ViewPlan &)> admitView;
 };
 
-// Waiting: the capture's view shows a source that has no size yet.
+// Waiting: the capture's view shows a source that has no size yet. Failed also stands for
+// an encoder that never stopped, from the stop that gave up on it to the next start.
 enum class CaptureState { Stopped, Waiting, Running, Failed };
 
 // Error stands for running out of memory.
@@ -50,7 +52,7 @@ enum class StartResult {
 struct CaptureStats {
 	CaptureState state = CaptureState::Stopped;
 	// Failed because the encoder reported an error, not because a packet could not be
-	// stored.
+	// stored or the encoder did not stop.
 	bool encoderFailed = false;
 	std::string encoderId;
 	// Of the encoder running; Texture while none is.
@@ -100,9 +102,16 @@ public:
 	// one. Does nothing while running; stop() lets go of the source.
 	void hold(obs_source_t *source);
 
-	// Stops encoding and tears the view down, waiting as long as libobs takes. The buffer
-	// keeps its content.
+	// How long stop() waits for an encoder.
+	static constexpr std::chrono::milliseconds kStopTimeout = std::chrono::seconds(5);
+
+	// Stops encoding and tears the view down. An encoder that has not stopped after
+	// kStopTimeout may never do so, so the capture lets go of the source, leaves the
+	// encoder, its output and its view to libobs for good and says Failed until it starts
+	// again, which it can at once. The buffer keeps its content either way.
 	void stop();
+	// Changes what stop() waits in every capture, for tests.
+	static void setStopTimeout(std::chrono::milliseconds timeout) noexcept { stopTimeout_ = timeout; }
 
 	// Running, or failed and still to be stopped.
 	bool active() const noexcept { return output_ != nullptr; }
@@ -130,16 +139,24 @@ public:
 	// Null before the first start. The object only changes at a start that needs a new
 	// buffer.
 	const SourceBuffer *buffer() const noexcept { return buffer_.get(); }
-	// Lets the buffer go of what ends before its window back from now; for a capture that
-	// is not running, whose buffer gets no packets to evict at.
+	// Whether the buffer holds something and the newest of it is older than its window back
+	// from now. While a capture runs, that is an encoder that sends no keyframes, or nothing.
+	bool bufferOutOfWindow(Nanoseconds now) const;
+	// Lets the buffer go of what ends before its window back from now; for a buffer that
+	// gets no keyframes to evict at, as its capture is not running or it is out of its
+	// window. From one that gets them it would take a GOP the window still needs.
 	void expireBuffer(Nanoseconds now);
 
 private:
+	void leaveEncoder();
 	void tearDown();
+
+	static inline std::chrono::milliseconds stopTimeout_ = kStopTimeout;
 
 	std::unique_ptr<SourceBuffer> buffer_;
 	SourceBufferConfig bufferConfig_;
-	CaptureTarget target_;
+	// Of the output, so null without one.
+	std::shared_ptr<CaptureTarget> target_;
 	// The view's reference goes when the source is removed.
 	OBSWeakSourceAutoRelease source_;
 	FrameSize sourceSize_;
@@ -155,6 +172,8 @@ private:
 	Nanoseconds keptNeedUntil_{0};
 	bool chosenEncoder_ = false;
 	bool choiceSkipped_ = false;
+	// The last encoder never stopped.
+	bool encoderLeft_ = false;
 };
 
 } // namespace tapeloop::obs

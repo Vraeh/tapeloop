@@ -24,6 +24,7 @@ extern "C" {
 }
 #endif
 
+#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -144,10 +145,12 @@ namespace {
 AVPixelFormat chooseFormat(AVCodecContext *context, const AVPixelFormat *formats) noexcept
 {
 	if (int64_t{context->coded_width} * context->coded_height > kMaxPixels) {
-		*static_cast<bool *>(context->opaque) = true;
+		*static_cast<std::atomic<bool> *>(context->opaque) = true;
 		// H.264 asks again only when it has no format. Otherwise, after a picture it
 		// decoded, the next slice of these parameter sets, in this packet or a later
-		// one, would skip the question and size its tables for them.
+		// one, would skip the question and size its tables for them. The next frame thread
+		// takes the size over from this one all the same and makes its tables, but no
+		// picture: some 80 MB at the largest size FFmpeg takes, until the next reset.
 		context->pix_fmt = AV_PIX_FMT_NONE;
 		return AV_PIX_FMT_NONE;
 	}
@@ -211,6 +214,9 @@ FFmpegDecoder::~FFmpegDecoder()
 DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> config) noexcept
 {
 	context_.reset();
+	sizeRefused_ = false;
+	reopen_ = Reopen::No;
+	reopened_ = DecodeStatus::Ok;
 	const AVCodec *decoder = avcodec_find_decoder(codec == VideoCodec::Hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
 	if (!decoder) {
 		return DecodeStatus::Unsupported;
@@ -224,8 +230,7 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 	if (!received_) {
 		received_.reset(av_frame_alloc());
 	}
-	std::unique_ptr<AVCodecContext, ContextDeleter> context(avcodec_alloc_context3(decoder));
-	if (!packet_ || !received_ || !context) {
+	if (!packet_ || !received_) {
 		return DecodeStatus::OutOfMemory;
 	}
 
@@ -235,13 +240,23 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 		return DecodeStatus::OutOfMemory;
 	}
 
-	context->thread_type = FF_THREAD_SLICE;
-	context->thread_count = config_.threads;
-	context->flags |= AV_CODEC_FLAG_LOW_DELAY;
+#ifdef _WIN32
+	if (config_.adapterLuid && (!device_ || device_->lost())) {
+		device_ = createDevice(*config_.adapterLuid);
+	}
+#endif
+	return openContext(*decoder, config);
+}
+
+DecodeStatus FFmpegDecoder::openContext(const AVCodec &decoder, std::span<const uint8_t> config) noexcept
+{
+	std::unique_ptr<AVCodecContext, ContextDeleter> context(avcodec_alloc_context3(&decoder));
+	if (!context) {
+		return DecodeStatus::OutOfMemory;
+	}
 	context->max_pixels = kMaxPixels;
 	context->get_format = chooseFormat;
 	context->opaque = &sizeRefused_;
-	sizeRefused_ = false;
 	if (!config.empty()) {
 		// libavcodec frees the extradata with the context and may read past its end.
 		context->extradata = static_cast<uint8_t *>(av_mallocz(config.size() + AV_INPUT_BUFFER_PADDING_SIZE));
@@ -253,9 +268,6 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 	}
 
 #ifdef _WIN32
-	if (config_.adapterLuid && (!device_ || device_->lost())) {
-		device_ = createDevice(*config_.adapterLuid);
-	}
 	if (device_) {
 		context->hw_device_ctx = av_buffer_ref(device_->hwDevice.get());
 		if (!context->hw_device_ctx) {
@@ -263,9 +275,19 @@ DecodeStatus FFmpegDecoder::open(VideoCodec codec, std::span<const uint8_t> conf
 		}
 	}
 #endif
+	if (context->hw_device_ctx) {
+		context->thread_type = FF_THREAD_SLICE;
+		context->thread_count = 1;
+		context->flags |= AV_CODEC_FLAG_LOW_DELAY;
+	} else {
+		// FFmpeg turns frame threads off under the low delay flag.
+		context->thread_type = FF_THREAD_FRAME;
+		context->thread_count = config_.threads;
+	}
 
-	const int result = avcodec_open2(context.get(), decoder, nullptr);
-	if (result == AVERROR(ENOMEM)) {
+	const int result = avcodec_open2(context.get(), &decoder, nullptr);
+	// EAGAIN is a frame thread that could not be started, for lack of resources.
+	if (result == AVERROR(ENOMEM) || result == AVERROR(EAGAIN)) {
 		return DecodeStatus::OutOfMemory;
 	}
 	if (result == AVERROR_INVALIDDATA) {
@@ -282,6 +304,9 @@ DecodeStatus FFmpegDecoder::send(std::span<const uint8_t> data, int64_t pts, int
 {
 	if (!context_ || data.size() > static_cast<size_t>(INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE)) {
 		return DecodeStatus::InvalidData;
+	}
+	if (reopened_ != DecodeStatus::Ok) {
+		return reopened_;
 	}
 
 	// Not a failure: the packet has no picture, so receive() has none to give for it.
@@ -313,7 +338,7 @@ DecodeStatus FFmpegDecoder::send(std::span<const uint8_t> data, int64_t pts, int
 	packet_->dts = dts;
 	const int result = avcodec_send_packet(context_.get(), packet_.get());
 	av_packet_unref(packet_.get());
-	if (refusedSize()) {
+	if (refusedSize(result)) {
 		return DecodeStatus::Unsupported;
 	}
 	// EAGAIN would mean frames of the previous packet were left in the decoder.
@@ -325,8 +350,11 @@ DecodeStatus FFmpegDecoder::receive(DecodedFrame &frame) noexcept
 	if (!context_) {
 		return DecodeStatus::InvalidData;
 	}
+	if (reopened_ != DecodeStatus::Ok) {
+		return reopened_;
+	}
 	const int result = avcodec_receive_frame(context_.get(), received_.get());
-	if (refusedSize()) {
+	if (refusedSize(result)) {
 		av_frame_unref(received_.get());
 		return DecodeStatus::Unsupported;
 	}
@@ -338,6 +366,9 @@ DecodeStatus FFmpegDecoder::receive(DecodedFrame &frame) noexcept
 	}
 	if (result < 0) {
 		return statusOf(result);
+	}
+	if (reopen_ == Reopen::UntilFrame) {
+		reopen_ = Reopen::No;
 	}
 
 	const int64_t pts = received_->pts != AV_NOPTS_VALUE ? received_->pts : received_->best_effort_timestamp;
@@ -364,8 +395,11 @@ DecodeStatus FFmpegDecoder::flush() noexcept
 	if (!context_) {
 		return DecodeStatus::InvalidData;
 	}
+	if (reopened_ != DecodeStatus::Ok) {
+		return reopened_;
+	}
 	const int result = avcodec_send_packet(context_.get(), nullptr);
-	if (refusedSize()) {
+	if (refusedSize(result)) {
 		return DecodeStatus::Unsupported;
 	}
 	return statusOf(result);
@@ -373,9 +407,31 @@ DecodeStatus FFmpegDecoder::flush() noexcept
 
 void FFmpegDecoder::reset() noexcept
 {
-	if (context_) {
-		avcodec_flush_buffers(context_.get());
+	if (!context_) {
+		return;
 	}
+	// Leaves FFmpeg's threads idle, so a refusal no call has told of is known by now.
+	avcodec_flush_buffers(context_.get());
+	if (sizeRefused_.exchange(false)) {
+		reopen_ = Reopen::Yes;
+	}
+	if (reopen_ == Reopen::No) {
+		return;
+	}
+#ifdef _WIN32
+	if (device_ && device_->lost()) {
+		// The frames still held are gone with it, so the caller has to open again.
+		reopened_ = DecodeStatus::DeviceLost;
+		return;
+	}
+#endif
+	// FFmpeg may hold the parameter sets of the refused pictures in place of those of the
+	// configuration with the same ids, and the packets of the run need not have the latter.
+	// The context stays when this fails, for its configuration: the next reset tries again.
+	// It does until a frame comes out, since FFmpeg opens H.264 even when it had no memory
+	// left to read the configuration.
+	reopened_ = openContext(*context_->codec, {context_->extradata, static_cast<size_t>(context_->extradata_size)});
+	reopen_ = Reopen::UntilFrame;
 }
 
 void FFmpegDecoder::release(const DecodedFrame &frame) noexcept
@@ -414,17 +470,27 @@ bool FFmpegDecoder::hasDevice() const noexcept
 	return device_ != nullptr;
 }
 
+int FFmpegDecoder::frameThreads() const noexcept
+{
+	return context_ && (context_->active_thread_type & FF_THREAD_FRAME) != 0 ? context_->thread_count : 0;
+}
+
 size_t FFmpegDecoder::heldFrames() const noexcept
 {
 	return slots_.size() - freeSlots_.size();
 }
 
-bool FFmpegDecoder::refusedSize() noexcept
+bool FFmpegDecoder::refusedSize(int result) noexcept
 {
-	if (!sizeRefused_) {
+	// A frame thread refuses a picture while those before it are still to come out. Its
+	// error comes in its turn, after them.
+	if (frameThreads() > 0 && (result >= 0 || result == AVERROR(EAGAIN))) {
 		return false;
 	}
-	sizeRefused_ = false;
+	if (!sizeRefused_.exchange(false)) {
+		return false;
+	}
+	reopen_ = Reopen::Yes;
 	return true;
 }
 

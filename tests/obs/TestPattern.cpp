@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 #include <new>
+#include <string_view>
 #include <vector>
 
 namespace tapeloop::test {
@@ -21,6 +23,8 @@ constexpr uint32_t kWhite = 0xffffffff;
 constexpr uint32_t kBlack = 0xff000000;
 constexpr uint32_t kBarWidth = 16;
 constexpr uint32_t kBarStep = 8;
+constexpr uint32_t kFileWidth = 320;
+constexpr uint32_t kFileHeight = 180;
 
 // The size changes on the thread that updates the settings while the graphics thread
 // draws.
@@ -36,6 +40,9 @@ struct TestPattern {
 	std::atomic<bool> restartOnActivate{false};
 	std::atomic<int64_t> durationMs{0};
 	std::atomic<uint64_t> opensAt{0};
+	std::atomic<obs_media_state> state{OBS_MEDIA_STATE_NONE};
+	bool playable = true;
+	bool pictured = true;
 	uint32_t frame = 0;
 
 	bool hidden() const noexcept
@@ -95,6 +102,7 @@ void mediaActivate(void *data) noexcept
 {
 	auto *pattern = static_cast<TestPattern *>(data);
 	if (pattern->restartOnActivate) {
+		pattern->state = OBS_MEDIA_STATE_PLAYING;
 		obs_source_media_started(pattern->source);
 	}
 }
@@ -102,8 +110,9 @@ void mediaActivate(void *data) noexcept
 // As OBS's media source, which plays from the beginning if it is showing, and says so.
 void mediaRestart(void *data) noexcept
 {
-	const auto *pattern = static_cast<TestPattern *>(data);
+	auto *pattern = static_cast<TestPattern *>(data);
 	if (obs_source_showing(pattern->source)) {
+		pattern->state = OBS_MEDIA_STATE_PLAYING;
 		obs_source_media_started(pattern->source);
 	}
 }
@@ -112,6 +121,34 @@ int64_t mediaDuration(void *data) noexcept
 {
 	const TestPattern &pattern = *static_cast<TestPattern *>(data);
 	return os_gettime_ns() >= pattern.opensAt ? pattern.durationMs.load() : 0;
+}
+
+int64_t mediaTime(void *data) noexcept
+{
+	const TestPattern &pattern = *static_cast<TestPattern *>(data);
+	return pattern.playable && os_gettime_ns() >= pattern.opensAt ? 1 : 0;
+}
+
+obs_media_state mediaState(void *data) noexcept
+{
+	return static_cast<TestPattern *>(data)->state;
+}
+
+void readFile(TestPattern &pattern, const char *path) noexcept
+{
+	char content[32];
+	size_t size = 0;
+	FILE *file = os_fopen(path, "rb");
+	if (file) {
+		size = std::fread(content, 1, sizeof(content), file);
+		std::fclose(file);
+	}
+	const std::string_view held(content, size);
+	pattern.playable = file && held != kUnplayableFile;
+	pattern.pictured = pattern.playable && held != kSoundOnlyFile;
+	if (!pattern.playable) {
+		pattern.state = OBS_MEDIA_STATE_ENDED;
+	}
 }
 
 void browserDefaults(obs_data_t *settings) noexcept
@@ -139,6 +176,21 @@ void *create(obs_data_t *settings, obs_source_t *source) noexcept
 	return pattern;
 }
 
+void *createMedia(obs_data_t *settings, obs_source_t *source) noexcept
+{
+	const char *path = obs_data_get_string(settings, "local_file");
+	const bool fromFile = *path != '\0';
+	if (fromFile) {
+		obs_data_set_default_int(settings, "width", kFileWidth);
+		obs_data_set_default_int(settings, "height", kFileHeight);
+	}
+	void *data = create(settings, source);
+	if (data && fromFile) {
+		readFile(*static_cast<TestPattern *>(data), path);
+	}
+	return data;
+}
+
 void destroy(void *data) noexcept
 {
 	delete static_cast<TestPattern *>(data);
@@ -160,6 +212,21 @@ uint32_t height(void *data) noexcept
 		return pattern.shownHeight;
 	}
 	return pattern.hidden() ? 0 : pattern.height.load();
+}
+
+bool hasPicture(const TestPattern &pattern) noexcept
+{
+	return pattern.pictured && os_gettime_ns() >= pattern.opensAt;
+}
+
+uint32_t mediaWidth(void *data) noexcept
+{
+	return hasPicture(*static_cast<TestPattern *>(data)) ? width(data) : 0;
+}
+
+uint32_t mediaHeight(void *data) noexcept
+{
+	return hasPicture(*static_cast<TestPattern *>(data)) ? height(data) : 0;
 }
 
 // Ticks run once per frame on the graphics thread, before any view renders the frame.
@@ -193,6 +260,13 @@ void render(void *data, gs_effect_t *) noexcept
 			fill(color, set ? kWhite : kBlack, static_cast<uint32_t>(bit) * cellWidth, top, cellWidth,
 			     patternHeight - top);
 		}
+	}
+}
+
+void mediaRender(void *data, gs_effect_t *effect) noexcept
+{
+	if (hasPicture(*static_cast<TestPattern *>(data))) {
+		render(data, effect);
 	}
 }
 
@@ -310,10 +384,16 @@ void registerTestPattern()
 	media.id = kMediaStandInId;
 	media.get_name = mediaName;
 	media.get_defaults = mediaDefaults;
+	media.create = createMedia;
 	media.output_flags |= OBS_SOURCE_CONTROLLABLE_MEDIA;
 	media.activate = mediaActivate;
 	media.media_restart = mediaRestart;
 	media.media_get_duration = mediaDuration;
+	media.media_get_time = mediaTime;
+	media.media_get_state = mediaState;
+	media.get_width = mediaWidth;
+	media.get_height = mediaHeight;
+	media.video_render = mediaRender;
 	obs_register_source(&media);
 
 	struct StandIn {

@@ -44,6 +44,7 @@ public:
 	uint64_t budget = uint64_t{4} << 30;
 	bool dropped = false;
 	bool replayTakes = false;
+	tapeloop::DecodedCacheBounds cacheBounds{128, 2048};
 	std::vector<tapeloop::ui::EncoderChoice> choices = {{"obs_nvenc_hevc_tex", "NVIDIA NVENC HEVC"},
 							    {"obs_x264", "x264"}};
 	bool mp4 = true;
@@ -58,6 +59,8 @@ public:
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
 	std::string introMissing;
 	std::string outroMissing;
+	std::string introUnplayable;
+	std::string outroUnplayable;
 	std::vector<std::string> logged;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
@@ -155,6 +158,7 @@ public:
 	uint64_t memoryBudget() const override { return budget; }
 	bool writesDropped() const override { return dropped; }
 	bool replayTakesMemory() const override { return replayTakes; }
+	tapeloop::DecodedCacheBounds decodedCacheBounds() const override { return cacheBounds; }
 	bool tagReplay(uint64_t id, const std::string &tag) override
 	{
 		// A name the library refuses, as the real backend's library would.
@@ -209,6 +213,8 @@ public:
 	tapeloop::AirRefusal airRefusal() const override { return refusal; }
 	std::string missingIntro() const override { return introMissing; }
 	std::string missingOutro() const override { return outroMissing; }
+	std::string unplayableIntro() const override { return introUnplayable; }
+	std::string unplayableOutro() const override { return outroUnplayable; }
 	void pickReplay(uint64_t id) override
 	{
 		++picks;

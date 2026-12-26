@@ -244,20 +244,28 @@ void CaptureManager::onSceneCollectionCleanup()
 
 void CaptureManager::onExit()
 {
-	exiting_ = true;
-	releaseAll();
+	const bool again = std::exchange(exiting_, true);
 	// An export running stops rather than hold OBS's exit, and the others do not start.
 	exporter_.stop();
+	// Before the captures stop: libobs may never stop an encoder that failed, and then OBS
+	// does not close by itself, and ending it would lose what is still to be written.
+	try {
+		finishWrites();
+	} catch (...) {
+		// The captures hold sources, which must go whatever happens here.
+		blog(LOG_ERROR, "[tapeloop] Waiting for the replays being written failed as OBS exits");
+	}
+	releaseAll();
 	takeExportResults();
+	if (again) {
+		return;
+	}
 	for (const auto &[ticket, export_] : exports_) {
 		if (export_.state == ExportStatus::State::Waiting) {
 			blog(LOG_WARNING, "[tapeloop] The export of '%s' was not started, OBS is closing",
 			     export_.name.c_str());
 		}
 	}
-	// The store would finish them anyway when it goes; waiting here logs what became of
-	// them.
-	finishWrites();
 }
 
 void CaptureManager::poll()
@@ -286,7 +294,8 @@ void CaptureManager::poll()
 	for (const auto &[uuid, entry] : entries_) {
 		const CaptureStats stats = entry->capture.stats();
 		noteHevcFailure(uuid, *entry, stats);
-		if (stats.state != CaptureState::Running) {
+		noteMissingKeyframes(uuid, *entry, stats, now);
+		if (stats.state != CaptureState::Running || entry->capture.bufferOutOfWindow(now)) {
 			entry->capture.expireBuffer(now);
 		}
 		entry->capture.settleByteNeed(now);
@@ -318,7 +327,9 @@ void CaptureManager::poll()
 			// source's new size; the buffer sees the restart as a discontinuity.
 			blog(LOG_INFO, "[tapeloop] A captured source changed size, restarting its capture");
 			stop(uuid, entry);
-			entry.replacedCost = entry.viewCost;
+			// A view left with an encoder that never stopped gives nothing back.
+			const bool viewLeft = entry.capture.stats().state == CaptureState::Failed;
+			entry.replacedCost = viewLeft ? 0 : entry.viewCost;
 			outcome = start(uuid, entry, true, false, candidates);
 			entry.replacedCost = 0;
 		} else {
@@ -696,7 +707,7 @@ void CaptureManager::takeStoreResults()
 			     result.written->gopsAppended, result.written->gopsShared);
 			if (!result.written->warning.empty()) {
 				blog(LOG_WARNING,
-				     "[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss: %s",
+				     "[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s",
 				     static_cast<unsigned long long>(id), result.written->warning.c_str());
 			}
 			// Tags given while it was being written were not in the capture.
@@ -1126,6 +1137,30 @@ void CaptureManager::noteHevcFailure(const std::string &uuid, const Entry &entry
 	const char *name = entry.source ? obs_source_get_name(entry.source) : nullptr;
 	blog(LOG_WARNING, "[tapeloop] %s failed while capturing '%s', which tries H.264 first from its next start",
 	     stats.encoderId.c_str(), name ? name : uuid.c_str());
+}
+
+void CaptureManager::noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
+					  Nanoseconds now)
+{
+	const std::optional<uint64_t> unsaid = entry.missingKeyframes.read(stats.buffer.droppedOpenGops, now);
+	if (!unsaid) {
+		return;
+	}
+	const char *name = entry.source ? obs_source_get_name(entry.source) : nullptr;
+	const char *shown = name ? name : uuid.c_str();
+	const auto seconds =
+		static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(kMaxOpenGop).count());
+	if (*unsaid == 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source can be "
+		     "kept until one arrives",
+		     shown, seconds);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source can be "
+		     "kept until one arrives, as happened %llu more times since this was last said",
+		     shown, seconds, static_cast<unsigned long long>(*unsaid));
+	}
 }
 
 void CaptureManager::stop(const std::string &uuid, Entry &entry)

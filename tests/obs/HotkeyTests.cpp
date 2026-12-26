@@ -325,7 +325,7 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	settings.startWithOutputs = false;
 	settings.sources[uuid].selected = true;
 	manager.setSettings(settings);
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	REQUIRE(sequence->player());
 	std::optional<ReplayHotkeys> hotkeys(
 		std::in_place,
@@ -477,7 +477,7 @@ TEST_CASE_METHOD(ObsFixture, "newer and older step over a damaged replay", "[obs
 	CaptureManager manager(host);
 	manager.loadLibrary();
 	manager.finishWrites();
-	std::optional<SequencePlayer> sequence(std::in_place, manager.library());
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	std::optional<ReplayHotkeys> hotkeys(
 		std::in_place,
 		[&](HotkeyAction action, bool pressed) { runHotkey(action, pressed, manager, *sequence); }, localeText);
@@ -487,17 +487,26 @@ TEST_CASE_METHOD(ObsFixture, "newer and older step over a damaged replay", "[obs
 		UiTasks::run();
 	};
 
+	// Read from its files on the way, off this thread.
+	const auto cued = [&](uint64_t replay) {
+		return waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->cuedReplay() == replay;
+			},
+			std::chrono::seconds(10));
+	};
+
 	const std::vector<uint64_t> replays = manager.library().list();
 	REQUIRE(replays.size() == 3);
 	REQUIRE(manager.library().find(replays[1])->state == tapeloop::ReplayState::Damaged);
 	CHECK(manager.library().current() == replays[0]);
 	press(HotkeyAction::OlderReplay);
 	CHECK(manager.library().current() == replays[2]);
-	// Read from its files on the way.
-	CHECK(sequence->cuedReplay() == replays[2]);
+	CHECK(cued(replays[2]));
 	press(HotkeyAction::NewerReplay);
 	CHECK(manager.library().current() == replays[0]);
-	CHECK(sequence->cuedReplay() == replays[0]);
+	CHECK(cued(replays[0]));
 
 	hotkeys.reset();
 	sequence.reset();
