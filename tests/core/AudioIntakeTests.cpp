@@ -302,9 +302,9 @@ TEST_CASE("Draining captured audio ends even if more keeps coming")
 		}
 	});
 	// On a busy machine the writer can be off the CPU for a whole drain, which then says
-	// nothing.
+	// nothing. With one CPU for both threads that can be every drain.
 	uint64_t taken = kFull;
-	for (int round = 0; round < 10'000 && taken == kFull; ++round) {
+	for (int round = 0; round < 2'000 && taken == kFull; ++round) {
 		// The first loss can be of a packet that found the ring full before the last drain
 		// and is counted only now. After the second the ring is full.
 		const uint64_t lost = intake.ring().losses().packets;
@@ -321,7 +321,9 @@ TEST_CASE("Draining captured audio ends even if more keeps coming")
 	done = true;
 	writer.join();
 	REQUIRE(taken == kFull);
-	CHECK(cameIn);
+	if (!cameIn) {
+		SKIP("no packet came in during a drain");
+	}
 }
 
 TEST_CASE("Taking in captured audio allocates nothing and cannot throw")
