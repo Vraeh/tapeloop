@@ -442,7 +442,7 @@ profile change loads the bindings again.
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
-| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
+| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan, and a part of the `windows-obs` job |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests) gives the commands for the core presets,
@@ -463,8 +463,8 @@ Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 leaves the raw profiles; the `coverage` job in `.github/workflows/run-tests.yaml` has
 the commands that turn them into a report.
 
-The dock tests need Qt 6 Widgets (`qt6-base-dev` on Ubuntu) and no display, since they
-set Qt's offscreen platform themselves:
+On Linux the dock tests need Qt 6 Widgets (`qt6-base-dev` on Ubuntu) and no display,
+since they set Qt's offscreen platform themselves:
 
 ```
 cd tests/ui
@@ -472,6 +472,19 @@ cmake --workflow --preset linux-ui
 ```
 
 The `linux-ui-asan` preset runs them with ASan and UBSan.
+
+On Windows they run on the Qt of obs-deps, which any configure of the plugin downloads
+into `.deps`, and take no other. That Qt comes without the offscreen platform, so they
+use its minimal one. The player picture's tests and three of the mini player's window need
+more than that and open windows for a moment:
+
+```
+cmake --preset windows-ci-x64
+cd tests/ui
+cmake --preset windows-ui
+cmake --build --preset windows-ui
+ctest --preset windows-ui
+```
 
 The libobs harness on Windows builds against the libobs in `.deps`, which the plugin's
 configure builds with its Direct3D 11 renderer and obs-x264 when asked. It needs the

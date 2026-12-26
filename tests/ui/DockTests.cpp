@@ -38,12 +38,11 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
-#include <QStyleOptionComboBox>
 #include <QTableWidget>
 #include <QTemporaryDir>
-#include <QTest>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <algorithm>
 #include <chrono>
@@ -55,6 +54,14 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+// The way in for QTest's mouse, exported by Qt Gui and declared only in the headers of Qt
+// Test, which obs-deps leaves out of its Qt.
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_handleMouseEvent(QWindow *window, const QPointF &local, const QPointF &global,
+				      Qt::MouseButtons state, Qt::MouseButton button, QEvent::Type type,
+				      Qt::KeyboardModifiers mods, int timestamp);
+QT_END_NAMESPACE
 
 using namespace std::chrono_literals;
 using tapeloop::AirMediaKind;
@@ -174,6 +181,30 @@ template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 	auto *widget = parent.findChild<Widget *>(name);
 	REQUIRE(widget);
 	return widget;
+}
+
+// The left button as the platform reports it, so that Qt picks the widget under the pointer
+// and QGuiApplication::mouseButtons() holds, unlike with an event sent to a widget.
+void leftButton(const QWidget &shown, const QPoint &at, QEvent::Type type)
+{
+	QWindow *window = shown.windowHandle();
+	REQUIRE(window);
+	// Far enough apart that no two presses make a double click.
+	static int timestamp = 0;
+	timestamp += 1000;
+	const Qt::MouseButtons held = type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton;
+	qt_handleMouseEvent(window, at, window->mapToGlobal(at), held, Qt::LeftButton, type, {}, timestamp);
+	QApplication::processEvents();
+}
+
+void pressMouse(const QWidget &shown, const QPoint &at)
+{
+	leftButton(shown, at, QEvent::MouseButtonPress);
+}
+
+void releaseMouse(const QWidget &shown, const QPoint &at)
+{
+	leftButton(shown, at, QEvent::MouseButtonRelease);
 }
 
 } // namespace
@@ -857,10 +888,10 @@ TEST_CASE("the source list stays where the user scrolled it")
 		table->verticalScrollBar()->setValue(5);
 		const QPoint box = table->viewport()->mapTo(&dock, table->visualItemRect(table->item(6, 0)).topLeft() +
 									   QPoint(10, 15));
-		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, box);
+		pressMouse(dock, box);
 		REQUIRE(table->currentRow() == 0);
 		dock.resize(380, 1290);
-		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, box);
+		releaseMouse(dock, box);
 		CHECK(table->verticalScrollBar()->value() == 5);
 	}
 	SECTION("when the current source goes away")
@@ -912,12 +943,12 @@ TEST_CASE("a source clicked low in the list stays in view beside its note")
 		const QPoint at = table->viewport()->mapTo(&dock, status.topLeft() + QPoint(5, 5));
 
 		// It does not move away from the pointer that may be about to drag it.
-		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, at);
+		pressMouse(dock, at);
 		CHECK(table->currentRow() == row);
 		CHECK(table->viewport()->height() < height);
 		CHECK(table->verticalScrollBar()->value() == 0);
 
-		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, at);
+		releaseMouse(dock, at);
 		const QRect after = table->visualItemRect(table->item(row, 2));
 		CHECK(after.top() >= 0);
 		CHECK(after.bottom() < table->viewport()->height());
@@ -1277,17 +1308,15 @@ namespace {
 // Records the label a combo box draws.
 class LabelRecorder : public QProxyStyle {
 public:
-	QString label;
+	mutable QString label;
 
-	void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
-			 const QWidget *widget) const override
+	// Under a style sheet, newer versions of Qt draw a combo box's label themselves and ask
+	// the style below only for its text.
+	void drawItemText(QPainter *painter, const QRect &rect, int flags, const QPalette &palette, bool enabled,
+			  const QString &text, QPalette::ColorRole textRole) const override
 	{
-		if (element == CE_ComboBoxLabel) {
-			if (const auto *combo = qstyleoption_cast<const QStyleOptionComboBox *>(option)) {
-				const_cast<LabelRecorder *>(this)->label = combo->currentText;
-			}
-		}
-		QProxyStyle::drawControl(element, option, painter, widget);
+		label = text;
+		QProxyStyle::drawItemText(painter, rect, flags, palette, enabled, text, textRole);
 	}
 };
 
@@ -2191,6 +2220,9 @@ TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
 	files = dialog.findChild<QFileDialog *>("airFile");
 	REQUIRE(files);
 	CHECK(files->nameFilters().first().startsWith("Image files (*.bmp "));
+	// selectFile() leaves the name box alone while it has the focus, which some platforms
+	// give it at once.
+	child<QLineEdit>(*files, "fileNameEdit")->clearFocus();
 	files->selectFile(image);
 	static_cast<QDialog *>(files)->accept();
 	CHECK(child<QLineEdit>(dialog, "introFile")->text() == image);
@@ -3571,6 +3603,8 @@ TEST_CASE("the mini player's slider stays with the mouse that holds it")
 	loadPlayer(backend);
 	TapeloopDock dock(backend, localeText());
 	dock.show();
+	// The slider has no height until the layout runs, and a press would miss it.
+	QApplication::processEvents();
 	auto *position = child<QSlider>(dock, "position");
 	const auto nextClip = [&] {
 		const uint64_t clip = backend.playerState.clip + 1;
@@ -3855,7 +3889,10 @@ TEST_CASE("the mini player's settings come back as they were saved")
 	}
 }
 
-TEST_CASE("the mini player's window hides when closed and comes back from the dock")
+// Qt shrinks a window that it puts back where it was to the size of the screen, and that of
+// the minimal platform is too small for the mini player's. The tag [window] marks the tests
+// that need a real one.
+TEST_CASE("the mini player's window hides when closed and comes back from the dock", "[window]")
 {
 	FakeBackend backend;
 	loadPlayer(backend);
@@ -3893,7 +3930,7 @@ TEST_CASE("the mini player's window hides when closed and comes back from the do
 	}
 }
 
-TEST_CASE("the mini player's window takes the place each scene collection keeps")
+TEST_CASE("the mini player's window takes the place each scene collection keeps", "[window]")
 {
 	FakeBackend backend;
 	loadPlayer(backend);
@@ -4114,7 +4151,7 @@ TEST_CASE("a scene collection opens the mini player's window while the dock is c
 	CHECK_FALSE(dock.isVisible());
 }
 
-TEST_CASE("the place of the mini player's window stays in its own scene collection")
+TEST_CASE("the place of the mini player's window stays in its own scene collection", "[window]")
 {
 	FakeBackend backend;
 	loadPlayer(backend);

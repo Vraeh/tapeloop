@@ -28,6 +28,21 @@
       "cacheVariables": {
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
       }
+    },
+    {
+      "name": "windows-ui",
+      "displayName": "Windows, the Qt of obs-deps",
+      "binaryDir": "${sourceDir}/../../build_tests/${presetName}",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64,version=10.0.22621",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_COMPILE_WARNING_AS_ERROR": true
+      }
     }
   ],
   "buildPresets": [
@@ -38,6 +53,11 @@
     {
       "name": "linux-ui-asan",
       "configurePreset": "linux-ui-asan"
+    },
+    {
+      "name": "windows-ui",
+      "configurePreset": "windows-ui",
+      "configuration": "RelWithDebInfo"
     }
   ],
   "testPresets": [
@@ -59,6 +79,18 @@
       "environment": {
         "ASAN_OPTIONS": "detect_leaks=1",
         "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      }
+    },
+    {
+      "name": "windows-ui",
+      "configurePreset": "windows-ui",
+      "configuration": "RelWithDebInfo",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
       }
     }
   ],

@@ -304,8 +304,8 @@ jobs:
   windows-obs:
     name: windows-obs
     runs-on: windows-2022
-    # A run takes five to ten minutes. ctest stops each test after five, which across
-    # some fifty tests could hold the runner for hours.
+    # A run takes ten to fifteen minutes. ctest stops each test after five, which across
+    # hundreds of tests could hold the runner for hours.
     timeout-minutes: 30
     defaults:
       run:
@@ -333,6 +333,7 @@ jobs:
       # The runner has no GPU: libobs renders on WARP, which has no NV12 textures, and
       # no hardware encoder registers.
       - name: Build libobs with its Direct3D 11 renderer and obs-x264
+        id: plugin
         run: cmake --preset windows-ci-x64 -DTAPELOOP_OBS_TEST_RUNTIME=ON
 
       - name: Configure
@@ -343,6 +344,31 @@ jobs:
         working-directory: tests/obs
         run: cmake --build --preset windows-obs
 
+      # Room for one test that hangs, which ctest then names, with time left for the dock's
+      # tests below.
       - name: Test
+        timeout-minutes: 15
         working-directory: tests/obs
         run: ctest --preset windows-obs
+
+      # The configure above also put the Qt the plugin builds against into .deps. The dock's
+      # tests run whatever the harness said.
+      - name: Configure the dock's tests
+        id: dock-configure
+        if: ${{ !cancelled() && steps.plugin.outcome == 'success' }}
+        working-directory: tests/ui
+        run: cmake --preset windows-ui
+
+      # The build starts the tests to list them, and a Qt that finds no platform may wait at
+      # a message box.
+      - name: Build the dock's tests
+        id: dock-build
+        timeout-minutes: 6
+        if: ${{ !cancelled() && steps.dock-configure.outcome == 'success' }}
+        working-directory: tests/ui
+        run: cmake --build --preset windows-ui
+
+      - name: Test the dock
+        if: ${{ !cancelled() && steps.dock-build.outcome == 'success' }}
+        working-directory: tests/ui
+        run: ctest --preset windows-ui
