@@ -17,10 +17,12 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #ifdef __linux__
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 namespace tapeloop::test {
@@ -32,6 +34,11 @@ std::function<void()> beforeDisconnect;
 std::atomic<bool> startsRefused{false};
 std::atomic<bool> endHeld{false};
 std::atomic<bool> failuresHeld{false};
+std::atomic<std::chrono::milliseconds> mixLookupHeld{std::chrono::milliseconds(0)};
+std::atomic<int> mixesDone{0};
+// Counts down the locks that the thread of a failed texture encoder takes until the one of
+// the list of mixes.
+thread_local int locksToMixes = 0;
 
 bool start(void *data) noexcept
 {
@@ -57,6 +64,8 @@ void encodedPacket(void *data, encoder_packet *packet) noexcept
 	tapeloop::obs::captureOutputInfo().encoded_packet(data, packet);
 	if (!packet) {
 		failuresHeld.wait(true);
+		// The one of the encoder's callbacks comes first.
+		locksToMixes = failedOnTextures() ? 2 : 0;
 	}
 }
 
@@ -122,6 +131,7 @@ void HeldStops::letGo()
 	endHeld.notify_all();
 	failuresHeld = false;
 	failuresHeld.notify_all();
+	mixLookupHeld = std::chrono::milliseconds(0);
 }
 
 void HeldStops::holdEnd(obs_output_t *output)
@@ -133,6 +143,17 @@ void HeldStops::holdEnd(obs_output_t *output)
 void HeldStops::holdFailures()
 {
 	failuresHeld = true;
+}
+
+void HeldStops::holdMixLookup(std::chrono::milliseconds time)
+{
+	mixesDone = 0;
+	mixLookupHeld = time;
+}
+
+int HeldStops::doneWithMix()
+{
+	return mixesDone;
 }
 
 std::vector<OBSOutputAutoRelease> HeldStops::outputs()
@@ -181,9 +202,21 @@ int os_event_wait(os_event_t *event)
 		// The reference it held while it encoded.
 		obs_encoder_release(encoder);
 		os_event_signal(event);
+		++tapeloop::test::mixesDone;
 		pthread_exit(nullptr);
 	}
 	static const auto real = reinterpret_cast<decltype(&os_event_wait)>(dlsym(RTLD_NEXT, "os_event_wait"));
 	return real(event);
+}
+
+// The same, for the C library's.
+int pthread_mutex_lock(pthread_mutex_t *mutex) noexcept
+{
+	if (tapeloop::test::locksToMixes > 0 && --tapeloop::test::locksToMixes == 0) {
+		std::this_thread::sleep_for(tapeloop::test::mixLookupHeld.load());
+	}
+	static const auto real =
+		reinterpret_cast<decltype(&pthread_mutex_lock)>(dlsym(RTLD_NEXT, "pthread_mutex_lock"));
+	return real(mutex);
 }
 #endif

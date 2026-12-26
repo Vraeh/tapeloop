@@ -366,6 +366,9 @@ void SourceCapture::finishStop(const StopDeadlines &deadlines)
 			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
 	}
+	if (output_ && !rawFrames_ && target_->encoderFailed) {
+		std::this_thread::sleep_until(target_->encoderFailedAt + kFailedTextureViewTime);
+	}
 	tearDown();
 }
 

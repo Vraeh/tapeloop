@@ -109,6 +109,7 @@ void encodedPacket(void *data, encoder_packet *packet) noexcept
 				return;
 			}
 		}
+		capture.target->encoderFailedAt = std::chrono::steady_clock::now();
 		capture.target->encoderFailed = true;
 		capture.target->failed = true;
 		obs_output_signal_stop(capture.output, OBS_OUTPUT_ENCODE_ERROR);

@@ -104,9 +104,13 @@ public:
 
 	// How long a stop waits for an encoder.
 	static constexpr std::chrono::milliseconds kStopTimeout = std::chrono::seconds(5);
-	// The same for one that failed on textures: libobs ends its output within milliseconds
-	// or has two threads wait for each other for good, so more would only hold OBS up.
+	// The same for one that failed on textures: libobs ends its output within milliseconds or
+	// never does, so more would only hold OBS up.
 	static constexpr std::chrono::milliseconds kFailedTextureStopTimeout = std::chrono::milliseconds(250);
+	// How long after its failure the view of such an encoder stays, even with the output ended:
+	// only then does the thread that encoded use the view's mix for the last time, and libobs
+	// gives nothing to wait for.
+	static constexpr std::chrono::milliseconds kFailedTextureViewTime = std::chrono::milliseconds(100);
 
 	// Stops encoding and tears the view down. An encoder that has not stopped by then may
 	// never do so, so the capture lets go of the source, leaves the encoder, its output and

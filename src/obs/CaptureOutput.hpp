@@ -8,6 +8,7 @@
 #include <obs.h>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 
@@ -28,6 +29,8 @@ struct CaptureTarget {
 	std::atomic<bool> failed{false};
 	// Set with failed when it was the encoder's error.
 	std::atomic<bool> encoderFailed{false};
+	// Written before encoderFailed is set, and only to be read once it is.
+	std::chrono::steady_clock::time_point encoderFailedAt;
 };
 
 // An encoded video output that gives its buffer the encoder's codec configuration on

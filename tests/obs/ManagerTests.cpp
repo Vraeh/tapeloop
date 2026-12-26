@@ -1630,6 +1630,33 @@ TEST_CASE_METHOD(ObsFixture, "a texture encoder that fails and never stops is re
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a restart right after a texture encoder fails leaves libobs its view until it is done",
+		 "[obs][manager][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("the thread of a texture encoder that failed can only be held on Linux");
+	}
+	allowLostAllocations(tapeloop::test::kLostWithMix);
+	HeldStops stops;
+	HeldStops::letGo();
+	tapeloop::test::registerTestTextureNvenc();
+	NvencCapture capture(tapeloop::test::kNvencTextureId);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	LogCounter left("never stopped and was left as it is");
+	HeldStops::holdMixLookup(50ms);
+	capture.failEncoding();
+	manager.poll();
+	CHECK(waitFor([] { return HeldStops::doneWithMix() == 1; }, 5s));
+	// The thread could also take the new mix for its own, if that is where the old one was.
+	const size_t gops = manager.status(capture.uuid).stats.buffer.gopCount;
+	CHECK(waitFor([&] { return hasGops(manager, capture.uuid, gops + 2); }, 10s));
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK(restarts.lines == 1);
+	CHECK(left.lines == 0);
+	manager.manualStop();
+}
+
 TEST_CASE_METHOD(ObsFixture, "texture encoders that never stop use up the restarts as any other",
 		 "[obs][manager][texture-failure]")
 {

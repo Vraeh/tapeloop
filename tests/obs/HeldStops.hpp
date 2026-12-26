@@ -5,6 +5,7 @@
 
 #include <obs.hpp>
 
+#include <chrono>
 #include <functional>
 #include <vector>
 
@@ -29,6 +30,9 @@ void onNextDisconnect(std::function<void()> action);
 // the encoders it was encoding with, and the two textures of the frame it had taken from
 // the queue, each with its framebuffer.
 inline constexpr long kLostByTextureFailure = 5;
+// The same when the output has ended and the mix goes too: the list, all ten frames of the
+// mix, their two queues, and the semaphore and the event of the thread.
+inline constexpr long kLostWithMix = 45;
 
 // While holding, a capture output told to stop goes on, as if libobs never got its encoder
 // to stop, and captures give up on it after a moment. The destructor ends the outputs that
@@ -54,6 +58,11 @@ public:
 	// end waits for that, never goes inactive. libobs would have the two wait for each
 	// other for good, so the thread that encoded ends instead once let go.
 	static void holdFailures();
+	// The thread of a texture encoder that fails from now on waits this long before it looks
+	// up the mix to take the encoder off, when its output can already have ended.
+	static void holdMixLookup(std::chrono::milliseconds time);
+	// How many of those threads are done with the mix since the last holdMixLookup.
+	static int doneWithMix();
 	// Every capture output libobs has.
 	static std::vector<OBSOutputAutoRelease> outputs();
 	// Ends and releases every capture output, for when the captures left all of them, and
