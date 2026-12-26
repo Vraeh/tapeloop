@@ -2,43 +2,61 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "AllocationCounter.hpp"
+#include "GraphicsRace.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 
+#include "core/OverlayLayout.hpp"
+#include "obs/Composition.hpp"
 #include "obs/OverlayOpacity.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <obs.hpp>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <ostream>
+#include <random>
 #include <string>
+#include <utility>
+#include <vector>
 
+using tapeloop::OverlayAnchor;
+using tapeloop::OverlayBlend;
+using tapeloop::OverlayFit;
+using tapeloop::OverlayItem;
+using tapeloop::OverlaySettings;
+using tapeloop::obs::Composition;
 using tapeloop::obs::createOverlayOpacity;
 using tapeloop::obs::kOverlayOpacityId;
 using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::waitFor;
 
 namespace {
 
-constexpr uint32_t kSide = 64;
-
 using Rgba = std::array<uint8_t, 4>;
 
-// Draws a source on a cleared square canvas, as a scene draws its items, and reads back
-// the pixel in the middle.
+// Draws a source on a cleared canvas, a small square one or of the size given, as a scene
+// draws its items, and reads the picture back.
 class Readback {
 public:
-	Readback()
+	explicit Readback(uint32_t width = 64, uint32_t height = 64) : width_(width), height_(height)
 	{
 		obs_enter_graphics();
 		target_ = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-		stage_ = gs_stagesurface_create(kSide, kSide, GS_RGBA);
+		stage_ = gs_stagesurface_create(width_, height_, GS_RGBA);
 		obs_leave_graphics();
 		REQUIRE(target_);
 		REQUIRE(stage_);
@@ -55,19 +73,25 @@ public:
 	Readback(const Readback &) = delete;
 	Readback &operator=(const Readback &) = delete;
 
-	// Counts the allocations of the source's draw alone into allocations when given.
+	// The pixel in the middle.
 	Rgba draw(obs_source_t *source, size_t *allocations = nullptr)
 	{
-		Rgba middle{};
+		return picture(source, allocations)[(height_ / 2) * width_ + width_ / 2];
+	}
+
+	// Counts the allocations of the source's draw alone into allocations when given.
+	std::vector<Rgba> picture(obs_source_t *source, size_t *allocations = nullptr)
+	{
+		std::vector<Rgba> pixels(size_t{width_} * height_);
 		bool mapped = false;
 		obs_enter_graphics();
 		gs_texrender_reset(target_);
-		const bool began = gs_texrender_begin(target_, kSide, kSide);
+		const bool began = gs_texrender_begin(target_, width_, height_);
 		if (began) {
 			vec4 clear;
 			vec4_zero(&clear);
 			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-			gs_ortho(0.0f, static_cast<float>(kSide), 0.0f, static_cast<float>(kSide), -100.0f, 100.0f);
+			gs_ortho(0.0f, static_cast<float>(width_), 0.0f, static_cast<float>(height_), -100.0f, 100.0f);
 			// The device culls back faces until OBS's video thread first renders.
 			gs_set_cull_mode(GS_NEITHER);
 			gs_enable_depth_test(false);
@@ -90,18 +114,22 @@ public:
 			gs_stage_texture(stage_, gs_texrender_get_texture(target_));
 			mapped = gs_stagesurface_map(stage_, &data, &stride);
 			if (mapped) {
-				std::memcpy(middle.data(), data + (kSide / 2) * stride + (kSide / 2) * 4,
-					    middle.size());
+				for (uint32_t row = 0; row < height_; ++row) {
+					std::memcpy(&pixels[size_t{row} * width_], data + size_t{row} * stride,
+						    size_t{width_} * sizeof(Rgba));
+				}
 				gs_stagesurface_unmap(stage_);
 			}
 		}
 		obs_leave_graphics();
 		REQUIRE(began);
 		REQUIRE(mapped);
-		return middle;
+		return pixels;
 	}
 
 private:
+	const uint32_t width_;
+	const uint32_t height_;
 	gs_texrender_t *target_ = nullptr;
 	gs_stagesurf_t *stage_ = nullptr;
 };
@@ -109,6 +137,174 @@ private:
 bool closeTo(uint8_t value, uint8_t expected)
 {
 	return value + 2 >= expected && value <= expected + 2;
+}
+
+constexpr uint32_t kCanvasWidth = 640;
+constexpr uint32_t kCanvasHeight = 360;
+
+struct Size {
+	uint32_t width = 0;
+	uint32_t height = 0;
+
+	bool operator==(const Size &) const = default;
+};
+
+std::ostream &operator<<(std::ostream &out, const Size &size)
+{
+	return out << size.width << 'x' << size.height;
+}
+
+// A source of a picture with no two pixels alike side by side, on which any softening or
+// shift shows, and which tells how large the target was that it was last drawn into. The
+// id without sRGB is of a type that does not say it knows of it.
+constexpr Size kNoiseSize{200, 120};
+constexpr const char *kNoiseId = "tapeloop_test_noise";
+constexpr const char *kNoiseWithoutSrgbId = "tapeloop_test_noise_without_srgb";
+
+struct Noise {
+	gs_texture_t *texture = nullptr;
+	Size drawnInto;
+};
+
+void registerNoise()
+{
+	obs_source_info info = {};
+	info.id = kNoiseId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
+	info.get_name = [](void *) noexcept {
+		return "Tapeloop test noise";
+	};
+	info.create = [](obs_data_t *, obs_source_t *) noexcept -> void * {
+		auto *noise = new (std::nothrow) Noise;
+		if (!noise) {
+			return nullptr;
+		}
+		std::vector<uint8_t> pixels(size_t{kNoiseSize.width} * kNoiseSize.height * 4, 255);
+		std::minstd_rand random(7);
+		for (size_t i = 0; i < pixels.size(); ++i) {
+			if (i % 4 != 3) {
+				pixels[i] = random() % 2 == 0 ? 0 : 255;
+			}
+		}
+		const uint8_t *data = pixels.data();
+		obs_enter_graphics();
+		noise->texture = gs_texture_create(kNoiseSize.width, kNoiseSize.height, GS_RGBA, 1, &data, 0);
+		obs_leave_graphics();
+		return noise;
+	};
+	info.destroy = [](void *data) noexcept {
+		const std::unique_ptr<Noise> noise(static_cast<Noise *>(data));
+		obs_enter_graphics();
+		gs_texture_destroy(noise->texture);
+		obs_leave_graphics();
+	};
+	info.get_width = [](void *) noexcept {
+		return kNoiseSize.width;
+	};
+	info.get_height = [](void *) noexcept {
+		return kNoiseSize.height;
+	};
+	info.video_render = [](void *data, gs_effect_t *) noexcept {
+		auto &noise = *static_cast<Noise *>(data);
+		gs_rect viewport = {};
+		gs_get_viewport(&viewport);
+		noise.drawnInto = {static_cast<uint32_t>(viewport.cx), static_cast<uint32_t>(viewport.cy)};
+		obs_source_draw(noise.texture, 0, 0, 0, 0, false);
+	};
+	obs_register_source(&info);
+	info.id = kNoiseWithoutSrgbId;
+	info.output_flags = OBS_SOURCE_VIDEO;
+	obs_register_source(&info);
+}
+
+// None if it was not drawn since the last call.
+Size drawnInto(obs_source_t *noise)
+{
+	obs_enter_graphics();
+	const Size size = std::exchange(static_cast<Noise *>(obs_obj_get_data(noise))->drawnInto, {});
+	obs_leave_graphics();
+	return size;
+}
+
+// A filter that changes nothing.
+constexpr const char *kIdleFilterId = "tapeloop_test_idle_filter";
+
+void registerIdleFilter()
+{
+	obs_source_info info = {};
+	info.id = kIdleFilterId;
+	info.type = OBS_SOURCE_TYPE_FILTER;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
+	info.get_name = [](void *) noexcept {
+		return "Tapeloop test idle filter";
+	};
+	info.create = [](obs_data_t *, obs_source_t *source) noexcept -> void * {
+		return source;
+	};
+	info.destroy = [](void *) noexcept {
+	};
+	info.video_render = [](void *data, gs_effect_t *) noexcept {
+		obs_source_skip_video_filter(static_cast<obs_source_t *>(data));
+	};
+	obs_register_source(&info);
+}
+
+OverlaySettings overlaysOf(OverlayItem item)
+{
+	OverlaySettings overlays;
+	overlays.canvas = {static_cast<int32_t>(kCanvasWidth), static_cast<int32_t>(kCanvasHeight)};
+	overlays.items.push_back(std::move(item));
+	return overlays;
+}
+
+OverlayItem centered(obs_source_t *source, int32_t width, int32_t height, OverlayFit fit)
+{
+	OverlayItem item;
+	item.uuid = obs_source_get_uuid(source);
+	item.name = obs_source_get_name(source);
+	item.anchor = OverlayAnchor::Center;
+	item.width = width;
+	item.height = height;
+	item.fit = fit;
+	return item;
+}
+
+// The largest difference between two pictures in any channel of any pixel.
+int difference(const std::vector<Rgba> &a, const std::vector<Rgba> &b)
+{
+	int most = 0;
+	for (size_t i = 0; i < a.size(); ++i) {
+		for (size_t channel = 0; channel < a[i].size(); ++channel) {
+			most = std::max(most, std::abs(int{a[i][channel]} - int{b[i][channel]}));
+		}
+	}
+	return most;
+}
+
+// At 99%, the darkest an overlay just below full opacity gets, and two roundings more.
+constexpr int kNearlyOpaque = 5;
+
+// Draws a composition with this overlay just below full opacity and compares it with the
+// same overlay at full opacity, which OBS draws itself.
+void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
+{
+	Composition composition(replay);
+	composition.setOverlays(overlaysOf(item));
+	composition.apply();
+	const std::vector<Rgba> opaque = canvas.picture(composition.source());
+	REQUIRE(difference(opaque, std::vector<Rgba>(opaque.size())) == 255);
+
+	item.opacity = 99;
+	composition.setOverlays(overlaysOf(item));
+	composition.apply();
+	CHECK(difference(canvas.picture(composition.source()), opaque) <= kNearlyOpaque);
+}
+
+void waitForNextFrame()
+{
+	const uint32_t frames = obs_get_total_frames();
+	REQUIRE(waitFor([&] { return obs_get_total_frames() - frames > 1; }, std::chrono::seconds(5)));
 }
 
 } // namespace
@@ -241,4 +437,161 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made without 
 		CHECK(createOverlayOpacity(logo, 50) == nullptr);
 	}
 	CHECK(createOverlayOpacity(nullptr, 50) == nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is drawn at the size it is shown", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	// It draws nothing, so the canvas is black but for the overlay.
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	REQUIRE(noise);
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+
+	struct Case {
+		const char *name;
+		int32_t width;
+		int32_t height;
+		OverlayFit fit;
+		Size texture;
+	};
+	for (const Case &shown : {
+		     Case{"whole, in proportion", 80, 80, OverlayFit::Inner, {80, 48}},
+		     Case{"with part of a pixel", 90, 50, OverlayFit::Inner, {83, 50}},
+		     Case{"from the middle of a pixel", 75, 61, OverlayFit::Inner, {75, 45}},
+		     Case{"stretched, smaller", 61, 33, OverlayFit::Stretch, {61, 33}},
+		     Case{"stretched, higher than the source", 80, 150, OverlayFit::Stretch, {80, 120}},
+		     Case{"in a box larger than the source", 400, 300, OverlayFit::Inner, kNoiseSize},
+		     Case{"at the source's size", 200, 120, OverlayFit::Inner, kNoiseSize},
+		     Case{"filling a box of its proportions", 100, 60, OverlayFit::Fill, {100, 60}},
+		     // OBS crops it in a texture of its own.
+		     Case{"filling a box of others", 80, 80, OverlayFit::Fill, kNoiseSize},
+	     }) {
+		CAPTURE(shown.name);
+		const OverlayItem item = centered(noise, shown.width, shown.height, shown.fit);
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == shown.texture);
+	}
+	// Every anchor puts it elsewhere in its box.
+	for (const OverlayAnchor anchor : {OverlayAnchor::TopLeft, OverlayAnchor::Top, OverlayAnchor::Right,
+					   OverlayAnchor::Bottom, OverlayAnchor::BottomRight}) {
+		CAPTURE(static_cast<int>(anchor));
+		OverlayItem item = centered(noise, 75, 61, OverlayFit::Inner);
+		item.anchor = anchor;
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == Size{75, 45});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture,
+		 "an overlay below full opacity is drawn whole where drawing it smaller would change its picture",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	registerIdleFilter();
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	REQUIRE(noise);
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	OverlayItem item = centered(noise, 80, 80, OverlayFit::Inner);
+
+	SECTION("cropped")
+	{
+		item.crop = {10, 20, 30, 0};
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == kNoiseSize);
+	}
+	SECTION("blended")
+	{
+		item.blend = OverlayBlend::Screen;
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == kNoiseSize);
+	}
+	SECTION("a scene")
+	{
+		const NestedScene scene(noise);
+		item = centered(scene.source(), 80, 80, OverlayFit::Inner);
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == Size{kCanvasWidth, kCanvasHeight});
+	}
+	SECTION("filtered")
+	{
+		const OBSSourceAutoRelease filter = obs_source_create_private(kIdleFilterId, "Idle", nullptr);
+		obs_source_filter_add(noise, filter);
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == kNoiseSize);
+		obs_source_filter_remove(noise, filter);
+	}
+	SECTION("deinterlaced")
+	{
+		obs_source_set_deinterlace_mode(noise, OBS_DEINTERLACE_MODE_BLEND);
+		checkPicture(obs_scene_get_source(nothing), canvas, item);
+		CHECK(drawnInto(noise) == kNoiseSize);
+	}
+	SECTION("without sRGB")
+	{
+		const OBSSourceAutoRelease plain = obs_source_create(kNoiseWithoutSrgbId, "Plain", nullptr, nullptr);
+		Composition composition(obs_scene_get_source(nothing));
+		item = centered(plain, 80, 80, OverlayFit::Inner);
+		item.opacity = 50;
+		composition.setOverlays(overlaysOf(item));
+		composition.apply();
+		canvas.picture(composition.source());
+		CHECK(drawnInto(plain) == kNoiseSize);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity follows its box while it shows", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	REQUIRE(noise);
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	Composition faded(obs_scene_get_source(nothing));
+	Composition opaque(obs_scene_get_source(nothing));
+	const auto draw = [&](const OverlayItem &item) {
+		OverlayItem translucent = item;
+		translucent.opacity = 99;
+		opaque.setOverlays(overlaysOf(item));
+		opaque.apply();
+		faded.setOverlays(overlaysOf(translucent));
+		faded.apply();
+		const std::vector<Rgba> expected = canvas.picture(opaque.source());
+		// It is drawn into its texture once a frame.
+		waitForNextFrame();
+		CHECK(difference(canvas.picture(faded.source()), expected) <= kNearlyOpaque);
+		return drawnInto(noise);
+	};
+
+	OverlayItem item = centered(noise, 80, 80, OverlayFit::Inner);
+	CHECK(draw(item) == Size{80, 48});
+	item.width = 50;
+	CHECK(draw(item) == Size{50, 30});
+	item.width = 300;
+	item.height = 300;
+	CHECK(draw(item) == kNoiseSize);
+	item.width = 150;
+	item.x = 41;
+	CHECK(draw(item) == Size{150, 90});
+	item.crop.left = 20;
+	CHECK(draw(item) == kNoiseSize);
+	item.crop.left = 0;
+	CHECK(draw(item) == Size{150, 90});
+
+	// Shown again without a change, nothing is allocated for it.
+	size_t allocations = 0;
+	waitForNextFrame();
+	canvas.picture(faded.source(), &allocations);
+	CHECK(allocations == 0);
+	CHECK(drawnInto(noise) == Size{150, 90});
+
+	// OBS draws the program at the size of the canvas too.
+	obs_set_output_source(0, faded.source());
+	waitForNextFrame();
+	CHECK(drawnInto(noise) == Size{150, 90});
+	obs_set_output_source(0, nullptr);
 }

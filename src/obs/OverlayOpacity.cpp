@@ -5,10 +5,12 @@
 
 #include "obs/SourceLookup.hpp"
 
+#include <graphics/matrix4.h>
 #include <obs.hpp>
 #include <util/base.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -20,6 +22,14 @@ namespace {
 constexpr const char *kTargetKey = "target";
 constexpr const char *kOpacityKey = "opacity";
 
+// How the target lies in the texture along one side: at this scale, from this many pixels
+// in, which a negative offset puts before its first one.
+struct Side {
+	uint32_t pixels = 0;
+	float scale = 1.0f;
+	float offset = 0.0f;
+};
+
 struct OverlayOpacity {
 	obs_source_t *self = nullptr;
 	// Held, and set before the source can be drawn.
@@ -29,8 +39,11 @@ struct OverlayOpacity {
 	gs_effect_t *effect = nullptr;
 	gs_eparam_t *image = nullptr;
 	gs_eparam_t *scale = nullptr;
-	// Made again only when a draw is in another colour format.
+	// Made again only when a draw is in another colour format or needs another size.
 	gs_texrender_t *texture = nullptr;
+	// As the texture was last drawn.
+	Side across;
+	Side down;
 };
 
 const char *name(void *) noexcept
@@ -116,9 +129,39 @@ void tick(void *data, float) noexcept
 	gs_texrender_reset(static_cast<OverlayOpacity *>(data)->texture);
 }
 
-// Draws the target into the texture, premultiplied by its alpha as OBS's scene items
-// are, in the colour space this draw is in.
-bool drawTarget(OverlayOpacity &wrapper, uint32_t cx, uint32_t cy)
+// Whether the target drawn smaller is the picture that drawing it whole and scaling that
+// gives. A scene has edges of its own inside, a filter or a deinterlacer works on the
+// pixels it is given, and a source that does not know of sRGB scales them in another
+// space. OBS draws the frames of an asynchronous source itself.
+bool scalesAsDrawn(obs_source_t *target)
+{
+	return obs_source_get_type(target) != OBS_SOURCE_TYPE_SCENE && obs_source_filter_count(target) == 0 &&
+	       obs_source_get_deinterlace_mode(target) == OBS_DEINTERLACE_MODE_DISABLE &&
+	       (obs_source_get_output_flags(target) & (OBS_SOURCE_SRGB | OBS_SOURCE_ASYNC)) != 0;
+}
+
+// The texture's side for a target of this size drawn at a scale from a position. A smaller
+// one has the very pixels that the draw covers, those with their middle inside it, so that
+// drawing them where they are does not scale or soften them again.
+Side sideOf(uint32_t size, float scale, float position)
+{
+	if (scale < 1.0f) {
+		// What a position is rounded to when it is drawn, so that rounding in the
+		// transform does not move an edge past the middle of a pixel.
+		constexpr float kSubpixel = 1.0f / 256.0f;
+		const float first = std::ceil(position - 0.5f - kSubpixel);
+		const float end = std::ceil(position + static_cast<float>(size) * scale - 0.5f - kSubpixel);
+		const auto pixels = static_cast<uint32_t>(std::max(end - first, 0.0f));
+		if (pixels < size) {
+			return {pixels, scale, position - first};
+		}
+	}
+	return {size};
+}
+
+// Draws the target into a texture of these sides, premultiplied by its alpha as OBS's
+// scene items are, in the colour space this draw is in.
+bool drawTarget(OverlayOpacity &wrapper, const Side &across, const Side &down)
 {
 	const gs_color_space space = gs_get_color_space();
 	const gs_color_format format = gs_get_format_from_space(space);
@@ -132,14 +175,19 @@ bool drawTarget(OverlayOpacity &wrapper, uint32_t cx, uint32_t cy)
 			return false;
 		}
 	}
-	// Drawn once a frame, however many views show it.
-	if (gs_texrender_begin_with_color_space(wrapper.texture, cx, cy, space)) {
+	// Drawn once a frame, however many views show it, at the size the first one needs.
+	if (gs_texrender_begin_with_color_space(wrapper.texture, across.pixels, down.pixels, space)) {
+		wrapper.across = across;
+		wrapper.down = down;
 		gs_blend_state_push();
 		gs_enable_blending(true);
 		gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		const vec4 clear = {};
 		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-		gs_ortho(0.0f, static_cast<float>(cx), 0.0f, static_cast<float>(cy), -100.0f, 100.0f);
+		gs_ortho(0.0f, static_cast<float>(across.pixels), 0.0f, static_cast<float>(down.pixels), -100.0f,
+			 100.0f);
+		gs_matrix_translate3f(across.offset, down.offset, 0.0f);
+		gs_matrix_scale3f(across.scale, down.scale, 1.0f);
 		obs_source_video_render(wrapper.target);
 		gs_blend_state_pop();
 		gs_texrender_end(wrapper.texture);
@@ -156,7 +204,20 @@ void render(void *data, gs_effect_t *) noexcept
 	}
 	const uint32_t cx = obs_source_get_width(wrapper.target);
 	const uint32_t cy = obs_source_get_height(wrapper.target);
-	if (cx == 0 || cy == 0 || !drawTarget(wrapper, cx, cy)) {
+	Side across{cx};
+	Side down{cy};
+	// The scene item's transform, in pixels of the canvas. OBS draws an item that is
+	// cropped, by its box too, or blended through a texture of its own and scales that, so
+	// nothing is scaled here.
+	matrix4 transform = {};
+	gs_matrix_get(&transform);
+	const bool upright = transform.x.y == 0.0f && transform.y.x == 0.0f && transform.x.x > 0.0f &&
+			     transform.y.y > 0.0f;
+	if (upright && scalesAsDrawn(wrapper.target)) {
+		across = sideOf(cx, transform.x.x, transform.t.x);
+		down = sideOf(cy, transform.y.y, transform.t.y);
+	}
+	if (across.pixels == 0 || down.pixels == 0 || !drawTarget(wrapper, across, down)) {
 		return;
 	}
 	gs_texture_t *texture = gs_texrender_get_texture(wrapper.texture);
@@ -176,9 +237,13 @@ void render(void *data, gs_effect_t *) noexcept
 	gs_blend_state_push();
 	gs_enable_blending(true);
 	gs_blend_function_separate(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+	gs_matrix_push();
+	gs_matrix_scale3f(1.0f / wrapper.across.scale, 1.0f / wrapper.down.scale, 1.0f);
+	gs_matrix_translate3f(-wrapper.across.offset, -wrapper.down.offset, 0.0f);
 	while (gs_effect_loop(wrapper.effect, "Draw")) {
-		gs_draw_sprite(texture, 0, cx, cy);
+		gs_draw_sprite(texture, 0, wrapper.across.pixels, wrapper.down.pixels);
 	}
+	gs_matrix_pop();
 	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(srgb);
 }

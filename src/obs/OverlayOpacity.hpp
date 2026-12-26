@@ -12,10 +12,12 @@ namespace tapeloop::obs {
 
 // A video source that draws another one at less than full opacity: it renders its
 // target into a texture and draws that with its colour and alpha scaled together, so
-// a translucent overlay blends over the replay the way OBS blends any source. It has
-// no audio. Tapeloop creates its sources itself, as private ones, and the type is kept
-// out of OBS's list of sources to add. A public one, which only a scene collection can
-// name, shows nothing. Registered once, at module load.
+// a translucent overlay blends over the replay the way OBS blends any source. The
+// source has its target's size; the texture is only as large as the target is shown,
+// where the picture is the same that way, and never larger than the target. It has no
+// audio. Tapeloop creates its sources itself, as private ones, and the type is kept out
+// of OBS's list of sources to add. A public one, which only a scene collection can name,
+// shows nothing. Registered once, at module load.
 inline constexpr const char *kOverlayOpacityId = "tapeloop_overlay_opacity";
 
 // The type draws with the effect in the file at effectPath.
