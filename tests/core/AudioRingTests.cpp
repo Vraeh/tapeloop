@@ -10,6 +10,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -205,7 +206,8 @@ bool consistent(const AudioRing &ring)
 // A packet that says nothing of what it holds, for the tests of its other fields.
 EncodedAudioPacket packetAt(Nanoseconds time, uint32_t samples = kPacket, bool preroll = false)
 {
-	return {{}, time, samples, preroll};
+	static constexpr std::array<uint8_t, 1> kData{};
+	return {kData, time, samples, preroll};
 }
 
 std::shared_ptr<const AudioRun> runAt(Nanoseconds start, const AudioFormat &format = kStereo)
@@ -570,8 +572,9 @@ TEST_CASE("AudioRing refuses the packets no reader could use")
 	const EncodedAudioPacket bad = GENERATE(packetAt(kStart + 3s, 0), packetAt(kStart + 3s, 65'536),
 						packetAt(kStart + 3s, std::numeric_limits<uint32_t>::max()),
 						packetAt(kStart + 2s), packetAt(kStart + 1s),
-						packetAt(Nanoseconds::min()));
-	CAPTURE(bad.time, bad.samples);
+						packetAt(Nanoseconds::min()),
+						EncodedAudioPacket{{}, kStart + 3s, kPacket, false});
+	CAPTURE(bad.time, bad.samples, bad.data.size());
 	ring.push(bad);
 	CHECK(held(ring).size() == 2);
 	CHECK(ring.stats().refusedPackets == 1);

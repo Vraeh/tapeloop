@@ -93,7 +93,7 @@ void AudioRing::push(const EncodedAudioPacket &packet)
 	std::vector<uint8_t> releasedBytes;
 	std::lock_guard lock(mutex_);
 
-	if (!open_ || packet.samples == 0 || packet.samples > kMaxAudioPacketSamples ||
+	if (!open_ || packet.data.empty() || packet.samples == 0 || packet.samples > kMaxAudioPacketSamples ||
 	    (lastTime_ && packet.time <= *lastTime_)) {
 		open_ = false;
 		++refusedPackets_;

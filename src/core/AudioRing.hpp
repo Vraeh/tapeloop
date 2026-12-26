@@ -62,9 +62,10 @@ public:
 	void startRun(std::shared_ptr<const AudioRun> run);
 
 	// Keeps the next packet of the run. It is refused if no run in a valid format is open,
-	// if it plays no samples or more than kMaxAudioPacketSamples, or if its time is not after
-	// that of the one before it in the run. Without it there is a hole in the run, so the
-	// ring then refuses every packet until another run starts.
+	// if it has no data, which a decoder can take for the end of the stream, if it plays no
+	// samples or more than kMaxAudioPacketSamples, or if its time is not after that of the
+	// one before it in the run. Without it there is a hole in the run, so the ring then
+	// refuses every packet until another run starts.
 	// If it throws, all that was held still is, but this packet is lost, and the ring waits
 	// for another run just the same.
 	void push(const EncodedAudioPacket &packet);
