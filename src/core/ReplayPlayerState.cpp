@@ -19,13 +19,13 @@ void ReplayPlayerState::setEntries(std::vector<SequenceEntry> entries)
 	std::vector<std::string> following;
 	{
 		const std::span<const SequenceEntry> old = sequence_.entries();
-		for (size_t i = sequence_.indexOf(source_).value_or(old.size()) + 1; i < old.size(); ++i) {
+		for (size_t i = sequence_.indexOf(source()).value_or(old.size()) + 1; i < old.size(); ++i) {
 			following.push_back(old[i].sourceKey);
 		}
 	}
 	sequence_.setEntries(std::move(entries));
 
-	if (const std::optional<size_t> now = sequence_.indexOf(source_)) {
+	if (const std::optional<size_t> now = sequence_.indexOf(source())) {
 		if (!sequence_.entries()[*now].shown) {
 			advance(*now + 1);
 		}
@@ -47,14 +47,14 @@ bool ReplayPlayerState::move(size_t from, size_t to) noexcept
 	return sequence_.move(from, to);
 }
 
-bool ReplayPlayerState::setShown(std::string_view sourceKey, bool shown)
+bool ReplayPlayerState::setShown(std::string_view sourceKey, bool shown) noexcept
 {
 	const std::optional<size_t> index = sequence_.indexOf(sourceKey);
 	if (!index) {
 		return false;
 	}
 	sequence_.setShown(sourceKey, shown);
-	if (!shown && phase_ == AirPhase::Source && sourceKey == source_) {
+	if (!shown && phase_ == AirPhase::Source && sourceKey == source()) {
 		advance(*index + 1);
 	}
 	return true;
@@ -76,12 +76,12 @@ bool ReplayPlayerState::start(std::vector<std::string> sources)
 	if (airing_.intro) {
 		enter(AirPhase::Intro);
 	} else {
-		enter(AirPhase::Source, sequence_.entries()[*first].sourceKey);
+		enterSource(*first);
 	}
 	return true;
 }
 
-void ReplayPlayerState::ended(uint64_t token)
+void ReplayPlayerState::ended(uint64_t token) noexcept
 {
 	if (token != token_) {
 		return;
@@ -94,7 +94,7 @@ void ReplayPlayerState::ended(uint64_t token)
 		break;
 	case AirPhase::Source: {
 		// The source on air is always in the list: removing it moves on at once.
-		const std::optional<size_t> playing = sequence_.indexOf(source_);
+		const std::optional<size_t> playing = sequence_.indexOf(source());
 		advance(playing ? *playing + 1 : 0);
 		break;
 	}
@@ -125,26 +125,27 @@ bool ReplayPlayerState::setRate(int32_t rate) noexcept
 	return true;
 }
 
-void ReplayPlayerState::advance(size_t from)
+void ReplayPlayerState::advance(size_t from) noexcept
 {
-	try {
-		if (const std::optional<size_t> next = sequence_.nextShown(from, available_)) {
-			enter(AirPhase::Source, sequence_.entries()[*next].sourceKey);
-		} else if (airing_.outro) {
-			enter(AirPhase::Outro);
-		} else {
-			enter(AirPhase::Live);
-		}
-	} catch (...) {
+	if (const std::optional<size_t> next = sequence_.nextShown(from, available_)) {
+		enterSource(*next);
+	} else if (airing_.outro) {
+		enter(AirPhase::Outro);
+	} else {
 		enter(AirPhase::Live);
-		throw;
 	}
 }
 
-void ReplayPlayerState::enter(AirPhase phase, std::string source)
+void ReplayPlayerState::enterSource(size_t entry) noexcept
+{
+	const std::string &key = sequence_.entries()[entry].sourceKey;
+	source_ = static_cast<size_t>(std::lower_bound(available_.begin(), available_.end(), key) - available_.begin());
+	enter(AirPhase::Source);
+}
+
+void ReplayPlayerState::enter(AirPhase phase) noexcept
 {
 	phase_ = phase;
-	source_ = std::move(source);
 	++token_;
 	if (phase == AirPhase::Live) {
 		available_.clear();

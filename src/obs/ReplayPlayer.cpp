@@ -72,6 +72,7 @@ ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPict
 	: decoders_(std::move(decoders)),
 	  memory_(memory),
 	  gpu_(gpu),
+	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None),
 	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
 }
@@ -445,7 +446,12 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	const bool current = took && copy.clip == clip;
 	if (current && !copy.onGpu) {
 		if (renderer.upload(copy.picture)) {
-			onScreen_ = Shown{clip, copy.frame, copy.picture.width, copy.picture.height, false};
+			onScreen_ = Shown{clip,
+					  copy.frame,
+					  copy.picture.width,
+					  copy.picture.height,
+					  false,
+					  gpuRefused_ ? gpu_->refusal() : copy.fallback};
 		} else {
 			onScreen_.reset();
 		}
@@ -468,6 +474,7 @@ bool ReplayPlayer::render(PictureRenderer &renderer, uint32_t width, uint32_t he
 	if (drawn) {
 		state_.width = onScreen_->width;
 		state_.height = onScreen_->height;
+		state_.fallback = onScreen_->fallback;
 	}
 	if (drawn && clip == state_.clip) {
 		state_.drawn = onScreen_->frame;
@@ -606,6 +613,19 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	if (picture.texture) {
 		return handOffGpu(picture, wanted);
 	}
+	if (decoderOnGpu_ && !saidNotOnGpu_) {
+		saidNotOnGpu_ = true;
+		if (neverOnGpu_ == DecodeFallback::None) {
+			blog(LOG_WARNING,
+			     "[tapeloop] The graphics card did not decode a replay, so the CPU does. Replays work, "
+			     "but this costs CPU time: it is not the optimal path");
+		} else {
+			blog(LOG_WARNING,
+			     "[tapeloop] This graphics card or OBS's renderer cannot share pictures with the "
+			     "decoder, so the CPU decodes replays. Replays work, but this costs CPU time: it is not "
+			     "the optimal path");
+		}
+	}
 	const bool nv12 = picture.layout == decode::PixelLayout::Nv12;
 	const uint32_t chromaWidth = (picture.width + 1) / 2;
 	const uint32_t chromaHeight = (picture.height + 1) / 2;
@@ -644,6 +664,10 @@ bool ReplayPlayer::handOff(const decode::Picture &picture, const Wanted &wanted)
 	copy.clip = wanted.clip;
 	copy.frame = wanted.frame;
 	copy.onGpu = false;
+	copy.fallback = neverOnGpu_;
+	if (decoderOnGpu_ && neverOnGpu_ == DecodeFallback::None) {
+		copy.fallback = DecodeFallback::NotDecodedOnGpu;
+	}
 
 	const std::lock_guard lock(picturesMutex_);
 	std::swap(back_, ready_);

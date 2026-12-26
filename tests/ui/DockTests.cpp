@@ -1266,6 +1266,10 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 	dock.refresh();
 	CHECK(child<QLabel>(dock, "airStatus")->text() ==
 	      localeText()("Dock.Air.IntroMissing").arg("intro" + mark + ".mp4"));
+	backend.introUnplayable = std::exchange(backend.introMissing, {});
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() ==
+	      localeText()("Dock.Air.IntroUnplayable").arg("intro" + mark + ".mp4"));
 }
 
 namespace {
@@ -1350,6 +1354,7 @@ TEST_CASE("a long folder or file name does not widen the dock")
 	}
 	backend.exportList.clear();
 	backend.introMissing = "/videos/" + longName + ".mp4";
+	backend.outroUnplayable = "/videos/" + longName + ".mp4";
 	dock.refresh();
 	REQUIRE(child<QLabel>(dock, "airStatus")->isVisible());
 	CHECK(dock.minimumSizeHint().width() == width);
@@ -2415,11 +2420,13 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	tapeloop::ui::DockExport failed;
 	failed.state = tapeloop::ui::DockExport::State::Failed;
 	backend.exportList = {failed};
+	backend.playerState.fallback = tapeloop::DecodeFallback::TexturesFailed;
 	dock.refresh();
 	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
 	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
 	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	CHECK(child<QLabel>(dock, "decodeNoteText")->text() == localeText()("Dock.Player.Fallback.TexturesFailed"));
 	CHECK(backend.logged.size() == 1);
 }
 
@@ -3210,7 +3217,7 @@ TEST_CASE("the dock says why a replay did not go on air")
 	backend.refusal = AirRefusal::CannotPlay;
 	dock.refresh();
 	CHECK(status->isVisible());
-	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+	CHECK(status->text() == "That replay has no shown source that can play, so it was not shown.");
 
 	backend.refusal = AirRefusal::AlreadyOnAir;
 	dock.refresh();
@@ -3227,6 +3234,46 @@ TEST_CASE("the dock says why a replay did not go on air")
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says why replays are decoded on the CPU")
+{
+	using tapeloop::DecodeFallback;
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *note = child<QWidget>(dock, "decodeNote");
+	auto *text = child<QLabel>(dock, "decodeNoteText");
+	const auto *icon = child<QLabel>(dock, "decodeNoteIcon");
+	CHECK_FALSE(note->isVisible());
+
+	const std::pair<DecodeFallback, const char *> reasons[] = {
+		{DecodeFallback::NoSharedTextures, "cannot share their pictures"},
+		{DecodeFallback::TexturesFailed, "could not be made"},
+		{DecodeFallback::NotDecodedOnGpu, "the graphics card did not decode it"},
+	};
+	// With no replay loaded too, so that it does not come and go between replays.
+	for (const bool loaded : {true, false}) {
+		backend.playerState.loaded = loaded;
+		for (const auto &[reason, words] : reasons) {
+			CAPTURE(words);
+			backend.playerState.fallback = reason;
+			dock.refresh();
+			CHECK(note->isVisible());
+			CHECK(icon->isVisible());
+			CHECK_FALSE(icon->pixmap().isNull());
+			CHECK(text->text().contains(words));
+			CHECK(text->text().contains("Replays work"));
+			CHECK(text->text().contains("not the optimal path"));
+			CHECK_FALSE(text->text().contains("NV12"));
+		}
+	}
+
+	backend.playerState.fallback = DecodeFallback::None;
+	dock.refresh();
+	CHECK_FALSE(note->isVisible());
+	CHECK(text->text().isEmpty());
 }
 
 TEST_CASE("the dock says which intro or outro replays go on air without")
@@ -3261,6 +3308,44 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	CHECK(status->text() == outro);
 
 	backend.outroMissing.clear();
+	dock.refresh();
+	CHECK_FALSE(status->isVisible());
+	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says which intro or outro could not be played")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *status = child<QLabel>(dock, "airStatus");
+	const QString busy = localeText()("Dock.Air.ChannelBusy");
+	const QString missing = localeText()("Dock.Air.OutroMissing").arg("outro.mp4");
+	const QString intro = localeText()("Dock.Air.IntroUnplayable").arg("<b>intro.mp4");
+	const QString outro = localeText()("Dock.Air.OutroUnplayable").arg("outro.mp4");
+
+	backend.introUnplayable = "/videos/<b>intro.mp4";
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == intro);
+
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.outroMissing = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == busy + "\n" + missing + "\n" + intro);
+
+	backend.refusal = AirRefusal::None;
+	backend.outroMissing.clear();
+	backend.outroUnplayable = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == intro + "\n" + outro);
+
+	backend.introUnplayable.clear();
+	dock.refresh();
+	CHECK(status->text() == outro);
+
+	backend.outroUnplayable.clear();
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());

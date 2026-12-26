@@ -235,11 +235,15 @@ std::unique_ptr<ui::PictureSurface> ManagerDockBackend::pictureSurface()
 ui::DockPlayer ManagerDockBackend::player() const
 {
 	ui::DockPlayer shown;
-	const ReplayPlayer *player = sequence_ ? controlledPlayer(*sequence_) : nullptr;
+	const ReplayPlayer *player = sequence_ && !sequence_->closed() ? sequence_->player() : nullptr;
 	if (!player) {
 		return shown;
 	}
 	const PlayerState state = player->state();
+	shown.fallback = state.fallback;
+	if (!controlledPlayer(*sequence_)) {
+		return shown;
+	}
 	shown.loaded = state.loaded;
 	shown.onAir = sequence_->state().phase() == AirPhase::Source;
 	shown.playing = state.playing;
