@@ -485,6 +485,41 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is drawn at the size
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity ends on the pixel that OBS ends it on",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	REQUIRE(noise);
+	const OBSSourceAutoRelease faded = createOverlayOpacity(noise, 99);
+	REQUIRE(faded);
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	// The far edges just before, on and just past the middle of a pixel, by less and by
+	// more than half of the 1/256 that an edge is rounded to. OBS rounds the near ones to
+	// half a pixel.
+	for (const float edge : {0.497f, 0.499f, 0.5f, 0.501f, 0.503f}) {
+		CAPTURE(edge);
+		const auto draw = [&](obs_source_t *source) {
+			const OBSSceneAutoRelease scene = obs_scene_create_private("Edges");
+			obs_sceneitem_t *item = obs_scene_add(scene, source);
+			obs_transform_info info = {};
+			vec2_set(&info.pos, 10.0f, 20.0f);
+			vec2_set(&info.scale, (90.0f + edge) / static_cast<float>(kNoiseSize.width),
+				 (50.0f + edge) / static_cast<float>(kNoiseSize.height));
+			info.alignment = OBS_ALIGN_LEFT | OBS_ALIGN_TOP;
+			obs_sceneitem_set_info2(item, &info);
+			return canvas.picture(obs_scene_get_source(scene));
+		};
+		const std::vector<Rgba> opaque = draw(noise);
+		REQUIRE(difference(opaque, std::vector<Rgba>(opaque.size())) == 255);
+		waitForNextFrame();
+		CHECK(difference(draw(faded), opaque) <= kNearlyOpaque);
+		const uint32_t past = edge > 0.502f ? 1 : 0;
+		CHECK(drawnInto(noise) == Size{90 + past, 50 + past});
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture,
 		 "an overlay below full opacity is drawn whole where drawing it smaller would change its picture",
 		 "[obs][composition]")

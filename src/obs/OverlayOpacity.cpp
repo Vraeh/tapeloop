@@ -158,11 +158,11 @@ bool scalesAsDrawn(obs_source_t *target)
 Side sideOf(uint32_t size, float scale, float position)
 {
 	if (scale < 1.0f) {
-		// What a position is rounded to when it is drawn, so that rounding in the
-		// transform does not move an edge past the middle of a pixel.
-		constexpr float kSubpixel = 1.0f / 256.0f;
-		const float first = std::ceil(position - 0.5f - kSubpixel);
-		const float end = std::ceil(position + static_cast<float>(size) * scale - 0.5f - kSubpixel);
+		// A position is rounded to 1/256 of a pixel when it is drawn, so an edge up to
+		// half of that past the middle of a pixel is on it.
+		constexpr float kRounding = 1.0f / 512.0f;
+		const float first = std::ceil(position - 0.5f - kRounding);
+		const float end = std::ceil(position + static_cast<float>(size) * scale - 0.5f - kRounding);
 		const auto pixels = static_cast<uint32_t>(std::max(end - first, 0.0f));
 		if (pixels < size) {
 			return {pixels, scale, position - first};
