@@ -783,6 +783,12 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 			CHECK((done || failed));
 			CHECK(result.files.size() == (done ? 1 : 0));
 			CHECK(namesIn(dir.path() / "Export").size() == (done ? 1 : 0));
+			// The recorded MP4 is one byte long whatever it holds, so its size says nothing.
+			if (done && format == ExportFormat::Mp4) {
+				REQUIRE(files.size() == 1);
+				CHECK(files.front().finished);
+				CHECK(files.front().pts.size() == 2 * tapeloop::test::kGopLength);
+			}
 			if (skip == 0) {
 				CHECK_FALSE(done);
 			}
