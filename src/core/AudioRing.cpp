@@ -34,7 +34,27 @@ template<typename Packets> bool meets(const Packets &packets, Nanoseconds from, 
 	return packets.startTime() < to && packets.endTime() >= from;
 }
 
+// Whether a GOP that starts at `from` or later can need a block of this run: all of a run
+// that starts there too, for its priming, and what is heard from there on, with the packet
+// before it. So `end` is that of the packet after the block in its run, if there is one, and
+// otherwise that of its last one. It can be 1 ns early here too.
+bool needed(const AudioRun &run, Nanoseconds end, Nanoseconds from) noexcept
+{
+	return run.start >= from || end >= from;
+}
+
 } // namespace
+
+std::optional<Nanoseconds> earliestStart(std::span<const std::optional<Nanoseconds>> starts) noexcept
+{
+	std::optional<Nanoseconds> earliest;
+	for (const std::optional<Nanoseconds> &start : starts) {
+		if (start && (!earliest || *start < *earliest)) {
+			earliest = start;
+		}
+	}
+	return earliest;
+}
 
 void AudioRing::startRun(std::shared_ptr<const AudioRun> run)
 {
@@ -165,6 +185,59 @@ AudioRingStats AudioRing::stats() const
 	stats.refusedPackets = refusedPackets_;
 	stats.runs = runs_;
 	return stats;
+}
+
+void AudioRing::evict(std::optional<Nanoseconds> oldestStart, Nanoseconds now) noexcept
+{
+	const Nanoseconds recent = saturatingSub(now, kRecentAudio);
+	const Nanoseconds from = std::min(oldestStart.value_or(recent), recent);
+	// One at a time, so that each is freed after unlocking without a list of them to
+	// allocate.
+	while (evictOldest(from)) {
+	}
+}
+
+bool AudioRing::evictOldest(Nanoseconds from) noexcept
+{
+	std::shared_ptr<const AudioBlock> released;
+	std::vector<uint8_t> releasedBytes;
+	std::lock_guard lock(mutex_);
+
+	if (blocks_.empty()) {
+		if (builder_.empty()) {
+			return false;
+		}
+		Nanoseconds end = builder_.endTime();
+		if (open_) {
+			// The next packet can be of any length, and start 1 ns after this end.
+			end = saturatingAdd(end,
+					    framesToTime(kMaxAudioPacketSamples, builder_.run()->format.sampleRate) +
+						    Nanoseconds{1});
+		}
+		if (needed(*builder_.run(), end, from)) {
+			return false;
+		}
+		releasedBytes = builder_.release();
+		return true;
+	}
+
+	// A run that goes on has a packet being filled after its last full block, so with nothing
+	// after it this block is the last of a run that is over.
+	const AudioBlock &oldest = *blocks_.front();
+	Nanoseconds end = oldest.endTime();
+	if (blocks_.size() > 1) {
+		if (&blocks_[1]->run() == &oldest.run()) {
+			end = endTimeOf(blocks_[1]->packets().front(), oldest.run().format);
+		}
+	} else if (!builder_.empty() && builder_.run() == &oldest.run()) {
+		end = endTimeOf(builder_.packets().front(), oldest.run().format);
+	}
+	if (needed(oldest.run(), end, from)) {
+		return false;
+	}
+	released = std::move(blocks_.front());
+	blocks_.pop_front();
+	return true;
 }
 
 void AudioRing::clear()

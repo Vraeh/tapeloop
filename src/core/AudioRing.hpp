@@ -7,12 +7,14 @@
 #include "core/AudioRun.hpp"
 #include "core/MediaTime.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace tapeloop {
@@ -20,6 +22,15 @@ namespace tapeloop {
 // The most samples a packet can play. Those of AAC have 1024, and this is what 16 bits hold,
 // so what keeps a packet can count them in as many.
 inline constexpr uint32_t kMaxAudioPacketSamples = 65'535;
+
+// How much of the latest audio stays whatever the buffers hold. A GOP gets to its buffer
+// some time after it starts, more when its encoder has just started, and its audio must not
+// be gone by then.
+inline constexpr Nanoseconds kRecentAudio = std::chrono::seconds(5);
+
+// The earliest of what SourceBuffer::oldestStart gives for each buffer, empty when none of
+// them holds anything.
+std::optional<Nanoseconds> earliestStart(std::span<const std::optional<Nanoseconds>> starts) noexcept;
 
 struct AudioRingStats {
 	// Packet bytes, blocks and packets held, counting the block still being filled.
@@ -76,12 +87,33 @@ public:
 
 	AudioRingStats stats() const;
 
+	// Lets go of the audio that no GOP can need, given the earliestStart of the buffers and
+	// the time on the OBS clock before they were asked. Audio is needed if it is heard from
+	// that start on, or in the last kRecentAudio, and so are the packet before it in its run
+	// and the priming of a run that starts there. Blocks go whole, from the oldest on until
+	// one is needed.
+	//
+	// The block being filled goes too, once audio has stopped coming for as long as the
+	// longest packet lasts: until then the next one could still need it. The run stays open
+	// and goes on as after clear().
+	//
+	// The buffers go on between the question and this call. If the oldest GOP went, its audio
+	// stays until the next call. If one came that starts before the answer, as when a buffer
+	// has just started, its audio is no older than kRecentAudio, so it stays too. With a time
+	// taken after the answer it might not.
+	//
+	// Any thread can call it, and it allocates nothing.
+	void evict(std::optional<Nanoseconds> oldestStart, Nanoseconds now) noexcept;
+
 	// Drops every packet and the counters. The run stays open and goes on: its next packet
 	// has the index it would have had.
 	void clear();
 
 private:
 	void sealLocked();
+	// Lets go of the oldest block unless a GOP that starts at `from` or later can need it.
+	// False when there is none to let go of.
+	bool evictOldest(Nanoseconds from) noexcept;
 
 	mutable std::mutex mutex_;
 	std::deque<std::shared_ptr<const AudioBlock>> blocks_;

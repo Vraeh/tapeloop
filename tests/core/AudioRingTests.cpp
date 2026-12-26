@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "core/AudioRing.hpp"
+#include "core/SourceBuffer.hpp"
 
 #include "AllocationCounter.hpp"
 #include "FakeAudioEncoder.hpp"
+#include "SyntheticEncoder.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -17,9 +19,12 @@
 #include <cstdint>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <optional>
+#include <random>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -32,15 +37,23 @@ using tapeloop::AudioPacketSink;
 using tapeloop::AudioRing;
 using tapeloop::AudioRingStats;
 using tapeloop::AudioRun;
+using tapeloop::Clip;
+using tapeloop::earliestStart;
 using tapeloop::EncodedAudioPacket;
+using tapeloop::EncodedPacket;
+using tapeloop::Gop;
 using tapeloop::kAudioBlockPackets;
+using tapeloop::kRecentAudio;
 using tapeloop::Nanoseconds;
+using tapeloop::SourceBuffer;
+using tapeloop::SourceBufferConfig;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::encodeSilence;
 using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::HeldSamples;
 using tapeloop::test::LiveBytes;
+using tapeloop::test::SyntheticEncoder;
 
 using namespace std::chrono_literals;
 
@@ -170,8 +183,9 @@ bool asEncoded(const AudioBlock &block)
 }
 
 // All that is held is as it was encoded and in the order it is heard, no run has a hole or
-// lacks its start, and the stats say what there is. Only for a ring never cleared.
-bool consistent(const AudioRing &ring)
+// lacks its start, but for the first one if its first `gone` packets went, and the stats say
+// what there is. Only for a ring never cleared.
+bool consistent(const AudioRing &ring, int64_t gone = 0)
 {
 	const Blocks blocks = allBlocks(ring);
 	const AudioRingStats stats = ring.stats();
@@ -188,7 +202,8 @@ bool consistent(const AudioRing &ring)
 				return false;
 			}
 		} else {
-			if (block->firstIndex() != 0 || (previous && previous->lastTime() >= block->run().start)) {
+			if (block->firstIndex() != static_cast<uint64_t>(previous ? 0 : gone) ||
+			    (previous && previous->lastTime() >= block->run().start)) {
 				return false;
 			}
 			configBytes += block->run().config.size();
@@ -214,6 +229,157 @@ std::shared_ptr<const AudioRun> runAt(Nanoseconds start, const AudioFormat &form
 {
 	return std::make_shared<const AudioRun>(AudioRun{AudioCodec::AacLc, format, {0x11, 0x90}, start});
 }
+
+// How many packets went before the first one held, or all of them if none is.
+int64_t goneBefore(const AudioRing &ring)
+{
+	const Blocks blocks = allBlocks(ring);
+	return blocks.empty() ? std::numeric_limits<int64_t>::max()
+			      : static_cast<int64_t>(blocks.front()->firstIndex());
+}
+
+// Whether the audio of a run at 48 kHz from kStart on is held from the block with the packet
+// before the one heard at this time.
+bool startsAt(const AudioRing &ring, std::optional<Nanoseconds> time)
+{
+	if (!time) {
+		return false;
+	}
+	// The run has one packet of priming, so this is the index of the one before.
+	const int64_t before = (*time - kStart).count() * 48 / 1'000'000 / kPacket;
+	const int64_t gone = goneBefore(ring);
+	return gone <= before && before - gone < static_cast<int64_t>(kAudioBlockPackets);
+}
+
+// What is held once the audio nobody can need from `from` on is gone.
+std::vector<Place> heldAfter(AudioRing &ring, Nanoseconds from)
+{
+	ring.evict(from, tapeloop::saturatingAdd(from, kRecentAudio));
+	return held(ring);
+}
+
+// Whether the ring has all of the audio of a GOP, with no hole in it, and the packet before
+// the first one heard.
+bool covers(const AudioRing &ring, const Gop &gop)
+{
+	const Nanoseconds from = gop.startTime();
+	const Nanoseconds to = gop.endTime();
+	const AudioRun *run = nullptr;
+	uint64_t next = 0;
+	Nanoseconds covered = from;
+	for (const auto &block : ring.clip(from - 100ms, to)) {
+		for (size_t i = 0; i < block->packets().size(); ++i) {
+			const AudioPacketRecord &packet = block->packets()[i];
+			const bool follows = &block->run() == run && block->firstIndex() + i == next;
+			run = &block->run();
+			next = block->firstIndex() + i + 1;
+			const Nanoseconds end = tapeloop::endTimeOf(packet, run->format);
+			if (packet.preroll || packet.time >= to || end <= from) {
+				continue;
+			}
+			if (!follows || packet.time > covered + 1ns) {
+				return false;
+			}
+			covered = std::max(covered, end);
+		}
+	}
+	return covered + 1ns >= to;
+}
+
+// Audio that comes in packets of any length, in runs that start inside the last packet of the
+// one before, right after it or later, some of them with a few packets of priming. It
+// remembers every packet, each with its end to the nanosecond, to work out what a GOP needs.
+class UnevenAudio {
+public:
+	struct Packet {
+		Place place;
+		// The place of the first packet of its block.
+		size_t blockStart = 0;
+		Nanoseconds time{0};
+		Nanoseconds end{0};
+		bool preroll = false;
+	};
+
+	explicit UnevenAudio(AudioRing &ring) : ring_(ring) {}
+
+	void record(int runs)
+	{
+		// Priming that fills more than a block.
+		recordRun(kStereo, 30, 27);
+		for (int i = 0; i < runs; ++i) {
+			recordRun(i % 3 == 1 ? kMono : kStereo, 1 + random(60), random(4));
+		}
+		ring_.startRun(nullptr);
+	}
+
+	const std::vector<Packet> &packets() const { return packets_; }
+
+	// The first packet that a GOP in [from, to) needs, or how many there are if it needs none:
+	// what is heard in it, the packet before in the same run, and the priming of the runs that
+	// start in it.
+	size_t firstNeeded(Nanoseconds from, Nanoseconds to) const
+	{
+		for (size_t i = 0; i < packets_.size(); ++i) {
+			const Packet &packet = packets_[i];
+			const Nanoseconds start = packet.place.run->start;
+			if (packet.preroll ? start >= from && start < to : heard(packet, from, to)) {
+				return i;
+			}
+			if (i + 1 < packets_.size() && packets_[i + 1].place.run == packet.place.run &&
+			    heard(packets_[i + 1], from, to)) {
+				return i;
+			}
+		}
+		return packets_.size();
+	}
+
+private:
+	static bool heard(const Packet &packet, Nanoseconds from, Nanoseconds to)
+	{
+		return !packet.preroll && packet.time < to && packet.end > from;
+	}
+
+	uint32_t random(uint32_t below) { return static_cast<uint32_t>(random_() % below); }
+
+	void recordRun(const AudioFormat &format, uint32_t count, int64_t priming)
+	{
+		if (!packets_.empty()) {
+			const Packet &last = packets_.back();
+			switch (random(3)) {
+			case 0:
+				next_ = last.time + 1ns +
+					Nanoseconds{random(static_cast<uint32_t>((last.end - last.time).count()))};
+				break;
+			case 1:
+				next_ = last.end;
+				break;
+			default:
+				next_ = last.end + Nanoseconds{random(100'000'000)};
+			}
+		}
+		runs_.push_back(runAt(next_, format));
+		const AudioRun &run = *runs_.back();
+		ring_.startRun(runs_.back());
+		int64_t sample = -priming * kPacket;
+		for (int64_t i = -priming; i < static_cast<int64_t>(count); ++i) {
+			const uint32_t samples = i < 0 ? kPacket : 1 + random(3000);
+			const size_t inRun = static_cast<size_t>(i + priming);
+			packets_.push_back({{&run, static_cast<int64_t>(inRun) - 1},
+					    packets_.size() - inRun % kAudioBlockPackets,
+					    run.timeOf(sample),
+					    run.timeOf(sample + samples),
+					    i < 0});
+			ring_.push(packetAt(run.timeOf(sample), samples, i < 0));
+			sample += samples;
+		}
+	}
+
+	AudioRing &ring_;
+	std::mt19937 random_{7};
+	Nanoseconds next_ = kStart;
+	std::vector<std::shared_ptr<const AudioRun>> runs_;
+	std::vector<Packet> packets_;
+};
 
 } // namespace
 
@@ -770,6 +936,345 @@ TEST_CASE("AudioRing gives back the memory of packets that were too large")
 	}
 }
 
+TEST_CASE("The earliest start is that of the oldest GOP any buffer holds")
+{
+	using Starts = std::vector<std::optional<Nanoseconds>>;
+	CHECK(earliestStart({}) == std::nullopt);
+	CHECK(earliestStart(Starts{std::nullopt, std::nullopt}) == std::nullopt);
+	CHECK(earliestStart(Starts{std::nullopt, 3s, std::nullopt, 2s, 4s}) == 2s);
+	CHECK(earliestStart(Starts{0ns, std::nullopt}) == 0ns);
+	CHECK(earliestStart(Starts{Nanoseconds::max(), Nanoseconds::min()}) == Nanoseconds::min());
+}
+
+TEST_CASE("AudioRing keeps the pre-roll of the oldest GOP to the packet")
+{
+	AudioRing ring;
+	Recorder recorder(ring);
+	const std::shared_ptr<const AudioRun> run = recorder.record(kStart, 60 * kPacket);
+	const std::shared_ptr<const AudioRun> later = recorder.start(kStart + 10s);
+	recorder.encode(5 * kPacket);
+	const std::vector<Place> last = places(*later, -1, 2);
+	const auto timeOf = [&](int64_t packet) {
+		return run->timeOf(packet * kPacket);
+	};
+	REQUIRE(sizesOf(allBlocks(ring)) == std::vector<size_t>{24, 24, 13, 4});
+
+	// The first block ends with the packet 22 of what is heard and the second with the 46.
+	CHECK(heldAfter(ring, Nanoseconds::min()) == places(*run, -1, 59) + last);
+	CHECK(heldAfter(ring, timeOf(23)) == places(*run, -1, 59) + last);
+	CHECK(heldAfter(ring, timeOf(24) - 1ns) == places(*run, -1, 59) + last);
+	CHECK(heldAfter(ring, timeOf(24) + 1ns) == places(*run, 23, 59) + last);
+	CHECK(consistent(ring, 24));
+	// What went does not come back.
+	CHECK(heldAfter(ring, kStart) == places(*run, 23, 59) + last);
+	CHECK(heldAfter(ring, timeOf(48) - 1ns) == places(*run, 23, 59) + last);
+	CHECK(heldAfter(ring, timeOf(48) + 1ns) == places(*run, 47, 59) + last);
+	// The run is over, so nothing needs its last packet once it has been heard.
+	CHECK(heldAfter(ring, timeOf(60) - 1ns) == places(*run, 47, 59) + last);
+	CHECK(heldAfter(ring, timeOf(60) + 1ns) == last);
+	// The packet after a full block can be in the one being filled.
+	recorder.encode(30 * kPacket);
+	CHECK(heldAfter(ring, later->timeOf(24 * kPacket) - 1ns) == places(*later, -1, 32));
+	CHECK(heldAfter(ring, later->timeOf(24 * kPacket) + 1ns) == places(*later, 23, 32));
+	CHECK(heldAfter(ring, Nanoseconds::max()).empty());
+}
+
+TEST_CASE("AudioRing keeps what every later GOP needs and nothing older")
+{
+	AudioRing ring;
+	UnevenAudio audio(ring);
+	audio.record(12);
+	const std::vector<UnevenAudio::Packet> &packets = audio.packets();
+	REQUIRE(ring.stats().packetCount == packets.size());
+	REQUIRE(ring.stats().refusedPackets == 0);
+
+	std::set<Nanoseconds> starts;
+	for (const UnevenAudio::Packet &packet : packets) {
+		for (const Nanoseconds edge : {packet.time, packet.end, packet.place.run->start}) {
+			starts.insert({edge - 1ns, edge, edge + 1ns});
+		}
+	}
+	// What the GOPs that start at each time, or later, need: a frame long, half a second, or
+	// far longer.
+	std::map<Nanoseconds, size_t> needed;
+	size_t first = packets.size();
+	for (auto start = starts.rbegin(); start != starts.rend(); ++start) {
+		for (const Nanoseconds length : {Nanoseconds{16'666'666}, Nanoseconds{500ms}, Nanoseconds{1h}}) {
+			first = std::min(first, audio.firstNeeded(*start, *start + length));
+		}
+		needed[*start] = first;
+	}
+	const auto blockStart = [&](size_t packet) {
+		return packet == packets.size() ? packet : packets[packet].blockStart;
+	};
+
+	size_t tooFew = 0;
+	size_t tooMany = 0;
+	size_t wrong = 0;
+	for (const Nanoseconds start : starts) {
+		const std::vector<Place> places = heldAfter(ring, start);
+		const size_t gone = packets.size() - places.size();
+		if (gone > blockStart(needed[start])) {
+			++tooFew;
+		}
+		// An end can be 1 ns early, so what is no longer needed can stay for 1 ns.
+		if (gone < blockStart(needed.lower_bound(start - 1ns)->second)) {
+			++tooMany;
+		}
+		for (size_t i = 0; i < places.size(); ++i) {
+			if (places[i] != packets[gone + i].place) {
+				++wrong;
+			}
+		}
+	}
+	CHECK(tooFew == 0);
+	CHECK(tooMany == 0);
+	CHECK(wrong == 0);
+	CHECK(held(ring).empty());
+}
+
+TEST_CASE("AudioRing keeps the block being filled while its run can go on")
+{
+	AudioRing ring;
+	const std::shared_ptr<const AudioRun> run = runAt(kStart, kMono);
+	ring.startRun(run);
+	const int64_t priming = GENERATE(0, 1);
+	// With two and no priming, both the end of the block and that of the longest packet after
+	// it are rounded down.
+	const int64_t count = GENERATE(1, 2, 24);
+	for (int64_t packet = -priming; packet < count - priming; ++packet) {
+		ring.push(packetAt(run->timeOf(packet * kPacket), kPacket, packet < 0));
+	}
+	const std::vector<Place> all = places(*run, -1, count - 2);
+	REQUIRE(held(ring) == all);
+	const int64_t end = (count - priming) * kPacket;
+	const Nanoseconds longest = run->timeOf(end + 65'535);
+
+	SECTION("a packet of any length can come, and needs the one before it")
+	{
+		CHECK(heldAfter(ring, longest - 1ns) == all);
+		ring.push(packetAt(run->timeOf(end), 65'535));
+		CHECK(heldAfter(ring, longest - 1ns).size() >= 2);
+		CHECK(goneBefore(ring) == 0);
+	}
+	SECTION("audio stopped, and then the run goes on")
+	{
+		CHECK(heldAfter(ring, longest + 3ns).empty());
+		const AudioRingStats stats = ring.stats();
+		CHECK(stats.bytes == 0);
+		CHECK(stats.blockCount == 0);
+		CHECK(stats.configBytes == 0);
+		CHECK(stats.runs == 1);
+
+		// Its times and its count do too.
+		ring.push(packetAt(run->timeOf(end)));
+		CHECK(held(ring) == places(*run, count - 1, count - 1));
+		CHECK(goneBefore(ring) == count);
+		CHECK(heldAfter(ring, longest + 1s).empty());
+		ring.push(packetAt(run->timeOf(end)));
+		CHECK(ring.stats().refusedPackets == 1);
+	}
+	SECTION("no other packet of the run is taken")
+	{
+		ring.push(packetAt(kStart - 1h));
+		REQUIRE(ring.stats().refusedPackets == 1);
+		CHECK(heldAfter(ring, std::max(run->timeOf(end) - 1ns, kStart)) == all);
+		CHECK(heldAfter(ring, std::max(run->timeOf(end), kStart) + 1ns).empty());
+	}
+}
+
+TEST_CASE("AudioRing keeps the last seconds of audio whatever the buffers hold")
+{
+	AudioRing ring;
+	Recorder recorder(ring);
+	const std::shared_ptr<const AudioRun> run = recorder.start(kStart);
+	recorder.encode(1000 * kPacket);
+	// Its 998 packets last 21.3 s.
+	const Nanoseconds now = run->timeOf(997 * kPacket);
+
+	SECTION("no buffer holds anything")
+	{
+		ring.evict(std::nullopt, now);
+		CHECK(startsAt(ring, now - 5s));
+		// The first GOP comes, from before what the clock alone would keep.
+		ring.evict(now - 4500ms, now + 1s);
+		CHECK(startsAt(ring, now - 4500ms));
+	}
+	SECTION("a GOP older than the oldest one can still come")
+	{
+		ring.evict(now - 100ms, now);
+		CHECK(startsAt(ring, now - 5s));
+		ring.evict(now + 1h, now);
+		CHECK(startsAt(ring, now - 5s));
+	}
+	SECTION("a buffer holds older video")
+	{
+		ring.evict(now - 7s, now);
+		CHECK(startsAt(ring, now - 7s));
+		// It goes, and audio with it.
+		ring.evict(std::nullopt, now);
+		CHECK(startsAt(ring, now - 5s));
+	}
+	SECTION("the source stops giving audio")
+	{
+		ring.evict(std::nullopt, now + 6s);
+		CHECK(goneBefore(ring) == 41 * 24);
+		ring.evict(std::nullopt, now + 7s);
+		CHECK(held(ring).empty());
+	}
+	SECTION("any time")
+	{
+		ring.evict(std::nullopt, Nanoseconds::min());
+		ring.evict(Nanoseconds::min(), Nanoseconds::max());
+		CHECK(goneBefore(ring) == 0);
+		ring.evict(std::nullopt, Nanoseconds::max());
+		CHECK(held(ring).empty());
+
+		// The longest packet after this one would end past the last time there is.
+		const std::shared_ptr<const AudioRun> last = runAt(Nanoseconds::max() - 6s, {8000, 2, 2});
+		ring.startRun(last);
+		ring.push(packetAt(last->start));
+		ring.evict(std::nullopt, Nanoseconds::max());
+		CHECK(held(ring).size() == 1);
+	}
+}
+
+TEST_CASE("AudioRing follows the oldest GOP of the buffers")
+{
+	// Two buffers with GOPs of half a second and their own windows, and the audio beside them,
+	// which is evicted ten times a second.
+	SyntheticEncoder::Config config;
+	config.keyframeSize = 200;
+	config.frameSize = 50;
+	config.origin = kStart;
+	SyntheticEncoder video(config);
+	SourceBufferConfig bufferConfig;
+	bufferConfig.frameDuration = video.frameDuration();
+	bufferConfig.maxBytes = std::numeric_limits<size_t>::max();
+	bufferConfig.window = 10s;
+	SourceBuffer shorter(bufferConfig);
+	bufferConfig.window = 30s;
+	SourceBuffer longer(bufferConfig);
+
+	AudioRing ring;
+	Recorder recorder(ring);
+	recorder.start(kStart);
+	bool filming = true;
+	bool sounding = true;
+	const auto evict = [&] {
+		const Nanoseconds now = video.timeOf(video.nextFrame());
+		const std::array starts{shorter.oldestStart(), longer.oldestStart()};
+		ring.evict(earliestStart(starts), now);
+	};
+	const auto play = [&](Nanoseconds length) {
+		for (const Nanoseconds end = video.timeOf(video.nextFrame()) + length;
+		     video.timeOf(video.nextFrame()) < end;) {
+			const EncodedPacket frame = video.next();
+			if (filming) {
+				shorter.push(frame);
+				longer.push(frame);
+			}
+			if (sounding) {
+				recorder.encode(800);
+			}
+			if (video.nextFrame() % 6 == 0) {
+				evict();
+			}
+		}
+	};
+
+	play(8s);
+	CHECK(startsAt(ring, kStart));
+	play(40s);
+	REQUIRE(longer.oldestStart() == kStart + 17500ms);
+	REQUIRE(shorter.oldestStart() == kStart + 37500ms);
+	CHECK(startsAt(ring, longer.oldestStart()));
+	CHECK(consistent(ring, goneBefore(ring)));
+	// The last GOP is still being filmed, and the encoder holds back some of its audio.
+	const Clip filmed = longer.clip(Nanoseconds::min(), kStart + 47400ms);
+	REQUIRE(filmed.gops().size() == 60);
+	CHECK(std::all_of(filmed.gops().begin(), filmed.gops().end(),
+			  [&](const auto &gop) { return covers(ring, *gop); }));
+
+	SECTION("the longest one is cleared")
+	{
+		longer.clear();
+		evict();
+		CHECK(startsAt(ring, shorter.oldestStart()));
+		shorter.clear();
+		evict();
+		CHECK(startsAt(ring, kStart + 43s));
+		// They go on from the next keyframe, and audio grows with them again.
+		play(20s);
+		REQUIRE(longer.oldestStart() == kStart + 48s);
+		CHECK(startsAt(ring, kStart + 48s));
+	}
+	SECTION("the longest one is left with fewer bytes than its window needs")
+	{
+		longer.setByteBudget(30 * (200 + 29 * 50));
+		play(1s);
+		REQUIRE(longer.oldestStart() > kStart + 30s);
+		CHECK(startsAt(ring, longer.oldestStart()));
+	}
+	SECTION("video stops and expires")
+	{
+		filming = false;
+		play(9s);
+		CHECK(startsAt(ring, longer.oldestStart()));
+		const Nanoseconds now = video.timeOf(video.nextFrame());
+		shorter.expire(now);
+		longer.expire(now);
+		evict();
+		REQUIRE(longer.oldestStart() == kStart + 27s);
+		CHECK(startsAt(ring, kStart + 27s));
+		shorter.expire(now + 1h);
+		longer.expire(now + 1h);
+		evict();
+		CHECK(startsAt(ring, now - 5s));
+		play(60s);
+		CHECK(startsAt(ring, now + 55s));
+	}
+	SECTION("audio stops")
+	{
+		sounding = false;
+		play(29s);
+		CHECK(startsAt(ring, longer.oldestStart()));
+		CHECK(consistent(ring, goneBefore(ring)));
+		play(3s);
+		CHECK(held(ring).empty());
+		CHECK(ring.stats().bytes == 0);
+	}
+	CHECK(ring.stats().refusedPackets == 0);
+}
+
+TEST_CASE("AudioRing evicts without allocating")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator new cannot be replaced under this sanitizer");
+	}
+
+	LiveBytes live;
+	AudioRing ring;
+	Recorder recorder(ring);
+	recorder.encoder.packetSize = 10'000;
+	const std::shared_ptr<const AudioRun> run = recorder.start(kStart);
+	recorder.encode(100 * kPacket);
+	REQUIRE(ring.stats().bytes == 990'000);
+
+	AllocationCounter counter;
+	ring.evict(kStart, kStart + 10s);
+	CHECK(ring.stats().blockCount == 5);
+	ring.evict(run->timeOf(50 * kPacket), kStart + 10s);
+	CHECK(ring.stats().blockCount == 3);
+	CHECK(live.bytes() < 900'000);
+	// The buffer of the block being filled goes too, or it would stay for as long as there is
+	// no audio.
+	ring.evict(kStart + 10s, kStart + 20s);
+	CHECK(ring.stats().blockCount == 0);
+	CHECK(live.bytes() < 50'000);
+	CHECK(counter.count() == 0);
+}
+
 TEST_CASE("AudioRing frees what it lets go of once others can use it again")
 {
 	// The run goes with the last block of it, and another thread reads the ring just then.
@@ -803,6 +1308,11 @@ TEST_CASE("AudioRing frees what it lets go of once others can use it again")
 	{
 		ring.startRun(runAt(kStart));
 		CHECK(freed == 2);
+	}
+	SECTION("when no GOP needs it")
+	{
+		ring.evict(kStart + 1s, kStart + 6s);
+		CHECK(freed == 1);
 	}
 	ring.startRun(nullptr);
 	ring.clear();
@@ -1038,4 +1548,112 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 	CHECK(clipsRead > 0);
 	CHECK(ring.stats().refusedPackets == 0);
 	CHECK(ring.stats().runs == 100);
+}
+
+TEST_CASE("AudioRing keeps the audio of every GOP held while the buffers go on")
+{
+	// Two encoders, the audio thread and a poll that evicts, each up to a second of the
+	// source's time ahead of the others.
+	constexpr Nanoseconds kLength = 600s;
+	constexpr Nanoseconds kStep = 100ms;
+	std::array<std::atomic<int64_t>, 3> reached{};
+	std::atomic<int> failures{0};
+	std::atomic<int> gopsRead{0};
+	const auto slowest = [&] {
+		return Nanoseconds{std::min({reached[0].load(), reached[1].load(), reached[2].load()})};
+	};
+	const auto fastest = [&] {
+		return Nanoseconds{std::max({reached[0].load(), reached[1].load(), reached[2].load()})};
+	};
+	// Runs `advance` for each step of the source's time.
+	const auto inStep = [&](size_t who, const auto &advance) {
+		for (Nanoseconds time{0}; time < kLength; time += kStep) {
+			while (time > slowest() + 1s) {
+				std::this_thread::yield();
+			}
+			advance(time + kStep);
+			reached[who] = (time + kStep).count();
+		}
+	};
+
+	SyntheticEncoder::Config config;
+	config.keyframeSize = 200;
+	config.frameSize = 50;
+	config.origin = kStart;
+	SourceBufferConfig bufferConfig;
+	bufferConfig.frameDuration = SyntheticEncoder(config).frameDuration();
+	bufferConfig.maxBytes = std::numeric_limits<size_t>::max();
+	bufferConfig.window = 2s;
+	SourceBuffer first(bufferConfig);
+	bufferConfig.window = 12s;
+	SourceBuffer second(bufferConfig);
+	AudioRing ring;
+
+	const auto film = [&](size_t who, SourceBuffer &buffer, int64_t clearEvery) {
+		SyntheticEncoder video(config);
+		inStep(who, [&](Nanoseconds until) {
+			while (video.timeOf(video.nextFrame()) < kStart + until) {
+				buffer.push(video.next());
+			}
+			if (until / kStep % clearEvery == 0) {
+				buffer.clear();
+			}
+		});
+	};
+	std::thread firstVideo([&] { film(0, first, 170); });
+	std::thread secondVideo([&] { film(1, second, 530); });
+	std::thread audio([&] {
+		RingSink sink(ring);
+		FakeAudioEncoder encoder;
+		encoder.packetSize = 64;
+		inStep(2, [&](Nanoseconds until) {
+			// A run every three seconds, each with its priming inside the one before.
+			if ((until - kStep) % 3s == 0ns) {
+				encoder.finish(sink);
+				if (encoder.start(kStereo, kStart + until - kStep) != AudioEncodeStatus::Ok) {
+					++failures;
+				}
+				ring.startRun(encoder.run());
+			}
+			if (encodeSilence(encoder, 4800, sink) != AudioEncodeStatus::Ok) {
+				++failures;
+			}
+		});
+	});
+	const auto evict = [&] {
+		const Nanoseconds now = kStart + fastest();
+		const std::array starts{first.oldestStart(), second.oldestStart()};
+		ring.evict(earliestStart(starts), now);
+	};
+	std::thread poll([&] {
+		do {
+			evict();
+
+			// The audio thread holds back up to three packets.
+			const Nanoseconds complete = kStart + Nanoseconds{reached[2].load()} - 64ms;
+			for (const SourceBuffer *buffer : {&first, &second}) {
+				const Clip clip = buffer->clip(Nanoseconds::min(), Nanoseconds::max());
+				for (const auto &gop : clip.gops()) {
+					if (gop->endTime() > complete) {
+						continue;
+					}
+					if (!covers(ring, *gop)) {
+						++failures;
+					}
+					++gopsRead;
+				}
+			}
+		} while (slowest() < kLength);
+	});
+
+	firstVideo.join();
+	secondVideo.join();
+	audio.join();
+	poll.join();
+	CHECK(failures == 0);
+	CHECK(gopsRead > 0);
+	CHECK(ring.stats().refusedPackets == 0);
+	evict();
+	// Thirteen seconds of audio at the most, in blocks of half a second.
+	CHECK(ring.stats().packetCount < 1000);
 }

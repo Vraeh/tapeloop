@@ -148,16 +148,18 @@ SourceBufferStats SourceBuffer::stats() const
 		countConfig(builder_.codecConfig());
 	}
 
-	if (!gops_.empty()) {
-		stats.oldestTime = gops_.front()->startTime();
-	} else if (!builder_.empty()) {
-		stats.oldestTime = builder_.startTime();
-	}
+	stats.oldestTime = oldestStartLocked().value_or(Nanoseconds{0});
 	stats.newestTime = newestTimeLocked();
 	stats.droppedBeforeKeyframe = droppedBeforeKeyframe_;
 	stats.discontinuities = discontinuities_;
 	stats.droppedOpenGops = droppedOpenGops_;
 	return stats;
+}
+
+std::optional<Nanoseconds> SourceBuffer::oldestStart() const
+{
+	std::lock_guard lock(mutex_);
+	return oldestStartLocked();
 }
 
 void SourceBuffer::clear()
@@ -276,6 +278,17 @@ void SourceBuffer::dropFromLocked(Nanoseconds time)
 		sealedBytes_ -= gops_.back()->byteSize();
 		gops_.pop_back();
 	}
+}
+
+std::optional<Nanoseconds> SourceBuffer::oldestStartLocked() const noexcept
+{
+	if (!gops_.empty()) {
+		return gops_.front()->startTime();
+	}
+	if (!builder_.empty()) {
+		return builder_.startTime();
+	}
+	return std::nullopt;
 }
 
 Nanoseconds SourceBuffer::newestTimeLocked() const noexcept
