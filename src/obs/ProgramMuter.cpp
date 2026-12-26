@@ -73,6 +73,26 @@ void setMutedHere(obs_source_t *source, bool muted) noexcept
 	obs_source_set_muted(source, muted);
 }
 
+constexpr const char *kUuidKey = "uuid";
+constexpr const char *kNameKey = "name";
+
+// libobs reads a string that is missing, or that is something else, as an empty one, and
+// leaves out what is not an object when it reads the file.
+std::vector<MuteJournalEntry> readEntries(obs_data_array_t *saved)
+{
+	std::vector<MuteJournalEntry> entries;
+	const size_t count = obs_data_array_count(saved);
+	entries.reserve(count);
+	for (size_t i = 0; i < count; ++i) {
+		const OBSDataAutoRelease entry = obs_data_array_item(saved, i);
+		entries.push_back({
+			.uuid = obs_data_get_string(entry, kUuidKey),
+			.name = obs_data_get_string(entry, kNameKey),
+		});
+	}
+	return entries;
+}
+
 } // namespace
 
 struct ProgramMuter::Pass {
@@ -80,7 +100,12 @@ struct ProgramMuter::Pass {
 	ProgramMuter *muter = nullptr;
 };
 
-ProgramMuter::ProgramMuter(uint32_t airChannel) : policy_(*this), airChannel_(airChannel) {}
+ProgramMuter::ProgramMuter(uint32_t airChannel, std::function<void()> requestSave)
+	: policy_(*this),
+	  airChannel_(airChannel),
+	  requestSave_(std::move(requestSave))
+{
+}
 
 ProgramMuter::~ProgramMuter()
 {
@@ -92,6 +117,9 @@ ProgramMuter::~ProgramMuter()
 void ProgramMuter::start() noexcept
 {
 	onAir_ = true;
+	if (!readJournal()) {
+		return;
+	}
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
 	try {
@@ -104,6 +132,13 @@ void ProgramMuter::start() noexcept
 
 void ProgramMuter::walkAgain() noexcept
 {
+	if (unread_) {
+		// The policy has not begun the airing yet.
+		if (onAir_) {
+			start();
+		}
+		return;
+	}
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
 	try {
@@ -114,29 +149,69 @@ void ProgramMuter::walkAgain() noexcept
 	logChanges();
 }
 
-bool ProgramMuter::restore() noexcept
+void ProgramMuter::restore() noexcept
 {
 	onAir_ = false;
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
-	const bool mutesInFile = policy_.restore(walked);
+	saveNeeded_ = policy_.restore(walked) || saveNeeded_;
 	logChanges();
-	return mutesInFile;
 }
 
 void ProgramMuter::poll() noexcept
 {
 	if (onAir_) {
 		walkAgain();
+	} else {
+		readJournal();
+		tellNotices();
+		logChanges();
+	}
+	askForSave();
+}
+
+// No change that waits is told here: OBS has written the sources as they were, and one
+// handed back now would be muted in the file with nothing to say who did it.
+void ProgramMuter::save(obs_data_t *collection) noexcept
+{
+	if (unread_) {
+		obs_data_set_array(collection, kMutedKey, unread_);
 		return;
 	}
-	tellNotices();
+	try {
+		const OBSDataArrayAutoRelease entries = obs_data_array_create();
+		for (const MuteJournalEntry &held : policy_.journal()) {
+			const OBSDataAutoRelease entry = obs_data_create();
+			obs_data_set_string(entry, kUuidKey, held.uuid.c_str());
+			obs_data_set_string(entry, kNameKey, held.name.c_str());
+			obs_data_array_push_back(entries, entry);
+		}
+		// Empty too: OBS can hand over the data it loaded, with the journal of then in it.
+		obs_data_set_array(collection, kMutedKey, entries);
+	} catch (...) {
+		blog(LOG_ERROR, "[tapeloop] Saving which sources are muted for the replay failed");
+		saveNeeded_ = true;
+		return;
+	}
+	policy_.saved();
+	saveNeeded_ = false;
+}
+
+void ProgramMuter::load(obs_data_t *collection) noexcept
+{
+	release();
+	unread_ = obs_data_get_array(collection, kMutedKey);
+	if (!readJournal()) {
+		blog(LOG_ERROR, "[tapeloop] Giving back what a replay left muted failed, and is tried again");
+	}
 	logChanges();
 }
 
 void ProgramMuter::release() noexcept
 {
 	onAir_ = false;
+	unread_ = nullptr;
+	saveNeeded_ = false;
 	// This waits for a handler that is running, and none runs after it.
 	for (auto &[uuid, listener] : listeners_) {
 		listener.connection.Disconnect();
@@ -186,6 +261,38 @@ void ProgramMuter::setMuted(const std::string &uuid, bool muted) noexcept
 	addName(muted ? mutedNames_ : unmutedNames_, source);
 }
 
+// False while there is a journal that could not be read.
+bool ProgramMuter::readJournal() noexcept
+{
+	if (!unread_) {
+		return true;
+	}
+	try {
+		const std::vector<MuteJournalEntry> saved = readEntries(unread_);
+		std::vector<WalkedSource> sources;
+		if (!saved.empty()) {
+			sources = listenAndLook(allSources());
+		}
+		saveNeeded_ = policy_.load(saved, sources);
+	} catch (...) {
+		return false;
+	}
+	unread_ = nullptr;
+	return true;
+}
+
+void ProgramMuter::askForSave() noexcept
+{
+	if (!saveNeeded_) {
+		return;
+	}
+	try {
+		requestSave_();
+		// NOLINTNEXTLINE(bugprone-empty-catch): the next poll asks again.
+	} catch (...) {
+	}
+}
+
 // Without memory for it the walk is empty, and what is held is still given back.
 std::vector<WalkedSource> ProgramMuter::walk() noexcept
 {
@@ -195,20 +302,24 @@ std::vector<WalkedSource> ProgramMuter::walk() noexcept
 		return {};
 	}
 	try {
-		const std::vector<OBSSourceAutoRelease> sources = programSources(airChannel_);
-		// All of them before the first is looked at, so that a change after that is heard.
-		for (const OBSSourceAutoRelease &source : sources) {
-			listenTo(source);
-		}
-		std::vector<WalkedSource> walked;
-		walked.reserve(sources.size());
-		for (const OBSSourceAutoRelease &source : sources) {
-			walked.push_back(walkedSource(source));
-		}
-		return walked;
+		return listenAndLook(programSources(airChannel_));
 	} catch (...) {
 		return {};
 	}
+}
+
+std::vector<WalkedSource> ProgramMuter::listenAndLook(const std::vector<OBSSourceAutoRelease> &sources)
+{
+	// All of them before the first is looked at, so that a change after that is heard.
+	for (const OBSSourceAutoRelease &source : sources) {
+		listenTo(source);
+	}
+	std::vector<WalkedSource> walked;
+	walked.reserve(sources.size());
+	for (const OBSSourceAutoRelease &source : sources) {
+		walked.push_back(walkedSource(source));
+	}
+	return walked;
 }
 
 void ProgramMuter::listenTo(obs_source_t *source)
@@ -242,6 +353,10 @@ void ProgramMuter::dropListenersOfGone() noexcept
 // Those that come meanwhile ask for a pass of their own.
 void ProgramMuter::tellNotices() noexcept
 {
+	// What came after the file was loaded is told after it is read.
+	if (unread_) {
+		return;
+	}
 	uint64_t upTo = 0;
 	{
 		const std::lock_guard lock(mutex_);

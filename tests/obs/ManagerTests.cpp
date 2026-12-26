@@ -23,6 +23,7 @@
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 #include "obs/SettingsData.hpp"
@@ -68,6 +69,7 @@ using tapeloop::obs::CaptureState;
 using tapeloop::obs::ExportStatus;
 using tapeloop::obs::createSettingsData;
 using tapeloop::obs::kAirChannel;
+using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::readSettingsData;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::createTestPattern;
@@ -255,8 +257,9 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air goes back to live when the buffers
 	manager.setSettings(settings);
 	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
 	REQUIRE(sequence->player());
+	ProgramMuter muter(kAirChannel, [] {});
 	host.onStop = [&] {
-		tapeloop::obs::handleAirEvent(tapeloop::obs::AirEvent::BuffersStopped, *sequence, manager);
+		tapeloop::obs::handleAirEvent(tapeloop::obs::AirEvent::BuffersStopped, *sequence, manager, muter);
 	};
 	REQUIRE(manager.manualStart());
 	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
@@ -1079,8 +1082,9 @@ TEST_CASE_METHOD(ObsFixture, "OBS closing writes the replays before it stops the
 	id = manager.captureReplay();
 	REQUIRE(id != 0);
 	closing = &manager;
+	ProgramMuter muter(kAirChannel, [] {});
 	const auto answer = [&](AirEvent event) {
-		tapeloop::obs::handleAirEvent(event, *sequence, manager);
+		tapeloop::obs::handleAirEvent(event, *sequence, manager, muter);
 	};
 	SECTION("in the order the frontend sends the events")
 	{

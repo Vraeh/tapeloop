@@ -8,6 +8,7 @@
 #include <obs.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -17,6 +18,11 @@
 
 namespace tapeloop::obs {
 
+// Where the scene collection says what is muted here: an array of objects with the "uuid"
+// and the "name" of each source. It is not part of Tapeloop's settings, so that it is read
+// even when those cannot be.
+inline constexpr const char *kMutedKey = "tapeloop_muted";
+
 // Mutes the program while a replay plays its own sound on airChannel, and gives it back, by
 // the rules of ProgramMute. It hears every change of mute of the sources it has met, on
 // whatever thread OBS signals it, and tells those not made here on a later pass of the UI
@@ -25,9 +31,14 @@ namespace tapeloop::obs {
 // It keeps no reference to a source: OBS closes if one is held when the scene collection
 // changes, and a removal that is undone while one is held brings the source back under
 // another UUID. Everything here is for the UI thread.
+//
+// OBS saves a source muted here as muted, so the scene collection says which ones are, and
+// what a crash left muted is given back when the collection is loaded.
 class ProgramMuter final : private ProgramSources {
 public:
-	explicit ProgramMuter(uint32_t airChannel);
+	// requestSave asks OBS to save the scene collection later. It can come to nothing, as
+	// while OBS has saving off, since it is called on every poll() until a save comes.
+	ProgramMuter(uint32_t airChannel, std::function<void()> requestSave);
 	~ProgramMuter() override;
 
 	ProgramMuter(const ProgramMuter &) = delete;
@@ -41,11 +52,19 @@ public:
 	// Something may have gone live on the program.
 	void walkAgain() noexcept;
 	// Gives the program back. Every way off air calls it, so it can come more than once,
-	// and with nothing muted. True while the collection's file has mutes made here in it,
-	// which takes a save to undo.
-	bool restore() noexcept;
-	// Called every second or so. Between replays it only tells the changes that wait.
+	// and with nothing muted.
+	void restore() noexcept;
+	// Called every second or so. Between replays it only tells the changes that wait, reads
+	// again what load() could not and asks for the save that takes the mutes made here out
+	// of the collection's file.
 	void poll() noexcept;
+	// Writes what is held muted. OBS calls back to save after it has written the sources,
+	// so the two go together.
+	void save(obs_data_t *collection) noexcept;
+	// Gives back what the collection says was muted here, once its sources are loaded. The
+	// data is null for a collection without any. Out of memory nothing is given back, a
+	// save writes the same again, and nothing is muted until a poll() has read it.
+	void load(obs_data_t *collection) noexcept;
 	// Stops listening to the sources of the scene collection and forgets it. It does not
 	// give the program back, so a restore() comes first.
 	void release() noexcept;
@@ -76,7 +95,11 @@ private:
 	std::optional<SourceState> state(const std::string &uuid) noexcept override;
 	void setMuted(const std::string &uuid, bool muted) noexcept override;
 
+	bool readJournal() noexcept;
+	void askForSave() noexcept;
+
 	std::vector<WalkedSource> walk() noexcept;
+	std::vector<WalkedSource> listenAndLook(const std::vector<OBSSourceAutoRelease> &sources);
 	void listenTo(obs_source_t *source);
 	void dropListenersOfGone() noexcept;
 	void tellNotices() noexcept;
@@ -90,7 +113,12 @@ private:
 
 	ProgramMute policy_;
 	const uint32_t airChannel_;
+	const std::function<void()> requestSave_;
 	bool onAir_ = false;
+	// What the collection's file says was muted, until the policy has it.
+	OBSDataArrayAutoRelease unread_;
+	// The file has mutes that were given back, or a journal that is not the one of now.
+	bool saveNeeded_ = false;
 	// By UUID.
 	std::map<std::string, Listener> listeners_;
 	// The names of what was muted and unmuted here since the last line in the log.

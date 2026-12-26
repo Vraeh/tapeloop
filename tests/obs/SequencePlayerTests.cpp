@@ -29,6 +29,7 @@
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
@@ -90,6 +91,7 @@ using tapeloop::obs::kAirChannel;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::pollReplays;
+using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::runScrub;
 using tapeloop::obs::SequencePlayer;
@@ -1100,7 +1102,7 @@ struct EventSetup : AirSetup {
 		REQUIRE(sequence->air().hasOutro());
 	}
 
-	void answer(AirEvent event) { handleAirEvent(event, *sequence, manager); }
+	void answer(AirEvent event) { handleAirEvent(event, *sequence, manager, muter); }
 
 	// Off air at once, with no outro and no way back.
 	void checkCut() const
@@ -1113,6 +1115,8 @@ struct EventSetup : AirSetup {
 	tapeloop::BufferSettings settings;
 	EventHost host;
 	CaptureManager manager{host};
+	ProgramMuter muter{kAirChannel, [] {
+			   }};
 };
 
 // A sequence, and a replay found on disk as a server that does not answer leaves it: whoever
@@ -2976,12 +2980,13 @@ TEST_CASE_METHOD(ObsFixture, "the size set for the decoded cache reaches the cli
 	CHECK(backend.settings().decodedCacheMiB == 8192);
 
 	// The next collection starts from the default until it loads its own.
-	handleAirEvent(AirEvent::CollectionChanging, *sequence, manager);
-	handleAirEvent(AirEvent::CollectionCleanup, *sequence, manager);
-	handleAirEvent(AirEvent::CollectionChanged, *sequence, manager);
+	ProgramMuter muter(kAirChannel, [] {});
+	handleAirEvent(AirEvent::CollectionChanging, *sequence, manager, muter);
+	handleAirEvent(AirEvent::CollectionCleanup, *sequence, manager, muter);
+	handleAirEvent(AirEvent::CollectionChanged, *sequence, manager, muter);
 	REQUIRE(sequence->cuedReplay() == third.id());
 	CHECK(takes(512));
-	tapeloop::obs::loadCollection(collection, *sequence, manager);
+	tapeloop::obs::loadCollection(collection, *sequence, manager, muter);
 	const Captured fourth(library, {"a"}, 2);
 	sequence->cueCurrent();
 	REQUIRE(sequence->cuedReplay() == fourth.id());
@@ -5736,8 +5741,9 @@ TEST_CASE_METHOD(ObsFixture, "the buffers share what the cued replay leaves of t
 
 	// What the dock says the buffers may use, once they were found to share all of it but
 	// what rounding each share down leaves.
+	ProgramMuter muter(kAirChannel, [] {});
 	const auto shared = [&]() -> uint64_t {
-		pollReplays(*sequence, manager);
+		pollReplays(*sequence, manager, muter);
 		const uint64_t limits = uint64_t{manager.buffer(obs_source_get_uuid(first))->byteBudget()} +
 					manager.buffer(obs_source_get_uuid(second))->byteBudget();
 		CHECK(limits <= dock.memoryBudget());

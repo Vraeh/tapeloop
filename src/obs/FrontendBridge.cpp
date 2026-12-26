@@ -3,6 +3,7 @@
 
 #include "obs/FrontendBridge.hpp"
 
+#include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
 
 #ifdef TAPELOOP_FFMPEG
@@ -69,6 +70,7 @@ void runTask(void *param) noexcept
 
 FrontendBridge::FrontendBridge()
 	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers())),
+	  muter_(kAirChannel, [this] { requestSave(); }),
 	  sequence_(std::make_unique<SequencePlayer>(manager_->library(), manager_->store())),
 	  // A hotkey pressed now runs on a later pass of the UI thread, once all of this is
 	  // built.
@@ -137,7 +139,7 @@ void FrontendBridge::requestSave()
 
 void FrontendBridge::buffersStopped()
 {
-	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_);
+	handleAirEvent(AirEvent::BuffersStopped, *sequence_, *manager_, muter_);
 }
 
 uint64_t FrontendBridge::replayPlaying() const
@@ -192,19 +194,19 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 			manager.onRecording(false);
 			break;
 		case OBS_FRONTEND_EVENT_TRANSITION_STOPPED:
-			handleAirEvent(AirEvent::ProgramTransitionStopped, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::ProgramTransitionStopped, *bridge.sequence_, manager, bridge.muter_);
 			break;
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
-			handleAirEvent(AirEvent::CollectionChanging, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::CollectionChanging, *bridge.sequence_, manager, bridge.muter_);
 			break;
 		case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
-			handleAirEvent(AirEvent::ScriptingShutdown, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::ScriptingShutdown, *bridge.sequence_, manager, bridge.muter_);
 			break;
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
-			handleAirEvent(AirEvent::CollectionCleanup, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::CollectionCleanup, *bridge.sequence_, manager, bridge.muter_);
 			break;
 		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
-			handleAirEvent(AirEvent::CollectionChanged, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::CollectionChanged, *bridge.sequence_, manager, bridge.muter_);
 			break;
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 			bridge.hotkeys_->load(obs_frontend_get_profile_config());
@@ -214,7 +216,7 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 			bridge.hotkeys_->load(obs_frontend_get_profile_config());
 			break;
 		case OBS_FRONTEND_EVENT_EXIT:
-			handleAirEvent(AirEvent::Exit, *bridge.sequence_, manager);
+			handleAirEvent(AirEvent::Exit, *bridge.sequence_, manager, bridge.muter_);
 			bridge.removeFrontendCallbacks();
 			break;
 		default:
@@ -231,9 +233,9 @@ void FrontendBridge::handleSave(obs_data_t *collection, bool saving, void *data)
 	CaptureManager &manager = *bridge.manager_;
 	try {
 		if (saving) {
-			manager.save(collection);
+			saveCollection(collection, manager, bridge.muter_);
 		} else {
-			loadCollection(collection, *bridge.sequence_, manager);
+			loadCollection(collection, *bridge.sequence_, manager, bridge.muter_);
 		}
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Saving or loading the settings failed");
@@ -250,7 +252,7 @@ void FrontendBridge::handleTick(void *data, float seconds) noexcept
 		return;
 	}
 	bridge.sincePoll_ = 0.0f;
-	bridge.onUiThread([](FrontendBridge &self) { pollReplays(*self.sequence_, *self.manager_); });
+	bridge.onUiThread([](FrontendBridge &self) { pollReplays(*self.sequence_, *self.manager_, self.muter_); });
 }
 
 void FrontendBridge::onUiThread(void (*work)(FrontendBridge &)) noexcept

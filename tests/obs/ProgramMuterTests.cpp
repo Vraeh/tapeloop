@@ -9,10 +9,15 @@
 #include "UiTasks.hpp"
 
 #include "obs/AirComposition.hpp"
+#include "obs/AirEvents.hpp"
+#include "obs/CaptureManager.hpp"
 #include "obs/ProgramMuter.hpp"
+#include "obs/ReplaySource.hpp"
+#include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <obs.hpp>
 
 #include <algorithm>
@@ -24,14 +29,20 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <new>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::obs::AirEvent;
+using tapeloop::obs::CaptureManager;
 using tapeloop::obs::kAirChannel;
+using tapeloop::obs::kMutedKey;
 using tapeloop::obs::ProgramMuter;
+using tapeloop::obs::SequencePlayer;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::kToneId;
@@ -217,6 +228,136 @@ obs_hotkey_id hotkeyOf(obs_source_t *source, const char *name)
 	return wanted.id;
 }
 
+// A scene collection in its file. OBS writes the sources first and then has the rest
+// written, and reads them in the same order.
+class CollectionFile {
+public:
+	void save(const std::function<void(obs_data_t *)> &saveRest)
+	{
+		sources_.clear();
+		obs_enum_sources(
+			[](void *param, obs_source_t *source) {
+				// What the plugin has on air is private, and no file has it.
+				if (std::string_view(obs_source_get_name(source)) != "Replay") {
+					static_cast<std::vector<OBSDataAutoRelease> *>(param)->emplace_back(
+						obs_save_source(source));
+				}
+				return true;
+			},
+			&sources_);
+		saveRest(data_);
+	}
+	void save(ProgramMuter &muter)
+	{
+		save([&](obs_data_t *data) { muter.save(data); });
+	}
+
+	// The sources of the file, once those of before are gone. A duplicate has the names
+	// and new UUIDs.
+	std::vector<OBSSourceAutoRelease> open(bool asDuplicate = false)
+	{
+		obs_wait_for_destroy_queue();
+		std::vector<OBSSourceAutoRelease> sources;
+		for (const OBSDataAutoRelease &source : sources_) {
+			if (asDuplicate) {
+				obs_data_erase(source, "uuid");
+			}
+			sources.emplace_back(obs_load_source(source));
+		}
+		data_ = obs_data_create_from_json(obs_data_get_json(data_));
+		return sources;
+	}
+
+	// What the load has from the file, which is also what OBS hands to the saves after it.
+	obs_data_t *data() const { return data_; }
+	void edit(const std::string &json)
+	{
+		data_ = obs_data_create_from_json(json.c_str());
+		REQUIRE(data_);
+	}
+
+private:
+	std::vector<OBSDataAutoRelease> sources_;
+	OBSDataAutoRelease data_ = obs_data_create();
+};
+
+// The names in the journal that the data has.
+Names journalIn(obs_data_t *data)
+{
+	const OBSDataArrayAutoRelease journal = obs_data_get_array(data, kMutedKey);
+	if (!journal) {
+		return {"no journal"};
+	}
+	Names names;
+	for (size_t i = 0; i < obs_data_array_count(journal); ++i) {
+		const OBSDataAutoRelease entry = obs_data_array_item(journal, i);
+		names.emplace_back(obs_data_get_string(entry, "name"));
+	}
+	std::sort(names.begin(), names.end());
+	return names;
+}
+
+// The file of a match that OBS saved with a replay on air, before a crash. The music was
+// muted by the user, and the rest for the replay.
+CollectionFile crashOnAir()
+{
+	const Match match;
+	const OBSSourceAutoRelease music = silence("Music");
+	match.scene.add(music);
+	obs_source_set_muted(music, true);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	CollectionFile file;
+	file.save(muter);
+	return file;
+}
+
+const Names kLeftByCrash{"Camera", "Desktop", "Guest", "Music"};
+
+obs_source_t *named(const std::vector<OBSSourceAutoRelease> &sources, const std::string &name)
+{
+	const auto found = std::find_if(sources.begin(), sources.end(), [&](const OBSSourceAutoRelease &source) {
+		return name == obs_source_get_name(source);
+	});
+	REQUIRE(found != sources.end());
+	return *found;
+}
+
+// Loads the collection with no memory for the journal.
+void loadWithoutMemory(ProgramMuter &muter, obs_data_t *data, size_t skip = 0)
+{
+	const AllocationFailure failure(skip);
+	muter.load(data);
+}
+
+class OfflineHost final : public tapeloop::obs::CaptureHost {
+public:
+	bool streamingActive() const override { return false; }
+	bool recordingActive() const override { return false; }
+	void requestSave() override {}
+	std::string recordingFolder() const override { return {}; }
+	std::string sceneCollectionName() const override { return "Liga"; }
+	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
+};
+
+// What the plugin has in OBS, but for the frontend.
+struct Plugin {
+	OfflineHost host;
+	CaptureManager manager{host};
+	ProgramMuter muter{kAirChannel, [] {
+			   }};
+	SequencePlayer sequence{manager.library(), manager.store()};
+
+	void load(obs_data_t *data) { loadCollection(data, sequence, manager, muter); }
+	void save(CollectionFile &file)
+	{
+		file.save([&](obs_data_t *data) { saveCollection(data, manager, muter); });
+	}
+	void answer(AirEvent event) { handleAirEvent(event, sequence, manager, muter); }
+	void poll() { pollReplays(sequence, manager, muter); }
+};
+
 } // namespace
 
 TEST_CASE_METHOD(ObsFixture, "a replay with sound mutes the program and gives it back", "[obs][mute]")
@@ -232,7 +373,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay with sound mutes the program and gives it
 	obs_source_set_monitoring_type(monitor, OBS_MONITORING_TYPE_MONITOR_ONLY);
 	const LogCounter mutedLines("Muted %s");
 	const LogCounter unmutedLines("Unmuted %s");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 
 	muter.start();
 	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Music"});
@@ -245,14 +386,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay with sound mutes the program and gives it
 	CHECK(unmutedLines.lines == 0);
 
 	// Nothing of it is in the collection's file.
-	CHECK_FALSE(muter.restore());
+	muter.restore();
 	CHECK(muted() == Names{"Music"});
 	CHECK(unmutedLines.lines == 1);
 	CHECK(unmutedLines.lastHolds("'Camera'"));
 	CHECK(unmutedLines.lastHolds("'Guest'"));
 	CHECK(unmutedLines.lastHolds("'Desktop'"));
 
-	CHECK_FALSE(muter.restore());
+	muter.restore();
 	muter.poll();
 	CHECK(muted() == Names{"Music"});
 	CHECK(mutedLines.lines == 1);
@@ -265,7 +406,7 @@ TEST_CASE_METHOD(ObsFixture, "a silent replay leaves the program alone", "[obs][
 {
 	const UiThread ui;
 	const Match match;
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	size_t allocations = 0;
 	{
 		const AllocationCounter counter;
@@ -286,7 +427,7 @@ TEST_CASE_METHOD(ObsFixture, "what goes live during a replay with sound is muted
 	const Match match;
 	const OBSSourceAutoRelease late = silence("Late");
 	const LogCounter mutedLines("Muted %s");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	match.scene.add(late);
 	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
@@ -321,7 +462,7 @@ TEST_CASE_METHOD(ObsFixture, "a copy made during the replay is given back too", 
 {
 	const UiThread ui;
 	const Match match;
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	// As studio mode does, which copies the mute as well.
 	const OBSSourceAutoRelease copy = obs_source_duplicate(match.camera, "Camera", true);
@@ -353,7 +494,7 @@ TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs",
 	const OBSSourceAutoRelease monitor = silence("Monitor");
 	match.scene.add(monitor);
 	obs_source_set_monitoring_type(monitor, OBS_MONITORING_TYPE_MONITOR_ONLY);
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
 
@@ -398,7 +539,7 @@ TEST_CASE_METHOD(ObsFixture, "a mute set on another thread while the program is 
 	const UiThread ui;
 	const Match match;
 	const LogCounter mutedLines("Muted %s");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 
 	// The user opens the camera, and while OBS signals that a script mutes it, whose signal
@@ -452,7 +593,7 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread whose signal it wa
 	const UiThread ui;
 	const Match match;
 	const OBSSourceAutoRelease late = silence("Late");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	std::atomic<bool> signaling{false};
 	const auto takeAWhile = [&] {
 		signaling = true;
@@ -513,7 +654,7 @@ TEST_CASE_METHOD(ObsFixture, "a change made on hearing a mute of ours stands", "
 	const Match match(std::move(tone));
 	const ProgramSound sound;
 	REQUIRE(sound.settles(true));
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	if (!heardFirst) {
 		// The muter listens from its first airing.
 		muter.start();
@@ -570,7 +711,7 @@ TEST_CASE_METHOD(ObsFixture, "whoever hears a mute of ours can give the program 
 {
 	const UiThread ui;
 	const Match match;
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	SECTION("as the replay starts")
 	{
 		const Answer answer(match.camera, true, [&] { muter.restore(); });
@@ -609,7 +750,7 @@ TEST_CASE_METHOD(ObsFixture, "a source brought back by undo during the replay is
 	const UiThread ui;
 	Match match;
 	const std::string uuid = obs_source_get_uuid(match.camera);
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 
 	const auto removeAndUndo = [&] {
@@ -653,7 +794,7 @@ TEST_CASE_METHOD(ObsFixture, "the muter keeps no source from being destroyed", "
 {
 	const UiThread ui;
 	Match match;
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	const std::string camera = obs_source_get_uuid(match.camera);
 	SECTION("with a replay on air")
@@ -682,7 +823,7 @@ TEST_CASE_METHOD(ObsFixture, "a source that was removed is not given back, even 
 	const UiThread ui;
 	const Match match;
 	const LogCounter unmutedLines("Unmuted %s");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	obs_source_remove(match.desktop);
 	muter.restore();
@@ -695,7 +836,7 @@ TEST_CASE_METHOD(ObsFixture, "the muter forgets a scene collection it is told to
 {
 	const UiThread ui;
 	const Match match;
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 	obs_source_set_muted(match.camera, false);
 	muter.poll();
@@ -735,7 +876,7 @@ TEST_CASE_METHOD(ObsFixture, "a pass that comes once the muter is gone does noth
 {
 	const UiThread ui;
 	const Match match;
-	auto muter = std::make_unique<ProgramMuter>(kAirChannel);
+	auto muter = std::make_unique<ProgramMuter>(kAirChannel, [] {});
 	muter->start();
 	obs_source_set_muted(match.camera, false);
 	REQUIRE(UiThread::pendingPasses() == 1);
@@ -753,7 +894,7 @@ TEST_CASE_METHOD(ObsFixture, "a hotkey can change the mute of a source on its wa
 	const UiThread ui;
 	Match match;
 	const obs_hotkey_id unmute = hotkeyOf(match.camera, "libobs.unmute");
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
 
 	std::promise<void> held;
@@ -823,7 +964,7 @@ TEST_CASE_METHOD(ObsFixture, "a lack of memory leaves nothing muted and loses no
 					 const std::function<void(ProgramMuter &)> &after) {
 		for (size_t skip = 0;; ++skip) {
 			CAPTURE(skip);
-			ProgramMuter muter(kAirChannel);
+			ProgramMuter muter(kAirChannel, [] {});
 			before(muter);
 			bool triggered = false;
 			{
@@ -875,7 +1016,7 @@ TEST_CASE_METHOD(ObsFixture, "a lack of memory leaves nothing muted and loses no
 	}
 	SECTION("as the user makes a change")
 	{
-		ProgramMuter muter(kAirChannel);
+		ProgramMuter muter(kAirChannel, [] {});
 		muter.start();
 		{
 			const AllocationFailure failure;
@@ -902,7 +1043,7 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	const Match match;
 	const OBSSourceAutoRelease users = silence("User's");
 	match.scene.add(users);
-	ProgramMuter muter(kAirChannel);
+	ProgramMuter muter(kAirChannel, [] {});
 
 	std::atomic<bool> stop{false};
 	std::atomic<int> running{3};
@@ -966,4 +1107,491 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	if (!releasing) {
 		CHECK(obs_source_muted(users) == lastWord);
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "what a crash left muted is given back when the collection loads", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	CHECK(journalIn(file.data()) == Names{"Camera", "Desktop", "Guest"});
+	std::vector<OBSSourceAutoRelease> sources = file.open();
+	REQUIRE(muted() == kLeftByCrash);
+	const LogCounter unmutedLines("Unmuted %s");
+	int saves = 0;
+	{
+		ProgramMuter muter(kAirChannel, [&] { ++saves; });
+		muter.load(file.data());
+		CHECK(muted() == Names{"Music"});
+		CHECK(unmutedLines.lines == 1);
+		CHECK(unmutedLines.lastHolds("'Camera'"));
+		CHECK(unmutedLines.lastHolds("'Guest'"));
+		CHECK(unmutedLines.lastHolds("'Desktop'"));
+		CHECK_FALSE(unmutedLines.lastHolds("'Music'"));
+
+		// OBS has saving off while it loads, so what is asked for can come to nothing.
+		CHECK(saves == 0);
+		muter.poll();
+		CHECK(saves == 1);
+		muter.poll();
+		CHECK(saves == 2);
+		file.save(muter);
+		CHECK(journalIn(file.data()) == Names{});
+		muter.poll();
+		CHECK(saves == 2);
+		CHECK(UiThread::pendingPasses() == 0);
+
+		// Now it is the user who mutes the camera.
+		obs_source_set_muted(named(sources, "Camera"), true);
+		file.save(muter);
+	}
+	sources.clear();
+	const std::vector<OBSSourceAutoRelease> again = file.open();
+	ProgramMuter muter(kAirChannel, [&] { ++saves; });
+	muter.load(file.data());
+	muter.poll();
+	CHECK(muted() == Names{"Camera", "Music"});
+	CHECK(unmutedLines.lines == 1);
+	CHECK(saves == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a save is asked for once the file's mutes are given back", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	int saves = 0;
+	ProgramMuter muter(kAirChannel, [&] { ++saves; });
+	CollectionFile file;
+	muter.start();
+	SECTION("only if the file has any")
+	{
+		muter.restore();
+		muter.poll();
+		CHECK(saves == 0);
+	}
+	SECTION("until it comes")
+	{
+		file.save(muter);
+		muter.poll();
+		CHECK(saves == 0);
+		muter.restore();
+		muter.restore();
+		muter.poll();
+		CHECK(saves == 1);
+		file.save(muter);
+		CHECK(journalIn(file.data()) == Names{});
+		muter.poll();
+		CHECK(saves == 1);
+	}
+	SECTION("not for a collection that is gone")
+	{
+		file.save(muter);
+		muter.restore();
+		muter.release();
+		muter.poll();
+		CHECK(saves == 0);
+	}
+	SECTION("even if asking fails")
+	{
+		int asked = 0;
+		ProgramMuter other(kAirChannel, [&] {
+			++asked;
+			throw std::bad_alloc();
+		});
+		muter.restore();
+		other.start();
+		file.save(other);
+		other.restore();
+		other.poll();
+		other.poll();
+		CHECK(asked == 2);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a change made while OBS saves is not lost in a crash", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file;
+	{
+		const Match match;
+		ProgramMuter muter(kAirChannel, [] {});
+		muter.start();
+		// OBS has written the camera as muted by then.
+		file.save([&](obs_data_t *data) {
+			doOn(true, [&] { obs_source_set_muted(match.camera, false); });
+			muter.save(data);
+		});
+	}
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a duplicated collection gives back what its original had muted", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	const std::vector<OBSSourceAutoRelease> sources = file.open(true);
+	REQUIRE(muted() == kLeftByCrash);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == Names{"Music"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a load opens nothing that the user muted", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	// The name of a source that still has its UUID says nothing of another.
+	obs_source_set_name(named(sources, "Camera"), "Old camera");
+	const OBSSourceAutoRelease camera = silence("Camera");
+	obs_source_set_muted(camera, true);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == Names{"Camera", "Music"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a damaged journal opens only what it names", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	const std::string guest = obs_source_get_uuid(named(sources, "Guest"));
+	const Scene scene("Match");
+	const std::string sceneUuid = obs_source_get_uuid(scene.source());
+	std::string journal;
+	Names left = kLeftByCrash;
+	SECTION("not an array")
+	{
+		journal = GENERATE(R"("Camera")", "7", "true", "null", R"({"uuid": "a", "name": "Camera"})");
+	}
+	SECTION("nothing in it that names a source")
+	{
+		journal = GENERATE(R"([null, 7, true, "Camera", ["Camera"], {}])",
+				   R"([{"uuid": 7, "name": ["Camera"]}, {"uuid": {}, "name": null}])",
+				   R"([{"uuid": "", "name": ""}, {"UUID": "a", "Name": "Camera"}])",
+				   R"([{"uuid": "a", "name": "Referee"}, {"uuid": "a"}])");
+	}
+	SECTION("some that does")
+	{
+		// The names of the desktop and the music go with the UUIDs of others, which are there.
+		journal = R"([7, {"name": "Camera"}, {"uuid": 7, "name": "Camera"}, {"uuid": ")" + guest +
+			  R"("}, {"uuid": ")" + guest + R"(", "name": "Desktop"}, {"uuid": ")" + sceneUuid +
+			  R"(", "name": "Music"}])";
+		left = {"Desktop", "Music"};
+	}
+	CAPTURE(journal);
+	file.edit(R"({"tapeloop_muted": )" + journal + "}");
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	muter.poll();
+	CHECK(muted() == left);
+	file.save(muter);
+	CHECK(journalIn(file.data()) == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a collection with nothing of the plugin's in it can be loaded", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	int saves = 0;
+	ProgramMuter muter(kAirChannel, [&] { ++saves; });
+	muter.start();
+	// OBS has no data to hand over then.
+	muter.load(nullptr);
+	obs_source_set_muted(match.camera, false);
+	muter.poll();
+	CHECK(muted() == Names{"Desktop", "Guest"});
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(saves == 0);
+	CollectionFile file;
+	file.save(muter);
+	CHECK(journalIn(file.data()) == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a change of collection takes no mutes from one to the other", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	CollectionFile match;
+	{
+		const Match onAir;
+		plugin.muter.start();
+		plugin.save(match);
+		plugin.answer(AirEvent::CollectionChanging);
+		plugin.answer(AirEvent::CollectionCleanup);
+	}
+	obs_wait_for_destroy_queue();
+	CollectionFile studio;
+	{
+		const OBSSourceAutoRelease camera = silence("Camera");
+		obs_source_set_muted(camera, true);
+		const bool isNew = GENERATE(false, true);
+		CAPTURE(isNew);
+		if (!isNew) {
+			plugin.load(studio.data());
+		}
+		plugin.answer(AirEvent::CollectionChanged);
+		plugin.poll();
+		CHECK(muted() == Names{"Camera"});
+		plugin.save(studio);
+		CHECK(journalIn(studio.data()) == Names{});
+		plugin.answer(AirEvent::CollectionChanging);
+		plugin.answer(AirEvent::CollectionCleanup);
+	}
+	const std::vector<OBSSourceAutoRelease> sources = match.open();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+	plugin.load(match.data());
+	plugin.answer(AirEvent::CollectionChanged);
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "settings that cannot be read leave nothing muted", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	CollectionFile file = crashOnAir();
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	SECTION("of another version")
+	{
+		const OBSDataAutoRelease future = obs_data_create();
+		obs_data_set_int(future, "version", 1000);
+		obs_data_set_obj(file.data(), "tapeloop", future);
+	}
+	SECTION("damaged")
+	{
+		obs_data_set_string(file.data(), "tapeloop", "settings");
+	}
+	Plugin plugin;
+	plugin.load(file.data());
+	CHECK(muted() == Names{"Music"});
+	plugin.save(file);
+	CHECK(journalIn(file.data()) == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a journal that could not be read is kept until it is", "[obs][mute]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	std::vector<OBSSourceAutoRelease> sources = file.open();
+	const OBSSourceAutoRelease commentator = silence("Commentator");
+	const Scene scene("Match");
+	for (const OBSSourceAutoRelease &source : sources) {
+		scene.add(source);
+	}
+	scene.add(commentator);
+	const OnChannel program(0, scene.source());
+	int saves = 0;
+	ProgramMuter muter(kAirChannel, [&] { ++saves; });
+	const LogCounter failures("is tried again");
+	loadWithoutMemory(muter, file.data());
+	REQUIRE(muted() == kLeftByCrash);
+	CHECK(failures.lines == 1);
+
+	SECTION("by the next poll")
+	{
+		muter.poll();
+		CHECK(muted() == Names{"Music"});
+		CHECK(saves == 1);
+	}
+	SECTION("by a save")
+	{
+		file.save(muter);
+		CHECK(journalIn(file.data()) == Names{"Camera", "Desktop", "Guest"});
+		CollectionFile copy;
+		copy.save(muter);
+		CHECK(journalIn(copy.data()) == Names{"Camera", "Desktop", "Guest"});
+		muter.poll();
+		CHECK(muted() == Names{"Music"});
+	}
+	SECTION("by a replay that goes on air")
+	{
+		const bool outOfMemory = GENERATE(false, true);
+		CAPTURE(outOfMemory);
+		if (outOfMemory) {
+			const AllocationFailure failure;
+			muter.start();
+		} else {
+			muter.start();
+		}
+		// What it would mute now could not be told from what the crash left.
+		CHECK(muted() ==
+		      (outOfMemory ? kLeftByCrash : Names{"Camera", "Commentator", "Desktop", "Guest", "Music"}));
+		muter.poll();
+		CHECK(muted() == Names{"Camera", "Commentator", "Desktop", "Guest", "Music"});
+		file.save(muter);
+		CHECK(journalIn(file.data()) == Names{"Camera", "Commentator", "Desktop", "Guest"});
+		muter.restore();
+		CHECK(muted() == Names{"Music"});
+	}
+	SECTION("by a replay that is over before it is read")
+	{
+		{
+			const AllocationFailure failure;
+			muter.start();
+		}
+		muter.restore();
+		CHECK(muted() == kLeftByCrash);
+		muter.walkAgain();
+		muter.poll();
+		CHECK(muted() == Names{"Music"});
+	}
+	SECTION("unless the collection goes first")
+	{
+		tapeloop::obs::registerReplaySource({});
+		Plugin plugin;
+		loadWithoutMemory(plugin.muter, file.data());
+		plugin.answer(AirEvent::CollectionCleanup);
+		plugin.poll();
+		CHECK(muted() == kLeftByCrash);
+		CollectionFile other;
+		plugin.save(other);
+		CHECK(journalIn(other.data()) == Names{});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a lack of memory in a load or a save loses no mute", "[obs][mute]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	CollectionFile file = crashOnAir();
+	std::vector<OBSSourceAutoRelease> sources = file.open();
+	const auto muteAsLeft = [&] {
+		for (const OBSSourceAutoRelease &source : sources) {
+			obs_source_set_muted(source, true);
+		}
+	};
+
+	SECTION("whatever part of the load fails")
+	{
+		Plugin plugin;
+		bool triggered = true;
+		for (size_t skip = 0; triggered; ++skip) {
+			CAPTURE(skip);
+			muteAsLeft();
+			{
+				const AllocationFailure failure(skip);
+				try {
+					plugin.load(file.data());
+				} catch (const std::bad_alloc &) {
+				}
+				triggered = failure.triggered();
+			}
+			if (muted() != Names{"Music"}) {
+				CHECK(muted() == kLeftByCrash);
+				CollectionFile meanwhile;
+				meanwhile.save(plugin.muter);
+				CHECK(journalIn(meanwhile.data()) == Names{"Camera", "Desktop", "Guest"});
+			}
+			plugin.poll();
+			CHECK(muted() == Names{"Music"});
+		}
+	}
+	SECTION("whatever part of the save fails")
+	{
+		const Scene scene("Match");
+		for (const OBSSourceAutoRelease &source : sources) {
+			obs_source_set_muted(source, false);
+			scene.add(source);
+		}
+		const OnChannel program(0, scene.source());
+		Plugin plugin;
+		bool triggered = true;
+		for (size_t skip = 0; triggered; ++skip) {
+			CAPTURE(skip);
+			int saves = 0;
+			ProgramMuter muter(kAirChannel, [&] { ++saves; });
+			muter.start();
+			const OBSDataAutoRelease data = obs_data_create();
+			{
+				const AllocationFailure failure(skip);
+				try {
+					saveCollection(data, plugin.manager, muter);
+				} catch (const std::bad_alloc &) {
+				}
+				triggered = failure.triggered();
+			}
+			const Names journal = journalIn(data);
+			const bool saved = journal == kLeftByCrash;
+			CHECK((saved || journal == Names{"no journal"}));
+			muter.poll();
+			CHECK(saves == (saved ? 0 : 1));
+			// The file has the mutes, whether or not it says whose they are.
+			muter.restore();
+			muter.poll();
+			CHECK(saves == (saved ? 1 : 2));
+			CHECK(muted() == Names{});
+		}
+	}
+	SECTION("with what the user does meanwhile")
+	{
+		// The latest failure that leaves the journal unread comes when every source is
+		// listened to.
+		size_t latest = 0;
+		for (size_t skip = 0;; ++skip) {
+			muteAsLeft();
+			ProgramMuter muter(kAirChannel, [] {});
+			loadWithoutMemory(muter, file.data(), skip);
+			if (muted() != kLeftByCrash) {
+				break;
+			}
+			latest = skip;
+		}
+		REQUIRE(latest > 0);
+		muteAsLeft();
+		ProgramMuter muter(kAirChannel, [] {});
+		loadWithoutMemory(muter, file.data(), latest);
+		REQUIRE(muted() == kLeftByCrash);
+		obs_source_set_muted(named(sources, "Guest"), false);
+		obs_source_set_muted(named(sources, "Camera"), false);
+		obs_source_set_muted(named(sources, "Camera"), true);
+		UiThread::runPasses();
+		muter.poll();
+		CHECK(muted() == Names{"Camera", "Music"});
+		// A change after that is told as ever.
+		obs_source_set_muted(named(sources, "Guest"), true);
+		CHECK(UiThread::pendingPasses() == 1);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a load keeps no source from being destroyed", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	std::vector<OBSSourceAutoRelease> sources = file.open();
+	ProgramMuter muter(kAirChannel, [] {});
+	SECTION("once it is read")
+	{
+		muter.load(file.data());
+		REQUIRE(muted() == Names{"Music"});
+	}
+	SECTION("with the journal still to be read")
+	{
+		if (!tapeloop::test::kAllocationFailures) {
+			SKIP("allocations cannot be made to fail in this configuration");
+		}
+		const size_t skip = GENERATE(range(size_t{0}, size_t{12}));
+		CAPTURE(skip);
+		loadWithoutMemory(muter, file.data(), skip);
+	}
+	std::vector<OBSWeakSourceAutoRelease> weak;
+	for (OBSSourceAutoRelease &source : sources) {
+		weak.emplace_back(obs_source_get_weak_source(source));
+		obs_source_remove(source);
+	}
+	sources.clear();
+	for (const OBSWeakSourceAutoRelease &source : weak) {
+		CHECK(obs_weak_source_expired(source));
+	}
+	muter.poll();
+	CHECK(muted() == Names{});
 }

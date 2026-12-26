@@ -15,10 +15,12 @@
 #include "core/ReplayWriter.hpp"
 #include "core/ViewMemory.hpp"
 #include "decode/FFmpegDecoder.hpp"
+#include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/GpuPictures.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -48,6 +50,7 @@ using tapeloop::obs::CaptureManager;
 using tapeloop::SequenceEntry;
 using tapeloop::ViewMemoryGate;
 using tapeloop::obs::ManagerDockBackend;
+using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
@@ -760,7 +763,8 @@ TEST_CASE_METHOD(ObsFixture, "the dock's list comes back with the scene collecti
 	OBSSourceAutoRelease added = obs_source_create(tapeloop::test::kTestPatternId, "0 camera", settings, nullptr);
 	CaptureManager manager(host);
 	SequencePlayer sequence(manager.library(), manager.store());
-	tapeloop::obs::loadCollection(collection, sequence, manager);
+	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
+	tapeloop::obs::loadCollection(collection, sequence, manager, muter);
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA + "-"});
 	ManagerDockBackend backend(manager, &sequence);
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera-", "0 camera"});
@@ -908,7 +912,8 @@ TEST_CASE_METHOD(ObsFixture, "a missing source is hidden and moved like any othe
 	// The others are saved in the order the dock shows, without it.
 	OBSDataAutoRelease collection = obs_data_create();
 	manager.save(collection);
-	tapeloop::obs::loadCollection(collection, sequence, manager);
+	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
+	tapeloop::obs::loadCollection(collection, sequence, manager, muter);
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA + "-"});
 }
 

@@ -5,6 +5,7 @@
 
 #include "obs/AirComposition.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/SequencePlayer.hpp"
 
@@ -21,9 +22,9 @@ namespace tapeloop::obs {
 // The capture manager wired to the OBS frontend: streaming and recording events, scene
 // collection cleanup and exit, the scene collection save callback and save requests,
 // the replays on disk read once OBS has loaded, a poll every second on the UI thread,
-// the replay on air with the user's transitions, and Tapeloop's hotkeys, whose bindings
-// the profile keeps. Created and destroyed on the UI thread, at module load and unload,
-// after the replay source is registered.
+// the replay on air with the user's transitions, what is muted for it, and Tapeloop's
+// hotkeys, whose bindings the profile keeps. Created and destroyed on the UI thread, at
+// module load and unload, after the replay source is registered.
 class FrontendBridge : private CaptureHost, private TransitionCatalog {
 public:
 	FrontendBridge();
@@ -61,6 +62,7 @@ private:
 	void onUiThread(void (*work)(FrontendBridge &)) noexcept;
 
 	std::unique_ptr<CaptureManager> manager_;
+	ProgramMuter muter_;
 	std::unique_ptr<SequencePlayer> sequence_;
 	std::unique_ptr<ReplayHotkeys> hotkeys_;
 	bool frontendCallbacks_ = true;

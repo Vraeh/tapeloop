@@ -4,6 +4,7 @@
 #include "obs/AirEvents.hpp"
 
 #include "obs/CaptureManager.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/SequencePlayer.hpp"
 
 #include <obs.hpp>
@@ -26,7 +27,7 @@ bool programIsBlack()
 
 } // namespace
 
-void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager)
+void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter)
 {
 	switch (event) {
 	case AirEvent::CollectionChanging:
@@ -42,6 +43,9 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		exitInOrder([&sequence] { sequence.close(); }, [&manager] { manager.onExit(); });
 		break;
 	case AirEvent::CollectionCleanup:
+		// A collection with no file yet loads nothing, and what this one left to read would
+		// be saved with it.
+		muter.release();
 		// Duplicating or renaming a collection says nothing before this.
 		sequence.close();
 		manager.onSceneCollectionCleanup();
@@ -76,16 +80,24 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 	}
 }
 
-void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager)
+void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter)
 {
+	muter.load(collection);
 	manager.load(collection);
 	sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 	sequence.setAir(manager.settings().air);
 	sequence.setEntries(manager.settings().sequence);
 }
 
-void pollReplays(SequencePlayer &sequence, CaptureManager &manager)
+void saveCollection(obs_data_t *collection, CaptureManager &manager, ProgramMuter &muter)
 {
+	muter.save(collection);
+	manager.save(collection);
+}
+
+void pollReplays(SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter)
+{
+	muter.poll();
 	manager.poll();
 	// What the poll changed may change the current replay.
 	sequence.cueCurrent();

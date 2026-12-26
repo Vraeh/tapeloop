@@ -14,8 +14,8 @@ struct Found {
 	bool outOfMemory = false;
 };
 
-// libobs calls this with the locks of the scene or transition above the source held, so it
-// only takes the reference.
+// libobs calls this with the locks of the scene or transition above the source held, or that
+// of its list of sources, so it only takes the reference.
 void addSource(obs_source_t *, obs_source_t *source, void *param) noexcept
 {
 	Found &found = *static_cast<Found *>(param);
@@ -29,6 +29,12 @@ void addSource(obs_source_t *, obs_source_t *source, void *param) noexcept
 	} catch (...) {
 		found.outOfMemory = true;
 	}
+}
+
+bool addToAll(void *param, obs_source_t *source) noexcept
+{
+	addSource(nullptr, source, param);
+	return true;
 }
 
 } // namespace
@@ -50,6 +56,16 @@ std::vector<OBSSourceAutoRelease> programSources(uint32_t airChannel)
 			throw std::bad_alloc();
 		}
 		found.sources.push_back(std::move(shown));
+	}
+	return std::move(found.sources);
+}
+
+std::vector<OBSSourceAutoRelease> allSources()
+{
+	Found found;
+	obs_enum_all_sources(addToAll, &found);
+	if (found.outOfMemory) {
+		throw std::bad_alloc();
 	}
 	return std::move(found.sources);
 }
