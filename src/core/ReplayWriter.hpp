@@ -26,6 +26,10 @@ namespace tapeloop {
 // A random id for a replay or a broadcast.
 ReplayId newReplayId();
 
+// What a replay keeps of a source's name: long enough for any name OBS shows, short enough
+// that the segment header always fits.
+inline constexpr size_t kMaxSourceNameBytes = 1024;
+
 // One source of a capture. The clip keeps its GOPs alive until they are written.
 struct CaptureSource {
 	// Tells the sources of a broadcast apart from one capture to the next: the OBS source
@@ -64,6 +68,11 @@ struct WrittenReplay {
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
+	// Why losing power can still lose the replay, though it is there like any other: which
+	// of its folders could not be flushed, and the error. A folder is named with every
+	// replay in it until it is flushed or forgotten: a capture into another recording
+	// folder forgets it, and so does closing OBS. Empty when there is none to name.
+	std::string warning;
 };
 
 // Where the files of a replay are, for one played while they are being written: set once
@@ -97,9 +106,10 @@ struct ReplayWriterConfig {
 // the folder holds yet are appended to the source's open segment, every segment written
 // to is flushed, and only then is the manifest written as `<stem>.tplp.part`, flushed and
 // renamed. A crash loses at most the capture being written. GOPs are known by their key,
-// so one shared by several replays is stored once. A writer appends only to segments it
-// created: one from before OBS restarted cannot hold a GOP of the buffers, which start
-// empty. Not thread-safe; one thread does all the writing.
+// so one shared by several replays is stored once; one too old for any buffer to hold is
+// forgotten. A writer appends only to segments it created: one from before OBS restarted
+// cannot hold a GOP of the buffers, which start empty. Not thread-safe; one thread does
+// all the writing.
 class ReplayWriter {
 public:
 	explicit ReplayWriter(ReplayWriterConfig config = {});
@@ -108,7 +118,7 @@ public:
 	// tags that do not fit, both before anything is written. Throws std::system_error,
 	// std::length_error or std::runtime_error when it cannot be written; the later
 	// captures of its sources then write their GOPs again, into new segments. Either way
-	// the replay is not saved.
+	// the replay is not saved; once its manifest has its name, nothing throws.
 	WrittenReplay write(const ReplayCapture &capture);
 
 	// Writes the tags into the manifest's older tag slot and, when the newer one holds the
@@ -117,6 +127,11 @@ public:
 	// manifest cannot be written, std::invalid_argument when it is not an intact one, and
 	// std::length_error when the tags do not fit their slot.
 	void writeTags(const std::filesystem::path &manifest, std::span<const std::string> tags);
+
+#ifdef TAPELOOP_COUNT_LOOKUPS
+	// How many GOPs it knows the place of, so that a test can bound them.
+	size_t knownGops() const noexcept;
+#endif
 
 private:
 	struct Place {
@@ -146,7 +161,9 @@ private:
 		std::unordered_map<GopKey, Place, GopKeyHash> written;
 	};
 
-	void prepareFolder();
+	// Makes the folders and flushes the ones that gained an entry. Returns the warning of
+	// WrittenReplay.
+	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
 	// Fills in where the GOPs of the source landed.
 	void writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written);
@@ -155,11 +172,16 @@ private:
 	Segment &openSegment(SourceState &state, const CaptureSource &source);
 	void retire(SourceState &state);
 	void flushSegments();
-	std::filesystem::path publishManifest(const std::string &stem, std::span<const uint8_t> bytes);
+	void forgetGopsBefore(Nanoseconds time);
+	// Fills in the manifest's path, and adds to the warning when its name is not durable.
+	void publishManifest(const std::string &stem, std::span<const uint8_t> bytes, WrittenReplay &written);
 
 	ReplayWriterConfig config_;
 	std::filesystem::path folder_;
 	ReplayId broadcast_{};
+	// The folders that gained one of the replay's folders and were not flushed since. A
+	// capture that fails, or that cannot flush one, leaves them to the next.
+	std::vector<std::filesystem::path> unflushed_;
 	std::map<std::string, SourceState> sources_;
 	// Segments rolled over during the capture being written, still to be flushed.
 	std::vector<File> retired_;
@@ -229,6 +251,9 @@ struct SegmentFile {
 // case sensitive, names that differ only in case are still looked up apart, so the
 // lookups can be more than the files that exist.
 std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index);
+
+// Whether every file that holds GOPs of the replay is there.
+bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index);
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
 // The segment files scans have looked up so far, so that a test can bound what a scan

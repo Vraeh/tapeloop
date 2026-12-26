@@ -298,6 +298,15 @@ jobs:
       - name: Test
         run: ctest --preset linux-ui
 
+      - name: Configure with ASan and UBSan
+        run: cmake --preset linux-ui-asan
+
+      - name: Build with ASan and UBSan
+        run: cmake --build --preset linux-ui-asan
+
+      - name: Test with ASan and UBSan
+        run: ctest --preset linux-ui-asan
+
   windows-obs:
     name: windows-obs
     runs-on: windows-2022

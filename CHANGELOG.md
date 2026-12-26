@@ -20,9 +20,10 @@ can still change from one version to the next.
   own. Each source can have its own length and resolution.
 - Buffers that start and stop with streaming and recording, or by hand with a button or
   a hotkey.
-- A limit on the memory all buffers may hold together, a quarter of the computer's
-  memory by default. When the sources need more, every buffer is shortened by the same
-  share and the dock says so.
+- A limit on the memory that the buffers and the current replay share, a quarter of the
+  computer's memory by default. When the sources need more than the replay leaves them,
+  every buffer is shortened by the same share and the dock says so. Replays waiting for
+  a slow disk can take more on top of it.
 - An option, off by default, to keep the selected sources active while they are off air,
   for sources that only run while active. Its tooltip lists the sources it leaves out.
 - Automatic choice of the replay encoder: the hardware encoders of the graphics card
@@ -33,12 +34,18 @@ can still change from one version to the next.
 - Replays in HEVC where the graphics card can encode it and in H.264 elsewhere, with an
   option to use H.264 only.
 - Notes in the dock and in the OBS log when a source is not encoded the fastest way,
-  with the reason.
+  with the reason. The dock also shows the note of the highlighted row below the list of
+  sources, and gives the notes to screen readers.
+- Buffers that wait while there is too little free video memory for them. Tapeloop tries
+  them again on its own, and the other buffers go on. The dock says when a source waits,
+  and what to do if Tapeloop stops trying. A buffer may also start while video memory is
+  short, and its note in the dock then says that OBS may stutter.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
   recording folder, with one folder per broadcast. They are listed again after a
-  restart.
+  restart. When the disk cannot keep up, some older replays still waiting may be left
+  unsaved, so that they do not fill the memory, and the dock then says so.
 - A list of the replays of every broadcast, newest first. They are checked when the list
   is read from disk, and one whose file is damaged, or whose footage files are missing,
   is marked and cannot be selected. Damage inside the footage is only found when it is
@@ -52,10 +59,17 @@ can still change from one version to the next.
 - A sequence: the sources of a replay play one after another, in an order you set by
   dragging them, without the ones you leave out. The order and the ones left out are
   saved with the scene collection.
+- Rows marked "Missing" in the dock for the sources that only the current replay has, as
+  they were deleted or belong to another scene collection, to leave them out or change
+  their place too. What you set on them lasts until OBS closes or the scene collection
+  changes.
 - Putting a replay on air over the program with a hotkey, without touching your scenes.
   It goes back to live when the replay ends, or earlier with another hotkey.
 - An optional intro and outro, each a video or an image, and a transition of your choice
-  for going on air and for going back to live.
+  for going on air and for going back to live. The dock says when the file of one is
+  missing, or when a video could not be played.
+- An advanced setting for the memory a replay may use to keep playing in reverse and
+  stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
   speed, frames, scrubbing, skipping to the next source and moving between replays. None
   has a key until you set one in the OBS hotkey settings.
@@ -64,6 +78,8 @@ can still change from one version to the next.
 - Export of a whole replay with its tags to a single `.tplp` file. Another computer
   lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
 - Settings saved with the scene collection, and hotkeys with the OBS profile.
+- A `SHA256SUMS` file and build attestations with each release, to check a download, and
+  Tapeloop's license inside the package.
 - A [user guide](docs/user-guide.md), a [troubleshooting page](docs/troubleshooting.md)
   and a description of the [replay file format](docs/file-format.md).
 

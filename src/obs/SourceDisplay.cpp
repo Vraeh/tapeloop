@@ -55,6 +55,11 @@ void SourceDisplay::resize(uint32_t width, uint32_t height)
 	obs_display_resize(display_, width, height);
 }
 
+void SourceDisplay::updateColorSpace()
+{
+	obs_display_update_color_space(display_);
+}
+
 void SourceDisplay::setEnabled(bool enabled)
 {
 	obs_display_set_enabled(display_, enabled);
@@ -83,9 +88,9 @@ void SourceDisplay::draw(void *data, uint32_t width, uint32_t height) noexcept
 	// As OBS's own previews do, so that sources which can draw in linear light do.
 	const bool linear = gs_set_linear_srgb(true);
 	if (sourceWidth == 0 || sourceHeight == 0) {
-		// A replay source reports the size of the picture it drew last, so it has none
-		// until it draws one. Drawn with every pixel clipped, it takes its picture in
-		// unseen and is fitted from the next frame.
+		// A replay source has no size until a tick finds its first picture ready. One
+		// that came since that tick is not to be seen before it can be fitted: drawn with
+		// every pixel clipped, it is taken in, and fitted from the next frame.
 		const gs_rect none = {};
 		gs_set_scissor_rect(&none);
 		obs_source_video_render(source);

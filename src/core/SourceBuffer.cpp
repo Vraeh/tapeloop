@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <optional>
 #include <utility>
 
 namespace tapeloop {
@@ -19,12 +20,34 @@ SourceBuffer::SourceBuffer(SourceBufferConfig config)
 
 void SourceBuffer::push(const EncodedPacket &packet)
 {
+	// Freed after unlocking, so a capture does not wait for it.
+	std::optional<GopBuffers> released;
 	std::lock_guard lock(mutex_);
+
+	// A keyframe is refused too: a GOP that starts with it could not be read back either.
+	if (!validPacketTiming(packet.pts, packet.dts)) {
+		if (synced_) {
+			++discontinuities_;
+			synced_ = false;
+			sealLocked();
+		}
+		++droppedBeforeKeyframe_;
+		return;
+	}
 
 	if (synced_ && (packet.time <= lastTime_ || packet.dts < lastDts_)) {
 		++discontinuities_;
 		synced_ = false;
 		sealLocked();
+	}
+
+	// Eviction waits for a keyframe, so with an encoder that sends no more of them only
+	// this keeps the GOP being built from taking all the memory.
+	if (synced_ && !packet.keyframe && saturatingSub(packet.time, builder_.startTime()) > kMaxOpenGop) {
+		++discontinuities_;
+		++droppedOpenGops_;
+		synced_ = false;
+		released = builder_.release();
 	}
 
 	if (!synced_ && !packet.keyframe) {
@@ -40,6 +63,7 @@ void SourceBuffer::push(const EncodedPacket &packet)
 	if (packet.keyframe) {
 		// After a failed seal the builder can still hold the previous GOP.
 		sealLocked();
+		released = builder_.takeExcess();
 		// After a discontinuity the new run can start earlier than what is held.
 		// Times in the buffer must keep increasing for clips to find frames, so the
 		// GOPs that do not end before the new keyframe make way for it, before
@@ -132,6 +156,7 @@ SourceBufferStats SourceBuffer::stats() const
 	stats.newestTime = newestTimeLocked();
 	stats.droppedBeforeKeyframe = droppedBeforeKeyframe_;
 	stats.discontinuities = discontinuities_;
+	stats.droppedOpenGops = droppedOpenGops_;
 	return stats;
 }
 
@@ -139,17 +164,33 @@ void SourceBuffer::clear()
 {
 	// Released after unlocking, so freeing the memory does not hold up the encoder.
 	std::deque<std::shared_ptr<const Gop>> released;
+	std::optional<GopBuffers> releasedOpen;
 	{
 		std::lock_guard lock(mutex_);
 		released.swap(gops_);
-		builder_.clear();
+		releasedOpen = builder_.release();
 		sealedBytes_ = 0;
 		synced_ = false;
 		lastTime_ = Nanoseconds{0};
 		lastDts_ = 0;
 		droppedBeforeKeyframe_ = 0;
 		discontinuities_ = 0;
+		droppedOpenGops_ = 0;
 	}
+}
+
+bool SourceBuffer::holds(const Gop &gop) const
+{
+	std::lock_guard lock(mutex_);
+	const Nanoseconds start = gop.startTime();
+	auto it = std::partition_point(gops_.begin(), gops_.end(),
+				       [start](const auto &held) { return held->startTime() < start; });
+	for (; it != gops_.end() && (*it)->startTime() == start; ++it) {
+		if (it->get() == &gop) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void SourceBuffer::setByteBudget(size_t maxBytes)
@@ -200,10 +241,11 @@ void SourceBuffer::sealLocked()
 
 void SourceBuffer::expire(Nanoseconds now)
 {
+	std::optional<GopBuffers> released;
 	std::lock_guard lock(mutex_);
 	const Nanoseconds start = saturatingSub(now, config_.window);
 	if (!builder_.empty() && saturatingAdd(builder_.lastTime(), config_.frameDuration) <= start) {
-		builder_.clear();
+		released = builder_.release();
 		synced_ = false;
 	}
 	dropEndingByLocked(start);

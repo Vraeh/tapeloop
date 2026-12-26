@@ -32,6 +32,7 @@ using tapeloop::PcmFormat;
 using tapeloop::PcmProvider;
 using tapeloop::Playhead;
 using tapeloop::ScrubDirection;
+using tapeloop::ScrubHolder;
 using tapeloop::fuzz::FuzzInput;
 using tapeloop::fuzz::require;
 
@@ -625,9 +626,10 @@ public:
 		case 4:
 			tick_.scrubbing = !tick_.scrubbing;
 			if (playhead_.scrubbing()) {
-				playhead_.endScrub();
+				playhead_.releaseScrub(ScrubHolder::Dock, scrubDirection_);
 			} else {
-				playhead_.beginScrub(input.flag() ? ScrubDirection::Forward : ScrubDirection::Backward);
+				scrubDirection_ = input.flag() ? ScrubDirection::Forward : ScrubDirection::Backward;
+				playhead_.holdScrub(ScrubHolder::Dock, scrubDirection_);
 			}
 			break;
 		case 5:
@@ -731,6 +733,7 @@ private:
 	}
 
 	Playhead playhead_;
+	ScrubDirection scrubDirection_ = ScrubDirection::Forward;
 	AudioTick tick_;
 	PcmFormat format_{48'000, 2, 2};
 	bool hasPcm_ = true;

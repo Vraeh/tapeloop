@@ -16,6 +16,8 @@ target_sources(
   PRIVATE
     AudioTimeline.cpp
     AudioTimeline.hpp
+    BroadcastGroups.cpp
+    BroadcastGroups.hpp
     BufferBudget.cpp
     BufferBudget.hpp
     BufferLifecycle.cpp
@@ -26,6 +28,7 @@ target_sources(
     Clip.hpp
     Crc32c.cpp
     Crc32c.hpp
+    DecodeFallback.hpp
     DecodePlanner.cpp
     DecodePlanner.hpp
     EncoderPolicy.cpp
@@ -69,6 +72,10 @@ target_sources(
     ReplayWriter.hpp
     SourceBuffer.cpp
     SourceBuffer.hpp
+    Text.cpp
+    Text.hpp
+    ViewMemory.cpp
+    ViewMemory.hpp
 )
 
 target_include_directories(tapeloop-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")

@@ -58,10 +58,18 @@ set(PLUGIN_EMAIL ${_email})
 set(PLUGIN_VERSION ${_version})
 set(MACOS_BUNDLEID ${_bundleId})
 
-string(REPLACE "." ";" _version_canonical "${_version}")
+# PLUGIN_VERSION keeps a pre-release suffix such as -alpha.1. The project version and
+# every field that takes numbers only (the Windows FILEVERSION, the macOS bundle and
+# installer package versions) get X.Y.Z without it.
+include(pluginversion)
+tapeloop_version_numbers("${_version}" _version_canonical)
+if(NOT _version_canonical)
+  message(FATAL_ERROR "buildspec.json version \"${_version}\" is not X.Y.Z, X.Y.Z-alpha.N, X.Y.Z-beta.N or X.Y.Z-rc.N")
+endif()
 list(GET _version_canonical 0 PLUGIN_VERSION_MAJOR)
 list(GET _version_canonical 1 PLUGIN_VERSION_MINOR)
 list(GET _version_canonical 2 PLUGIN_VERSION_PATCH)
+set(PLUGIN_VERSION_CANONICAL "${PLUGIN_VERSION_MAJOR}.${PLUGIN_VERSION_MINOR}.${PLUGIN_VERSION_PATCH}")
 unset(_version_canonical)
 
 include(buildnumber)
