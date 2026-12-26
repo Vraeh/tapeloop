@@ -570,7 +570,12 @@ TEST_CASE("a directory can be made durable")
 	File(dir.path() / "data" / "segment", File::Mode::CreateNew).flush();
 	CHECK_NOTHROW(tapeloop::syncDirectory(dir.path() / "data"));
 #ifndef _WIN32
-	CHECK_THROWS_AS(tapeloop::syncDirectory(dir.path() / "missing"), std::system_error);
+	try {
+		tapeloop::syncDirectory(dir.path() / "missing");
+		FAIL("a missing folder was made durable");
+	} catch (const std::system_error &e) {
+		CHECK(e.code() == std::errc::no_such_file_or_directory);
+	}
 #endif
 }
 

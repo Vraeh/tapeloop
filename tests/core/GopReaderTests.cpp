@@ -166,6 +166,27 @@ TEST_CASE("a GOP is not looked for without a manifest")
 	CHECK(reader.stats().failed == 1);
 }
 
+TEST_CASE("only a GOP that could be read counts as cached")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), makeGops(2));
+	StoredSource changed = stored.source();
+	changed.gops[1].run = static_cast<uint32_t>(changed.runs.size());
+	GopReader reader;
+	// With the replay in the working folder, its segments have the paths they would have
+	// without a manifest.
+	const fs::path before = fs::current_path();
+	fs::current_path(dir.path());
+	const fs::path manifest = stored.manifest().filename();
+	const GopRead read = reader.read(manifest, stored.source(), 1);
+	fs::current_path(before);
+	REQUIRE(read);
+	CHECK(reader.cached(manifest, stored.source(), 1));
+	CHECK_FALSE(reader.cached({}, stored.source(), 1));
+	CHECK_FALSE(reader.cached(manifest, stored.source(), 2));
+	CHECK_FALSE(reader.cached(manifest, changed, 1));
+}
+
 TEST_CASE("a cache too small for one GOP still keeps the last one read")
 {
 	TempDirectory dir;
@@ -256,8 +277,24 @@ TEST_CASE("a GOP whose segment is damaged or gone is not read")
 		StoredSource changed = stored.source();
 		changed.gops[0].run = 5;
 		CHECK(failureOf(reader.read(stored.manifest(), changed, 0)) == GopFailure::Damaged);
-		CHECK(reader.stats().failed == 2);
+		// Just past the last run.
+		changed.gops[0].run = static_cast<uint32_t>(changed.runs.size());
+		CHECK(failureOf(reader.read(stored.manifest(), changed, 0)) == GopFailure::Damaged);
+		CHECK(reader.stats().failed == 3);
 	}
+}
+
+TEST_CASE("a GOP that ends where its segment does is read")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(3);
+	const Stored stored = store(dir.path(), gops);
+	const StoredGop &last = stored.source().gops[2];
+	fs::resize_file(segmentOf(stored, 2), last.offset + last.size);
+	GopReader reader;
+	const GopRead read = reader.read(stored.manifest(), stored.source(), 2);
+	REQUIRE(read);
+	CHECK(sameGop(*read.gop, *gops[2]));
 }
 
 #ifndef _WIN32
@@ -429,6 +466,12 @@ TEST_CASE("playing a source holds the GOPs the buffer let go of, their chunk and
 	CHECK(playbackBytes(onDisk, live) == all - onDisk[3].size + chunk + paused->byteSize());
 	// A replay read back from disk has no live GOPs.
 	CHECK(playbackBytes(onDisk, {}) == all + chunk);
+}
+
+TEST_CASE("a GOP let go of before the store has written the replay counts for nothing")
+{
+	const std::vector<std::weak_ptr<const Gop>> live(2);
+	CHECK(playbackBytes({}, live) == 0);
 }
 
 TEST_CASE("reading a source never holds more than playing it is counted for")

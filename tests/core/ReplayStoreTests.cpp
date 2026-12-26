@@ -639,6 +639,24 @@ TEST_CASE("a capture asked to be kept is never dropped")
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{kept});
 }
 
+TEST_CASE("many captures of one GOP that are all kept count for nothing")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(1);
+	ReplayStore store;
+	StoreStall stall;
+	const auto files = std::make_shared<tapeloop::ReplayFiles>();
+	files->set({}, stall.hold(std::make_shared<const tapeloop::ReplayIndex>()));
+	std::vector<uint64_t> keep{store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "0"), files)};
+	stall.waitReached();
+	// Enough alike for std::sort to run past the end if their order were not strict.
+	for (int i = 1; i < 32; ++i) {
+		keep.push_back(store.write(captureOf(dir.path(), {sourceOf("a", gops)}, std::to_string(i))));
+	}
+	CHECK(store.dropWaiting(0, {}, keep) == 0);
+	CHECK(store.poll().empty());
+}
+
 TEST_CASE("the capture being written keeps its GOPs in memory")
 {
 	TempDirectory dir;
