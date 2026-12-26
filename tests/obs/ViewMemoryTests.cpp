@@ -92,6 +92,8 @@ TEST_CASE_METHOD(ObsFixture, "a source refused for low video memory starts once 
 	REQUIRE(manager.manualStart());
 	CHECK_FALSE(runs(manager, uuid));
 	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	// 119.5 MiB for the view, rounded up, and the reserve.
+	CHECK(refused.lastHolds("needs about 248 MiB of free video memory and there are 150 MiB"));
 	// A window or a game keeps its size up to date only while something shows it.
 	CHECK(obs_source_showing(pattern));
 
@@ -448,6 +450,63 @@ TEST_CASE_METHOD(ObsFixture, "a small source runs on low video memory and says s
 	CHECK(low.lines == 1);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a source is no longer short of video memory once there is just enough",
+		 "[obs][view-memory]")
+{
+	OBSSourceAutoRelease pattern = createPattern(kSmall);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	computer.room = 64 * kMiB;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	REQUIRE(manager.manualStart());
+	REQUIRE(manager.status(uuid).viewTrouble == ViewTrouble::LowMemory);
+
+	SECTION("while it runs, the reserve")
+	{
+		computer.room = ViewMemoryGate::kReserve;
+		computer.now += ViewMemoryGate::kRecheck;
+	}
+	SECTION("as it starts again, its view and the reserve")
+	{
+		constexpr FrameSize kSmaller{640, 352};
+		computer.room = viewMemoryCost(kSmaller, kSmaller, false) + ViewMemoryGate::kReserve;
+		resize(pattern, kSmaller);
+	}
+	manager.poll();
+	CHECK(runs(manager, uuid));
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source waiting for video memory still waits after a start inside the graphics",
+		 "[obs][view-memory]")
+{
+	OBSSourceAutoRelease pattern = createPattern(kLarge);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	computer.room = kTight;
+	CaptureManager manager(host, {}, computer.conditions());
+	const LogCounter refused("of free video memory");
+	const LogCounter inside("inside OBS's graphics");
+	manager.setSettings(capturing({uuid}));
+	REQUIRE(manager.manualStart());
+	REQUIRE(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+
+	obs_enter_graphics();
+	manager.setSettings(manager.settings());
+	obs_leave_graphics();
+	REQUIRE(inside.lines == 1);
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+
+	// Refused again, it is no news.
+	computer.now += ViewMemoryGate::kRecheck;
+	manager.poll();
+	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	CHECK(refused.lines == 1);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a source too large for a view is captured once it is not", "[obs][view-memory]")
 {
 	OBSSourceAutoRelease pattern = createPattern({8193, 360});
@@ -461,10 +520,14 @@ TEST_CASE_METHOD(ObsFixture, "a source too large for a view is captured once it 
 	manager.setSettings(settings);
 	REQUIRE(manager.manualStart());
 	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::TooLarge);
+	// Too large to be captured, it needs no memory.
+	CHECK(manager.memoryNeeded() == 0);
 
-	// No width is what a window reports once nothing shows it.
-	for (const uint32_t width : {8194u, 0u}) {
-		resize(pattern, {width, 360});
+	// No width is what a window reports once nothing shows it. Without a height there is no
+	// picture either.
+	for (const FrameSize size : {FrameSize{8194, 360}, FrameSize{0, 360}, FrameSize{640, 0}}) {
+		CAPTURE(size.width, size.height);
+		resize(pattern, size);
 		manager.poll();
 		manager.poll();
 		CHECK(manager.status(uuid).viewTrouble == ViewTrouble::TooLarge);

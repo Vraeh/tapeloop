@@ -894,6 +894,10 @@ TEST_CASE_METHOD(ObsFixture, "a source whose H.264 encoder fails or that cannot 
 	{
 		NvencCapture capture(tapeloop::test::kNvencH264Id);
 		capture.failEncoding();
+		const std::vector<tapeloop::ui::DockSource> rows =
+			tapeloop::obs::ManagerDockBackend(capture.manager).sources();
+		REQUIRE(rows.size() == 1);
+		CHECK(rows.front().state == tapeloop::ui::SourceState::Failed);
 		capture.manager.poll();
 		CHECK_FALSE(capture.manager.status(capture.uuid).hevcFailed);
 		CHECK(capture.restartedWith() == tapeloop::test::kNvencH264Id);

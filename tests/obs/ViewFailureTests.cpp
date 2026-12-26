@@ -4,19 +4,25 @@
 #include "LogCounter.hpp"
 #include "NoNewThreads.hpp"
 #include "ObsFixture.hpp"
+#include "TestEncoders.hpp"
 #include "TestPattern.hpp"
 #include "ViewComputer.hpp"
 
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/SourceCapture.hpp"
+#include "obs/ViewRehearsal.hpp"
 
+// Prints the textures that differ.
+#define CATCH_CONFIG_ENABLE_TUPLE_STRINGMAKER
 #include <catch2/catch_test_macros.hpp>
 #include <obs.hpp>
 
+#include <dlfcn.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -31,15 +37,21 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::EncoderInfo;
+using tapeloop::Vendor;
 using tapeloop::ViewMemoryGate;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
 using tapeloop::obs::ManagerDockBackend;
+using tapeloop::obs::rehearseView;
 using tapeloop::obs::SourceCapture;
 using tapeloop::obs::StartResult;
+using tapeloop::obs::ViewPlan;
 using tapeloop::obs::ViewTrouble;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
@@ -247,6 +259,23 @@ OBSSourceAutoRelease createEnteringSource()
 	return obs_source_create(info.id, "entering", nullptr, nullptr);
 }
 
+// Whether it is a surface to read a texture back, its width, its height and its format.
+using TextureShape = std::tuple<bool, uint32_t, uint32_t, gs_color_format>;
+
+thread_local std::vector<TextureShape> *created = nullptr;
+
+// What this thread has libobs create while it runs `create`, which must not throw, in no
+// particular order.
+template<typename Create> std::vector<TextureShape> texturesOf(Create &&create)
+{
+	std::vector<TextureShape> shapes;
+	created = &shapes;
+	create();
+	created = nullptr;
+	std::sort(shapes.begin(), shapes.end());
+	return shapes;
+}
+
 bool capturesAgain(SourceCapture &capture, obs_source_t *source)
 {
 	return capture.start(source, {}) == StartResult::Started &&
@@ -271,6 +300,27 @@ int threadCount()
 }
 
 } // namespace
+
+// libobs's own calls come here too, as the program's symbols go before those of its libraries.
+extern "C" gs_texture_t *gs_texture_create(uint32_t width, uint32_t height, gs_color_format format, uint32_t levels,
+					   const uint8_t **data, uint32_t flags)
+{
+	static const auto next = reinterpret_cast<decltype(&gs_texture_create)>(dlsym(RTLD_NEXT, "gs_texture_create"));
+	if (created) {
+		created->emplace_back(false, width, height, format);
+	}
+	return next(width, height, format, levels, data, flags);
+}
+
+extern "C" gs_stagesurf_t *gs_stagesurface_create(uint32_t width, uint32_t height, gs_color_format format)
+{
+	static const auto next =
+		reinterpret_cast<decltype(&gs_stagesurface_create)>(dlsym(RTLD_NEXT, "gs_stagesurface_create"));
+	if (created) {
+		created->emplace_back(true, width, height, format);
+	}
+	return next(width, height, format);
+}
 
 TEST_CASE_METHOD(ObsFixture, "a view without memory for its textures leaves the graphics running",
 		 "[obs][capture][texture-memory]")
@@ -410,6 +460,70 @@ TEST_CASE_METHOD(ObsFixture, "a source whose view fails does not hold back anoth
 	manager.poll();
 	CHECK(runs(manager, uuid));
 	CHECK(manager.status(uuid).viewTrouble == ViewTrouble::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a view that fails after one that ran is tried again as soon as after a first failure",
+		 "[obs][capture][view-memory]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions());
+	manager.setSettings(capturing({uuid}));
+	{
+		const NoNewThreads none;
+		REQUIRE(manager.manualStart());
+	}
+	REQUIRE_FALSE(runs(manager, uuid));
+	computer.now += ViewMemoryGate::kFirstRetry;
+	manager.poll();
+	REQUIRE(runs(manager, uuid));
+
+	// Another view that takes as much memory, whose failures in a row would add up.
+	OBSDataAutoRelease turned = obs_data_create();
+	obs_data_set_int(turned, "width", 360);
+	obs_data_set_int(turned, "height", 640);
+	obs_source_update(pattern, turned);
+	REQUIRE(waitFor([&] { return obs_source_get_width(pattern) == 360; }, 5s));
+	{
+		const NoNewThreads none;
+		manager.poll();
+	}
+	REQUIRE(releaseContext() == 0);
+	REQUIRE(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForMemory);
+	computer.now += ViewMemoryGate::kFirstRetry;
+	manager.poll();
+	CHECK(runs(manager, uuid));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a rehearsal creates what the view it stands for does", "[obs][capture][view-memory]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(1280, 720);
+	tapeloop::obs::CaptureSettings settings;
+	settings.resolution = {tapeloop::ResolutionMode::Fixed, 360};
+	ViewPlan plan;
+	settings.admitView = [&](const ViewPlan &asked) {
+		plan = asked;
+		return true;
+	};
+	const auto matches = [&](EncoderInfo encoder) {
+		settings.candidates = {std::move(encoder)};
+		SourceCapture capture;
+		const std::vector<TextureShape> view =
+			texturesOf([&] { CHECK(capture.start(pattern, settings) == StartResult::Started); });
+		REQUIRE_FALSE(view.empty());
+		REQUIRE(plan.source.width != plan.output.width);
+		const std::vector<TextureShape> rehearsed = texturesOf([&] { CHECK(rehearseView(plan)); });
+		CHECK(rehearsed == view);
+	};
+	matches({"obs_x264", "h264", Vendor::Software});
+	CHECK_FALSE(plan.encoderTextures);
+
+	EncoderInfo onGpu{tapeloop::test::kHevcTextureEncoderId, "hevc", Vendor::Nvidia};
+	onGpu.passTexture = true;
+	matches(onGpu);
+	CHECK(plan.encoderTextures);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a view that keeps failing waits for the user", "[obs][capture][view-memory]")
