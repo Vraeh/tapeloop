@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -163,6 +164,29 @@ private:
 	std::promise<void> release_;
 	std::atomic<bool> running_{false};
 };
+
+// Makes a call on a thread of its own, and returns once that thread is about to make it.
+std::future<void> startCall(std::function<void()> call)
+{
+	std::promise<void> starting;
+	const std::future<void> started = starting.get_future();
+	std::future<void> ended =
+		std::async(std::launch::async, [call = std::move(call), starting = std::move(starting)]() mutable {
+			starting.set_value();
+			call();
+		});
+	started.wait();
+	return ended;
+}
+
+// Sends what libobs does when it destroys the source, which here is still alive.
+void signalDestroy(obs_source_t *source)
+{
+	calldata_t params = {};
+	calldata_set_ptr(&params, "source", source);
+	signal_handler_signal(obs_source_get_signal_handler(source), "destroy", &params);
+	calldata_free(&params);
+}
 
 // On the thread libobs destroys sources on, after those already on their way out.
 void runWhereSourcesEnd(std::function<void()> task)
@@ -503,6 +527,38 @@ TEST_CASE_METHOD(ObsFixture, "a callback under way on a source on its way out en
 	releaser.join();
 	sending.join();
 	releasing.join();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source is not destroyed while the capture takes its callback off", "[obs][audio]")
+{
+	bool early = true;
+	for (int round = 0; early && round < 20; ++round) {
+		OBSSourceAutoRelease mic = createMic();
+		AudioCapture capture;
+		capture.follow(mic);
+		HeldCallback callback(mic);
+		std::thread sending([source = mic.Get()] { AudioFeed(source).push(); });
+		REQUIRE(waitFor([&] { return callback.running(); }, 20s));
+
+		// The callback under way keeps stop() inside libobs, which is using the source.
+		std::future<void> stopped = startCall([&] { capture.stop(); });
+		os_sleep_ms(20);
+		std::future<void> ended = startCall([source = mic.Get()] { signalDestroy(source); });
+		const bool waited = ended.wait_for(200ms) == std::future_status::timeout;
+		// One that came before stop() got that far left it nothing to wait for, and says
+		// nothing about this.
+		early = !waited && stopped.wait_for(20s) == std::future_status::ready;
+		CHECK((waited || early));
+		callback.release();
+		sending.join();
+		stopped.get();
+		ended.get();
+
+		// The real one, which the capture no longer listens to.
+		mic = nullptr;
+		obs_wait_for_destroy_queue();
+	}
+	CHECK_FALSE(early);
 }
 
 TEST_CASE_METHOD(ObsFixture, "nothing is kept for a source left once it is destroyed", "[obs][audio]")

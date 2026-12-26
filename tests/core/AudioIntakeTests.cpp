@@ -287,31 +287,41 @@ TEST_CASE("The clock is told of the captured packets without frames too")
 
 TEST_CASE("Draining captured audio ends even if more keeps coming")
 {
+	constexpr uint64_t kFull = RawAudioRing::kPacketCapacity;
 	AudioIntake intake(kStereo);
-	std::atomic<bool> drained{false};
+	// A packet got in while a drain still had some of the first ones to take. One that did not
+	// stop there would take it too, and end only because the writer sends no more after it.
+	std::atomic<bool> cameIn{false};
+	std::atomic<bool> done{false};
 	std::thread writer([&] {
 		Source source(intake.ring());
-		while (!drained.load()) {
+		while (!cameIn && !done) {
+			const uint64_t lost = intake.ring().losses().packets;
 			source.sendWithoutFrames();
+			cameIn = intake.ring().losses().packets == lost && intake.stats().packets % kFull != 0;
 		}
 	});
-	// Until the ring is full and more is on its way.
-	while (intake.ring().losses().packets == 0) {
-		std::this_thread::yield();
+	// On a busy machine the writer can be off the CPU for a whole drain, which then says
+	// nothing.
+	uint64_t taken = kFull;
+	for (int round = 0; round < 10'000 && taken == kFull; ++round) {
+		// The first loss can be of a packet that found the ring full before the last drain
+		// and is counted only now. After the second the ring is full.
+		const uint64_t lost = intake.ring().losses().packets;
+		while (!cameIn && intake.ring().losses().packets < lost + 2) {
+			std::this_thread::yield();
+		}
+		if (cameIn) {
+			break;
+		}
+		const uint64_t before = intake.stats().packets;
+		intake.drain();
+		taken = intake.stats().packets - before;
 	}
-	std::thread guard([&] {
-		// Ends a drain that would go on for as long as the writer does.
-		for (int i = 0; i < 500 && !drained.load(); ++i) {
-			std::this_thread::sleep_for(10ms);
-		}
-		drained.store(true);
-	});
-	intake.drain();
-	const uint64_t taken = intake.stats().packets;
-	drained.store(true);
+	done = true;
 	writer.join();
-	guard.join();
-	CHECK(taken == RawAudioRing::kPacketCapacity);
+	REQUIRE(taken == kFull);
+	CHECK(cameIn);
 }
 
 TEST_CASE("Taking in captured audio allocates nothing and cannot throw")
