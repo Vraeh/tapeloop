@@ -7,6 +7,7 @@
 
 #include <obs.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -18,8 +19,7 @@ CanvasSize mainCanvas();
 // What a replay goes on air as: a private scene, never in OBS's scene list, holding the
 // replay fitted to the canvas and, above it, the visible overlays in their order. The
 // overlays are values made at some canvas; they are placed at the main canvas when
-// applied. The UI thread only, but for the signal of a removed source, which leaves the
-// work to the UI thread.
+// applied. The UI thread only, but for the signal of a removed source and what it queues.
 class Composition {
 public:
 	// Shows this source, which outlives the composition, as the replay. Without one there
@@ -45,16 +45,6 @@ public:
 	void destroy();
 
 private:
-	struct Task {
-		std::weak_ptr<int> alive;
-		Composition *composition = nullptr;
-	};
-
-	// Drops the overlays whose source OBS removed, which a scene only does itself while it
-	// renders: off air, it would hold them through a scene collection switch.
-	void prune();
-
-	static void runTask(void *param) noexcept;
 	static void handleSourceRemove(void *data, calldata_t *call) noexcept;
 
 	obs_scene_t *scene_ = nullptr;
@@ -67,7 +57,9 @@ private:
 	CanvasSize placedAt_{0, 0};
 	// Whether each visible overlay's source was found when the scene was built.
 	std::vector<bool> found_;
-	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
+	// Set once an overlay was dropped because OBS removed its source, by a task that may
+	// outlive the composition.
+	std::shared_ptr<std::atomic<bool>> dropped_ = std::make_shared<std::atomic<bool>>(false);
 };
 
 } // namespace tapeloop::obs

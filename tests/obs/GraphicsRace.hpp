@@ -52,6 +52,60 @@ private:
 	uint64_t draws_ = 0;
 };
 
+// A draw that drops the last reference to a source, for which libobs takes the lock of its
+// list of sources, as a source of the user's may do while it draws. Either of its source,
+// where a scene that shows it has its own lock too, or a draw callback of the main canvas.
+class DroppingDraw {
+public:
+	// Registers the type of its source, so it must outlive libobs's use of that. One at a
+	// time.
+	DroppingDraw();
+	~DroppingDraw();
+
+	DroppingDraw(const DroppingDraw &) = delete;
+	DroppingDraw &operator=(const DroppingDraw &) = delete;
+	DroppingDraw(DroppingDraw &&) = delete;
+	DroppingDraw &operator=(DroppingDraw &&) = delete;
+
+	OBSSourceAutoRelease createSource();
+	// The signature of a draw callback; the parameter is the DroppingDraw.
+	static void draw(void *param, uint32_t, uint32_t) noexcept;
+
+	// Holds the graphics thread in the next draw until drop(), and returns once it is there.
+	void hold();
+	// Lets that draw drop the reference and go on.
+	void drop();
+
+private:
+	enum class Step { Idle, Asked, Held, Dropping };
+
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	Step step_ = Step::Idle;
+	OBSSourceAutoRelease last_;
+};
+
+// Keeps libobs from running what is queued for the thread that destroys sources, from the
+// call until it goes.
+class HeldDestroyQueue {
+public:
+	HeldDestroyQueue();
+	~HeldDestroyQueue();
+
+	HeldDestroyQueue(const HeldDestroyQueue &) = delete;
+	HeldDestroyQueue &operator=(const HeldDestroyQueue &) = delete;
+	HeldDestroyQueue(HeldDestroyQueue &&) = delete;
+	HeldDestroyQueue &operator=(HeldDestroyQueue &&) = delete;
+
+private:
+	static void wait(void *param) noexcept;
+
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	bool held_ = true;
+	bool done_ = false;
+};
+
 // Ends the process, as a failure and with a message, when a step takes far longer than it
 // can: threads that wait for each other inside libobs cannot be stopped, and neither can
 // libobs be shut down around them.

@@ -39,6 +39,8 @@ using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::obs::registerReplayView;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::DroppingDraw;
+using tapeloop::test::HeldDestroyQueue;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::SlowDraw;
@@ -312,7 +314,6 @@ TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS removes is let go of",
 		 "[obs][composition]")
 {
-	const UiTasks ui;
 	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease faded = createTestPattern(64, 64, "Faded");
@@ -329,10 +330,10 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS rem
 
 	obs_source_remove(faded);
 	faded = nullptr;
-	UiTasks::run();
-	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
-	// The source of its own lets go of it as libobs destroys that.
+	// As OBS waits before it looks for what a collection left behind. The source of its own
+	// lets go of it as libobs destroys that.
 	obs_wait_for_destroy_queue();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
 	CHECK(obs_weak_source_expired(weak));
 }
 
@@ -375,7 +376,6 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 
 TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of", "[obs][composition]")
 {
-	const UiTasks ui;
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease kept = createTestPattern(64, 64, "Kept");
 	OBSSourceAutoRelease removed = createTestPattern(64, 64, "Removed");
@@ -391,16 +391,62 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of",
 
 	obs_source_remove(removed);
 	removed = nullptr;
-	UiTasks::run();
+	obs_wait_for_destroy_queue();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, kept});
 	CHECK(obs_weak_source_expired(weak));
 	// The model keeps it, for the next save to drop.
 	CHECK(composition.overlays() == overlays);
 }
 
+TEST_CASE_METHOD(ObsFixture, "an overlay whose removed source is back shows again", "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.items = {overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	REQUIRE(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+
+	obs_source_remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	// As OBS brings it back when its removal is undone, with the UUID it had.
+	logo = obs_load_source(saved);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a removed source is let go of",
+		 "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSWeakSourceAutoRelease weakReplay = obs_source_get_weak_source(replay);
+	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
+	{
+		const HeldDestroyQueue held;
+		Composition composition(replay);
+		OverlaySettings overlays;
+		overlays.items = {overlayOf(logo)};
+		composition.setOverlays(overlays);
+		composition.apply();
+		obs_source_remove(logo);
+		// Nothing is let go of while OBS says it removes the source.
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+		composition.destroy();
+	}
+	obs_wait_for_destroy_queue();
+	replay = nullptr;
+	logo = nullptr;
+	CHECK(obs_weak_source_expired(weakReplay));
+	CHECK(obs_weak_source_expired(weakLogo));
+}
+
 TEST_CASE_METHOD(ObsFixture, "a destroyed composition lets go of the replay and every overlay", "[obs][composition]")
 {
-	const UiTasks ui;
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
 	OBSWeakSourceAutoRelease weakReplay = obs_source_get_weak_source(replay);
@@ -421,7 +467,7 @@ TEST_CASE_METHOD(ObsFixture, "a destroyed composition lets go of the replay and 
 	// Nothing is left to do for a source removed later.
 	OBSSourceAutoRelease other = createTestPattern(64, 64, "Other");
 	obs_source_remove(other);
-	CHECK(UiTasks::run() == 0);
+	obs_wait_for_destroy_queue();
 	composition.apply();
 	CHECK(composition.source() == nullptr);
 }
@@ -808,7 +854,6 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose source is removed goes while the 
 		 "[obs][composition]")
 {
 	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
-	const UiTasks tasks;
 	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
 	Composition composition(replay);
@@ -827,7 +872,73 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose source is removed goes while the 
 		program.waitForFrame();
 		watchdog.step("removing the source of the overlay");
 		obs_source_remove(board.source());
+		obs_wait_for_destroy_queue();
 		CHECK(itemsOf(composition.source()).size() == 1);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay goes when OBS removes its source with its list of sources locked",
+		 "[obs][composition]")
+{
+	REQUIRE(ObsFixture::resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	// OBS runs a task that its UI thread queues for itself at once.
+	const UiTasks tasks;
+	DroppingDraw dropping;
+	const OBSSourceAutoRelease replay = dropping.createSource();
+	REQUIRE(replay);
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(logo);
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(logo)};
+	// Drawn through a texture, which the graphics thread's lock guards.
+	overlays.items[0].crop = {1, 2, 3, 4};
+	Composition composition(replay);
+	Watchdog watchdog;
+	watchdog.step("showing the overlay");
+
+	const auto removeInTheList = [&] {
+		watchdog.step("holding a draw");
+		dropping.hold();
+		watchdog.step("removing the source of the overlay");
+		struct Removal {
+			DroppingDraw &dropping;
+			obs_source_t *source;
+		} removal{dropping, logo};
+		obs_enum_sources(
+			[](void *param, obs_source_t *source) {
+				auto &removing = *static_cast<Removal *>(param);
+				if (source == removing.source) {
+					// Which now waits for the list, and has all it has until then.
+					removing.dropping.drop();
+					obs_source_remove(source);
+				}
+				return true;
+			},
+			&removal);
+		logo = nullptr;
+		obs_wait_for_destroy_queue();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
+		CHECK(obs_weak_source_expired(weak));
+	};
+
+	SECTION("while the composition is drawn")
+	{
+		composition.setOverlays(overlays);
+		composition.apply();
+		SlowProgram program(composition.source());
+		program.waitForFrame();
+		removeInTheList();
+	}
+	SECTION("while something else is drawn")
+	{
+		composition.setOverlays(overlays);
+		composition.apply();
+		SlowProgram program(composition.source());
+		program.waitForFrame();
+		obs_add_main_render_callback(DroppingDraw::draw, &dropping);
+		removeInTheList();
+		obs_remove_main_render_callback(DroppingDraw::draw, &dropping);
 	}
 }
 
