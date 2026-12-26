@@ -24,6 +24,17 @@ void SourceBuffer::push(const EncodedPacket &packet)
 	std::optional<GopBuffers> released;
 	std::lock_guard lock(mutex_);
 
+	// A keyframe is refused too: a GOP that starts with it could not be read back either.
+	if (!validPacketTiming(packet.pts, packet.dts)) {
+		if (synced_) {
+			++discontinuities_;
+			synced_ = false;
+			sealLocked();
+		}
+		++droppedBeforeKeyframe_;
+		return;
+	}
+
 	if (synced_ && (packet.time <= lastTime_ || packet.dts < lastDts_)) {
 		++discontinuities_;
 		synced_ = false;

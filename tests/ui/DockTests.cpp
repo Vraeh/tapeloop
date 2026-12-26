@@ -1266,6 +1266,10 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 	dock.refresh();
 	CHECK(child<QLabel>(dock, "airStatus")->text() ==
 	      localeText()("Dock.Air.IntroMissing").arg("intro" + mark + ".mp4"));
+	backend.introUnplayable = std::exchange(backend.introMissing, {});
+	dock.refresh();
+	CHECK(child<QLabel>(dock, "airStatus")->text() ==
+	      localeText()("Dock.Air.IntroUnplayable").arg("intro" + mark + ".mp4"));
 }
 
 namespace {
@@ -1350,6 +1354,7 @@ TEST_CASE("a long folder or file name does not widen the dock")
 	}
 	backend.exportList.clear();
 	backend.introMissing = "/videos/" + longName + ".mp4";
+	backend.outroUnplayable = "/videos/" + longName + ".mp4";
 	dock.refresh();
 	REQUIRE(child<QLabel>(dock, "airStatus")->isVisible());
 	CHECK(dock.minimumSizeHint().width() == width);
@@ -3020,7 +3025,7 @@ TEST_CASE("the dock says why a replay did not go on air")
 	backend.refusal = AirRefusal::CannotPlay;
 	dock.refresh();
 	CHECK(status->isVisible());
-	CHECK(status->text() == "That replay has no shown source that can play, so it did not go on air.");
+	CHECK(status->text() == "That replay has no shown source that can play, so it was not shown.");
 
 	backend.refusal = AirRefusal::AlreadyOnAir;
 	dock.refresh();
@@ -3112,6 +3117,44 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	CHECK(status->text() == outro);
 
 	backend.outroMissing.clear();
+	dock.refresh();
+	CHECK_FALSE(status->isVisible());
+	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says which intro or outro could not be played")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *status = child<QLabel>(dock, "airStatus");
+	const QString busy = localeText()("Dock.Air.ChannelBusy");
+	const QString missing = localeText()("Dock.Air.OutroMissing").arg("outro.mp4");
+	const QString intro = localeText()("Dock.Air.IntroUnplayable").arg("<b>intro.mp4");
+	const QString outro = localeText()("Dock.Air.OutroUnplayable").arg("outro.mp4");
+
+	backend.introUnplayable = "/videos/<b>intro.mp4";
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == intro);
+
+	backend.refusal = AirRefusal::ChannelBusy;
+	backend.outroMissing = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == busy + "\n" + missing + "\n" + intro);
+
+	backend.refusal = AirRefusal::None;
+	backend.outroMissing.clear();
+	backend.outroUnplayable = "/videos/outro.mp4";
+	dock.refresh();
+	CHECK(status->text() == intro + "\n" + outro);
+
+	backend.introUnplayable.clear();
+	dock.refresh();
+	CHECK(status->text() == outro);
+
+	backend.outroUnplayable.clear();
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());

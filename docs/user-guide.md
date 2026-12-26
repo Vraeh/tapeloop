@@ -305,14 +305,21 @@ with a length of 50 to 20000 ms, 300 by default. Steps in between are cuts. A pi
 transition that is no longer in OBS shows as "(not found)" in the list.
 
 When an intro or outro file is missing, replays go on air without it and the dock says
-so. A file that is there but cannot be played is not detected: a video leaves the
-program showing for up to 5 seconds, before the replay or before going back to live,
-and an image does the same for its time. Check a new file by putting a replay on air
-before the match. These settings are saved with the scene collection.
+so. A video that is there but cannot be played leaves the program showing for up to 5
+seconds, or for its whole length when OBS can read that, before the replay or before
+going back to live. The dock says so once that has happened. An image that cannot be
+shown does the same for its time, and nothing tells you. Check a new file by putting a
+replay on air before the match. These settings are saved with the scene collection.
 
 Once a missing file is back, save the on-air settings again to use it from the next
 replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
 the first replay after the file is back may still go without it.
+
+A video that could not be played is opened again for the next replay, so a file you fixed
+needs nothing else. A replay put on air while the last one is still going back to live
+does not open it again; the one after does. A file that was only slow to open is kept,
+and plays once it is ready. The dock stops naming a video once it plays, or when you pick
+another.
 
 ## Export
 

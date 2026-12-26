@@ -222,6 +222,10 @@ keyframes, the UI thread's poll evicts by age instead, down to an empty buffer. 
 GOPs keep about the same size, adding a packet to the builder allocates nothing; each
 finished GOP is copied into a new Gop of exactly its size.
 
+The buffer refuses the packets that the reader of replay files would refuse for their
+`pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
+the next keyframe. Otherwise a replay could play from the buffer and not from disk.
+
 ### The memory budget
 
 All buffers share one budget, by default a quarter of physical memory, which the user
@@ -382,8 +386,12 @@ before, and the way back to live goes through the "Back to live" transition. The
 transitions are private copies of the ones the user picked, made ahead of their first
 use. The intro and outro are private media or image sources, made once the store has
 found their files. A replay never waits for that: it goes on air without a part whose
-file is missing or still being looked for. If another source takes the channel, the
-composition leaves it and goes off air.
+file is missing or still being looked for. A video that had its time on air without showing
+a picture is reported to the dock. If OBS gave up on its file, or found no picture in it,
+the source is made again for the next replay, since OBS opens a file only when its source
+is made. One still opening, or that opened too late, is kept: made again, it would start
+over each time. The store looks for its file again too, so one deleted since counts as
+missing. If another source takes the channel, the composition leaves it and goes off air.
 
 What the sequence answers, all on the UI thread:
 

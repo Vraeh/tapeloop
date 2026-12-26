@@ -707,7 +707,7 @@ void CaptureManager::takeStoreResults()
 			     result.written->gopsAppended, result.written->gopsShared);
 			if (!result.written->warning.empty()) {
 				blog(LOG_WARNING,
-				     "[tapeloop] Replay %llu was saved, but its new folder may not survive a power loss: %s",
+				     "[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s",
 				     static_cast<unsigned long long>(id), result.written->warning.c_str());
 			}
 			// Tags given while it was being written were not in the capture.

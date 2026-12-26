@@ -3,6 +3,7 @@
 
 #include "core/ReplayWriter.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayNames.hpp"
 
@@ -52,6 +53,31 @@ std::string describe(std::string_view what, const std::filesystem::path &path, c
 	text += ": ";
 	text += error.message();
 	return text;
+}
+
+// Adds the folder that could not be flushed to the warning of a replay. The replay may
+// have its name already, so running out of memory here must not fail it.
+void addWarning(std::string &warning, const std::filesystem::path &folder, const std::error_code &error) noexcept
+{
+	try {
+		std::string longer = warning;
+		if (!longer.empty()) {
+			longer += "; ";
+		}
+		longer += describe("cannot flush the directory", folder, error);
+		warning = std::move(longer);
+	} catch (...) {
+		if (warning.empty()) {
+			// Short enough for the string's own buffer, so it needs no memory.
+			warning = "out of memory";
+		}
+	}
+}
+
+// Whether the path is the folder or, as it is spelled, somewhere inside it.
+bool isInside(const std::filesystem::path &path, const std::filesystem::path &folder)
+{
+	return std::mismatch(folder.begin(), folder.end(), path.begin(), path.end()).first == folder.end();
 }
 
 std::vector<std::filesystem::path> listDirectory(const std::filesystem::path &directory,
@@ -256,6 +282,9 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 	}
 	if (capture.folder != folder_) {
 		sources_.clear();
+		std::erase_if(unflushed_, [&capture](const std::filesystem::path &folder) {
+			return !isInside(capture.folder, folder);
+		});
 		folder_ = capture.folder;
 		broadcast_ = newReplayId();
 	}
@@ -273,7 +302,7 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 		}
 		flushSegments();
 		written.bytesAppended = appended_;
-		written.manifest = publishManifest(capture.stem, encodeManifest(written.index, capture.tags));
+		publishManifest(capture.stem, encodeManifest(written.index, capture.tags), written);
 	} catch (...) {
 		// What is on disk of these sources may be half written or not durable: later
 		// captures start over in new segments.
@@ -285,6 +314,11 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 		batchGops_.clear();
 		throw;
 	}
+	// A later capture reaches back at most the longest buffer from its own moment, which
+	// is after this one's start. Measuring from the start rather than the end keeps GOPs a
+	// little longer than that: one kept too long costs a few bytes, one forgotten too early
+	// a second copy on the disk.
+	forgetGopsBefore(saturatingSub(capture.start, kMaxBufferLength));
 	return written;
 }
 
@@ -312,31 +346,38 @@ void ReplayWriter::writeTags(const std::filesystem::path &manifest, std::span<co
 std::string ReplayWriter::prepareFolder()
 {
 	const std::filesystem::path data = folder_ / pathFromUtf8(kDataFolder);
-	if (std::filesystem::is_directory(data)) {
-		return {};
-	}
 	// Each directory made is a new entry of its parent, up to the first one that existed:
 	// the recording folder itself when the base folder is new.
-	std::vector<std::filesystem::path> made;
-	for (std::filesystem::path level = data; level.has_relative_path() && !std::filesystem::exists(level);
-	     level = level.parent_path()) {
-		made.push_back(level);
+	std::vector<std::filesystem::path> gaining;
+	if (!std::filesystem::is_directory(data)) {
+		for (std::filesystem::path level = data; level.has_relative_path() && !std::filesystem::exists(level);
+		     level = level.parent_path()) {
+			gaining.push_back(level.parent_path());
+		}
+		for (const std::filesystem::path &folder : gaining) {
+			if (std::find(unflushed_.begin(), unflushed_.end(), folder) == unflushed_.end()) {
+				unflushed_.push_back(folder);
+			}
+		}
+		std::filesystem::create_directories(data);
 	}
-	std::filesystem::create_directories(data);
 	std::string warning;
-	for (const std::filesystem::path &level : made) {
-		const std::filesystem::path parent = level.parent_path();
+	for (auto folder = unflushed_.begin(); folder != unflushed_.end();) {
+		const std::filesystem::path directory = folder->empty() ? std::filesystem::path(".") : *folder;
 		try {
-			syncDirectory(parent.empty() ? std::filesystem::path(".") : parent);
+			syncDirectory(directory);
+			folder = unflushed_.erase(folder);
 		} catch (const std::system_error &error) {
 			// The folder that existed is the user's, who may let Tapeloop write into it but
 			// not read it, and then it cannot be opened to flush it.
 			const bool refused = error.code() == std::errc::permission_denied ||
 					     error.code() == std::errc::operation_not_permitted;
-			if (&level != &made.back() || !refused) {
+			const bool gained = std::find(gaining.begin(), gaining.end(), *folder) != gaining.end();
+			if (gained && (*folder != gaining.back() || !refused)) {
 				throw;
 			}
-			warning = error.what();
+			addWarning(warning, directory, error.code());
+			++folder;
 		}
 	}
 	return warning;
@@ -497,12 +538,22 @@ void ReplayWriter::flushSegments()
 	}
 }
 
-std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std::span<const uint8_t> bytes)
+// Of every source, since one that is no longer captured never comes back here by itself.
+// GOPs from after the time stay, however far ahead: a capture written out of order can
+// still hold them, and after a clock that went back they go once it has caught up.
+void ReplayWriter::forgetGopsBefore(Nanoseconds time)
+{
+	for (auto &[key, state] : sources_) {
+		std::erase_if(state.written, [time](const auto &gop) { return gop.first.firstTime < time; });
+	}
+}
+
+void ReplayWriter::publishManifest(const std::string &stem, std::span<const uint8_t> bytes, WrittenReplay &written)
 {
 	for (int number = 1; number <= kMaxNameTries; ++number) {
 		const std::string suffix = number > 1 ? " (" + std::to_string(number) + ")" : std::string();
 		const std::string name = safeFileName(stem, kMaxFileNameBytes - suffix.size()) + suffix;
-		const std::filesystem::path manifest = folder_ / pathFromUtf8(name + std::string(kManifestExtension));
+		std::filesystem::path manifest = folder_ / pathFromUtf8(name + std::string(kManifestExtension));
 		const std::filesystem::path part = folder_ / pathFromUtf8(name + std::string(kPartExtension));
 		if (nameTaken(manifest) || nameTaken(part)) {
 			continue;
@@ -526,8 +577,16 @@ std::filesystem::path ReplayWriter::publishManifest(const std::string &stem, std
 			file.writeAt(0, bytes);
 			file.flush();
 			file.close();
-			if (renameIfFree(part, manifest)) {
-				return manifest;
+			std::error_code flushError;
+			const RenameResult renamed = renameIfFree(part, manifest, &flushError);
+			if (renamed != RenameResult::NameTaken) {
+				// Moved, since a copy could run out of memory and fail a replay that is
+				// published.
+				written.manifest = std::move(manifest);
+				if (renamed == RenameResult::NotDurable) {
+					addWarning(written.warning, folder_, flushError);
+				}
+				return;
 			}
 		} catch (...) {
 			std::error_code ignored;
@@ -648,6 +707,15 @@ bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &ind
 }
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
+size_t ReplayWriter::knownGops() const noexcept
+{
+	size_t count = 0;
+	for (const auto &[key, state] : sources_) {
+		count += state.written.size();
+	}
+	return count;
+}
+
 size_t segmentLookups() noexcept
 {
 	return lookupCount().load(std::memory_order_relaxed);
