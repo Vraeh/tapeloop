@@ -329,6 +329,8 @@ TEST_CASE("the FFmpeg decoder runs two frame threads on the CPU", "[decode]")
 	const RecordedRun hevc = loadRecordedRun(kHevcPattern);
 	FFmpegDecoder decoder;
 	CHECK(decoder.frameThreads() == 0);
+	// Nothing is open yet, so there is nothing to start over.
+	decoder.reset();
 	REQUIRE(decoder.open(VideoCodec::Hevc, hevc.config) == DecodeStatus::Ok);
 	CHECK(decoder.frameThreads() == 2);
 	REQUIRE(decoder.open(VideoCodec::H264, {}) == DecodeStatus::Ok);
@@ -825,6 +827,19 @@ TEST_CASE("the FFmpeg decoder refuses a larger picture after the frames before i
 	REQUIRE(sendAndDrain(decoder, keyframe, 3, frame) == DecodeStatus::Ok);
 	CHECK(frame.pts == 3);
 	CHECK(decoder.receive(frame) == DecodeStatus::Drained);
+}
+
+TEST_CASE("the FFmpeg decoder on one thread refuses a larger picture in the call that met it", "[decode]")
+{
+	// Two pictures in one packet. FFmpeg decodes the second and takes the packet as good,
+	// and told by a later call, the refusal would be put down to another packet.
+	const H264Picture small = flatH264Picture(20, 12);
+	std::vector<uint8_t> packet = withConfig(flatH264Picture(512, 271));
+	const std::vector<uint8_t> last = withConfig(small);
+	packet.insert(packet.end(), last.begin(), last.end());
+	FFmpegDecoder decoder({.adapterLuid = std::nullopt, .threads = 1});
+	REQUIRE(decoder.open(VideoCodec::H264, small.config) == DecodeStatus::Ok);
+	CHECK(decoder.send(packet, 0, 0) == DecodeStatus::Unsupported);
 }
 
 TEST_CASE("the FFmpeg decoder takes pictures up to 8K and refuses larger ones", "[decode]")

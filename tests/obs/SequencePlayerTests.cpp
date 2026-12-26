@@ -1868,6 +1868,19 @@ TEST_CASE_METHOD(ObsFixture, "a sequence leaves out what has nothing to play", "
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a source with two frames is enough to go on air", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	const Gops gops = makeGops(1);
+	const tapeloop::Clip clip(gops, gops.front()->startTime(), gops.front()->packets()[1].time);
+	const uint64_t shortest =
+		setup.library.addCaptured(captureOf("unused", {{"a", "Camera a", clip}}), "Broadcast");
+	REQUIRE(shortest != 0);
+	CHECK(setup.sequence->putOnAir(shortest));
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(setup.sequence->replaySources().size() == 1);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay that did not go on air says why until the next try", "[obs][sequence][air]")
 {
 	AirSetup setup;
@@ -4635,6 +4648,8 @@ TEST_CASE_METHOD(ObsFixture, "a video intro that failed as it was made is made a
 	setup.putOnAir();
 	CHECK(setup.intro() != first);
 	CHECK(setup.unplayable() == setup.air.intro.path);
+	// Its file is there, even if it cannot be played.
+	CHECK(setup.sequence->air().missingIntro().empty());
 }
 
 TEST_CASE_METHOD(ObsFixture, "a video intro that ended with nothing decoded is made again for the next replay",

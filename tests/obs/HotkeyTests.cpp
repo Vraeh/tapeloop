@@ -401,10 +401,16 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	press(HotkeyAction::PreviousFrame);
 	CHECK(waitFor([&] { return sequence->player()->state().frame == frame; }, std::chrono::seconds(10)));
 
-	// A scrub lasts while its key is held.
+	// A scrub lasts while its key is held, and goes the way its key says.
 	hold(HotkeyAction::ScrubForward, true);
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.scrubbing; }));
+	CHECK(waitFor([&] { return sequence->player()->state().frame > frame; }, std::chrono::seconds(10)));
 	hold(HotkeyAction::ScrubForward, false);
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return !state.scrubbing; }));
+	const size_t scrubbed = sequence->player()->state().frame;
+	hold(HotkeyAction::ScrubBackward, true);
+	CHECK(waitFor([&] { return sequence->player()->state().frame < scrubbed; }, std::chrono::seconds(10)));
+	hold(HotkeyAction::ScrubBackward, false);
 	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return !state.scrubbing; }));
 
 	// The only source skipped, the replay is over.

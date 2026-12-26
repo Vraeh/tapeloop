@@ -1245,6 +1245,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay player keeps the last of the seeks given 
 		player.pause();
 		player.pause();
 		CHECK(ignored.lines == 1);
+		// Nothing was ignored before it.
+		CHECK_FALSE(ignored.lastHolds("more times"));
 		player.tick(0ns);
 		PlayerState state = player.state();
 		CHECK(state.frame == 30);
@@ -1529,6 +1531,30 @@ TEST_CASE_METHOD(ObsFixture, "a paused replay player shows its frame once the fr
 	CHECK(meter.reads == reads);
 	CHECK(said.lines == 2);
 	CHECK(said.lastHolds("is damaged"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the log says how often a replay could not be read since it last did", "[obs][player]")
+{
+	const Clip clip = captureClip(2);
+	LogCounter said("[tapeloop] %s: %s");
+	ReadMeter meter;
+	meter.gone = true;
+	ReplayPlayer player(makeDecoder, {}, nullptr, handClock());
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, meter)));
+	player.tick(0ns);
+	CHECK(player.decodeNext());
+	CHECK(said.lines == 1);
+	CHECK_FALSE(said.lastHolds("more times"));
+	for (int i = 0; i < 2; ++i) {
+		testTime += kGopRetryInterval;
+		CHECK(player.decodeNext());
+	}
+	CHECK(said.lines == 1);
+	testTime += 1min;
+	CHECK(player.decodeNext());
+	REQUIRE(meter.reads == 4);
+	CHECK(said.lines == 2);
+	CHECK(said.lastHolds("failed 2 more times since this was last said"));
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay that is never saved is said to be so in the log", "[obs][player]")
