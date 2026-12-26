@@ -30,8 +30,11 @@ namespace tapeloop {
 //   little for a tick of 1024 frames, what is left of it and all that is appended after it
 //   play up to a tick later. The start of the buffer shows it when the next packet comes,
 //   and the audio is timed right from there on, but what was given out before and had not
-//   played yet keeps its earlier time. If less than a sample was missing, it can go unseen
-//   until the next time.
+//   played yet keeps its earlier time.
+// - That it ran short by less than half a sample. The audio is up to a tick early for as long
+//   as the packets keep coming in time. If it was in the tick the buffer started in, the next
+//   time it runs short counts as a whole tick, and the audio is late by the part before the
+//   start until a packet is placed by its own time.
 // - A tick between libobs taking the packet and the callback reading the start of the buffer.
 //   It is rare, and matters only to a packet that came just in time: the audio is then given
 //   a tick late until the buffer runs short or starts again. If that packet started the
@@ -39,6 +42,17 @@ namespace tapeloop {
 //   packet is placed by its own time.
 // - How late the buffer already was when the clock starts on a source that was running. The
 //   audio can be about a tick off, early or late, until a packet is placed by its own time.
+// - Whether the buffer starts with a packet or a tick ended there by chance, within 0.1 ms, or
+//   2 ms if no end of a tick was seen yet. A source on another clock can then take a
+//   correction that libobs did not take, or miss one, and is off by how late the packet was
+//   from there on.
+// - A correction taken again, as libobs does at the maximum audio buffering, that puts the
+//   audio less than three ticks past the end of the last while no end of a tick was seen yet.
+//   It is missed, and the audio is off by as long as the packets were held up, 0.2 s in a
+//   stall of 0.2 s, until it is taken once more.
+// - Audio that libobs leaves out: of a source on "Monitor Only", and past the 1000 ticks that a
+//   buffer holds, 21 s at 48 kHz. It gets a time but never plays, and what comes after it can
+//   be off until a packet is placed by its own time.
 // - Without the start of the buffer, none of what the audio thread does: that the buffer ran
 //   short, a tick each time and adding up until a packet is placed by its own time; that the
 //   buffer of a source that stopped was emptied, so the next packet is placed by its own time
@@ -76,6 +90,7 @@ private:
 	};
 	Placement followTimestamps(const CapturedAudio &packet, bool first) noexcept;
 	void followBuffer(const CapturedAudio &packet, bool first, Placement &placement) noexcept;
+	bool keepsCorrection(const CapturedAudio &packet, uint64_t position) const noexcept;
 	bool startsBuffer(const CapturedAudio &packet, Nanoseconds place) const noexcept;
 	void followUnderruns(const CapturedAudio &packet) noexcept;
 	Nanoseconds audioEnd() const noexcept;

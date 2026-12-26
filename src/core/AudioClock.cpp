@@ -18,6 +18,8 @@ constexpr uint64_t kTickFrames = 1024;
 // How far from its expected place the start of the buffer can be: the delay of the resampler,
 // and the time between libobs reading the clock and the callback doing it.
 constexpr Nanoseconds kPlaceSlack{2'000'000};
+// The part of it that is the time between the two reads, with room to spare.
+constexpr Nanoseconds kReadSlack{100'000};
 
 constexpr uint64_t distance(uint64_t a, uint64_t b) noexcept
 {
@@ -30,6 +32,16 @@ Nanoseconds onClock(uint64_t place, Nanoseconds clock) noexcept
 {
 	const uint64_t sinceClock = place - static_cast<uint64_t>(clock.count());
 	return saturatingAdd(clock, Nanoseconds{static_cast<int64_t>(sinceClock)});
+}
+
+// Whether two places are a whole number of ticks apart, give or take the rounding. Counted in
+// frames, because the rounding of one tick adds up to more than a sample in some minutes.
+bool wholeTicksApart(Nanoseconds a, Nanoseconds b, uint32_t rate) noexcept
+{
+	const Nanoseconds apart = std::chrono::abs(saturatingSub(a, b));
+	const Nanoseconds tick = framesToTime(kTickFrames, rate);
+	const auto ticks = static_cast<uint64_t>(saturatingAdd(apart, tick / 2) / tick);
+	return std::chrono::abs(apart - framesToTime(ticks * kTickFrames, rate)) <= framesToTime(1, rate);
 }
 
 } // namespace
@@ -108,10 +120,13 @@ AudioClock::Placement AudioClock::followTimestamps(const CapturedAudio &packet, 
 	const bool usesObsClock = distance(packet.rawTime, arrival) < kJump;
 	const bool jumped = expectedRaw_ != 0 && !usesObsClock && distance(expectedRaw_, packet.rawTime) > kJump;
 	const bool restarted = jumped && startsBuffer(packet, packet.arrival);
+	const bool snaps = expectedRaw_ != 0 && distance(expectedRaw_, packet.rawTime) < kSnap;
+	const uint64_t snapped = snaps ? expectedRaw_ : packet.rawTime;
 	// At the maximum audio buffering libobs can drop the audio of a source and take its
-	// correction again, as on the first packet.
+	// correction again, as on the first packet. A jump always has it taken again.
 	const bool fresh = first || (!usesObsClock && !restarted &&
-				     startsBuffer(packet, saturatingAdd(packet.arrival, packet.syncOffset)));
+				     startsBuffer(packet, saturatingAdd(packet.arrival, packet.syncOffset)) &&
+				     (jumped || !keepsCorrection(packet, snapped + adjust_)));
 	if (usesObsClock) {
 		adjust_ = 0;
 	} else if (fresh) {
@@ -126,8 +141,8 @@ AudioClock::Placement AudioClock::followTimestamps(const CapturedAudio &packet, 
 			adjust_ = arrival - raw;
 			expectedPlace_ = arrival;
 			placement.restarted = true;
-		} else if (distance(expectedRaw_, raw) < kSnap) {
-			raw = expectedRaw_;
+		} else {
+			raw = snapped;
 		}
 	}
 	// The sum of rounded lengths drifts from the samples, but the program has the same
@@ -183,6 +198,16 @@ void AudioClock::followBuffer(const CapturedAudio &packet, bool first, Placement
 	}
 }
 
+// Whether the start of the buffer is closer to where the correction there was puts the packet,
+// at this position, than to where one taken from its arrival would.
+bool AudioClock::keepsCorrection(const CapturedAudio &packet, uint64_t position) const noexcept
+{
+	const Nanoseconds kept = onClock(position + static_cast<uint64_t>(packet.syncOffset.count()), packet.arrival);
+	const Nanoseconds taken = saturatingAdd(packet.arrival, packet.syncOffset);
+	return std::chrono::abs(saturatingSub(packet.bufferStart, kept)) <
+	       std::chrono::abs(saturatingSub(packet.bufferStart, taken));
+}
+
 // Whether the buffer starts with this packet, which would be placed there, and not where the
 // audio thread left it at the end of a tick.
 bool AudioClock::startsBuffer(const CapturedAudio &packet, Nanoseconds place) const noexcept
@@ -194,21 +219,23 @@ bool AudioClock::startsBuffer(const CapturedAudio &packet, Nanoseconds place) co
 	if (start == place) {
 		return true;
 	}
-	// Ticks follow each other without a gap, so all their ends are whole ticks apart. A
-	// buffer that still has audio is emptied before it starts three ticks after its end.
-	const Nanoseconds tick = framesToTime(kTickFrames, packet.format.sampleRate);
-	if (bufferStart_ != Nanoseconds{0} && start > bufferStart_ && start <= saturatingAdd(audioEnd(), 3 * tick)) {
+	const Nanoseconds off = std::chrono::abs(saturatingSub(start, place));
+	if (bufferStart_ != Nanoseconds{0} && start > bufferStart_) {
+		const uint32_t rate = packet.format.sampleRate;
+		const bool close = off <= kReadSlack;
+		// Audio left in the buffer keeps it from starting again for three ticks. One that
+		// ran out to the sample has none left, and libobs never starts it again: its start
+		// goes on with the ticks for as long as the source is silent.
+		const bool soon = start <= saturatingAdd(audioEnd(), 3 * framesToTime(kTickFrames, rate));
 		if (tickEnd_ == Nanoseconds{0}) {
-			return false;
-		}
-		const Nanoseconds sample = framesToTime(1, packet.format.sampleRate);
-		const Nanoseconds past = std::chrono::abs(start - tickEnd_) % tick;
-		if (past <= sample || past >= tick - sample) {
+			if (soon) {
+				return false;
+			}
+		} else if ((soon || !close) && wholeTicksApart(start, tickEnd_, rate)) {
 			return false;
 		}
 	}
-	const Nanoseconds off = saturatingSub(start, place);
-	return off >= -kPlaceSlack && off <= kPlaceSlack;
+	return off <= kPlaceSlack;
 }
 
 // A tick that finds too little in the buffer leaves it there and moves its start to the end of

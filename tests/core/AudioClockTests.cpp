@@ -1180,6 +1180,15 @@ TEST_CASE("The start of the buffer places its first packet within 2 ms")
 	CHECK(sender.send().time == kStart + kDelay + off + 2 * kLength + 100ms);
 }
 
+TEST_CASE("The first start of the buffer known can be that of a later packet")
+{
+	// libobs read the clock 30 us before the first packet got here.
+	Sender sender(kFarAhead);
+	sender.send();
+	sender.bufferStart = kStart + kDelay + kLength - 30us;
+	CHECK(sender.send().time == sender.bufferStart);
+}
+
 TEST_CASE("A buffer that starts over 2 ms from the first packet started before it")
 {
 	const Nanoseconds off = GENERATE(as<Nanoseconds>{}, -2'000'001ns, 2'000'001ns);
@@ -1193,7 +1202,8 @@ TEST_CASE("The end of a tick close to a packet's own place is not its start")
 	// The new offset waits, and with it the packet would start next to the end of the tick.
 	SECTION("Whole ticks after another")
 	{
-		const Nanoseconds rounding = GENERATE(as<Nanoseconds>{}, 0ns, 3ns, -3ns);
+		const Nanoseconds rounding = GENERATE(as<Nanoseconds>{}, 0ns, 20us, -20us);
+		const Nanoseconds past = GENERATE(as<Nanoseconds>{}, 50us, 500us);
 		Sender sender;
 		sender.bufferStart = kStart;
 		sender.send();
@@ -1201,7 +1211,7 @@ TEST_CASE("The end of a tick close to a packet's own place is not its start")
 		sender.bufferStart = kStart + kTick;
 		sender.send();
 		sender.bufferStart = kStart + 3 * kTick + rounding;
-		CHECK(sender.send(34ms + 500us).time == kStart + 3 * kLength + 2 * kTick);
+		CHECK(sender.send(34ms + past).time == kStart + 3 * kLength + 2 * kTick);
 	}
 	SECTION("The first one seen")
 	{
@@ -1211,6 +1221,149 @@ TEST_CASE("The end of a tick close to a packet's own place is not its start")
 		sender.bufferStart = kStart + kTick;
 		CHECK(sender.send(12ms).time == kStart + kLength + kTick);
 	}
+	SECTION("The first one seen, where a late offset would put the packet")
+	{
+		Sender sender(kFarAhead);
+		sender.bufferStart = kStart + kDelay;
+		sender.send();
+		sender.send();
+		sender.bufferStart += kTick;
+		sender.delay += kTick - 2 * kLength - 50us;
+		CHECK(sender.send().time == kStart + kDelay + 2 * kLength + kTick);
+	}
+}
+
+TEST_CASE("Audio left in the buffer keeps it from starting again for three ticks")
+{
+	Sender sender;
+	sender.format.sampleRate = GENERATE(as<uint32_t>{}, 44100, 48000, 96000);
+	const Nanoseconds tick = framesToTime(1024, sender.format.sampleRate);
+	const Nanoseconds first = kStart + 5ms;
+	sender.bufferStart = first;
+	sender.send(5ms);
+	sender.send(5ms);
+	sender.bufferStart = first + tick;
+	sender.send(5ms);
+
+	// The audio ends between two and three ticks after its start. The new offset keeps the
+	// packet from being appended.
+	const int ticks = GENERATE(5, 6);
+	sender.bufferStart = first + ticks * tick;
+	const Nanoseconds own = sender.bufferStart + 50us;
+	CHECK(sender.send(own - sender.now()).time == (ticks == 5 ? own : sender.bufferStart));
+}
+
+TEST_CASE("The three ticks count from the end of the audio, the last one included")
+{
+	Sender sender;
+	const Nanoseconds first = kStart + 5ms;
+	for (int i = 0; i < 32; ++i) {
+		sender.bufferStart = first + i * kLength / kTick * kTick;
+		sender.send(5ms);
+	}
+	const Nanoseconds past = GENERATE(as<Nanoseconds>{}, 0ns, 1ns);
+	sender.bufferStart = first + 32 * kLength + 3 * kTick + past;
+	const Nanoseconds own = sender.bufferStart + 50us;
+	CHECK(sender.send(own - sender.now()).time == (past == 0ns ? own : sender.bufferStart));
+}
+
+TEST_CASE("A source that stalls with an empty buffer keeps its correction")
+{
+	// 32 packets are 15 ticks, so the buffer runs out to the sample and is never emptied: its
+	// start goes on with the ticks.
+	const Nanoseconds late = GENERATE(as<Nanoseconds>{}, 1ms, -1ms, 100'001ns, -100'001ns);
+	Sender sender(kFarAhead);
+	const Nanoseconds first = kStart + kDelay;
+	for (int i = 0; i < 32; ++i) {
+		sender.bufferStart = first + i * kLength / kTick * kTick;
+		sender.send();
+	}
+	const Nanoseconds end = first + framesToTime(25 * 1024, 48000);
+	sender.bufferStart = end;
+	sender.delay = end + late - sender.now();
+	// Give or take the rounding of the ticks.
+	CHECK(std::chrono::abs(sender.send().time - end) < 10ns);
+
+	// The next one that is not appended goes by the first correction.
+	sender.delay = kDelay;
+	sender.skip(end - first);
+	const Nanoseconds own = sender.now() + kDelay;
+	CHECK(sender.send().time == own);
+}
+
+TEST_CASE("A packet after a gap in an empty buffer keeps its own place")
+{
+	const Nanoseconds ahead = GENERATE(as<Nanoseconds>{}, 0ns, kFarAhead);
+	const Nanoseconds past = GENERATE(as<Nanoseconds>{}, 1ms, -1ms, 100'001ns);
+	Sender sender(ahead);
+	const Nanoseconds first = ahead == 0ns ? kStart : kStart + kDelay;
+	for (int i = 0; i < 32; ++i) {
+		sender.bufferStart = first + i * kLength / kTick * kTick;
+		sender.send();
+	}
+	const Nanoseconds end = first + framesToTime(25 * 1024, 48000);
+	sender.bufferStart = end;
+	const Nanoseconds own = end + past;
+	sender.skip(own - first - 32 * kLength);
+	CHECK(sender.send().time == own);
+	CHECK(sender.send().time == own + kLength);
+}
+
+TEST_CASE("The first packet after two hours of silence keeps its own place")
+{
+	Sender sender;
+	for (int i = 0; i < 32; ++i) {
+		sender.bufferStart = kStart + i * kLength / kTick * kTick;
+		sender.send();
+	}
+	sender.bufferStart = kStart + framesToTime((15 + 337'500) * 1024, 48000);
+	const Nanoseconds own = sender.bufferStart + 1ms;
+	sender.skip(own - sender.now());
+	sender.delay = 0ns;
+	CHECK(sender.send().time == own);
+}
+
+TEST_CASE("A buffer that starts where the old correction puts the packet keeps it")
+{
+	// The packet comes a bit late, and libobs evens out a stamp that is off by less than 70 ms.
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + 200ms;
+	sender.send(200ms);
+	sender.send(200ms);
+	sender.moveSourceClock(1ms);
+	sender.delay += 500us;
+	const Nanoseconds own = kStart + kDelay + 2 * kLength + 100ms;
+	sender.bufferStart = own;
+	CHECK(sender.send(100ms).time == own);
+	sender.moveSourceClock(299ms);
+	CHECK(sender.send(100ms).time == own + kLength + 300ms);
+}
+
+TEST_CASE("A buffer that starts where either correction puts the packet takes the new one")
+{
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + 200ms;
+	sender.send(200ms);
+	sender.send(200ms);
+	// The new correction differs from the old one by what the stamp was evened out.
+	sender.moveSourceClock(1ms);
+	const Nanoseconds own = kStart + kDelay + 2 * kLength + 100ms;
+	sender.bufferStart = own;
+	CHECK(sender.send(100ms).time == own);
+	sender.moveSourceClock(299ms);
+	CHECK(sender.send(100ms).time == own + kLength + 299ms);
+}
+
+TEST_CASE("The old correction puts a packet by its own stamp if the source's zero was expected")
+{
+	// The first packet ends at the source's zero, which libobs takes for nothing expected.
+	Sender sender(-kStart - kLength);
+	sender.bufferStart = kStart + kDelay + 200ms;
+	sender.send(200ms);
+	sender.moveSourceClock(50ms);
+	sender.delay += 600us;
+	sender.bufferStart = kStart + kDelay + kLength + 100ms;
+	CHECK(sender.send(100ms).time == sender.bufferStart);
 }
 
 TEST_CASE("A buffer that has not moved does not start with a packet that would go there")
@@ -1263,8 +1416,23 @@ TEST_CASE("A buffer starts again past three ticks also at the end of one")
 	sender.bufferStart += kTick;
 	sender.send();
 	const Nanoseconds again = sender.bufferStart + 20 * kTick;
-	sender.skip(again + 10us - kDelay - 25ms - sender.now());
+	const Nanoseconds before = GENERATE(as<Nanoseconds>{}, 10us, 100us, -100us);
+	sender.skip(again + before - kDelay - 25ms - sender.now());
 	sender.delay = kDelay + 25ms;
+	sender.bufferStart = again;
+	CHECK(sender.send().time == again);
+}
+
+TEST_CASE("A start of the buffer between two ticks is not the end of one")
+{
+	const Nanoseconds past = GENERATE(as<Nanoseconds>{}, 25us, -25us);
+	Sender sender;
+	sender.bufferStart = kStart;
+	sender.send();
+	sender.bufferStart = kStart + kTick;
+	sender.send();
+	const Nanoseconds again = kStart + 20 * kTick + past;
+	sender.skip(again + 340us - sender.now());
 	sender.bufferStart = again;
 	CHECK(sender.send().time == again);
 }
@@ -1377,6 +1545,22 @@ TEST_CASE("Audio dropped before a jump starts again with its sync offset")
 	CHECK(timed.syncOffset == 300ms);
 }
 
+TEST_CASE("Audio dropped before a jump takes its correction again also when it is the same")
+{
+	// libobs reads the clock 10 us before the callback does, and every packet is as late.
+	const Nanoseconds offset = GENERATE(as<Nanoseconds>{}, -950ms, 100ms);
+	Sender sender(kFarAhead);
+	sender.bufferStart = kStart + kDelay + offset - 10us;
+	sender.send(offset);
+	sender.skip(3s);
+	const Nanoseconds again = sender.now() + kDelay + offset - 10us;
+	sender.bufferStart = again;
+	const TimedAudio timed = sender.send(offset);
+	CHECK(timed.time == again);
+	CHECK(timed.syncOffset == offset);
+	CHECK(sender.send(offset).time == again + kLength);
+}
+
 TEST_CASE("Audio dropped when the source's zero was expected starts at its arrival")
 {
 	AudioClock clock;
@@ -1479,6 +1663,17 @@ TEST_CASE("A start of the buffer at the end of the range puts the audio there")
 	CHECK(sender.send().time == Nanoseconds::max());
 	sender.bufferStart = kStart;
 	CHECK(sender.send().time == Nanoseconds::max());
+}
+
+TEST_CASE("The start of the buffer can go from one end of the range to the other")
+{
+	Sender sender;
+	for (const Nanoseconds start : {1ns, 2ns}) {
+		sender.bufferStart = start;
+		sender.send();
+	}
+	sender.bufferStart = Nanoseconds::max();
+	CHECK(sender.send().time >= kStart);
 }
 
 TEST_CASE("Another source has another buffer")
