@@ -7,7 +7,6 @@
 
 #include <obs.h>
 
-#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -38,8 +37,7 @@ public:
 	// Shown from the next apply().
 	void setOverlays(const OverlaySettings &overlays);
 	// Builds the scene again when the overlays, the canvas or which of their sources OBS
-	// has changed since it was last built, and only places the overlays again when they
-	// just moved.
+	// has changed since it was last built, and otherwise only places the overlays again.
 	void apply();
 	// Empties the scene and lets go of it, for good.
 	void destroy();
@@ -52,14 +50,9 @@ private:
 	obs_sceneitem_t *replayItem_ = nullptr;
 	OverlaySettings overlays_;
 	bool stale_ = true;
-	// Only where the overlays are placed changed.
-	bool moved_ = false;
 	CanvasSize placedAt_{0, 0};
 	// Whether each visible overlay's source was found when the scene was built.
 	std::vector<bool> found_;
-	// Set once an overlay was dropped because OBS removed its source, by a task that may
-	// outlive the composition.
-	std::shared_ptr<std::atomic<bool>> dropped_ = std::make_shared<std::atomic<bool>>(false);
 };
 
 } // namespace tapeloop::obs

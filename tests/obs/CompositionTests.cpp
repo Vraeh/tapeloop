@@ -19,6 +19,7 @@
 #include <graphics/matrix4.h>
 #include <obs.hpp>
 
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -45,6 +46,7 @@ using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::SlowDraw;
 using tapeloop::test::UiTasks;
+using tapeloop::test::waitFor;
 using tapeloop::test::Watchdog;
 
 namespace {
@@ -417,6 +419,33 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose removed source is back shows agai
 	logo = obs_load_source(saved);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay that OBS drops as it draws shows again once its source is back",
+		 "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.items = {overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	obs_set_output_source(0, composition.source());
+
+	{
+		// OBS drops the item before the composition's own task runs.
+		const HeldDestroyQueue held;
+		obs_source_remove(logo);
+		REQUIRE(waitFor([&] { return sourcesOf(composition.source()).size() == 1; }, std::chrono::seconds(5)));
+	}
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	logo = obs_load_source(saved);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	obs_set_output_source(0, nullptr);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a removed source is let go of",

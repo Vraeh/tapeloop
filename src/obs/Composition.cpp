@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <memory>
 #include <new>
 #include <utility>
@@ -68,8 +67,6 @@ struct Build {
 	CanvasSize canvas;
 	const std::vector<Layer> *layers = nullptr;
 	RemovedItems *removed = nullptr;
-	// An overlay was left out, as OBS removed its source since it was looked up.
-	bool skipped = false;
 };
 
 uint32_t alignmentOf(OverlayAnchor anchor)
@@ -177,27 +174,17 @@ bool removeOthers(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 	return item == clearing.replayItem || clearing.removed->remove(item);
 }
 
-struct Pruning {
-	obs_sceneitem_t *replayItem = nullptr;
-	RemovedItems *removed = nullptr;
-	bool dropped = false;
-};
-
 bool removeIfRemoved(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 {
-	auto &pruning = *static_cast<Pruning *>(param);
-	if (item == pruning.replayItem || !obs_source_removed(overlayTarget(obs_sceneitem_get_source(item)))) {
-		return true;
-	}
-	pruning.dropped = true;
-	return pruning.removed->remove(item);
+	const auto &clearing = *static_cast<const Clearing *>(param);
+	return item == clearing.replayItem || !obs_source_removed(overlayTarget(obs_sceneitem_get_source(item))) ||
+	       clearing.removed->remove(item);
 }
 
 struct PruneTask {
 	OBSSourceAutoRelease scene;
 	// Only compared: it goes with the composition.
 	obs_sceneitem_t *replayItem = nullptr;
-	std::shared_ptr<std::atomic<bool>> dropped;
 };
 
 // Drops the overlays whose source OBS removed, which a scene only does itself while it
@@ -206,11 +193,8 @@ void prune(void *param) noexcept
 {
 	const std::unique_ptr<PruneTask> task(static_cast<PruneTask *>(param));
 	RemovedItems removed;
-	Pruning pruning{task->replayItem, &removed, false};
-	obs_scene_enum_items(obs_scene_from_source(task->scene), removeIfRemoved, &pruning);
-	if (pruning.dropped) {
-		*task->dropped = true;
-	}
+	Clearing clearing{task->replayItem, &removed};
+	obs_scene_enum_items(obs_scene_from_source(task->scene), removeIfRemoved, &clearing);
 }
 
 void fitReplay(obs_sceneitem_t *replayItem, CanvasSize canvas)
@@ -276,7 +260,6 @@ void rebuild(void *data, obs_scene_t *scene) noexcept
 	for (const Layer &layer : *build.layers) {
 		// The task that drops removed sources may have been through the scene already.
 		if (obs_source_removed(overlayTarget(layer.source))) {
-			build.skipped = true;
 			continue;
 		}
 		obs_sceneitem_t *added = obs_scene_add(scene, layer.source);
@@ -336,9 +319,7 @@ void Composition::setOverlays(const OverlaySettings &overlays)
 	}
 	// Overlays that only move keep their scene items, so a drag in the editor's preview
 	// does not hide and show again, on every step, a source that only this scene shows.
-	if (sameLayers(overlays, overlays_)) {
-		moved_ = true;
-	} else {
+	if (!sameLayers(overlays, overlays_)) {
 		stale_ = true;
 	}
 	overlays_ = overlays;
@@ -348,10 +329,6 @@ void Composition::apply()
 {
 	if (!scene_) {
 		return;
-	}
-	// The same source may be back, as when the user undoes its removal.
-	if (dropped_->exchange(false)) {
-		stale_ = true;
 	}
 	const CanvasSize canvas = mainCanvas();
 	OverlaySettings placed = overlays_;
@@ -378,14 +355,11 @@ void Composition::apply()
 		}
 	}
 	if (!stale_ && canvas == placedAt_ && found == found_) {
-		if (!moved_) {
-			return;
-		}
 		Moving moving{replayItem_, canvas, &layers};
 		obs_scene_atomic_update(scene_, move, &moving);
-		moved_ = false;
-		// Should an overlay have failed to go in when the scene was built, it is built
-		// again.
+		// The scene is built again when an overlay is not in it: one that failed to go in,
+		// or one that went with its source, by our task or as OBS drew the scene, and whose
+		// source is back since, as when the user undoes its removal.
 		if (moving.matched) {
 			return;
 		}
@@ -416,8 +390,7 @@ void Composition::apply()
 	RemovedItems removed;
 	Build build{replayItem_, canvas, &layers, &removed};
 	obs_scene_atomic_update(scene_, rebuild, &build);
-	stale_ = build.skipped;
-	moved_ = false;
+	stale_ = false;
 	placedAt_ = canvas;
 	found_ = std::move(found);
 }
@@ -450,7 +423,6 @@ void Composition::handleSourceRemove(void *data, calldata_t *) noexcept
 	}
 	task->scene = obs_source_get_ref(self.source());
 	task->replayItem = self.replayItem_;
-	task->dropped = self.dropped_;
 	// OBS can remove a source with its list of sources locked, as it does at a scene
 	// collection switch, while a draw that has the scene's lock and the graphics waits for
 	// that list. So neither is waited for here, nor on the UI thread, where OBS runs a task
