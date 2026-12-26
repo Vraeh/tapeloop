@@ -440,12 +440,17 @@ private:
 				   [&](const Notice &notice) { return notice.uuid == source.facts.uuid; });
 	}
 
-	// The notices in the order of the changes, as whoever uses the policy has to tell them.
+	// Of the changes of each source only the last, in the order they came, as whoever uses the
+	// policy has to tell them.
 	void tellAll()
 	{
 		while (!notices_.empty()) {
 			const Notice notice = notices_.front();
 			notices_.pop_front();
+			if (std::any_of(notices_.begin(), notices_.end(),
+					[&](const Notice &later) { return later.uuid == notice.uuid; })) {
+				continue;
+			}
 			if (Source *source = find(notice.uuid)) {
 				hear(*source, notice.muted);
 			}
@@ -674,8 +679,8 @@ private:
 			    source->since > call.begun || source->theirs != Answer::No || untold(*source)) {
 				continue;
 			}
-			if (source->facts.muted && source->setByUser) {
-				// Muted since it was met, and told before the airing started.
+			if (source->facts.muted && source->origin.airing == 0) {
+				// Muted by them since it was met, and told before the airing started.
 				continue;
 			}
 			require(source->held == Answer::Yes && source->facts.muted);

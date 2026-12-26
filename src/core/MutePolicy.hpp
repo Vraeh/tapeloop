@@ -116,13 +116,14 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 // thread that makes the other calls.
 //
 // Whoever uses it listens to the mute of every source in the walks it passes, not only of
-// those it is asked to mute: a copy found muted can be held too. It tells every change that
-// was not made here with changedOutside(), in the order they came and leaving none out, as
-// soon as they reach that thread. A walk is made first, and the changes still to be told go
-// right before the start(), walkAgain() or restore() that takes it. None goes between the
-// start of a save and saved(): OBS writes the sources before it asks for the journal, and a
-// source handed back in between would be muted in the file with nothing there to say who
-// did it.
+// those it is asked to mute: a copy found muted can be held too. The changes that were not
+// made here are told with changedOutside() as soon as they reach that thread. Of those of
+// one source that wait together only the last is told, in the order of those last ones: an
+// older one could be made again over it. A change whose call threw is told again. A walk is
+// made first, and the changes still to be told go right before the start(), walkAgain() or
+// restore() that takes it. None goes between the start of a save and saved(): OBS writes the
+// sources before it asks for the journal, and a source handed back in between would be muted
+// in the file with nothing there to say who did it.
 //
 // start(), walkAgain(), load(), journal() and changedOutside() can throw std::bad_alloc.
 // What listens to a mute has to catch it, since setMuted() lets nothing through.

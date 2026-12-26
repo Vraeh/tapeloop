@@ -601,6 +601,24 @@ TEST_CASE("changes told after the replay hold nothing for the next one")
 	CHECK(program.sources.calls == Calls{"+a"});
 }
 
+TEST_CASE("a source the user took back after the replay is not held again")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a"}));
+	program.mute.restore({});
+	program.sources.set("a", true);
+	program.mute.changedOutside("a", true);
+	program.sources.set("a", false);
+	program.sources.set("a", true);
+	program.sources.takeCalls();
+	program.mute.changedOutside("a", false);
+	// A save that came now would have the next load open it.
+	CHECK(program.mute.journal().empty());
+	program.mute.changedOutside("a", true);
+	CHECK(program.mute.journal().empty());
+	CHECK(program.sources.calls.empty());
+}
+
 TEST_CASE("a mute the user sets just before the one of the replay stays")
 {
 	// On another thread, once the source was found unmuted.
@@ -718,6 +736,34 @@ TEST_CASE("of several changes overwritten by the give back the last one stays")
 		tell({true, false});
 		program.mute.restore({});
 		CHECK_FALSE(program.sources.isMuted("a"));
+	}
+}
+
+TEST_CASE("of the changes that wait together the last one is enough")
+{
+	Program program;
+	SECTION("unmuted at last, before the replay mutes it")
+	{
+		program.sources.set("a", true);
+		program.sources.set("a", false);
+		program.mute.start(program.sources.walk({"a"}));
+		program.mute.changedOutside("a", false);
+		CHECK(program.mute.journal() == Journal{entryOf("a")});
+		program.mute.restore({});
+		CHECK_FALSE(program.sources.isMuted("a"));
+	}
+	SECTION("muted at last, before the replay mutes it")
+	{
+		const auto walk = program.sources.walk({"a"});
+		program.sources.onRead = [&](const std::string &) {
+			program.sources.onRead = nullptr;
+			program.sources.set("a", false);
+			program.sources.set("a", true);
+		};
+		program.mute.start(walk);
+		program.mute.changedOutside("a", true);
+		program.mute.restore({});
+		CHECK(program.sources.isMuted("a"));
 	}
 }
 
