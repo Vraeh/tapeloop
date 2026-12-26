@@ -40,12 +40,21 @@ namespace tapeloop {
 //   a tick late until the buffer runs short or starts again. If that packet started the
 //   buffer inside a tick, the audio is given early instead, by the rest of that tick, until a
 //   packet is placed by its own time.
-// - How late the buffer already was when the clock starts on a source that was running. The
-//   audio can be about a tick off, early or late, until a packet is placed by its own time.
+// - Where libobs had the audio when the clock starts on a source that was running. It can be
+//   off by up to 70 ms, by as much as the buffer had run short and by a sync offset the
+//   program has not applied yet, until a packet is placed by its own time. On another clock
+//   it is also off by what the two drifted since the source started, 180 ms an hour at 50
+//   parts per million, and by how late the first packet here was, until the correction is
+//   taken again. A clock that gets the source's first packet has none of this.
 // - Whether the buffer starts with a packet or a tick ended there by chance, within 0.1 ms, or
 //   2 ms if no end of a tick was seen yet. A source on another clock can then take a
 //   correction that libobs did not take, or miss one, and is off by how late the packet was
-//   from there on.
+//   from there on. When the correction is taken again, a source that is resampled, or a
+//   callback over 0.1 ms after libobs took the packet, is always outside the 0.1 ms, and a
+//   start that falls on the end of a tick is missed.
+// - Which correction libobs used when the old one and a new one put a packet at nearly the
+//   same place. The old one can be kept by mistake, and later audio can be up to 140 ms off
+//   until the correction is taken again.
 // - A correction taken again, as libobs does at the maximum audio buffering, that puts the
 //   audio less than three ticks past the end of the last while no end of a tick was seen yet.
 //   It is missed, and the audio is off by as long as the packets were held up, 0.2 s in a
