@@ -37,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using tapeloop::AirMediaKind;
@@ -99,6 +100,48 @@ std::vector<std::string> keysOf(const SequencePlayer &sequence)
 		keys.push_back(entry.sourceKey + (entry.shown ? "" : "-"));
 	}
 	return keys;
+}
+
+std::string missingOf(const std::vector<tapeloop::ui::DockSource> &sources)
+{
+	std::string marks;
+	for (const tapeloop::ui::DockSource &source : sources) {
+		marks += source.missing ? 'm' : '.';
+	}
+	return marks;
+}
+
+OBSSourceAutoRelease createCamera(const char *name)
+{
+	return createTestPattern(320, 180, name);
+}
+
+// A source of a replay as its file names it.
+tapeloop::CaptureSource storedAs(std::string key, std::string name, const tapeloop::test::Gops &gops)
+{
+	tapeloop::CaptureSource source = tapeloop::test::sourceOf(key, gops);
+	source.name = std::move(name);
+	return source;
+}
+
+// Writes a replay where the library finds it, captured that many seconds after the first.
+void storeReplay(const OfflineHost &host, const std::string &stem, int64_t seconds,
+		 std::vector<tapeloop::CaptureSource> sources)
+{
+	tapeloop::ReplayCapture capture = tapeloop::test::captureOf(
+		host.dir.path() / "Tapeloop" / "Liga 2026-10-09 21-00", std::move(sources), stem);
+	capture.capturedAtUtc += seconds * 1'000'000'000;
+	tapeloop::ReplayWriter().write(capture);
+}
+
+uint64_t replayNamed(const ManagerDockBackend &backend, const std::string &stem)
+{
+	for (const auto &replay : backend.replays()) {
+		if (replay.fileName == stem) {
+			return replay.id;
+		}
+	}
+	return 0;
 }
 
 } // namespace
@@ -770,6 +813,219 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	REQUIRE(backend.moveSource(uuidC, uuidA));
 	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA, uuidB + "-"});
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera", "B camera-"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock lists the sources that only the current replay has", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease a = createCamera("A camera");
+	OBSSourceAutoRelease c = createCamera("C camera");
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidC = obs_source_get_uuid(c);
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(2);
+	storeReplay(host, "older", 10, {storedAs("gone-d", "D camera", gops)});
+	// A camera was renamed since. One frame cannot play, so it is not listed.
+	storeReplay(host, "newer", 20,
+		    {storedAs("gone-z", "Z camera", gops), storedAs(uuidA, "Old name", gops),
+		     storedAs("gone-b", "b camera", gops),
+		     tapeloop::CaptureSource{"gone-short", "Short",
+					     tapeloop::Clip(gops, gops[0]->startTime(), gops[0]->startTime())}});
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK(missingOf(backend.sources()) == "..");
+	manager.loadLibrary();
+	manager.finishWrites();
+	const uint64_t newer = replayNamed(backend, "newer");
+	const uint64_t older = replayNamed(backend, "older");
+	REQUIRE(backend.currentReplay() == newer);
+	sequence.cueCurrent();
+	// Nothing of it is known until the store has read it.
+	CHECK(missingOf(backend.sources()) == "..");
+	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
+
+	auto sources = backend.sources();
+	CHECK(namesOf(sources) == std::vector<std::string>{"A camera", "b camera", "C camera", "Z camera"});
+	REQUIRE(missingOf(sources) == ".m.m");
+	CHECK(sources[1].uuid == "gone-b");
+	CHECK_FALSE(sources[1].selected);
+	// Listing them edits nothing.
+	CHECK(keysOf(sequence).empty());
+	CHECK(host.saves == 0);
+
+	// Another replay lists its own instead, once it is read too.
+	backend.pickReplay(older);
+	CHECK(missingOf(backend.sources()) == "..");
+	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
+	sources = backend.sources();
+	CHECK(namesOf(sources) == std::vector<std::string>{"A camera", "C camera", "D camera"});
+	CHECK(missingOf(sources) == "..m");
+
+	// Without the replays there is nothing to miss.
+	ManagerDockBackend alone(manager);
+	CHECK(missingOf(alone.sources()) == "..");
+}
+
+TEST_CASE_METHOD(ObsFixture, "a missing source is hidden and moved like any other", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease a = createCamera("A camera");
+	OBSSourceAutoRelease c = createCamera("C camera");
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidC = obs_source_get_uuid(c);
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(2);
+	storeReplay(host, "replay", 10,
+		    {storedAs("gone-b", "B camera", gops), storedAs(uuidA, "A camera", gops),
+		     storedAs(uuidC, "C camera", gops)});
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	manager.loadLibrary();
+	manager.finishWrites();
+	sequence.cueCurrent();
+	REQUIRE(runUntil([&] { return sequence.cuedSource() == uuidA; }));
+
+	REQUIRE(backend.setShown("gone-b", false));
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidA, "gone-b-", uuidC});
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera-", "C camera"});
+	REQUIRE(backend.setShown("gone-b", true));
+	REQUIRE(backend.setShown(uuidA, false));
+	REQUIRE(backend.moveSource("gone-b", uuidA));
+	CHECK(keysOf(sequence) == std::vector<std::string>{"gone-b", uuidA + "-", uuidC});
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"B camera", "A camera-", "C camera"});
+	CHECK(missingOf(backend.sources()) == "m..");
+	// The replay would start with it now.
+	sequence.cueCurrent();
+	CHECK(sequence.cuedSource() == "gone-b");
+	REQUIRE(backend.moveSource("gone-b", uuidC));
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera-", "C camera", "B camera"});
+	REQUIRE(backend.moveSource(uuidC, uuidA));
+
+	// The others are saved in the order the dock shows, without it.
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidC, uuidA + "-"});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a missing source is hidden and moved while its replay is on air", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease a = createCamera("A camera");
+	const std::string uuidA = obs_source_get_uuid(a);
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(120);
+	storeReplay(host, "other", 10, {storedAs("gone-x", "X camera", gops)});
+	storeReplay(host, "replay", 20,
+		    {storedAs(uuidA, "A camera", gops), storedAs("gone-b", "B camera", gops),
+		     storedAs("gone-c", "C camera", gops), storedAs("gone-d", "D camera", gops)});
+	CaptureManager manager(host);
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &*sequence);
+	manager.loadLibrary();
+	manager.finishWrites();
+	sequence->cueCurrent();
+	REQUIRE(runUntil([&] { return sequence->cuedReplay() != 0; }));
+	REQUIRE(sequence->putOnAir(replayNamed(backend, "replay")));
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera", "C camera", "D camera"});
+	CHECK(missingOf(backend.sources()) == ".mmm");
+
+	REQUIRE(backend.setShown("gone-b", false));
+	REQUIRE(backend.moveSource("gone-d", "gone-c"));
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera-", "D camera", "C camera"});
+	sequence->skip();
+	CHECK(sequence->state().source() == "gone-d");
+
+	// The replay on air is the current one, whatever the list has picked and the store read.
+	const uint64_t reads = manager.store().readsDone();
+	backend.pickReplay(replayNamed(backend, "other"));
+	REQUIRE(runUntil([&] { return manager.store().readsDone() > reads; }));
+	tapeloop::test::UiTasks::run();
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera-", "D camera", "C camera"});
+
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a missing source that OBS gets back is an ordinary one again", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease a = createCamera("A camera");
+	const std::string uuidA = obs_source_get_uuid(a);
+	OBSSourceAutoRelease b = createCamera("B camera");
+	const std::string uuidB = obs_source_get_uuid(b);
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(2);
+	storeReplay(host, "replay", 10, {storedAs(uuidA, "A camera", gops), storedAs(uuidB, "B camera", gops)});
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	manager.loadLibrary();
+	manager.finishWrites();
+	sequence.cueCurrent();
+	REQUIRE(runUntil([&] { return sequence.replaySources().size() == 2; }));
+	CHECK(missingOf(backend.sources()) == "..");
+
+	// As the frontend does to undo a deletion.
+	OBSDataAutoRelease saved = obs_save_source(b);
+	b = nullptr;
+	obs_wait_for_destroy_queue();
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera"});
+	REQUIRE(missingOf(backend.sources()) == ".m");
+	REQUIRE(backend.moveSource(uuidB, uuidA));
+	REQUIRE(backend.setShown(uuidB, false));
+
+	b = obs_load_source(saved);
+	REQUIRE(b);
+	REQUIRE(obs_source_get_uuid(b) == uuidB);
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"B camera-", "A camera"});
+	CHECK(missingOf(backend.sources()) == "..");
+}
+
+TEST_CASE_METHOD(ObsFixture, "whatever a replay names its sources, the dock lists them", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(2);
+	storeReplay(host, "hostile", 20,
+		    {storedAs("empty", "", gops), storedAs("spaces", "  ", gops), storedAs("lines", "one\ntwo", gops),
+		     storedAs("long", std::string(5'000, 'x'), gops), storedAs("key\xFF", "zz\xFF", gops)});
+	std::vector<tapeloop::CaptureSource> many;
+	for (int i = 0; i < 70; ++i) {
+		const std::string number = std::to_string(100 + i);
+		many.push_back(storedAs("key-" + number, "Camera " + number, gops));
+	}
+	storeReplay(host, "many", 10, std::move(many));
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	manager.loadLibrary();
+	manager.finishWrites();
+	sequence.cueCurrent();
+	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
+
+	auto sources = backend.sources();
+	// Not made fit to show, which is the dock's part, but no longer than a replay keeps.
+	CHECK(namesOf(sources) == std::vector<std::string>{"", "  ", "one\ntwo",
+							   std::string(tapeloop::kMaxSourceNameBytes, 'x'), "zz\xFF"});
+	REQUIRE(missingOf(sources) == "mmmmm");
+	REQUIRE(sources[4].uuid == "key\xFF");
+	REQUIRE(backend.moveSource(sources[4].uuid, sources[0].uuid));
+	REQUIRE(backend.setShown("key\xFF", false));
+	CHECK(namesOf(backend.sources()).front() == "zz\xFF-");
+
+	backend.pickReplay(replayNamed(backend, "many"));
+	REQUIRE(runUntil([&] { return !sequence.replaySources().empty(); }));
+	sources = backend.sources();
+	REQUIRE(sources.size() == 64);
+	CHECK(sources.back().name == "Camera 163");
 }
 
 TEST_CASE_METHOD(ObsFixture, "what the dock logs goes to the log of OBS as it is", "[obs][dock]")

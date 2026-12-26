@@ -94,6 +94,10 @@ private:
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
+	// The source of the row, as the backend named it.
+	std::string uuidAt(int row) const;
+	// False for a missing source, which has no settings to change.
+	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
 	void openAirSettings();
@@ -114,6 +118,7 @@ private:
 	// What the encoder list holds, as id and name pairs.
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
+	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;

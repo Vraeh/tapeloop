@@ -16,19 +16,55 @@
 namespace tapeloop::obs {
 namespace {
 
-// Plays a clip held elsewhere as well.
+void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexcept
+{
+	const std::optional<uint64_t> unsaid = pacer.fail(now);
+	if (!unsaid) {
+		return;
+	}
+	const char *what = read.failure == GopFailure::Damaged
+				   ? "Part of a replay is damaged, so its pictures do not show"
+				   : "Part of a replay cannot be read, so its pictures do not show until it can";
+	if (*unsaid == 0) {
+		blog(LOG_WARNING, "[tapeloop] %s: %s", what, read.reason);
+	} else {
+		blog(LOG_WARNING, "[tapeloop] %s: %s. Reading replays failed %llu more times since this was last said",
+		     what, read.reason, static_cast<unsigned long long>(*unsaid));
+	}
+}
+
+// Plays a clip held elsewhere as well, and says why when a GOP of it cannot be read.
 class SharedGops final : public GopSource {
 public:
-	explicit SharedGops(std::shared_ptr<GopSource> gops) noexcept : gops_(std::move(gops)) {}
+	// The pacers outlive it.
+	SharedGops(std::shared_ptr<GopSource> gops, FailurePacer &damaged, FailurePacer &unavailable,
+		   Nanoseconds (*clock)() noexcept) noexcept
+		: gops_(std::move(gops)),
+		  damaged_(damaged),
+		  unavailable_(unavailable),
+		  clock_(clock)
+	{
+	}
 
 	size_t gopCount() const noexcept override { return gops_->gopCount(); }
 	size_t packetCount(size_t gop) const noexcept override { return gops_->packetCount(gop); }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return gops_->locate(t); }
 	std::vector<Nanoseconds> frameTimes() const override { return gops_->frameTimes(); }
-	std::shared_ptr<const Gop> read(size_t gop) override { return gops_->read(gop); }
+	GopRead read(size_t gop) noexcept override
+	{
+		GopRead read = gops_->read(gop);
+		if (!read) {
+			sayUnread(read.failure == GopFailure::Damaged ? damaged_ : unavailable_, clock_(), read);
+		}
+		return read;
+	}
+	bool inMemory(size_t gop) const noexcept override { return gops_->inMemory(gop); }
 
 private:
 	std::shared_ptr<GopSource> gops_;
+	FailurePacer &damaged_;
+	FailurePacer &unavailable_;
+	Nanoseconds (*clock_)() noexcept;
 };
 
 int32_t nextPreset(int32_t rate, bool up) noexcept
@@ -69,10 +105,12 @@ ScrubDirection scrubDirectionOf(int64_t value) noexcept
 
 } // namespace
 
-ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu)
+ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu,
+			   Nanoseconds (*clock)() noexcept)
 	: decoders_(std::move(decoders)),
 	  memory_(memory),
 	  gpu_(gpu),
+	  clock_(clock),
 	  neverOnGpu_(gpu ? gpu->refusal() : DecodeFallback::None),
 	  framesIn_(gpu ? memory.onGpu : FrameMemory::System)
 {
@@ -573,14 +611,21 @@ bool ReplayPlayer::decodeNext() noexcept
 bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 {
 	std::unique_lock lock(mutex_);
-	if (wait) {
-		wake_.wait(lock, [this] { return stopping_ || requests_ != handled_; });
+	const auto asked = [this] {
+		return stopping_ || requests_ != handled_ || (retryAt_ && clock_() >= *retryAt_);
+	};
+	while (wait && !asked()) {
+		if (retryAt_) {
+			wake_.wait_for(lock, saturatingSub(*retryAt_, clock_()));
+		} else {
+			wake_.wait(lock);
+		}
 	}
-	if (stopping_ || requests_ == handled_) {
+	if (stopping_ || !asked()) {
 		return false;
 	}
 	// Whatever happens to it, a request is handled once, so that one that fails is not
-	// tried again on every pass.
+	// tried again on every pass, but only at the time decode() sets for it, if any.
 	handled_ = requests_;
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
@@ -596,6 +641,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 
 void ReplayPlayer::decode(Request &request) noexcept
 {
+	retryAt_.reset();
 	if (request.republish) {
 		decoded_.reset();
 		handedOff_.reset();
@@ -628,7 +674,9 @@ void ReplayPlayer::decode(Request &request) noexcept
 				decoder_ = decoders_(decoderOnGpu_);
 			}
 			if (decoder_) {
-				planner_ = std::make_unique<DecodePlanner>(*decoder_);
+				DecodePlannerConfig config;
+				config.clock = clock_;
+				planner_ = std::make_unique<DecodePlanner>(*decoder_, config);
 			}
 		}
 		if (opening && planner_) {
@@ -641,7 +689,9 @@ void ReplayPlayer::decode(Request &request) noexcept
 						 decodedCacheBytes(request.cacheMiB, memory_.onGpu, memory_.sizes));
 			}
 			setCacheBytes(bytes);
-			planner_->load(gops_ ? std::make_unique<SharedGops>(gops_) : nullptr);
+			planner_->load(
+				gops_ ? std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_, clock_)
+				      : nullptr);
 		}
 		loading = false;
 
@@ -664,6 +714,14 @@ void ReplayPlayer::decode(Request &request) noexcept
 				}
 			}
 		}
+		if (result.status == DecodeStatus::OutOfMemory) {
+			askAgainSoon();
+			return;
+		}
+		if (result.retryAt) {
+			decoded_.reset();
+			retryAt_ = result.retryAt;
+		}
 		planner_->prefetch(wanted.direction);
 	} catch (...) {
 		// Out of memory. A planner that failed to take the new clip may still hold the
@@ -671,8 +729,16 @@ void ReplayPlayer::decode(Request &request) noexcept
 		if (loading) {
 			planner_.reset();
 			gops_.reset();
+		} else if (planner_) {
+			askAgainSoon();
 		}
 	}
+}
+
+void ReplayPlayer::askAgainSoon() noexcept
+{
+	decoded_.reset();
+	retryAt_ = saturatingAdd(clock_(), kGopRetryInterval);
 }
 
 void ReplayPlayer::setCacheBytes(size_t bytes) noexcept

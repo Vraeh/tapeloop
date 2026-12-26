@@ -498,7 +498,7 @@ std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request,
 	const std::weak_ptr<const Gop> live = source < request.live.size() && gop < request.live[source].size()
 						      ? request.live[source][gop]
 						      : std::weak_ptr<const Gop>();
-	std::shared_ptr<const Gop> read = reader.read(request.manifest, index.sources[source], gop, live);
+	std::shared_ptr<const Gop> read = reader.read(request.manifest, index.sources[source], gop, live).gop;
 	if (!read) {
 		throw std::runtime_error("cannot read the pictures of " + index.sources[source].name + " from " +
 					 utf8FromPath(request.manifest.parent_path()));

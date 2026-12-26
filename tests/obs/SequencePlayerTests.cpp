@@ -72,6 +72,7 @@ using tapeloop::AirSettings;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayIndex;
 using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
 using tapeloop::ScrubDirection;
@@ -1221,6 +1222,46 @@ struct AirSetup {
 	const Captured captured{library, {"a"}, 120};
 	std::optional<SequencePlayer> sequence;
 };
+
+// Stores a replay with these sources, changes its index as a file made by hand could have it,
+// and cues it.
+void pickEdited(AirSetup &setup, const std::vector<std::string> &keys,
+		const std::function<void(ReplayIndex &index)> &edit)
+{
+	std::vector<tapeloop::CaptureSource> sources;
+	for (const std::string &key : keys) {
+		sources.push_back(sourceOf(key, makeGops(2)));
+	}
+	const std::filesystem::path manifest =
+		tapeloop::ReplayWriter().write(captureOf(setup.folder.path(), std::move(sources), "edited")).manifest;
+	std::optional<ReplayIndex> index = tapeloop::test::readManifest(manifest);
+	REQUIRE(index);
+	std::vector<std::filesystem::path> segments;
+	for (const tapeloop::StoredSource &source : index->sources) {
+		segments.push_back(tapeloop::segmentPath(manifest, source, source.gops.front().segment));
+	}
+	edit(*index);
+	// A segment's file is named after the key and the segment.
+	for (size_t i = 0; i < segments.size(); ++i) {
+		const tapeloop::StoredSource &source = index->sources[i];
+		const std::filesystem::path named =
+			tapeloop::segmentPath(manifest, source, source.gops.front().segment);
+		if (!std::filesystem::exists(named)) {
+			std::filesystem::copy_file(segments[i], named);
+		}
+	}
+	const std::vector<uint8_t> bytes = tapeloop::encodeManifest(*index, {});
+	std::ofstream(manifest, std::ios::binary | std::ios::trunc)
+		.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+
+	const uint64_t reads = setup.store.readsDone();
+	const uint64_t id = addFound(setup.library, manifest);
+	REQUIRE(setup.library.pick(id));
+	setup.sequence->cueCurrent();
+	REQUIRE(waitFor([&] { return setup.store.readsDone() > reads; }, 10s));
+	setup.sequence->cueCurrent();
+	REQUIRE(tapeloop::test::readManifest(manifest));
+}
 
 // A store whose jobs a capture before the test's holds up, as a disk that falls behind.
 struct HeldStore {
@@ -3340,6 +3381,116 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped plays from the bu
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay's sources are known once it is read, and no other's until then",
+		 "[obs][sequence][air]")
+{
+	SlowSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	const auto known = [&] {
+		return sequence.replaySources().size();
+	};
+	sequence.cueCurrent();
+	REQUIRE(known() == 1);
+
+	SECTION("picked off air")
+	{
+		setup.pickFound();
+	}
+	SECTION("picked while another one is on air")
+	{
+		setup.putOnAir();
+		setup.pickFound();
+		CHECK(known() == 1);
+		sequence.takeOffAir();
+		REQUIRE(setup.phase() == AirPhase::Live);
+	}
+	CHECK(known() == 0);
+	CHECK(holdsFor(50ms, [&] { return known() == 0; }));
+
+	HeldRead::letGo();
+	CHECK(runUntil([&] { return known() == 1; }));
+
+	// One that cannot be read has none, before and after that is known.
+	const uint64_t reads = setup.store.readsDone();
+	REQUIRE(setup.library.pick(addFound(setup.library, "missing.tlr")));
+	sequence.cueCurrent();
+	CHECK(known() == 0);
+	REQUIRE(waitFor([&] { return setup.store.readsDone() > reads; }, 10s));
+	CHECK(holdsFor(50ms, [&] { return known() == 0; }));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source without a key is not in the sequence, and of two with one key the first is",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	SECTION("next to one with a key")
+	{
+		pickEdited(setup, {"0", "a", "b"}, [](ReplayIndex &index) {
+			index.sources[0].key.clear();
+			index.sources[2].key = "a";
+			// In a file of its own: two GOPs in one place make an index unreadable.
+			for (tapeloop::StoredGop &gop : index.sources[2].gops) {
+				++gop.segment;
+			}
+		});
+		const auto sources = setup.sequence->replaySources();
+		REQUIRE(sources.size() == 1);
+		CHECK(sources[0].key == "a");
+		CHECK(sources[0].name == "Camera a");
+		CHECK(setup.sequence->cuedReplay() == setup.library.current());
+		CHECK(setup.sequence->cuedSource() == "a");
+	}
+	SECTION("alone")
+	{
+		pickEdited(setup, {"0"}, [](ReplayIndex &index) { index.sources[0].key.clear(); });
+		CHECK(setup.sequence->replaySources().empty());
+		CHECK(setup.sequence->cuedReplay() == 0);
+		CHECK_FALSE(setup.sequence->putOnAir(setup.library.current()));
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the names of a replay's sources are cut before anything compares them",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	// The longest the format has, and alike up to the end.
+	const std::string name(65'535, 'x');
+	pickEdited(setup, {"0", "1", "2"}, [&](ReplayIndex &index) {
+		index.sources[0].name = name.substr(1) + "b";
+		index.sources[1].name = name.substr(1) + "a";
+		index.sources[2].name = name.substr(0, tapeloop::kMaxSourceNameBytes - 1) + "\xC3\xB1";
+	});
+	const auto sources = setup.sequence->replaySources();
+	REQUIRE(sources.size() == 3);
+	// The one cut before its last character is the shortest; the other two are now alike and
+	// stay in the order of the file.
+	CHECK(sources[0].key == "2");
+	CHECK(sources[0].name == name.substr(0, tapeloop::kMaxSourceNameBytes - 1));
+	CHECK(sources[1].key == "0");
+	CHECK(sources[1].name == name.substr(0, tapeloop::kMaxSourceNameBytes));
+	CHECK(sources[2].key == "1");
+	CHECK(sources[2].name == name.substr(0, tapeloop::kMaxSourceNameBytes));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay's sources go by name regardless of case, and equal names as in the file",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	// Only ASCII letters have a case here. The underscore is between the two cases.
+	const std::vector<std::string> names = {"\xC3\xB1", "beta", "Zulu", "Beta", "_", "BETA 2", "\xC3\x91", "alpha"};
+	pickEdited(setup, {"0", "1", "2", "3", "4", "5", "6", "7"}, [&](ReplayIndex &index) {
+		for (size_t i = 0; i < names.size(); ++i) {
+			index.sources[i].name = names[i];
+		}
+	});
+	std::string order;
+	for (const tapeloop::ReplaySource &source : setup.sequence->replaySources()) {
+		order += source.key;
+		CHECK(source.name == names[std::stoul(source.key)]);
+	}
+	CHECK(order == "47135260");
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped cannot be read once the buffer lets go of it",
 		 "[obs][sequence][air]")
 {
@@ -3367,11 +3518,13 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped cannot be read on
 		sequence->setEntries({{"a", false}});
 		sequence->cueCurrent();
 		sequence->setEntries({{"a", true}});
+		CHECK(sequence->replaySources().size() == 1);
 	}
 
 	gops.clear();
 	REQUIRE(library.releaseExpired() == 1);
 	sequence->cueCurrent();
+	CHECK(sequence->replaySources().empty());
 	const tapeloop::test::LogCounter logged("cannot be read, so it cannot go on air");
 	CHECK_FALSE(sequence->putOnAir(id));
 	CHECK(sequence->airRefusal() == AirRefusal::Unreadable);
@@ -3658,6 +3811,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	// The way back fades out the last frame, whose clip still takes memory.
 	CHECK(sequence->player()->state().loaded);
 	CHECK(sequence->playbackBytes() > 0);
+	// The dock lists them until the picture is gone.
+	CHECK(sequence->replaySources().size() == 2);
 
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK_FALSE(sequence->air().leaving());

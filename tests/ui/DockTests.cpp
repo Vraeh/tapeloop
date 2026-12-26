@@ -1205,7 +1205,7 @@ TEST_CASE("a folder or file name shows a character that would change its layout 
 		return QStringLiteral("Liga") + QChar(code) + QStringLiteral("12:00:00, 3 sources");
 	};
 	std::vector<char16_t> codes = {u'\u2028', u'\u2029', u'\u200E', u'\u200F', u'\u202A', u'\u202B', u'\u202C',
-				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069'};
+				       u'\u202D', u'\u202E', u'\u2066', u'\u2067', u'\u2068', u'\u2069', u'\u061C'};
 	// The control characters, among them the newline a folder name can hold outside Windows.
 	for (char16_t code = 0; code <= 0x9F; ++code) {
 		if (code < 0x20 || code >= 0x7F) {
@@ -2344,6 +2344,8 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	for (const auto &source : backend.shown) {
 		backend.current.sources[source.uuid].selected = true;
 	}
+	backend.shown.push_back({"uuid-gone", "", false, SourceState::Stopped, 0s, 0});
+	backend.shown.back().missing = true;
 	backend.manualEnabled = false;
 	backend.shown[0].budgetLimited = true;
 	backend.needed = uint64_t{8} << 30;
@@ -2648,6 +2650,189 @@ TEST_CASE("the dock shows a source in the replay apart from capturing it")
 	CHECK(table->item(2, 0)->checkState() == Qt::Checked);
 }
 
+TEST_CASE("the dock marks a source that only the replay has")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[1].missing = true;
+	backend.shown[1].name = "<b>Camera 2</b>";
+	// Settings kept from when OBS had it.
+	backend.current.sources["uuid-camera-2"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	const QTableWidgetItem *name = table->item(1, 0);
+	CHECK(name->text() == "<b>Camera 2</b>");
+	CHECK(name->toolTip().isEmpty());
+	CHECK_FALSE(name->flags().testFlag(Qt::ItemIsUserCheckable));
+	CHECK(name->data(Qt::CheckStateRole).isNull());
+	CHECK(name->flags().testFlag(Qt::ItemIsDragEnabled));
+	CHECK(table->item(1, 1)->checkState() == Qt::Checked);
+	CHECK(table->item(1, 2)->text() == "Missing");
+	CHECK_FALSE(table->item(1, 2)->icon().isNull());
+	CHECK(table->item(1, 2)->toolTip() == localeText()("Dock.Status.Missing.Tooltip"));
+	CHECK(table->item(0, 2)->text().isEmpty());
+
+	table->item(1, 1)->setCheckState(Qt::Unchecked);
+	CHECK_FALSE(backend.shown[1].shown);
+	CHECK(backend.settingsChanges == 0);
+
+	// Back in OBS under the same name, and gone again.
+	backend.shown[1].missing = false;
+	dock.refresh();
+	CHECK(table->item(1, 0)->checkState() == Qt::Checked);
+	CHECK(table->item(1, 2)->text() == "Stopped");
+	CHECK(table->item(1, 2)->icon().isNull());
+	CHECK(table->item(1, 2)->toolTip().isEmpty());
+	backend.shown[1].missing = true;
+	dock.refresh();
+	CHECK(table->item(1, 0)->data(Qt::CheckStateRole).isNull());
+	CHECK(table->item(1, 2)->text() == "Missing");
+	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("a missing source has no settings to open")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[1].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	auto *button = child<QPushButton>(dock, "sourceSettings");
+	table->setCurrentCell(0, 0);
+	CHECK(button->isEnabled());
+	table->setCurrentCell(1, 0);
+	CHECK_FALSE(button->isEnabled());
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(table, &enter);
+	CHECK_FALSE(sourceDialog(dock));
+
+	backend.shown[1].missing = false;
+	dock.refresh();
+	CHECK(button->isEnabled());
+	button->click();
+	auto *dialog = sourceDialog(dock);
+	REQUIRE(dialog);
+	child<QCheckBox>(*dialog, "ownLength")->setChecked(true);
+
+	// Deleted while its dialog is open.
+	backend.shown[1].missing = true;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK_FALSE(button->isEnabled());
+}
+
+TEST_CASE("a missing source is hidden from the keyboard")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	table->setCurrentCell(0, 0);
+
+	QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ");
+	QApplication::sendEvent(table, &space);
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.shown[0].shown);
+	CHECK(table->item(0, 0)->data(Qt::CheckStateRole).isNull());
+
+	QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+	QApplication::sendEvent(table, &right);
+	QApplication::sendEvent(table, &space);
+	CHECK_FALSE(backend.shown[0].shown);
+	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("a source's name shows a character that would change its layout as a mark")
+{
+	FakeBackend backend;
+	addSources(backend);
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
+	// Spaces and the joiner that emoji are written with stay as they are.
+	const std::string runners = "\xF0\x9F\x8F\x83\xE2\x80\x8D\xE2\x99\x82";
+	backend.shown[0].name = "one\ntwo\x7F\xE2\x80\x8F\xE2\x80\xAE!";
+	backend.shown[1].name = "Goal\xFF \xD8\x9C(2)";
+	backend.shown[1].missing = true;
+	backend.shown[2].name = "  " + runners + " ";
+	backend.shown[2].missing = true;
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	CHECK(table->item(0, 0)->text() == "one" + mark + "two" + mark + mark + mark + "!");
+	CHECK(table->item(1, 0)->text() == "Goal" + mark + " " + mark + "(2)");
+	CHECK(table->item(2, 0)->text() == QString::fromStdString("  " + runners + " "));
+}
+
+TEST_CASE("a source whose name shows nothing reads as one without a name")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	auto *table = child<QTableWidget>(dock, "sources");
+	// Spaces, a no-break space, a zero-width space, a byte order mark, a soft hyphen, a tag
+	// outside the Basic Multilingual Plane, a variation selector, the Hangul fillers and the
+	// blank Braille pattern.
+	const std::string blanks[] = {"",
+				      "  ",
+				      "\xC2\xA0",
+				      "\xE2\x80\x8B",
+				      "\xEF\xBB\xBF",
+				      "\xC2\xAD",
+				      "\xF3\xA0\x81\x81",
+				      "\xEF\xB8\x8F",
+				      "\xE1\x85\x9F\xE1\x85\xA0",
+				      "\xE3\x85\xA4",
+				      "\xEF\xBE\xA0",
+				      "\xE2\xA0\x80",
+				      " \xE2\x80\x8B\xC2\xA0 "};
+	for (const std::string &name : blanks) {
+		CAPTURE(name);
+		backend.shown[0].name = name;
+		backend.shown[1].name = name;
+		backend.shown[1].missing = true;
+		dock.refresh();
+		CHECK(table->item(0, 0)->text() == "Unnamed source");
+		CHECK(table->item(1, 0)->text() == "Unnamed source");
+	}
+	// Whatever is seen is enough, a mark in place of something else too.
+	for (const char *name : {" . ",
+				 "\xE2\x80\x8B"
+				 "1",
+				 "\xF0\x9F\x8E\xA5", "\n", "\xFF", "\xE2\x80\x8E"}) {
+		CAPTURE(name);
+		backend.shown[1].name = name;
+		dock.refresh();
+		CHECK(table->item(1, 0)->text() != "Unnamed source");
+	}
+}
+
+TEST_CASE("a missing source without a name or a readable key can be hidden and moved")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[2].uuid = "key\xFF";
+	backend.shown[2].name.clear();
+	backend.shown[2].missing = true;
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 900);
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	CHECK(table->item(2, 0)->text() == "Unnamed source");
+	table->item(2, 1)->setCheckState(Qt::Unchecked);
+	CHECK_FALSE(backend.shown[2].shown);
+
+	table->setCurrentCell(2, 0);
+	const std::unique_ptr<QMimeData> data(table->model()->mimeData({table->model()->index(2, 0)}));
+	QDropEvent event(QPointF(5, table->rowViewportPosition(0) + 1), Qt::MoveAction, data.get(), Qt::LeftButton,
+			 Qt::NoModifier);
+	(table->*TableDrop::handler)(&event);
+	CHECK(backend.moves == std::vector<std::pair<size_t, size_t>>{{2, 0}});
+	CHECK(backend.shown[0].uuid == "key\xFF");
+	CHECK(table->item(0, 0)->text() == "Unnamed source");
+	CHECK(table->currentRow() == 0);
+}
+
 TEST_CASE("dragging a source in the dock changes the order of the replay")
 {
 	FakeBackend backend;
@@ -2789,6 +2974,13 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 		dock.resize(380, 520);
 		CHECK(dock.grab().save(out.filePath("dock-running.png")));
 	}
+	backend.shown[1].missing = true;
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.resize(380, 520);
+		CHECK(dock.grab().save(out.filePath("dock-missing.png")));
+	}
+	backend.shown[1].missing = false;
 
 	using tapeloop::ReplayState;
 	const auto at = std::chrono::system_clock::now();

@@ -26,6 +26,10 @@ namespace tapeloop {
 // A random id for a replay or a broadcast.
 ReplayId newReplayId();
 
+// What a replay keeps of a source's name: long enough for any name OBS shows, short enough
+// that the segment header always fits.
+inline constexpr size_t kMaxSourceNameBytes = 1024;
+
 // One source of a capture. The clip keeps its GOPs alive until they are written.
 struct CaptureSource {
 	// Tells the sources of a broadcast apart from one capture to the next: the OBS source
