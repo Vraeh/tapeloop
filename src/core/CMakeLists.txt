@@ -27,6 +27,8 @@ target_sources(
     AudioRun.hpp
     AudioSlice.cpp
     AudioSlice.hpp
+    AudioTimeline.cpp
+    AudioTimeline.hpp
     BroadcastGroups.cpp
     BroadcastGroups.hpp
     BufferBudget.cpp
