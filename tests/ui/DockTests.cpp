@@ -3506,10 +3506,9 @@ TEST_CASE("the dock says which replay scene shows no replay")
 	REQUIRE_FALSE(status->isVisible());
 
 	backend.sceneWithout = "<b>Replays %1\nMore";
-	const QString warning =
-		"The replay scene shows no Tapeloop Replay View, so it goes on air without the replay. Add one to the "
-		"scene, or show it if it is hidden: <b>Replays %1" +
-		QString(QChar(tapeloop::ui::kLayoutMark)) + "More";
+	const QString warning = "The scene <b>Replays %1" + QString(QChar(tapeloop::ui::kLayoutMark)) +
+				"More shows no Tapeloop Replay View, so it goes on air without the replay. Add one to "
+				"the scene, or show it if it is hidden.";
 	CHECK(QTest::qWaitFor([status] { return status->isVisible(); }));
 	CHECK(status->text() == warning);
 	// A label without a name of its own is read by its text.
