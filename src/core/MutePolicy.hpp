@@ -70,6 +70,8 @@ struct KeptSources {
 	// Old ones too: a private copy that studio mode or a transition shows has a UUID of its
 	// own and the name its source had when it was made.
 	std::set<std::string> names;
+	// Found by a name that another source can take later.
+	std::set<std::string> copies;
 
 	bool has(const WalkedSource &source) const noexcept;
 };
@@ -225,7 +227,8 @@ private:
 
 	void mute(std::span<const WalkedSource> walk);
 	void matchList();
-	void noteKeptNames();
+	void noteOtherInputs(std::span<const WalkedSource> sources, const KeptSources &kept);
+	void lookAtKept(std::span<const WalkedSource> walk);
 	void adoptCopies(std::span<const WalkedSource> alreadyMuted);
 	void giveBackKept(std::span<const WalkedSource> alreadyMuted);
 	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
@@ -239,6 +242,7 @@ private:
 	std::optional<UnmatchedList> unmatched_;
 	// What the airing keeps, or the last one kept.
 	KeptSources kept_;
+	std::set<std::string> otherInputs_;
 	// What Tapeloop muted since the airing started, by UUID, also when it is no longer held.
 	std::map<std::string, MutedSource> muted_;
 	// The ones of muted_ that are still to be given back.

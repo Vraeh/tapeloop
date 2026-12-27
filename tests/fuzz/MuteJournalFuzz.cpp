@@ -76,6 +76,12 @@ struct Source {
 	// The names that this airing, which keeps it, has for it: those a walk saw it with, and the
 	// one in the list if no other source had it.
 	std::set<std::string> knownAs;
+	// Whether this airing knows of it: it was there when it began, or a walk met it.
+	bool known = false;
+	// Its name when a walk of this airing last looked.
+	std::string seenAs;
+	// Whether a walk of this airing took it for a copy of one to keep, which it then stays.
+	Answer keptBefore = Answer::No;
 };
 
 // A change by the user whose notice is still on its way.
@@ -626,11 +632,21 @@ private:
 		}
 	}
 
+	// Whether a source of those that the airing keeps, or of the others it knows, had the name
+	// when a walk last looked.
+	bool hadName(const std::string &name, bool kept) const
+	{
+		return !name.empty() && std::any_of(sources_.begin(), sources_.end(), [&](const Source &source) {
+			return source.seenAs == name && keptUuids_.contains(source.facts.uuid) == kept;
+		});
+	}
+
 	// Whether the airing keeps a source met like this: one it was told to keep, or a copy of
 	// one of those. Only its name tells a copy, so either will do where that cannot: a copy
 	// without a name, one whose source was renamed or removed after it was made and before a
-	// walk of this airing looked, unless the list still has that name for it, and a private
-	// source that is no copy of those but has a name of theirs or of the list.
+	// walk of this airing looked, unless the list still has that name for it, one whose name
+	// another source had by the time a walk met it, and a private source that is no copy of
+	// those but has a name of theirs or of the list that no other source has.
 	Answer keeps(const WalkedSource &met)
 	{
 		if (keptUuids_.contains(met.uuid)) {
@@ -640,19 +656,23 @@ private:
 		if (!source || !met.isPrivate) {
 			return Answer::No;
 		}
-		bool copyOfKept = false;
+		const bool taken = takenNames_.contains(met.name) && !hadName(met.name, true);
+		Answer answer = source->keptBefore;
 		for (const std::string &uuid : source->copyOf) {
 			const Source *original = keptUuids_.contains(uuid) ? find(uuid) : nullptr;
-			if (original && original->knownAs.contains(met.name)) {
-				return Answer::Yes;
+			if (original) {
+				const bool known = original->knownAs.contains(met.name) && !taken;
+				answer = std::max(answer, known ? Answer::Yes : Answer::Maybe);
 			}
-			copyOfKept = copyOfKept || original;
 		}
 		const bool looksKept = namesOfGone_.contains(met.name) ||
 				       std::any_of(sources_.begin(), sources_.end(), [&](const Source &other) {
 					       return other.knownAs.contains(met.name);
 				       });
-		return copyOfKept || looksKept ? Answer::Maybe : Answer::No;
+		if (looksKept && (!hadName(met.name, false) || hadName(met.name, true))) {
+			answer = std::max(answer, Answer::Maybe);
+		}
+		return answer;
 	}
 
 	// The list as it is now, which the airing goes on with whatever becomes of it.
@@ -661,8 +681,12 @@ private:
 		keptUuids_.clear();
 		for (Source &source : sources_) {
 			source.knownAs.clear();
+			source.known = source.there;
+			source.seenAs.clear();
+			source.keptBefore = Answer::No;
 		}
 		namesOfGone_.clear();
+		takenNames_.clear();
 		for (const KeptSource &entry : list_) {
 			if (!entry.uuid.empty()) {
 				keptUuids_.insert(entry.uuid);
@@ -691,11 +715,28 @@ private:
 		}
 	}
 
-	void lookAtKept()
+	void lookAtNames(std::vector<Meeting> &met)
 	{
+		for (const Meeting &meeting : met) {
+			find(meeting.first.uuid)->known = true;
+		}
 		for (Source &source : sources_) {
-			if (source.there && !source.facts.name.empty() && keptUuids_.contains(source.facts.uuid)) {
+			source.seenAs.clear();
+			if (!source.there || source.facts.name.empty()) {
+				continue;
+			}
+			if (keptUuids_.contains(source.facts.uuid)) {
+				source.seenAs = source.facts.name;
 				source.knownAs.insert(source.facts.name);
+			} else if (source.known && isPublicInput(source.facts)) {
+				source.seenAs = source.facts.name;
+				takenNames_.insert(source.facts.name);
+			}
+		}
+		for (Meeting &meeting : met) {
+			meeting.kept = keeps(meeting.first);
+			if (meeting.first.isPrivate) {
+				find(meeting.first.uuid)->keptBefore = meeting.kept;
 			}
 		}
 	}
@@ -739,9 +780,8 @@ private:
 			  .met = summarize(walk),
 			  .judged = {}};
 		judgeMuted(call);
-		lookAtKept();
-		for (Meeting &meeting : call.met) {
-			meeting.kept = keeps(meeting.first);
+		if (airing_) {
+			lookAtNames(call.met);
 		}
 		calls_.push_back(std::move(call));
 		std::vector<WalkedSource> facts;
@@ -1018,6 +1058,8 @@ private:
 	std::set<std::string> keptUuids_;
 	// The names it has for sources that nothing says any more which they were.
 	std::set<std::string> namesOfGone_;
+	// Those that others it knows of had when one of its walks looked.
+	std::set<std::string> takenNames_;
 	SavedCollection saved_;
 	std::optional<ProgramMute> mute_;
 	std::vector<Call> calls_;

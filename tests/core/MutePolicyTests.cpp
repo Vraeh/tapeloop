@@ -369,7 +369,7 @@ TEST_CASE("a kept source is not selected to be muted")
 {
 	const WalkedSource mic = audibleInput("mic");
 	const WalkedSource camera = audibleInput("camera");
-	const KeptSources kept{.uuids = {"mic"}, .names = {"name of mic", ""}};
+	const KeptSources kept{.uuids = {"mic"}, .names = {"name of mic", ""}, .copies = {}};
 	std::vector<WalkedSource> walk{mic, camera};
 
 	SECTION("alone")
@@ -1587,6 +1587,88 @@ TEST_CASE("a copy of a kept source renamed during the replay is kept")
 	CHECK(program.sources.calls == Calls{"+b"});
 }
 
+TEST_CASE("a copy of a source that took the name of a kept one is muted")
+{
+	Program program;
+	program.sources.add(privateInput("old copy", "name of a"));
+
+	SECTION("met by a walk")
+	{
+		program.startKeeping({"a", "b", "old copy"}, {"a"});
+	}
+	SECTION("nowhere in the program")
+	{
+		program.startKeeping({"a", "old copy"}, {"a"});
+	}
+	SECTION("added during the replay")
+	{
+		program.sources.remove("b");
+		program.startKeeping({"a", "old copy"}, {"a"});
+		program.sources.add(audibleInput("b"));
+		program.mute.walkAgain(program.sources.walk({"b"}));
+	}
+	program.sources.takeCalls();
+
+	program.sources.rename("a", "commentary");
+	program.sources.rename("b", "name of a");
+	program.sources.add(privateInput("copy of a", "commentary"));
+	program.sources.add(privateInput("copy of b", "name of a"));
+	// The one met when the name was the kept one's is still taken for its copy.
+	program.mute.walkAgain(program.sources.walk({"copy of a", "copy of b", "old copy"}));
+	CHECK(program.sources.takeCalls() == Calls{"+copy of b"});
+
+	// Nor is it muted, or the other opened, once nothing has the name.
+	program.sources.rename("b", "game");
+	program.mute.walkAgain(program.sources.walk({"copy of a", "copy of b", "old copy"}));
+	CHECK(program.sources.calls.empty());
+}
+
+TEST_CASE("a source added with the name of a kept one is muted with its copy")
+{
+	Program program;
+	program.sources.remove("b");
+	program.startKeeping({"a"}, {"a"});
+	program.sources.rename("a", "commentary");
+
+	WalkedSource added = audibleInput("b");
+	added.name = "name of a";
+	program.sources.add(added);
+	program.sources.add(privateInput("copy of b", "name of a"));
+	program.mute.walkAgain(program.sources.walk({"a", "copy of b", "b"}));
+	CHECK(program.sources.calls == Calls{"+copy of b", "+b"});
+}
+
+TEST_CASE("a name the list has for a source that is gone can be taken by another")
+{
+	Program program;
+	program.sources.add(privateInput("old copy", "commentary"));
+	program.mute.start(program.sources.walk({"old copy"}), {{"", "commentary"}}, program.sources.all());
+	program.sources.rename("b", "commentary");
+	program.sources.add(privateInput("copy of b", "commentary"));
+	program.mute.walkAgain(program.sources.walk({"old copy", "copy of b"}));
+	CHECK(program.sources.calls == Calls{"+copy of b"});
+}
+
+TEST_CASE("only another input takes the name of a kept source")
+{
+	Program program;
+	WalkedSource scene = audibleInput("scene");
+	scene.name = "name of a";
+	scene.input = false;
+	program.sources.add(scene);
+	program.sources.add(privateInput("private", "commentary"));
+	program.startKeeping({"a", "scene", "private"}, {"a"});
+	program.sources.rename("a", "commentary");
+	program.mute.walkAgain({});
+	program.sources.takeCalls();
+
+	program.sources.rename("a", "microphone");
+	program.sources.add(privateInput("first copy", "name of a"));
+	program.sources.add(privateInput("second copy", "commentary"));
+	program.mute.walkAgain(program.sources.walk({"first copy", "second copy", "scene"}));
+	CHECK(program.sources.calls.empty());
+}
+
 TEST_CASE("the replay on air goes on keeping what it began with")
 {
 	Program program;
@@ -1598,11 +1680,11 @@ TEST_CASE("the replay on air goes on keeping what it began with")
 	program.mute.restore({});
 	CHECK(program.sources.takeCalls() == Calls{"-b"});
 
-	program.startKeeping({"a", "b"}, {"b"});
+	program.sources.add(privateInput("copy", "name of b"));
+	program.startKeeping({"a", "b", "copy"}, {"b"});
 	program.mute.restore({});
 	CHECK(program.sources.takeCalls() == Calls{"+a", "-a"});
 
-	program.sources.add(privateInput("copy", "name of b"));
 	program.mute.start(program.sources.walk({"a", "b", "copy"}));
 	CHECK(program.sources.calls == Calls{"+a", "+b", "+copy"});
 }

@@ -75,7 +75,8 @@ bool soundsUnlessMuted(const WalkedSource &source) noexcept
 
 bool KeptSources::has(const WalkedSource &source) const noexcept
 {
-	return uuids.contains(source.uuid) || (source.isPrivate && !source.name.empty() && names.contains(source.name));
+	return uuids.contains(source.uuid) || copies.contains(source.uuid) ||
+	       (source.isPrivate && !source.name.empty() && names.contains(source.name));
 }
 
 KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const WalkedSource> sources)
@@ -156,6 +157,8 @@ void ProgramMute::start(std::span<const WalkedSource> walk, std::vector<KeptSour
 		airing_ = true;
 		kept_.uuids.clear();
 		kept_.names.clear();
+		kept_.copies.clear();
+		otherInputs_.clear();
 		unmatched_.reset();
 		if (!list.empty()) {
 			unmatched_ = {.list = std::move(list), .sources = std::move(sources)};
@@ -184,7 +187,7 @@ void ProgramMute::walkAgain(std::span<const WalkedSource> walk)
 void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
 	matchList();
-	noteKeptNames();
+	lookAtKept(walk);
 	const MuteSelection selection = selectMutes(walk, kept_);
 	adoptCopies(selection.alreadyMuted);
 	giveBackKept(selection.alreadyMuted);
@@ -216,17 +219,44 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 void ProgramMute::matchList()
 {
 	if (unmatched_) {
-		kept_ = matchKeptSources(unmatched_->list, unmatched_->sources);
+		KeptSources kept = matchKeptSources(unmatched_->list, unmatched_->sources);
+		noteOtherInputs(unmatched_->sources, kept);
+		kept_ = std::move(kept);
 		unmatched_.reset();
 	}
 }
 
-// A copy of a source that was renamed during the airing has its new name.
-void ProgramMute::noteKeptNames()
+void ProgramMute::noteOtherInputs(std::span<const WalkedSource> sources, const KeptSources &kept)
 {
+	for (const WalkedSource &source : sources) {
+		if (isPublicInput(source) && !source.uuid.empty() && !kept.has(source)) {
+			otherInputs_.insert(source.uuid);
+		}
+	}
+}
+
+// A copy of a source that was renamed during the airing has its new name, and another input
+// can have taken the old one: a copy with a name that one of those has now is taken for a copy
+// of that one. What was met before that is still a copy of the kept one.
+void ProgramMute::lookAtKept(std::span<const WalkedSource> walk)
+{
+	if (kept_.uuids.empty() && kept_.names.empty()) {
+		return;
+	}
+	noteOtherInputs(walk, kept_);
+	for (const std::string &uuid : otherInputs_) {
+		if (const std::optional<SourceState> state = sources_.state(uuid)) {
+			kept_.names.erase(state->name);
+		}
+	}
 	for (const std::string &uuid : kept_.uuids) {
 		if (std::optional<SourceState> state = sources_.state(uuid)) {
 			kept_.names.insert(std::move(state->name));
+		}
+	}
+	for (const WalkedSource &source : walk) {
+		if (source.isPrivate && kept_.has(source)) {
+			kept_.copies.insert(source.uuid);
 		}
 	}
 }
