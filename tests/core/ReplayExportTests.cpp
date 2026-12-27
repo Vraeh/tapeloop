@@ -20,6 +20,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -663,6 +665,74 @@ TEST_CASE("the export thread keeps its CPU priority and opens every file at low 
 }
 
 #endif
+
+TEST_CASE("the progress read while exports follow each other never mixes two of them")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	const WrittenReplay large =
+		writer.write(captureOf(dir.path() / "large", {sourceOf("a", makeGops(8))}, "large"));
+	const WrittenReplay small =
+		writer.write(captureOf(dir.path() / "small", {sourceOf("a", makeGops(1))}, "small"));
+	constexpr uint64_t kLargePackets = 8 * tapeloop::test::kGopLength;
+	constexpr uint64_t kSmallPackets = tapeloop::test::kGopLength;
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+
+	// More readers than most machines have processors, so that some are stopped halfway
+	// through a read while the exports go on.
+	struct Reader {
+		uint64_t seen = 0;
+		std::string wrong;
+		std::thread thread;
+	};
+	std::atomic<bool> stop{false};
+	std::array<Reader, 8> readers;
+	for (Reader &reader : readers) {
+		reader.thread = std::thread([&exporter, &stop, &reader] {
+			tapeloop::ExportProgress last;
+			while (!stop) {
+				const std::optional<tapeloop::ExportProgress> now = exporter.progress();
+				if (!now) {
+					continue;
+				}
+				++reader.seen;
+				// The odd tickets are the large replay's.
+				const uint64_t whole = now->ticket % 2 == 1 ? kLargePackets : kSmallPackets;
+				const bool counted = now->packets == whole ||
+						     (now->packets == 0 && now->packetsDone == 0);
+				const bool forward = now->ticket > last.ticket ||
+						     (now->ticket == last.ticket && now->packets >= last.packets &&
+						      now->packetsDone >= last.packetsDone);
+				if ((!counted || !forward) && reader.wrong.empty()) {
+					reader.wrong = "export " + std::to_string(now->ticket) + ": " +
+						       std::to_string(now->packetsDone) + " of " +
+						       std::to_string(now->packets);
+				}
+				last = *now;
+			}
+		});
+	}
+	for (int round = 0; round < 200; ++round) {
+		exporter.exportReplay(requestFor(large, ExportFormat::Mp4));
+		exporter.exportReplay(requestFor(small, ExportFormat::Mp4));
+	}
+	exporter.waitUntilIdle();
+	stop = true;
+	uint64_t seen = 0;
+	for (Reader &reader : readers) {
+		reader.thread.join();
+		seen += reader.seen;
+		CHECK(reader.wrong == std::string());
+	}
+	CHECK(seen > 0);
+	const std::vector<ExportResult> results = exporter.poll();
+	CHECK(results.size() == 400);
+	for (const ExportResult &result : results) {
+		CHECK(result.error.empty());
+	}
+	CHECK_FALSE(exporter.progress());
+}
 
 TEST_CASE("an exporter keeps no GOP once its exports are done")
 {

@@ -269,13 +269,22 @@ std::vector<ExportResult> ReplayExporter::poll()
 
 std::optional<ExportProgress> ReplayExporter::progress() const
 {
-	const std::lock_guard lock(progressMutex_);
-	if (progress_.ticket == 0) {
-		return std::nullopt;
+	uint64_t ticket = progressTicket_.load(std::memory_order_acquire);
+	while (ticket != 0) {
+		const uint64_t done = packetsDone_.load(std::memory_order_acquire);
+		const uint64_t packets = packets_.load(std::memory_order_acquire);
+		// The ticket seen first rules out counters of an export before it, and the same
+		// one seen after them rules out those of an export since: no two exports share one.
+		const uint64_t after = progressTicket_.load(std::memory_order_acquire);
+		if (after == ticket) {
+			// The packets done are counted from the GOPs read and the whole from the
+			// index, so a GOP that does not match its index cannot take a report past
+			// the end.
+			return ExportProgress{ticket, std::min(done, packets), packets};
+		}
+		ticket = after;
 	}
-	// The packets done are counted from the GOPs read and the whole from the index, so a
-	// GOP that does not match its index cannot take a report past the end.
-	return ExportProgress{progress_.ticket, std::min(progress_.packetsDone, progress_.packets), progress_.packets};
+	return std::nullopt;
 }
 
 size_t ReplayExporter::pending() const
@@ -318,9 +327,9 @@ void ReplayExporter::run() noexcept
 		}
 		Job &job = jobs_.front();
 		lock.unlock();
-		setProgress({job.ticket, 0, 0});
+		startProgress(job.ticket);
 		job.slot.front() = execute(job);
-		setProgress({});
+		endProgress();
 		lock.lock();
 		results_.splice(results_.end(), job.slot);
 		jobs_.pop_front();
@@ -506,22 +515,26 @@ std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request,
 	return read;
 }
 
-void ReplayExporter::setProgress(const ExportProgress &progress)
+void ReplayExporter::startProgress(uint64_t ticket) noexcept
 {
-	const std::lock_guard lock(progressMutex_);
-	progress_ = progress;
+	packetsDone_.store(0, std::memory_order_release);
+	packets_.store(0, std::memory_order_release);
+	progressTicket_.store(ticket, std::memory_order_release);
 }
 
-void ReplayExporter::setPacketCount(uint64_t packets)
+void ReplayExporter::endProgress() noexcept
 {
-	const std::lock_guard lock(progressMutex_);
-	progress_.packets = packets;
+	progressTicket_.store(0, std::memory_order_relaxed);
 }
 
-void ReplayExporter::countDone(uint64_t packets)
+void ReplayExporter::setPacketCount(uint64_t packets) noexcept
 {
-	const std::lock_guard lock(progressMutex_);
-	progress_.packetsDone += packets;
+	packets_.store(packets, std::memory_order_release);
+}
+
+void ReplayExporter::countDone(uint64_t packets) noexcept
+{
+	packetsDone_.fetch_add(packets, std::memory_order_release);
 }
 
 } // namespace tapeloop

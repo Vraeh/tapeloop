@@ -163,9 +163,11 @@ private:
 							GopReader &reader);
 	std::shared_ptr<const Gop> readGop(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
 					   size_t source, size_t gop);
-	void setProgress(const ExportProgress &progress);
-	void setPacketCount(uint64_t packets);
-	void countDone(uint64_t packets);
+	// Only the worker calls these.
+	void startProgress(uint64_t ticket) noexcept;
+	void endProgress() noexcept;
+	void setPacketCount(uint64_t packets) noexcept;
+	void countDone(uint64_t packets) noexcept;
 
 	WriterFactory mp4_;
 	mutable std::mutex mutex_;
@@ -177,9 +179,13 @@ private:
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;
 	std::atomic<bool> stop_{false};
-	// Under a lock of its own, so that progress() reads it whole.
-	mutable std::mutex progressMutex_;
-	ExportProgress progress_;
+	// The progress of the export running, whose ticket is 0 while none runs. Without a lock,
+	// so that the worker, which counts every packet, never waits for whoever reads it. Each
+	// counter is stored with release after the ticket of the export before has gone, so a
+	// reader that sees one of a later export also sees that its ticket is not the same.
+	std::atomic<uint64_t> progressTicket_{0};
+	std::atomic<uint64_t> packetsDone_{0};
+	std::atomic<uint64_t> packets_{0};
 	// So that only one stop() joins the worker.
 	std::mutex joinMutex_;
 	// Last, so that it starts after everything it uses.

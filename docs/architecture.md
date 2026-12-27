@@ -161,7 +161,8 @@ through GpuPictures.
 ### The export thread
 
 ReplayExporter runs exports on a thread of its own at low I/O priority, one at a time.
-Requests and progress cross under a mutex, so it is safe to call from any thread.
+Requests cross under a mutex and the progress in atomics, so it is safe to call from any
+thread, and counting a packet never waits for whoever reads the progress.
 
 ### libobs hotkey and signal threads
 
