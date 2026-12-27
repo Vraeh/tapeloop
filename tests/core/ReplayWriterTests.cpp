@@ -667,6 +667,25 @@ TEST_CASE("a replay whose segments were deleted never finds the footage of anoth
 	}
 }
 
+TEST_CASE("the numbers of deleted segments stay taken after a capture that fails")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(6);
+	ReplayWriter writer;
+	const WrittenReplay one = writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 2))}, "one"));
+	fs::remove_all(dir.path() / "data");
+	{
+		plan = {.createError = ENOSPC};
+		const ClaimHookScope hook(planHook);
+		CHECK_THROWS_AS(writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "two")),
+				std::system_error);
+	}
+	const WrittenReplay three = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "three"));
+	CHECK(three.gopsAppended == 6);
+	requireOnDisk(three, gops);
+	CHECK_FALSE(tapeloop::segmentsExist(one.manifest, one.index));
+}
+
 TEST_CASE("only the GOPs of a deleted segment are written again")
 {
 	TempDirectory dir;

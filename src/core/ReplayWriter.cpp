@@ -307,9 +307,13 @@ WrittenReplay ReplayWriter::write(const ReplayCapture &capture)
 		publishManifest(capture.stem, encodeManifest(written.index, capture.tags), written);
 	} catch (...) {
 		// What is on disk of these sources may be half written or not durable: later
-		// captures start over in new segments.
+		// captures start over in new segments. The numbers go on, since those of segments
+		// deleted since would be free to a source that lists the folder again.
 		for (const CaptureSource &source : capture.sources) {
-			sources_.erase(source.key);
+			if (const auto found = sources_.find(source.key); found != sources_.end()) {
+				found->second.open.reset();
+				found->second.written.clear();
+			}
 		}
 		retired_.clear();
 		batch_.clear();
