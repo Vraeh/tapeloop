@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <map>
 #include <new>
 #include <optional>
@@ -90,7 +91,9 @@ void ProgramMute::start(std::span<const WalkedSource> walk)
 		// held, and so with what the user did to it.
 		if (held_.empty()) {
 			muted_.clear();
+			originals_.clear();
 			users_.clear();
+			marked_.clear();
 		}
 	}
 	mute(walk);
@@ -127,9 +130,9 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 		}
 		if (held_.contains(source.uuid) != state->muted) {
 			// Held and heard, or muted since the walk: someone else did it.
-			handToUser(source.uuid);
+			handToUser(source.uuid, state->muted);
 		} else if (!state->muted) {
-			hold(source.uuid, state->name, source.isPrivate);
+			hold(source, state->name);
 			sources_.setMuted(source.uuid, true);
 		}
 	}
@@ -150,6 +153,7 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 		// Without a name there is nothing to tell a copy by.
 		if (state && !state->name.empty()) {
 			source.names.insert(state->name);
+			originals_[{source.kind, state->name}].insert(source.original);
 		}
 		if (held_.contains(uuid) || (state && !state->muted)) {
 			names.insert(source.names.begin(), source.names.end());
@@ -161,29 +165,60 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 			continue;
 		}
 		if (source.isPrivate && names.contains(source.name)) {
-			hold(source.uuid, source.name, true);
+			hold(source, source.name);
 		} else {
 			users_.insert(source.uuid);
 		}
 	}
 }
 
-void ProgramMute::hold(const std::string &uuid, const std::string &name, bool isPrivate)
+std::string ProgramMute::findOriginal(const WalkedSource &source) const
 {
-	// Merging moves nodes and takes no memory, so it all happens or none of it does.
-	std::set<std::string> held{uuid};
+	if (!source.isPrivate) {
+		return source.uuid;
+	}
+	const auto named = originals_.find({source.kind, source.name});
+	if (named != originals_.end()) {
+		// Several can have had the name. Taken for a copy of another one, a copy of the
+		// marked one would be opened.
+		for (const std::string &original : named->second) {
+			if (marked_.contains(original)) {
+				return original;
+			}
+		}
+	}
+	if (!source.copyOf.empty()) {
+		return source.copyOf;
+	}
+	if (named != originals_.end() && !named->second.empty()) {
+		return *named->second.begin();
+	}
+	return source.uuid;
+}
+
+void ProgramMute::hold(const WalkedSource &source, const std::string &name)
+{
+	std::string original = findOriginal(source);
+	if (!name.empty()) {
+		originals_[{source.kind, name}].insert(original);
+	}
+	// Moving strings and merging nodes takes no memory, so it all happens or none of it does.
+	std::string kind = source.kind;
+	std::set<std::string> held{source.uuid};
 	std::set<std::string> names;
-	if (!isPrivate && !name.empty()) {
+	if (!name.empty()) {
 		names.insert(name);
 	}
-	MutedSource &source = muted_[uuid];
-	source.isPrivate = isPrivate;
-	source.setSince.reset();
-	source.names.merge(names);
+	MutedSource &muted = muted_[source.uuid];
+	muted.isPrivate = source.isPrivate;
+	muted.kind = std::move(kind);
+	muted.original = std::move(original);
+	muted.setSince.reset();
+	muted.names.merge(names);
 	held_.merge(held);
 }
 
-void ProgramMute::handToUser(const std::string &uuid)
+void ProgramMute::handToUser(const std::string &uuid, bool muted)
 {
 	// Moving the node takes no memory, so a source the user has just muted cannot stay held.
 	if (auto held = held_.extract(uuid)) {
@@ -191,13 +226,65 @@ void ProgramMute::handToUser(const std::string &uuid)
 	} else {
 		users_.insert(uuid);
 	}
+	// With another copy still held the mark stays: someone who opens one and mutes it again
+	// would otherwise find the rest open after the airing.
+	const std::string &original = originalOf(uuid);
+	if (!muted && marked_.contains(original) &&
+	    std::none_of(held_.begin(), held_.end(),
+			 [&](const std::string &other) { return originalOf(other) == original; })) {
+		marked_.erase(original);
+	}
+}
+
+bool ProgramMute::leavesMuted(const std::string &uuid) const noexcept
+{
+	return held_.contains(uuid) && marked_.contains(originalOf(uuid));
+}
+
+const std::string &ProgramMute::originalOf(const std::string &uuid) const noexcept
+{
+	const auto found = muted_.find(uuid);
+	return found == muted_.end() ? uuid : found->second.original;
+}
+
+bool ProgramMute::leaveMuted(const std::string &original, bool leave)
+{
+	if (!airing_) {
+		return false;
+	}
+	if (!leave) {
+		return marked_.erase(original) > 0;
+	}
+	const auto held = std::find_if(held_.begin(), held_.end(),
+				       [&](const std::string &uuid) { return originalOf(uuid) == original; });
+	if (held == held_.end() || marked_.contains(original)) {
+		return false;
+	}
+
+	std::set<std::string> marked{original};
+	const auto known = muted_.find(original);
+	const bool isPrivate = known != muted_.end() && known->second.isPrivate;
+	bool open = false;
+	if (!isPrivate && !held_.contains(original) && !users_.contains(original)) {
+		const std::optional<SourceState> state = sources_.state(original);
+		open = state && !state->muted;
+		if (open) {
+			hold({.uuid = original, .name = state->name, .kind = muted_.at(*held).kind, .copyOf = {}},
+			     state->name);
+		}
+	}
+	marked_.merge(marked);
+	if (open) {
+		sources_.setMuted(original, true);
+	}
+	return true;
 }
 
 void ProgramMute::changedOutside(const std::string &uuid, bool muted)
 {
 	const auto found = muted_.find(uuid);
 	if (found == muted_.end()) {
-		handToUser(uuid);
+		handToUser(uuid, muted);
 		return;
 	}
 
@@ -209,7 +296,7 @@ void ProgramMute::changedOutside(const std::string &uuid, bool muted)
 			setSince.reset();
 		} else if (state && state->muted != muted) {
 			// It was given back over their change, or this undoes the one put back here.
-			handToUser(uuid);
+			handToUser(uuid, muted);
 			setSince = muted;
 			sources_.setMuted(uuid, muted);
 			return;
@@ -226,7 +313,7 @@ void ProgramMute::changedOutside(const std::string &uuid, bool muted)
 			}
 		}
 	}
-	handToUser(uuid);
+	handToUser(uuid, muted);
 }
 
 bool ProgramMute::restore(std::span<const WalkedSource> walk)
@@ -243,8 +330,21 @@ bool ProgramMute::restore(std::span<const WalkedSource> walk)
 	return mutesInFile_;
 }
 
+void ProgramMute::handOverMarked() noexcept
+{
+	for (auto uuid = held_.begin(); uuid != held_.end();) {
+		const auto next = std::next(uuid);
+		if (leavesMuted(*uuid)) {
+			users_.insert(held_.extract(uuid));
+		}
+		uuid = next;
+	}
+}
+
 void ProgramMute::giveBack()
 {
+	// Before the first one is given back, which can start the next airing.
+	handOverMarked();
 	// Giving a source back can also call back in: hand back another, restore the rest, or
 	// start the next airing, which keeps what is still held.
 	while (!airing_ && !held_.empty()) {
@@ -290,9 +390,11 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 			source = named->second;
 		}
 		if (source && isPublicInput(*source) && source->muted) {
-			std::set<std::string> &names = muted[source->uuid].names;
+			MutedSource &found = muted[source->uuid];
+			found.kind = source->kind;
+			found.original = source->uuid;
 			if (!source->name.empty()) {
-				names.insert(source->name);
+				found.names.insert(source->name);
 			}
 			held.insert(source->uuid);
 		}
@@ -302,7 +404,9 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 	airing_ = false;
 	muted_.swap(muted);
 	held_.swap(held);
+	originals_.clear();
 	users_.clear();
+	marked_.clear();
 	mutesInFile_ = !journal.empty();
 	giveBack();
 	return mutesInFile_;
@@ -312,7 +416,7 @@ std::vector<MuteJournalEntry> ProgramMute::journal() const
 {
 	std::vector<MuteJournalEntry> entries;
 	for (const std::string &uuid : held_) {
-		if (!muted_.at(uuid).isPrivate) {
+		if (!muted_.at(uuid).isPrivate && !leavesMuted(uuid)) {
 			std::optional<SourceState> state = sources_.state(uuid);
 			entries.push_back({.uuid = uuid, .name = state ? std::move(state->name) : std::string()});
 		}
@@ -322,8 +426,9 @@ std::vector<MuteJournalEntry> ProgramMute::journal() const
 
 void ProgramMute::saved()
 {
-	mutesInFile_ = std::any_of(held_.begin(), held_.end(),
-				   [&](const std::string &uuid) { return !muted_.at(uuid).isPrivate; });
+	mutesInFile_ = std::any_of(held_.begin(), held_.end(), [&](const std::string &uuid) {
+		return !muted_.at(uuid).isPrivate && !leavesMuted(uuid);
+	});
 }
 
 } // namespace tapeloop
