@@ -28,6 +28,7 @@ extern "C" {
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -334,6 +335,78 @@ TEST_CASE("A failed call to the AAC encoder ends the run")
 	// The next run is as good as any.
 	const Encoded next = encodeRun(encoder, kStereo, silence(2, 5000));
 	CHECK(next.packets.size() == 6);
+}
+
+TEST_CASE("The AAC encoder takes finite samples of any size")
+{
+	// What a filter whose feedback runs away can send. FFmpeg alone never comes back from most
+	// of these, so without the bound it is the time limit of ctest that ends the test.
+	struct Signal {
+		const char *name;
+		float (*sample)(size_t frame, uint32_t channel, float noise, float peak);
+	};
+	const Signal signal = GENERATE(values<Signal>({
+		{"noise",
+		 [](size_t, uint32_t, float noise, float peak) {
+			 return noise * peak;
+		 }},
+		{"random signs",
+		 [](size_t, uint32_t, float noise, float peak) {
+			 return std::copysign(peak, noise);
+		 }},
+		{"alternating signs",
+		 [](size_t frame, uint32_t, float, float peak) {
+			 return frame % 2 == 0 ? peak : -peak;
+		 }},
+		{"one loud channel",
+		 [](size_t, uint32_t channel, float noise, float peak) {
+			 return channel == 0 ? std::copysign(peak, noise) : 0.0f;
+		 }},
+		{"a jump from silence",
+		 [](size_t frame, uint32_t, float noise, float peak) {
+			 return frame < 5000 ? 0.0f : std::copysign(peak, noise);
+		 }},
+		{"a jump from denormals",
+		 [](size_t frame, uint32_t, float noise, float peak) {
+			 return std::copysign(frame < 5000 ? std::numeric_limits<float>::denorm_min() : peak, noise);
+		 }},
+	}));
+	const float peak = GENERATE(1e6f, std::numeric_limits<float>::max());
+	const uint32_t layout = GENERATE(1u, 2u, 6u, 8u);
+	const uint32_t sampleRate = GENERATE(44100u, 48000u);
+	CAPTURE(signal.name, peak, layout, sampleRate);
+
+	std::minstd_rand random;
+	std::uniform_real_distribution<float> noise(-1.0f, 1.0f);
+	Planes audio = silence(layout, 12'000);
+	for (size_t frame = 0; frame < audio.front().size(); ++frame) {
+		for (uint32_t channel = 0; channel < layout; ++channel) {
+			audio[channel][frame] = signal.sample(frame, channel, noise(random), peak);
+		}
+	}
+	AacEncoder encoder;
+	const Encoded encoded = encodeRun(encoder, {sampleRate, layout, layout}, audio);
+	CHECK(encoded.packets.size() == 13);
+	for (const CollectedAudio::Packet &packet : encoded.packets) {
+		// AAC allows 6144 bits for each channel.
+		CHECK(packet.data.size() <= size_t{768} * layout);
+	}
+}
+
+TEST_CASE("A sound over full scale is encoded without cutting its peaks")
+{
+	// FFmpeg turns it down as a whole. Cut at full scale it would be nearly a square wave, with
+	// a third of the tone again at three times its frequency.
+	AacEncoder encoder;
+	const Encoded encoded = encodeRun(encoder, {48000, 1, 1}, {tone(1000.0, 10.0, 48000, 48000)});
+	const DecodedSamples decoded = decodeSlice(sliceOf(encoded));
+	REQUIRE(decoded.planes.size() == 1);
+	const std::span<const float> samples = std::span(decoded.planes[0]).subspan(12'000, 24'000);
+	const double loudness = amplitudeOf(1000.0, samples, 48000);
+	const double overtone = amplitudeOf(3000.0, samples, 48000);
+	CAPTURE(loudness, overtone);
+	CHECK(loudness > 0.8);
+	CHECK(overtone < 0.01 * loudness);
 }
 
 TEST_CASE("The AAC encoder reports that memory ran out")

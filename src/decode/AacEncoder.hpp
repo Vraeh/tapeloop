@@ -36,7 +36,7 @@ public:
 	AudioEncodeStatus start(const AudioFormat &format, Nanoseconds time) noexcept override;
 	std::shared_ptr<const AudioRun> run() const noexcept override { return run_; }
 	// Failed too for samples that are not finite. FFmpeg may find them a call later, or only
-	// in finish().
+	// in finish(). Finite ones can be of any size: far over full scale they are cut down.
 	AudioEncodeStatus encode(std::span<const float *const> planes, uint32_t frames,
 				 AudioPacketSink &sink) noexcept override;
 	AudioEncodeStatus finish(AudioPacketSink &sink) noexcept override;
