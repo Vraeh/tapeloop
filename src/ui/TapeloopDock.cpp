@@ -744,15 +744,17 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 		refresh();
 	});
 
-	// OBS adds docks hidden; a hidden dock has nothing to show but the player's window.
+	// OBS adds docks hidden; a hidden dock has nothing to show but the player's window. One
+	// that failed is built again.
 	auto *timer = new QTimer(this);
 	connect(timer, &QTimer::timeout, this, [this] {
 		if (isVisible()) {
 			refresh();
 		} else if ((playerWindow_ && playerWindow_->isVisible()) ||
 			   (mainWindow_ && mainWindow_->isVisible() &&
-			    backend_.collectionsOpened() != collectionsSeen_)) {
-			guarded([this] { updatePlayer(backend_.settings()); });
+			    (reported_[static_cast<size_t>(Part::Player)] ||
+			     backend_.collectionsOpened() != collectionsSeen_))) {
+			refreshPart(Part::Player, [this] { updatePlayer(backend_.settings()); });
 		}
 	});
 	timer->start(1000);
@@ -1027,7 +1029,9 @@ bool TapeloopDock::eventFilter(QObject *watched, QEvent *event)
 	if (watched == mainWindow_) {
 		if (event->type() == QEvent::Show) {
 			// Once the main window is on screen, for the player's window to open over it.
-			QTimer::singleShot(0, this, [this] { guarded([this] { updatePlayer(backend_.settings()); }); });
+			QTimer::singleShot(0, this, [this] {
+				refreshPart(Part::Player, [this] { updatePlayer(backend_.settings()); });
+			});
 		}
 		return QWidget::eventFilter(watched, event);
 	}
@@ -1104,7 +1108,12 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 					    ? shownUuids_[static_cast<size_t>(currentRow)]
 					    : std::string();
 
-	sources_->setRowCount(static_cast<int>(sources.size()));
+	const int rows = static_cast<int>(sources.size());
+	if (currentRow >= rows) {
+		// Qt would make another row current, and a failure below would leave it so.
+		sources_->setCurrentCell(-1, -1);
+	}
+	sources_->setRowCount(rows);
 	int restored = -1;
 	for (size_t i = 0; i < sources.size(); ++i) {
 		const int row = static_cast<int>(i);

@@ -3059,6 +3059,28 @@ TEST_CASE("a source list that failed on the way is built again")
 	CHECK(table->item(2, 0)->text() == "Scoreboard");
 }
 
+TEST_CASE("a source list that failed on the way leaves no other source current")
+{
+	FakeBackend backend;
+	addSources(backend);
+	bool fails = false;
+	TapeloopDock dock(backend, failingText("Dock.Source.Unnamed", fails));
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	table->setCurrentCell(2, 0);
+	const std::vector<DockSource> whole = backend.shown;
+
+	fails = true;
+	backend.shown = {{"uuid-unnamed", "", false, SourceState::Stopped, 0s, 0}};
+	dock.refresh();
+	fails = false;
+	backend.shown = whole;
+	dock.refresh();
+	REQUIRE(table->rowCount() == 3);
+	CHECK(table->currentRow() == -1);
+	CHECK_FALSE(child<QPushButton>(dock, "sourceSettings")->isEnabled());
+}
+
 TEST_CASE("the dock takes no drag from outside its source list")
 {
 	FakeBackend backend;
@@ -4048,6 +4070,87 @@ TEST_CASE("a mini player's window that failed on the way is built again")
 	CHECK(window->isVisible());
 	CHECK(window->windowTitle() == localeText()("Dock.Player.Window"));
 	CHECK(child<QSlider>(*window, "position")->isVisible());
+}
+
+TEST_CASE("a mini player's window that failed is built again while the dock is closed")
+{
+	FailingBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	bool fails = false;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, failingText("Dock.Player.Window", fails), &mainWindow);
+	const auto showMainWindow = [&] {
+		mainWindow.show();
+		QApplication::processEvents();
+	};
+
+	SECTION("as the main window shows")
+	{
+		fails = true;
+		showMainWindow();
+	}
+	SECTION("as another scene collection opens")
+	{
+		showMainWindow();
+		REQUIRE(dock.playerWindow());
+		fails = true;
+		++backend.collections;
+		runTimer(dock);
+	}
+	SECTION("without its picture")
+	{
+		backend.failing = {"pictureSurface"};
+		showMainWindow();
+	}
+	SECTION("without the settings")
+	{
+		backend.failing = {"settings"};
+		showMainWindow();
+	}
+	CHECK_FALSE((dock.playerWindow() && dock.playerWindow()->isVisible()));
+	runTimer(dock);
+	CHECK(backend.logged == std::vector<std::string>{"The dock could not update the replay player: out of order"});
+
+	fails = false;
+	backend.failing.clear();
+	runTimer(dock);
+	QWidget *window = dock.playerWindow();
+	REQUIRE(window);
+	CHECK(window->isVisible());
+	CHECK(window->findChild<QSlider *>("position"));
+
+	// Whole again, it is not built or opened any more.
+	CHECK(window->close());
+	const int reads = backend.settingsReads;
+	runTimer(dock);
+	CHECK(backend.settingsReads == reads);
+	CHECK_FALSE(window->isVisible());
+	CHECK(backend.logged.size() == 1);
+	CHECK_FALSE(dock.isVisible());
+}
+
+TEST_CASE("a mini player's window the user closed stays closed after a failure")
+{
+	FailingBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	mainWindow.show();
+	QApplication::processEvents();
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->close());
+
+	backend.failing = {"settings"};
+	mainWindow.hide();
+	mainWindow.show();
+	QApplication::processEvents();
+	REQUIRE(backend.logged.size() == 1);
+	backend.failing.clear();
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK_FALSE(dock.playerWindow()->isVisible());
 }
 
 TEST_CASE("the mini player's window hides when closed and comes back from the dock")
