@@ -329,8 +329,10 @@ new recording folder; see "Export" in the [user guide](user-guide.md#export).
   inside Tapeloop and was caught, and these can come from any area. Note what you
   pressed and send the log.
 - `[tapeloop] The dock could not update %s: %s`: that part of the dock may show an old
-  state, and the rest goes on. The dock tries again every second and logs it again only
-  if that part has worked in between. The reason follows; send the log.
+  state, and the rest goes on. When the part is `the settings`, where the replay
+  player is and what it shows, both memory settings and the list of encoders may be old
+  too, without a line of their own. The dock tries again every second and logs it again
+  only if that part has worked in between. The reason follows; send the log.
 
 ## Playback
 

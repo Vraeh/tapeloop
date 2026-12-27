@@ -59,7 +59,8 @@ protected:
 
 private:
 	// What refresh() updates on its own, so that one part that fails leaves the others
-	// following the backend.
+	// following the backend. The player's place and contents, both memories and the encoders
+	// come from the settings that Settings reads: when those cannot be read, they wait too.
 	enum class Part {
 		StartStop,
 		AirStatus,
