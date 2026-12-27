@@ -6441,3 +6441,95 @@ TEST_CASE_METHOD(ObsFixture, "a scene collection that loads cues the current rep
 	CHECK(cuedOn(*setup.sequence, setup.captured.id(), "a"));
 	CHECK(channelName().empty());
 }
+
+// A replay whose intro and outro are videos that OBS's media source cannot open, and which
+// goes back to live too slowly for the test to see the end of it.
+struct UnopenedSetup : AudioSetup {
+	explicit UnopenedSetup(bool saysStarted = true)
+	{
+		AirSettings air;
+		air.intro = {AirMediaKind::Video, unplayableFileIn(folder, "intro.mp4")};
+		air.outro = {AirMediaKind::Video, unplayableFileIn(folder, "outro.mp4")};
+		air.back = {"", 20000ms};
+		setAir(*sequence, air);
+		for (const AirPhase part : {AirPhase::Intro, AirPhase::Outro}) {
+			obs_source_t *media = sequence->air().partSource(part);
+			REQUIRE(media);
+			const OBSDataAutoRelease settings = obs_data_create();
+			obs_data_set_bool(settings, "restart_on_activate", saysStarted);
+			obs_source_update(media, settings);
+		}
+		// The updates wait for a tick.
+		const uint32_t updated = obs_get_total_frames() + 2;
+		REQUIRE(waitFor([&] { return obs_get_total_frames() > updated; }, 10s));
+	}
+
+	void putOnAirAsking(AirAudioMode mode = AirAudioMode::MuteProgram)
+	{
+		REQUIRE(sequence->putOnAirWithAudio(captured.id(), mode, audio));
+	}
+
+	// From now until this part gives way.
+	std::chrono::milliseconds timeOf(AirPhase part) const
+	{
+		REQUIRE(phase() == part);
+		const auto start = std::chrono::steady_clock::now();
+		REQUIRE(runUntil([&] { return phase() != part; }));
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+	}
+};
+
+TEST_CASE_METHOD(ObsFixture, "a video that does not open gives way sooner in a replay with its audio",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	const bool saysStarted = GENERATE(true, false);
+	UnopenedSetup setup(saysStarted);
+	setup.putOnAirAsking(saysStarted ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver);
+
+	const auto intro = setup.timeOf(AirPhase::Intro);
+	CHECK(intro >= 1900ms);
+	CHECK(intro < 4500ms);
+	REQUIRE(setup.phase() == AirPhase::Source);
+	setup.sequence->skip();
+	const auto outro = setup.timeOf(AirPhase::Outro);
+	CHECK(outro >= 1900ms);
+	CHECK(outro < 4500ms);
+	CHECK(setup.leaving());
+}
+
+TEST_CASE_METHOD(ObsFixture, "each replay gives a video that does not open its own time", "[obs][sequence][air]")
+{
+	registerFade();
+	UnopenedSetup setup;
+	const bool withAudioFirst = GENERATE(true, false);
+	const bool duringWayBack = GENERATE(true, false);
+	setup.audio.silence = withAudioFirst ? AirSilence::None : AirSilence::NotInReplay;
+	setup.putOnAirAsking();
+	if (duringWayBack) {
+		// Through its outro first.
+		setup.sequence->takeOffAir();
+		setup.sequence->skip();
+		REQUIRE(setup.leaving());
+	} else {
+		setup.sequence->programWentBlack();
+		REQUIRE_FALSE(setup.sequence->air().onAir());
+	}
+
+	setup.audio.silence = withAudioFirst ? AirSilence::NotInReplay : AirSilence::None;
+	setup.putOnAirAsking();
+	const auto intro = setup.timeOf(AirPhase::Intro);
+	CHECK((intro >= 4500ms) == withAudioFirst);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an image keeps its time in a replay with its audio", "[obs][sequence][air]")
+{
+	registerFade();
+	AudioSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 1000ms};
+	setAir(*setup.sequence, air);
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	CHECK(holdsFor(900ms, [&] { return setup.phase() == AirPhase::Intro; }));
+	CHECK(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+}

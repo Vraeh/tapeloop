@@ -130,6 +130,9 @@ public:
 	// another source took the channel the composition goes off air instead, and the
 	// listener hears wentOffAir().
 	void show(AirPhase part);
+	// Right after the first show() of a replay that plays its own audio: until it is off air,
+	// an intro or outro that does not open gives way sooner.
+	void shortenStartWait();
 	// Starts the way back to live: the listener hears programReturns() now and wentOffAir()
 	// once it is over. False when nothing is on air, and when there is no transition to go
 	// back with or another source took the channel, in which case the composition is taken
@@ -250,6 +253,8 @@ private:
 	obs_source_t *onChannel_ = nullptr;
 	AirPhase shown_ = AirPhase::Live;
 	bool leaving_ = false;
+	// What a video of the replay on air gets to start.
+	uint64_t startWait_ = 0;
 	// libobs may not have seen what went off air go inactive before this tick.
 	uint64_t goneSeenAtTick_ = 0;
 	// A transition was made and going on air has not yet waited for it.

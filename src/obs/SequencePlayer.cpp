@@ -285,6 +285,7 @@ bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio
 	if (silence_ != AirSilence::None) {
 		return true;
 	}
+	air_.shortenStartWait();
 	// Muted first, so that the program is not heard under the replay's first samples.
 	if (choice_.orElse(usual) == AirAudioMode::MuteProgram) {
 		muteProgram();

@@ -23,6 +23,9 @@ constexpr const char *kFadeId = "fade_transition";
 // length it may run, and how long past its length the way back may run, should their
 // signals never come.
 constexpr uint64_t kStartWait = 5'000'000'000;
+// The same while the replay plays its own audio: with the program muted, nothing is heard
+// in the meantime.
+constexpr uint64_t kStartWaitWithAudio = 2'000'000'000;
 constexpr uint64_t kEndSlack = 2'000'000'000;
 constexpr uint64_t kStopSlack = 30'000'000'000;
 // How often a video that started without telling its length is asked again.
@@ -151,10 +154,13 @@ void AirComposition::show(AirPhase part)
 	const uint64_t now = os_gettime_ns();
 	const AirMedia &media = part == AirPhase::Intro ? intro_.made : outro_.made;
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
+	if (!onChannel_ || leaving_) {
+		startWait_ = kStartWait;
+	}
 	if (part == AirPhase::Source) {
 		watch(nullptr, nullptr, 0);
 	} else if (video) {
-		watch(target, nullptr, now + kStartWait);
+		watch(target, nullptr, now + startWait_);
 	} else {
 		watch(nullptr, nullptr, now + nanoseconds(media.imageTime.count()));
 	}
@@ -186,6 +192,16 @@ void AirComposition::show(AirPhase part)
 		takeChannel(target);
 	}
 	shown_ = part;
+}
+
+void AirComposition::shortenStartWait()
+{
+	const uint64_t less = startWait_ - kStartWaitWithAudio;
+	startWait_ = kStartWaitWithAudio;
+	const std::lock_guard lock(mutex_);
+	if (watchedMedia_ && !started_) {
+		deadline_ -= less;
+	}
 }
 
 bool AirComposition::leave()
@@ -648,7 +664,7 @@ void AirComposition::probeDuration()
 	} else if (time > 0) {
 		// It plays without a length to go by, so only its end ends it.
 		deadline_ = 0;
-	} else if (now < startedAt_ + kStartWait) {
+	} else if (now < startedAt_ + startWait_) {
 		deadline_ = now + kProbeEvery;
 		reprobe_ = true;
 		return;
