@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fails when an older build could not play the replays that this checkout writes: a format
+# with the same major version has to stay readable by the builds that people have.
+# Usage: check-old-reader <checkout of the older commit>
+set -euo pipefail
+old="$(realpath "${1:?usage: check-old-reader <checkout of the older commit>}")"
+root="$(realpath "$(dirname "$0")/../..")"
+work="${root}/build_tests/compat"
+
+build() {
+  cmake -S "${root}/tests/compat" -B "${work}/$1" -G Ninja -DTAPELOOP_CORE="$2/src/core"
+  cmake --build "${work}/$1" --target "$1"
+}
+
+build write-replays "${root}"
+build read-replays "${old}"
+
+rm -rf "${work}/replays"
+"${work}/write-replays/write-replays" "${work}/replays"
+if ! "${work}/read-replays/read-replays" "${work}/replays"; then
+  echo "::error::An older build cannot play the replays that this one writes"
+  exit 1
+fi

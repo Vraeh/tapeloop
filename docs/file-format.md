@@ -461,7 +461,8 @@ header and the footer. This version writes 1.1, with audio or without.
 
 - 1.0 had no audio. The bytes that 1.1 uses for it in the index were zero and not read,
   and everything else is the same, so a replay of 1.0 reads as one without audio, and a
-  program that reads 1.0 plays one of 1.1 without its audio.
+  program that reads 1.0 plays one of 1.1 without its audio. CI checks the latter with
+  an older build.
 - A manifest header or footer of another major version is refused, and the replay is
   listed as damaged.
 - The minor version is not checked. Tag records of an unknown type, which a newer
