@@ -338,6 +338,47 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity scales its colour an
 	CHECK(allocations == 0);
 }
 
+TEST_CASE_METHOD(ObsFixture, "an overlay is drawn at its new opacity by the source that drew it before",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease tone = obs_source_create(tapeloop::test::kToneId, "White", nullptr, nullptr);
+	REQUIRE(tone);
+	OverlayItem item = centered(tone, 640, 360, OverlayFit::Stretch);
+	item.opacity = 50;
+	Composition composition(obs_scene_get_source(nothing));
+	composition.setOverlays(overlaysOf(item));
+	composition.apply();
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	CHECK(closeTo(canvas.draw(composition.source())[3], 128));
+	const auto drawer = [&] {
+		obs_source_t *source = nullptr;
+		obs_source_enum_active_sources(
+			composition.source(),
+			[](obs_source_t *, obs_source_t *child, void *param) {
+				*static_cast<obs_source_t **>(param) = child;
+			},
+			&source);
+		return source;
+	};
+	const OBSWeakSourceAutoRelease before = obs_source_get_weak_source(drawer());
+
+	// Only alpha: the scene blends its colours in linear light.
+	for (const auto &[opacity, expected] : {std::pair{20, 51}, std::pair{0, 0}, std::pair{80, 204}}) {
+		CAPTURE(opacity);
+		item.opacity = opacity;
+		// The graphics thread cannot start a frame before this one is drawn.
+		obs_enter_graphics();
+		composition.setOverlays(overlaysOf(item));
+		composition.apply();
+		const Rgba drawn = canvas.draw(composition.source());
+		obs_leave_graphics();
+		CHECK(closeTo(drawn[3], static_cast<uint8_t>(expected)));
+		CHECK(obs_weak_source_references_source(before, drawer()));
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity shows its target and lets go of it", "[obs][composition]")
 {
 	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);

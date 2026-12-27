@@ -36,8 +36,10 @@ public:
 	const OverlaySettings &overlays() const noexcept { return overlays_; }
 	// Shown from the next apply().
 	void setOverlays(const OverlaySettings &overlays);
-	// Builds the scene again when the overlays, the canvas or which of their sources OBS
-	// has changed since it was last built, and otherwise only places the overlays again.
+	// Adds, removes and reorders scene items when the overlays, the canvas or which of
+	// their sources OBS has changed since it last did, and otherwise only places the
+	// overlays again. An overlay that stays keeps its item, so an edit of another one does
+	// not hide and show its source.
 	void apply();
 	// Empties the scene and lets go of it, for good.
 	void destroy();
@@ -51,7 +53,7 @@ private:
 	OverlaySettings overlays_;
 	bool stale_ = true;
 	CanvasSize placedAt_{0, 0};
-	// Whether each visible overlay's source could be shown when the scene was built.
+	// Whether each visible overlay's source could be shown when the scene was last built.
 	std::vector<bool> found_;
 };
 

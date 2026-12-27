@@ -24,6 +24,8 @@ constexpr const char *kSceneName = "Tapeloop composition";
 struct Layer {
 	const OverlayItem *item = nullptr;
 	obs_source_t *source = nullptr;
+	// The one that shows the source, once rebuild() has found or added it.
+	obs_sceneitem_t *sceneItem = nullptr;
 };
 
 // Keeps the items taken out of a scene until its locks are gone, so it must outlive the
@@ -66,7 +68,7 @@ private:
 struct Build {
 	obs_sceneitem_t *replayItem = nullptr;
 	CanvasSize canvas;
-	const std::vector<Layer> *layers = nullptr;
+	std::vector<Layer> *layers = nullptr;
 	RemovedItems *removed = nullptr;
 };
 
@@ -161,19 +163,19 @@ void place(obs_sceneitem_t *sceneItem, const OverlayItem &item, CanvasSize canva
 	obs_sceneitem_crop crop = {item.crop.left, item.crop.top, item.crop.right, item.crop.bottom};
 	obs_sceneitem_set_crop(sceneItem, &crop);
 	obs_sceneitem_set_blending_mode(sceneItem, blendingOf(item.blend));
+	setOverlayOpacity(obs_sceneitem_get_source(sceneItem), item.opacity);
+}
+
+bool removeItem(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	return static_cast<RemovedItems *>(param)->remove(item);
 }
 
 struct Clearing {
-	// Stays, unless it is null.
+	// Stays.
 	obs_sceneitem_t *replayItem = nullptr;
 	RemovedItems *removed = nullptr;
 };
-
-bool removeOthers(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
-{
-	const auto &clearing = *static_cast<const Clearing *>(param);
-	return item == clearing.replayItem || clearing.removed->remove(item);
-}
 
 bool removeIfRemoved(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 {
@@ -210,7 +212,7 @@ void fitReplay(obs_sceneitem_t *replayItem, CanvasSize canvas)
 	obs_sceneitem_set_info2(replayItem, &info);
 }
 
-// The overlays, bottom first, each on the item rebuild() added for it.
+// The overlays, bottom first, each on the item rebuild() left for it.
 struct Moving {
 	obs_sceneitem_t *replayItem = nullptr;
 	CanvasSize canvas;
@@ -241,33 +243,98 @@ void move(void *data, obs_scene_t *scene) noexcept
 	moving.matched = moving.matched && moving.next == moving.layers->size();
 }
 
-// The same overlays in the same order, shown or hidden alike and at the same opacity:
-// what differs only moves them.
+// Whether an overlay is drawn through a source of its own.
+bool translucent(const OverlayItem &item)
+{
+	return item.opacity < 100;
+}
+
+// The same overlays in the same order, shown or hidden alike and drawn by the same
+// sources: what differs only changes how their items are placed and drawn.
 bool sameLayers(const OverlaySettings &a, const OverlaySettings &b)
 {
 	return std::equal(a.items.begin(), a.items.end(), b.items.begin(), b.items.end(),
 			  [](const OverlayItem &x, const OverlayItem &y) {
-				  return x.uuid == y.uuid && x.visible == y.visible && x.opacity == y.opacity;
+				  return x.uuid == y.uuid && x.visible == y.visible && translucent(x) == translucent(y);
 			  });
+}
+
+struct Reuse {
+	std::vector<Layer> *layers = nullptr;
+	std::vector<OBSSourceAutoRelease> *held = nullptr;
+};
+
+// Gives a layer below full opacity the source that already draws its overlay in the scene.
+bool reuseTranslucent(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	const auto &reuse = *static_cast<const Reuse *>(param);
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	obs_source_t *target = overlayTarget(source);
+	if (target == source) {
+		return true;
+	}
+	for (Layer &layer : *reuse.layers) {
+		if (translucent(*layer.item) && layer.source == target) {
+			// Held, as the item may go with its overlay before the scene is built.
+			reuse.held->emplace_back(obs_source_get_ref(source));
+			layer.source = source;
+			break;
+		}
+	}
+	return true;
+}
+
+// Gives each layer the item that already shows its source.
+bool keepItem(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	const auto &build = *static_cast<const Build *>(param);
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	if (item == build.replayItem || obs_source_removed(overlayTarget(source))) {
+		return true;
+	}
+	for (Layer &layer : *build.layers) {
+		if (!layer.sceneItem && layer.source == source) {
+			layer.sceneItem = item;
+			break;
+		}
+	}
+	return true;
+}
+
+bool removeUnused(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	const auto &build = *static_cast<const Build *>(param);
+	const auto shows = [item](const Layer &layer) {
+		return layer.sceneItem == item;
+	};
+	return item == build.replayItem || std::any_of(build.layers->begin(), build.layers->end(), shows) ||
+	       build.removed->remove(item);
 }
 
 void rebuild(void *data, obs_scene_t *scene) noexcept
 {
 	auto &build = *static_cast<Build *>(data);
-	Clearing clearing{build.replayItem, build.removed};
-	obs_scene_enum_items(scene, removeOthers, &clearing);
 	fitReplay(build.replayItem, build.canvas);
-	// Each one goes on top of the last.
-	for (const Layer &layer : *build.layers) {
+	obs_scene_enum_items(scene, keepItem, &build);
+	// The items that are left over go last, so a source that only changes how it is drawn
+	// is shown throughout.
+	for (Layer &layer : *build.layers) {
 		// The task that drops removed sources may have been through the scene already.
-		if (obs_source_removed(overlayTarget(layer.source))) {
-			continue;
-		}
-		obs_sceneitem_t *added = obs_scene_add(scene, layer.source);
-		if (added) {
-			place(added, *layer.item, build.canvas);
+		if (!layer.sceneItem && !obs_source_removed(overlayTarget(layer.source))) {
+			layer.sceneItem = obs_scene_add(scene, layer.source);
 		}
 	}
+	obs_scene_enum_items(scene, removeUnused, &build);
+
+	std::array<obs_sceneitem_t *, kMaxOverlays + 1> order{build.replayItem};
+	size_t count = 1;
+	for (const Layer &layer : *build.layers) {
+		if (layer.sceneItem) {
+			place(layer.sceneItem, *layer.item, build.canvas);
+			order[count++] = layer.sceneItem;
+		}
+	}
+	obs_scene_reorder_items(scene, order.data(), count);
 }
 
 } // namespace
@@ -318,8 +385,8 @@ void Composition::setOverlays(const OverlaySettings &overlays)
 	if (overlays == overlays_) {
 		return;
 	}
-	// Overlays that only move keep their scene items, so a drag in the editor's preview
-	// does not hide and show again, on every step, a source that only this scene shows.
+	// Overlays that only move or fade add and remove no scene item, so a drag in the
+	// editor's preview makes nothing again on every step.
 	if (!sameLayers(overlays, overlays_)) {
 		stale_ = true;
 	}
@@ -341,7 +408,8 @@ void Composition::apply()
 	std::vector<OBSSourceAutoRelease> held;
 	std::vector<Layer> layers;
 	std::vector<bool> found;
-	held.reserve(placed.items.size());
+	// Each overlay's source, and the one that draws it below full opacity.
+	held.reserve(placed.items.size() * 2);
 	layers.reserve(placed.items.size());
 	for (const OverlayItem &item : placed.items) {
 		if (!item.visible) {
@@ -381,14 +449,16 @@ void Composition::apply()
 	}
 	// Below full opacity an overlay is drawn through a source of its own, made here for
 	// this scene only and held by it alone. Should one fail, the overlay shows opaque.
+	Reuse reuse{&layers, &held};
+	obs_scene_enum_items(scene_, reuseTranslucent, &reuse);
 	for (Layer &layer : layers) {
-		if (layer.item->opacity >= 100) {
+		if (!translucent(*layer.item) || overlayTarget(layer.source) != layer.source) {
 			continue;
 		}
-		OBSSourceAutoRelease translucent = createOverlayOpacity(layer.source, layer.item->opacity);
-		if (translucent) {
-			layer.source = translucent.Get();
-			held.push_back(std::move(translucent));
+		OBSSourceAutoRelease drawer = createOverlayOpacity(layer.source, layer.item->opacity);
+		if (drawer) {
+			layer.source = drawer.Get();
+			held.push_back(std::move(drawer));
 		}
 	}
 	RemovedItems removed;
@@ -406,8 +476,7 @@ void Composition::destroy()
 		signal_handler_disconnect(obs_get_signal_handler(), "source_remove", handleSourceRemove, this);
 		{
 			RemovedItems removed;
-			Clearing clearing{nullptr, &removed};
-			obs_scene_enum_items(scene_, removeOthers, &clearing);
+			obs_scene_enum_items(scene_, removeItem, &removed);
 		}
 		obs_scene_release(scene_);
 		scene_ = nullptr;

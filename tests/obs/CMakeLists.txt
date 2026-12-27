@@ -155,6 +155,7 @@ target_sources(
     ProfileHotkeyTests.cpp
     ReplaySourceTests.cpp
     SequencePlayerTests.cpp
+    ShowingWatch.hpp
     SmokeTests.cpp
     TestEncoders.cpp
     TestEncoders.hpp

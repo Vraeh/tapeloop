@@ -3,9 +3,11 @@
 
 #include "GraphicsRace.hpp"
 #include "ObsFixture.hpp"
+#include "ShowingWatch.hpp"
 #include "TestPattern.hpp"
 
 #include "core/OverlayLayout.hpp"
+#include "obs/OverlayOpacity.hpp"
 #include "obs/PreviewRenderer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -23,9 +25,11 @@ using tapeloop::OverlayItem;
 using tapeloop::OverlaySettings;
 using tapeloop::obs::PreviewFrame;
 using tapeloop::obs::PreviewRenderer;
+using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::ShowingWatch;
 using tapeloop::test::SlowDraw;
 using tapeloop::test::waitFor;
 using tapeloop::test::Watchdog;
@@ -217,6 +221,36 @@ TEST_CASE_METHOD(ObsFixture, "an overlay preview without its display lets go of 
 	}
 	CHECK_FALSE(obs_source_showing(overlay));
 	CHECK(obs_weak_source_expired(weakComposition));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an edit in the overlay preview does not hide the other overlays", "[obs][preview]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	TestWindow window(200, 150);
+	REQUIRE(window.id() != 0);
+	const OBSSourceAutoRelease other = createTestPattern(160, 90, "Other");
+	const OBSSourceAutoRelease edited = createTestPattern(160, 90, "Edited");
+	OverlaySettings overlays = overlaysOf(other);
+	overlays.items.push_back(overlaysOf(edited).items[0]);
+	PreviewRenderer preview;
+	preview.setOverlays(overlays, 1);
+	preview.setFrame({0.0f, 0.0f, 200.0f, 112.5f, 8.0f, 1.0f});
+	preview.setEnabled(true);
+	REQUIRE(preview.createDisplay(displayOf(window, 200, 150)));
+
+	const ShowingWatch watch(preview.composition(), {other});
+	for (const int32_t opacity : {100, 99, 50, 0, 100}) {
+		overlays.items[1].opacity = opacity;
+		preview.setOverlays(overlays, 1);
+	}
+	overlays.items[1].visible = false;
+	preview.setOverlays(overlays, 1);
+	CHECK_FALSE(obs_source_showing(edited));
+	overlays.items[1].visible = true;
+	preview.setOverlays(overlays, 1);
+	CHECK(obs_source_showing(edited));
+	CHECK(watch.gaps() == 0);
+	CHECK(obs_source_showing(other));
 }
 
 TEST_CASE_METHOD(ObsFixture, "the overlay preview shows and hides an overlay while it is drawn", "[obs][preview]")
