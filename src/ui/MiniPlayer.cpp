@@ -50,7 +50,6 @@ QString seconds(Nanoseconds time)
 	return QString::number(static_cast<double>(milliseconds(time)) / 1000.0, 'f', 1);
 }
 
-// The keys that move a slider.
 bool isSliderKey(int key)
 {
 	switch (key) {
@@ -325,7 +324,9 @@ void MiniPlayer::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
 	sendSeek();
-	if (heldClip_) {
+	// A disabled slider takes no release and goes on with its drag once it is enabled, so the
+	// clip it was pressed in is still needed.
+	if (heldClip_ && position_->isEnabled()) {
 		// The release may never come, and would leave the slider down, or paging by itself
 		// from a press on its groove. Only a release has QSlider end its drag.
 		const QPointF at = position_->rect().center();
@@ -355,9 +356,10 @@ bool MiniPlayer::eventFilter(QObject *watched, QEvent *event)
 		} else if (type == QEvent::KeyPress) {
 			const auto *key = static_cast<QKeyEvent *>(event);
 			if (isSliderKey(key->key())) {
-				if (!key->isAutoRepeat()) {
+				// The key may have gone down before the slider had the focus.
+				if (!key->isAutoRepeat() || !keyClip_) {
 					keyClip_ = playerClip();
-				} else if (keyClip_ && *keyClip_ != shownClip_) {
+				} else if (*keyClip_ != shownClip_) {
 					// Held on, End would send one clip after another to its end.
 					return true;
 				}

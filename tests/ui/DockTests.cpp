@@ -123,6 +123,7 @@ public:
 	bool replaysFail = false;
 	bool runningFails = false;
 	bool logFails = false;
+	bool playerFails = false;
 
 	std::vector<DockSource> sources() const override
 	{
@@ -153,6 +154,11 @@ public:
 	{
 		failIf(runningFails);
 		return FakeBackend::running();
+	}
+	tapeloop::ui::DockPlayer player() const override
+	{
+		failIf(playerFails);
+		return FakeBackend::player();
 	}
 	void log(const std::string &message) override
 	{
@@ -3674,6 +3680,29 @@ TEST_CASE("the mini player's slider stays with the mouse that holds it")
 		CHECK(position->value() == 2000);
 		CHECK(backend.seeks.empty());
 	}
+	SECTION("hidden while the player is empty too")
+	{
+		const QPointF middle = position->rect().center();
+		sendMouse(position, QEvent::MouseButtonPress, handleOf(position));
+		sendMouse(position, QEvent::MouseMove, middle);
+		backend.playerState = {};
+		dock.refresh();
+		REQUIRE_FALSE(position->isEnabled());
+		dock.hide();
+		backend.playerState = {true, true, true, 1000, 2s, 12s};
+		backend.playerState.clip = 1;
+		dock.show();
+		sendMouse(position, QEvent::MouseMove, middle + QPointF(5, 0));
+		settle();
+		CHECK(backend.seeks.empty());
+		sendMouse(position, QEvent::MouseButtonRelease, middle + QPointF(5, 0));
+		dock.refresh();
+		CHECK(position->value() == 2000);
+
+		sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+		CHECK(eventually([&] { return !backend.seeks.empty(); }));
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2100ms});
+	}
 	SECTION("from before the dock has read the clip")
 	{
 		const QPointF middle = position->rect().center();
@@ -3774,6 +3803,49 @@ TEST_CASE("a key held on the mini player's slider stops at the end of its clip")
 	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
 	CHECK(eventually([&] { return !backend.seeks.empty(); }));
 	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2100ms});
+}
+
+TEST_CASE("a key already down when the mini player's slider gets the focus stops too")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *position = child<QSlider>(dock, "position");
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
+	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{200ms});
+	backend.seeks.clear();
+
+	backend.playerState = {true, true, true, 1000, 2s, 12s};
+	backend.playerState.clip = 1;
+	dock.refresh();
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	CHECK(position->value() == 2000);
+	settle();
+	CHECK(backend.seeks.empty());
+}
+
+TEST_CASE("a player that cannot be read leaves the mini player's slider with the clip it shows")
+{
+	FailingBackend backend;
+	loadPlayer(backend);
+	backend.playerState.clip = 1;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *position = child<QSlider>(dock, "position");
+	backend.playerFails = true;
+	SECTION("under the mouse")
+	{
+		sendMouse(position, QEvent::MouseButtonPress, handleOf(position));
+		sendMouse(position, QEvent::MouseMove, position->rect().center());
+	}
+	SECTION("under a key")
+	{
+		sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+	}
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
 }
 
 TEST_CASE("a drag of the mini player's slider seeks at most once a frame")

@@ -76,7 +76,8 @@ private:
 	uint64_t shownClip_ = 0;
 	// The clip the player held when the mouse button now down on the slider was pressed.
 	std::optional<uint64_t> heldClip_;
-	// The clip the player held when the last of the slider's keys was pressed.
+	// The clip the player held when the last of the slider's keys was pressed, or was first
+	// seen held down.
 	std::optional<uint64_t> keyClip_;
 };
 
