@@ -104,6 +104,7 @@ using tapeloop::obs::TransitionCatalog;
 using tapeloop::obs::TransitionTemplate;
 using tapeloop::test::captureOf;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::FakeDecoder;
 using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
@@ -4771,7 +4772,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay deleted while a replay is on air is lef
 	CHECK(shownName() == "Tapeloop composition");
 	CHECK(layersOf(*setup.sequence) == replayOnly);
 	obs_wait_for_destroy_queue();
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakLogo));
 
 	// Undone while that one is on air, it is back with the one after.
 	logo = obs_load_source(saved);

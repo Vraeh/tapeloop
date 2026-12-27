@@ -809,7 +809,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose source the user deletes is left o
 		CHECK(said.lines == 1);
 		CHECK(said.lastHolds("'Logo'"));
 		obs_wait_for_destroy_queue();
-		CHECK(obs_weak_source_expired(weakLogo));
+		CHECK(expires(weakLogo));
 		CHECK_FALSE(OBSSourceAutoRelease(obs_get_source_by_name("Logo")));
 
 		// OBS makes it again as it was saved.

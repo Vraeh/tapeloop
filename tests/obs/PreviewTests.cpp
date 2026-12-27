@@ -291,7 +291,7 @@ TEST_CASE_METHOD(ObsFixture, "the overlay preview lets go of an overlay the user
 	logo = nullptr;
 	preview.setOverlays(overlays, 0);
 	obs_wait_for_destroy_queue();
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakLogo));
 
 	logo = obs_load_source(saved);
 	REQUIRE(logo);
