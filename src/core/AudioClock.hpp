@@ -42,10 +42,12 @@ namespace tapeloop {
 //   packet is placed by its own time.
 // - Where libobs had the audio when the clock starts on a source that was running. It can be
 //   off by up to 70 ms, by as much as the buffer had run short and by a sync offset the
-//   program has not applied yet, until a packet is placed by its own time. On another clock
-//   it is also off by what the two drifted since the source started, 180 ms an hour at 50
-//   parts per million, and by how late the first packet here was, until the correction is
-//   taken again. A clock that gets the source's first packet has none of this.
+//   program has not applied yet, until libobs and the clock both place a packet by its own
+//   time. If a gap followed the packet that started the buffer, the sync offset adds to the
+//   70 ms. On another clock it is also off by what the two drifted since the source started,
+//   180 ms an hour at 50 parts per million, and by how much later or earlier the first packet
+//   here came than the source's own first, until the correction is taken again. A clock that
+//   gets the source's first packet has none of this.
 // - Whether the buffer starts with a packet or a tick ended there by chance, within 0.1 ms, or
 //   2 ms if no end of a tick was seen yet. A source on another clock can then take a
 //   correction that libobs did not take, or miss one, and is off by how late the packet was
