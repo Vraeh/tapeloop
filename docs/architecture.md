@@ -516,7 +516,7 @@ profile change loads the bindings again.
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
 | Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
-| Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
+| Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, decoding and exporting damaged replays, and decoding damaged audio | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, encoding and decoding audio, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
 | Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
@@ -533,7 +533,7 @@ tests runs them too; the fuzz preset leaves them out. All build into
 `build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
 counters and a file hook that the tests read, so their library is not the one the plugin
 links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
-the decode and export fuzzers.
+the fuzzers that decode or export.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That

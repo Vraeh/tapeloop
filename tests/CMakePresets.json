@@ -147,7 +147,8 @@
         "parameter-sets-fuzz",
         "audio-clock-fuzz",
         "replay-decode-fuzz",
-        "replay-export-fuzz"
+        "replay-export-fuzz",
+        "audio-decode-fuzz"
       ]
     },
     {
