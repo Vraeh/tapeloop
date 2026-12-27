@@ -144,9 +144,11 @@ enabled again. The source is known by its UUID or, while OBS has none with that 
 its name. Loading the settings, or the next poll, decides as if nothing had been there, and
 leaves the callback on if it comes to the same source.
 
-Two things are still missed: what a source sends before its `create` returns, and the
+Three things are still missed: what a source sends before its `create` returns, the
 beginning of one that another plugin creates on a thread of its own, where the signal is
-ignored. The load finds that one, or the poll up to a second later.
+ignored, and that of a running one that is renamed to the chosen name, which sends no such
+signal. The load finds the second, or the poll up to a second later, and the poll finds the
+third.
 
 libobs calls the callback with each packet of the source, on whatever thread the source
 sends its audio from, and with three of the source's mutexes held. So it only asks libobs
@@ -160,11 +162,62 @@ ring, and so do the buffers when they start or stop. They end when no source is 
 the collection goes. The ring is made in the format of the program mix, which OBS sets
 before it loads its plugins and changes only by restarting.
 
+The AudioClock repeats what libobs does with the timestamps of the source, since replay
+audio has to match what the program had. libobs appends a packet that comes within 70 ms
+of where it expects it and places most others by their own time. To the timestamps of a
+source on another clock it adds a correction, taken when the first packet arrives and
+again after a jump of more than 2 s, or when libobs restarts the source's audio at the
+maximum audio buffering. Of libobs's audio thread the clock sees only where the source's
+audio buffer starts. The clock leaves out:
+
+- The delay of libobs's resampler, a third of a millisecond at 44.1 kHz, which has no
+  getter.
+- The correction libobs takes from the video of a source on another clock, and the one it
+  takes on every packet of a source both unbuffered and decoupled from its video.
+- That the buffer ran short, until the next packet. Each tick of 1024 frames that finds too
+  little makes what comes after play up to a tick later, and what had been given a time but
+  not played keeps the earlier one. Less than half a sample short is not seen, and leaves
+  the audio up to a tick early.
+- A tick between libobs taking a packet and the callback reading where the buffer starts,
+  which is rare. The audio is up to a tick late until the buffer runs short or starts
+  again, or a packet is placed by its own time. If that packet started the buffer, the
+  audio is early instead, and only a packet placed by its own time ends it.
+- What came before, for a clock that starts on a source already running. It can be up to
+  70 ms off, plus what the buffer had run short and a sync offset the program had not
+  applied, until libobs and the clock both place a packet by its own time. On another
+  clock the drift so far adds to that, and so does how late or early its first packet was
+  next to the source's own first, until libobs takes its correction again. A clock that
+  gets the first packet has none of this.
+- Whether a packet or a tick left the start of the buffer where it is, when both fit within
+  0.1 ms, or 2 ms while no end of a tick has been seen. For a source on another clock the
+  correction can then be the wrong one, by as much as that packet was late. A correction
+  taken again is missed if the buffer then starts at the end of a tick and the source is
+  resampled, or its callback ran more than 0.1 ms late.
+- Which correction libobs used, when the old and the new put a packet at nearly the same
+  place. Later audio can be up to 140 ms off until it is taken again.
+- A correction taken again at the maximum audio buffering that puts the audio less than
+  three ticks past the end of the last, while no end of a tick has been seen. The audio is
+  off by as long as the packets were held up, until it is taken once more.
+- What libobs drops: the audio of a source on "Monitor Only (mute output)", and what goes
+  past the 1000 ticks a buffer holds, 21 s at 48 kHz. It gets a time but never plays, and
+  what comes after it can be off until a packet is placed by its own time.
+- While libobs gives no start of the buffer, all that its audio thread does. The buffer
+  running short adds up until a packet is placed by its own time. The buffer of a source
+  that stopped is emptied, so the next packet is placed by its own time even where the
+  clock appends it. At the maximum audio buffering audio can be dropped and the correction
+  taken again.
+
+When the ring has no room even for a packet without its samples, the clock no longer has
+all that libobs had, and the ring gives the source another number, which the clock times
+afresh. Under the same number, up to 70 ms missing would pull all the audio after it
+early. Under another, a source on another clock is off by its drift since it started,
+and a sync offset that the program has not applied yet is applied.
+
 The callback is put on and taken off on the UI thread, and taking it off waits for one
 that is running. Everything ends in the same order: the callback comes off, the thread
 ends, and the source is forgotten. AudioCapture keeps only a weak reference, because OBS
-lets go of a global audio device that is switched off without removing it, and a strong
-one would keep the device open.
+lets go of a global audio device that is switched off, or a source deleted from its scenes,
+without the remove signal, and a strong one would keep its device open.
 
 So a source can be on its way out while the callback is on it. libobs destroys sources
 one after another on a thread of its own, and one that is slow to close holds up those

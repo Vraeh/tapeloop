@@ -79,11 +79,9 @@ struct SourceSettings {
 	bool operator==(const SourceSettings &) const = default;
 };
 
-// The source replay audio comes from; an empty UUID is none.
 struct ReplayAudioSource {
 	std::string uuid;
-	// Its name when OBS last had it, which finds it again when its UUID is gone and shows
-	// it while OBS does not have it.
+	// The last one OBS had for it, to find it again when its UUID is gone.
 	std::string name;
 
 	bool chosen() const noexcept { return !uuid.empty(); }
@@ -190,7 +188,6 @@ struct SavedSettings {
 	std::string playerPlace = "dock";
 	std::string playerShows = "both";
 	std::string playerGeometry;
-	// Empty for none.
 	std::string replayAudioSource;
 	std::string replayAudioSourceName;
 	int64_t bufferMemoryMiB = 0;
@@ -217,14 +214,13 @@ struct SourceIdentity {
 	std::string name;
 	// Whether it can be captured, as the dock lists it: an input with video.
 	bool capturable = true;
-	// Whether replay audio can come from it: an input with audio.
+	// An input with audio.
 	bool audio = false;
 };
 
-// The same source again for replay audio: when `sources` does not have the UUID chosen,
-// the one input with audio that has its name is chosen instead. When none has it, or more
-// than one does, the choice stays as it is, so that it can be shown as missing and looked
-// for again. Returns whether it changed.
+// When `sources` does not have the UUID chosen, takes the one input with audio that has its
+// name. With none or several the choice stays, to be shown as missing and looked for again.
+// Returns whether it changed.
 bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources);
 
 // A duplicated scene collection gives every source a new UUID. The settings saved for a

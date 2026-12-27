@@ -23,7 +23,6 @@ class QSpinBox;
 
 namespace tapeloop::ui {
 
-// What the dialog offers for replay audio, from DockBackend.
 struct ReplayAudioOptions {
 	ReplayAudioSource current;
 	std::vector<AudioSourceChoice> sources;

@@ -17,13 +17,11 @@
 
 namespace tapeloop::test {
 
-// Gives a source audio as a thread of its own would: packets of 10 ms in the format of the
-// mix, each stamped where the one before ends.
+// Gives a source packets of 10 ms, each stamped where the one before ends.
 class AudioFeed {
 public:
 	// libobs takes a stamp within 2 s of its clock for one of that clock. The first is by
-	// default far enough ahead that no tick reaches the audio in the time a busy machine
-	// takes to deliver it, with room for a second and a half of packets.
+	// default far enough ahead that no tick reaches the audio while a busy machine delivers it.
 	explicit AudioFeed(obs_source_t *source, AudioFormat format = {48000, 2, 2},
 			   Nanoseconds ahead = std::chrono::milliseconds(400))
 		: source_(source),
@@ -36,7 +34,7 @@ public:
 	uint32_t frames() const noexcept { return static_cast<uint32_t>(samples_.size()); }
 	uint64_t stamp() const noexcept { return stamp_; }
 	void setStamp(uint64_t stamp) noexcept { stamp_ = stamp; }
-	// Of the next packets, the same on every channel.
+	// The same on every channel.
 	std::span<float> samples() noexcept { return samples_; }
 
 	void push(int packets = 1) noexcept
