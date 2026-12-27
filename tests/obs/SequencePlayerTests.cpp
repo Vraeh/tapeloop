@@ -3866,14 +3866,17 @@ TEST_CASE_METHOD(ObsFixture, "the stand-in fade draws what it goes to once its s
 	registerFade();
 	constexpr uint32_t kSize = 16;
 	constexpr uint32_t kRate = 48000;
-	// Pictures wait with the graphics thread, on a time before the fade, and sound goes on.
+	constexpr auto kLimit = 10s;
+	// With the graphics thread held, the picture stays at a time before the fade while the
+	// sound goes on.
 	const TicksHeld held;
 	const OBSSourceAutoRelease tone =
 		obs_source_create_private(tapeloop::test::kToneId, "Tapeloop test part", nullptr);
-	const std::vector<float> second(kRate);
+	// Longer than the wait below, so that a stall does not use it all up.
+	const std::vector<float> silence(kRate * static_cast<size_t>((kLimit + 1s) / 1s));
 	obs_source_audio sound = {};
-	sound.data[0] = reinterpret_cast<const uint8_t *>(second.data());
-	sound.frames = kRate;
+	sound.data[0] = reinterpret_cast<const uint8_t *>(silence.data());
+	sound.frames = static_cast<uint32_t>(silence.size());
 	sound.speakers = SPEAKERS_MONO;
 	sound.format = AUDIO_FORMAT_FLOAT_PLANAR;
 	sound.samples_per_sec = kRate;
@@ -3884,7 +3887,7 @@ TEST_CASE_METHOD(ObsFixture, "the stand-in fade draws what it goes to once its s
 	const uint64_t end = os_gettime_ns() + 50'000'000;
 	obs_set_output_source(kAirChannel, fade);
 	// Past the end by more than the block of sound libobs mixes at once.
-	REQUIRE(waitFor([&] { return obs_source_get_audio_timestamp(tone) > end + 50'000'000; }, 10s));
+	REQUIRE(waitFor([&] { return obs_source_get_audio_timestamp(tone) > end + 50'000'000; }, kLimit));
 	CHECK(obs_transition_get_time(fade) == 0.0f);
 
 	obs_enter_graphics();
