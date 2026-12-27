@@ -22,6 +22,20 @@
 
 namespace tapeloop::ui {
 
+namespace {
+
+QWidgetList widgetsAround(QWidget *widget)
+{
+	QWidgetList around;
+	while (!widget->isWindow()) {
+		widget = widget->parentWidget();
+		around.append(widget);
+	}
+	return around;
+}
+
+} // namespace
+
 PlayerPicture::PlayerPicture(std::unique_ptr<PictureSurface> surface, QWidget *parent)
 	: QWidget(parent),
 	  surface_(std::move(surface))
@@ -65,9 +79,15 @@ bool PlayerPicture::eventFilter(QObject *watched, QEvent *event)
 				   QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
 			detach();
 		}
-	} else if (watched == window() && event->type() == QEvent::Move) {
-		// The picture gets no event of its own when its window moves, and it can be on
-		// another screen than the one Qt counts the window on.
+	} else if (event->type() == QEvent::Move) {
+		// The picture gets no event of its own when a widget around it moves. Qt leaves its
+		// native window behind, unless the one that moves has a native window too, and
+		// counts it on the screen of the whole window, not on the one it is on.
+		QWindow *window = windowHandle();
+		const QWidget *parent = nativeParentWidget();
+		if (window && parent) {
+			window->setPosition(mapTo(parent, QPoint()));
+		}
 		sync();
 	}
 	return QWidget::eventFilter(watched, event);
@@ -90,14 +110,19 @@ void PlayerPicture::showEvent(QShowEvent *event)
 	QWidget::showEvent(event);
 	shown_ = true;
 	refused_ = false;
-	// A dock changes windows as it floats and docks, and is shown again each time.
-	window()->installEventFilter(this);
+	// A dock changes windows as it floats and docks, and is hidden and shown again each time.
+	for (QWidget *widget : widgetsAround(this)) {
+		widget->installEventFilter(this);
+	}
 	sync();
 }
 
 void PlayerPicture::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
+	for (QWidget *widget : widgetsAround(this)) {
+		widget->removeEventFilter(this);
+	}
 	shown_ = false;
 	sync();
 }

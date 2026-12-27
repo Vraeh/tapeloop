@@ -3,21 +3,32 @@
 
 #include "FakeBackend.hpp"
 #include "FakeSurface.hpp"
+#include "LocaleText.hpp"
+#include "ui/MiniPlayer.hpp"
 #include "ui/PlayerPicture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QApplication>
+#include <QDockWidget>
+#include <QEvent>
+#include <QLabel>
+#include <QMainWindow>
 #include <QScreen>
+#include <QVBoxLayout>
 #include <QWidget>
 #include <QWindow>
 
 #include <cmath>
 #include <memory>
 
+using tapeloop::PlayerShows;
 using tapeloop::test::FakeBackend;
 using tapeloop::test::FakeSurface;
+using tapeloop::test::localeText;
 using tapeloop::test::SurfaceLog;
+using tapeloop::ui::MiniPlayer;
 using tapeloop::ui::PlayerPicture;
 
 namespace {
@@ -40,6 +51,16 @@ void showOnScreen(QWidget &window)
 	window.show();
 	QApplication::processEvents();
 	REQUIRE(window.windowHandle()->isExposed());
+}
+
+// Where the native window of a widget is in the window the widget is in.
+QPoint nativePlace(const QWidget &widget)
+{
+	QPoint place;
+	for (const QWindow *window = widget.windowHandle(); window->parent(); window = window->parent()) {
+		place += window->position();
+	}
+	return place;
 }
 
 } // namespace
@@ -169,6 +190,76 @@ TEST_CASE("the picture takes the color space of the screen it is on", "[ui][pict
 	first.move(first.pos() + QPoint(50, 40));
 	QApplication::processEvents();
 	CHECK(log.colorSpaceUpdates == updates);
+	CHECK(log.misuses == 0);
+}
+
+TEST_CASE("the picture goes along with the dock it is in", "[ui][picture]")
+{
+	// A native widget makes its siblings native, as OBS's preview does to its docks, unless
+	// the platform is asked not to.
+	const bool nativeDock = GENERATE(true, false);
+	CAPTURE(nativeDock);
+	FakeBackend backend;
+	const SurfaceLog &log = backend.surface;
+	const tapeloop::ui::TextLookup text = localeText();
+	QMainWindow window;
+	auto *middle = new QWidget;
+	window.setCentralWidget(middle);
+	auto *dock = new QDockWidget;
+	window.addDockWidget(Qt::RightDockWidgetArea, dock);
+	auto *content = new QWidget;
+	auto *layout = new QVBoxLayout(content);
+	auto *note = new QLabel("note");
+	layout->addWidget(note);
+	auto *player = new MiniPlayer(backend, text, PlayerShows::Picture);
+	player->setFixedSize(320, 180);
+	layout->addWidget(player);
+	layout->addStretch(1);
+	note->hide();
+	dock->setWidget(content);
+	if (nativeDock) {
+		middle->setAttribute(Qt::WA_NativeWindow);
+	}
+	window.resize(800, 600);
+	showOnScreen(window);
+	REQUIRE(log.attached);
+	REQUIRE((dock->windowHandle() != nullptr) == nativeDock);
+	const auto *picture = content->findChild<QWidget *>("picture");
+	REQUIRE(picture);
+
+	// The expose event a window gets once the platform has moved it is held back, so that
+	// only the move itself can have asked for the color space.
+	const auto moves = [&](const auto &move) {
+		QApplication::processEvents();
+		const QSize size = picture->size();
+		const QPoint place = picture->mapTo(picture->window(), QPoint());
+		const int updates = log.colorSpaceUpdates;
+		move();
+		QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+		REQUIRE(picture->size() == size);
+		REQUIRE(picture->mapTo(picture->window(), QPoint()) != place);
+		CHECK(log.colorSpaceUpdates > updates);
+		CHECK(nativePlace(*picture) == picture->mapTo(picture->window(), QPoint()));
+		QApplication::processEvents();
+		CHECK(picture->pos() == QPoint());
+		CHECK(nativePlace(*picture) == picture->mapTo(picture->window(), QPoint()));
+	};
+	moves([&] { window.resize(1100, 600); });
+	moves([&] { window.resize(900, 600); });
+	moves([&] { note->show(); });
+	moves([&] { note->hide(); });
+
+	// Floated, what the window it left does is nothing to it.
+	dock->setFloating(true);
+	moves([&] { note->show(); });
+	const int updates = log.colorSpaceUpdates;
+	window.move(window.pos() + QPoint(50, 40));
+	window.resize(800, 600);
+	QApplication::processEvents();
+	CHECK(log.colorSpaceUpdates == updates);
+	dock->setFloating(false);
+	moves([&] { window.resize(1100, 600); });
+	moves([&] { note->hide(); });
 	CHECK(log.misuses == 0);
 }
 
