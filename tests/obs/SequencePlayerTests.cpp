@@ -37,6 +37,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <obs.h>
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <array>
@@ -684,7 +685,14 @@ void destroyFade(void *) noexcept {}
 
 void renderFade(void *data, gs_effect_t *) noexcept
 {
-	obs_transition_video_render(static_cast<obs_source_t *>(data), nullptr);
+	obs_transition_video_render(static_cast<obs_source_t *>(data), [](void *, gs_texture_t *, gs_texture_t *to,
+									  float, uint32_t width, uint32_t height) {
+		gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+		gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), to);
+		while (gs_effect_loop(effect, "Draw")) {
+			gs_draw_sprite(to, 0, width, height);
+		}
+	});
 }
 
 float fadeFrom(void *, float t) noexcept
@@ -704,8 +712,8 @@ bool renderFadeAudio(void *data, uint64_t *time, obs_source_audio_mix *audio, ui
 					   fadeFrom, fadeTo);
 }
 
-// Stands in for OBS's fade, which the harness does not load: it draws nothing while it
-// runs and stops once its time is up, as OBS's own transitions do.
+// Stands in for OBS's fade, which the harness does not load: it draws what it goes to while
+// it runs and stops once its time is up, as OBS's own transitions do.
 void registerFade()
 {
 	obs_source_info info = {};
@@ -3851,6 +3859,59 @@ TEST_CASE_METHOD(ObsFixture, "a video intro starts once when libobs saw nothing,
 	REQUIRE(runUntil([&] { return setup.started->value() >= 2; }));
 	waitForPasses(2);
 	CHECK(setup.started->value() == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the stand-in fade draws what it goes to once its sound is over", "[obs][sequence][air]")
+{
+	registerFade();
+	constexpr uint32_t kSize = 16;
+	constexpr uint32_t kRate = 48000;
+	// Pictures wait with the graphics thread, on a time before the fade, and sound goes on.
+	const TicksHeld held;
+	const OBSSourceAutoRelease tone =
+		obs_source_create_private(tapeloop::test::kToneId, "Tapeloop test part", nullptr);
+	const std::vector<float> second(kRate);
+	obs_source_audio sound = {};
+	sound.data[0] = reinterpret_cast<const uint8_t *>(second.data());
+	sound.frames = kRate;
+	sound.speakers = SPEAKERS_MONO;
+	sound.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	sound.samples_per_sec = kRate;
+	sound.timestamp = os_gettime_ns();
+	obs_source_output_audio(tone, &sound);
+	const OBSSourceAutoRelease fade = obs_source_create_private("fade_transition", "Tapeloop test way in", nullptr);
+	REQUIRE(obs_transition_start(fade, OBS_TRANSITION_MODE_AUTO, 50, tone));
+	const uint64_t end = os_gettime_ns() + 50'000'000;
+	obs_set_output_source(kAirChannel, fade);
+	// Past the end by more than the block of sound libobs mixes at once.
+	REQUIRE(waitFor([&] { return obs_source_get_audio_timestamp(tone) > end + 50'000'000; }, 10s));
+	CHECK(obs_transition_get_time(fade) == 0.0f);
+
+	obs_enter_graphics();
+	gs_texrender_t *target = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	gs_stagesurf_t *stage = gs_stagesurface_create(kSize, kSize, GS_BGRA);
+	int drawn = -1;
+	if (gs_texrender_begin(target, kSize, kSize)) {
+		vec4 clear;
+		vec4_zero(&clear);
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, static_cast<float>(kSize), 0.0f, static_cast<float>(kSize), -100.0f, 100.0f);
+		obs_source_video_render(fade);
+		gs_texrender_end(target);
+		gs_stage_texture(stage, gs_texrender_get_texture(target));
+		uint8_t *data = nullptr;
+		uint32_t stride = 0;
+		if (gs_stagesurface_map(stage, &data, &stride)) {
+			drawn = data[0];
+			gs_stagesurface_unmap(stage);
+		}
+	}
+	gs_stagesurface_destroy(stage);
+	gs_texrender_destroy(target);
+	obs_leave_graphics();
+	// The tone is white.
+	CHECK(drawn == 255);
+	obs_set_output_source(kAirChannel, nullptr);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay goes on air with copies of the user's transitions, or else fades",
