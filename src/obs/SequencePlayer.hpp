@@ -81,7 +81,7 @@ public:
 	// Gives the program back whenever a replay leaves the air; null, or one that outlives
 	// the sequence player.
 	void setMuter(ProgramMuter *muter) noexcept { muter_ = muter; }
-	const ProgramMuter *muter() const noexcept { return muter_; }
+	ProgramMuter *muter() const noexcept { return muter_; }
 
 	// As ReplayPlayerState's, live while a replay plays. Off air, the cue follows the
 	// first source shown.

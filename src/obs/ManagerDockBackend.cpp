@@ -318,7 +318,10 @@ std::vector<std::string> ManagerDockBackend::mutedForReplay() const
 	if (!muter) {
 		return {};
 	}
-	const std::set<std::string> held = muter->heldNames();
+	std::set<std::string> held;
+	for (HeldSource &source : muter->held()) {
+		held.insert(std::move(source.name));
+	}
 	std::vector<std::string> names(held.begin(), held.end());
 	std::sort(names.begin(), names.end(), byName);
 	return names;

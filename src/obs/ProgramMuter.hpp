@@ -13,16 +13,22 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
 namespace tapeloop::obs {
 
-// Where the scene collection says what is muted here: an array of objects with the "uuid"
-// and the "name" of each source. It is not part of Tapeloop's settings, so that it is read
-// even when those cannot be.
+// Where the scene collection says what is muted here and to be given back: an array of objects
+// with the "uuid" and the "name" of each source. It is not part of Tapeloop's settings, so
+// that it is read even when those cannot be.
 inline constexpr const char *kMutedKey = "tapeloop_muted";
+
+struct HeldSource {
+	// The UUID of the public source, also when only private copies of it are on the program.
+	std::string original;
+	std::string name;
+	bool leftMuted = false;
+};
 
 // Mutes the program while a replay plays its own sound on airChannel, and gives it back, by
 // the rules of ProgramMute. It hears every change of mute of the sources it has met, on
@@ -33,8 +39,8 @@ inline constexpr const char *kMutedKey = "tapeloop_muted";
 // collection changes, and a removal that is undone while one is held brings the source back
 // under another UUID. Everything here is for the UI thread.
 //
-// OBS saves a source muted here as muted, so the scene collection says which ones are, and
-// what a crash left muted is given back when the collection is loaded.
+// OBS saves a source muted here as muted, so the scene collection says which ones are to be
+// given back, and what a crash left muted is opened when the collection is loaded.
 class ProgramMuter final : private ProgramSources {
 public:
 	// requestSave asks OBS to save the scene collection later. It can come to nothing, as
@@ -64,8 +70,8 @@ public:
 	// longer names a source that the user took over, and mutes what no signal heard here tells
 	// of, like a source given a track.
 	void poll() noexcept;
-	// Writes what is held muted. OBS calls back to save after it has written the sources,
-	// so the two go together.
+	// Writes what is held muted and to be given back. OBS calls back to save after it has
+	// written the sources, so the two go together.
 	void save(obs_data_t *collection) noexcept;
 	// Gives back what the collection says was muted here, once its sources are loaded. The
 	// data is null for a collection without any. Out of memory nothing is given back, a
@@ -74,11 +80,11 @@ public:
 	// Stops listening to the sources of the scene collection and forgets it. It does not
 	// give the program back, so a restore() comes first.
 	void release() noexcept;
-	// The names, as they are now, of the sources muted here that are still to be given back,
-	// each once. A private copy goes by the name of the source it was made from. A change
-	// that waits to be told counts already. Looks nothing up in OBS, so as not to wait for
-	// someone who is going through its sources. Can throw std::bad_alloc.
-	std::set<std::string> heldNames() const;
+	// A change that waits to be told counts already. Looks nothing up in OBS, so as not to
+	// wait for someone who is going through its sources. Can throw std::bad_alloc.
+	std::vector<HeldSource> held() const;
+	// Asks for a save too, since a crash is to leave the source muted as well.
+	void leaveMuted(const std::string &original, bool leave) noexcept;
 
 private:
 	// The last change of a source that waits to be told. The numbers go up with every
@@ -95,6 +101,7 @@ private:
 		OBSWeakSourceAutoRelease source;
 		// What a private copy was made from, as far as is known.
 		OBSWeakSourceAutoRelease original;
+		std::string copyOf;
 		// Under mutex_.
 		std::optional<Notice> notice;
 		// Goes first, since the handler uses the rest.
