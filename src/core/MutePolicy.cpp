@@ -262,9 +262,12 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 void ProgramMute::giveBackKept(std::span<const WalkedSource> alreadyMuted)
 {
 	for (const WalkedSource &source : alreadyMuted) {
+		if (!kept_.has(source) || !held_.contains(source.uuid)) {
+			continue;
+		}
 		// One that is gone stays held, for when it comes back.
-		if (kept_.has(source) && held_.contains(source.uuid) && sources_.state(source.uuid)) {
-			giveBack(held_.extract(source.uuid));
+		if (const std::optional<SourceState> state = sources_.state(source.uuid)) {
+			giveBack(held_.extract(source.uuid), *state);
 		}
 	}
 }
@@ -349,17 +352,18 @@ void ProgramMute::giveBack()
 	// Giving a source back can also call back in: hand back another, restore the rest, or
 	// start the next airing, which keeps what is still held.
 	while (!airing_ && !held_.empty()) {
-		giveBack(held_.extract(held_.begin()));
+		std::set<std::string>::node_type held = held_.extract(held_.begin());
+		if (const std::optional<SourceState> state = sources_.state(held.value())) {
+			giveBack(std::move(held), *state);
+		}
 	}
 }
 
-void ProgramMute::giveBack(std::set<std::string>::node_type held)
+void ProgramMute::giveBack(std::set<std::string>::node_type held, const SourceState &state)
 {
-	const std::string &uuid = held.value();
-	const std::optional<SourceState> state = sources_.state(uuid);
-	if (state && state->muted) {
-		muted_.at(uuid).setSince = false;
-		sources_.setMuted(uuid, false);
+	if (state.muted) {
+		muted_.at(held.value()).setSince = false;
+		sources_.setMuted(held.value(), false);
 	}
 }
 

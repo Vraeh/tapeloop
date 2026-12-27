@@ -1664,6 +1664,41 @@ TEST_CASE("a kept source gone while it was to be opened is opened when it comes 
 	CHECK(program.sources.calls == Calls{"-c"});
 }
 
+TEST_CASE("a kept source that goes between two looks is opened when it comes back")
+{
+	// The source is removed on another thread after one of the looks of the replay that keeps
+	// it, or after none. Gives how many there were, and whether it is muted once it is back.
+	const auto play = [](int goesAfter) {
+		Program program;
+		program.mute.start(program.sources.walk({"a", "b"}));
+		int looks = 0;
+		program.sources.onRead = [&](const std::string &uuid) {
+			if (program.mute.holds("a") || uuid != "b") {
+				return;
+			}
+			if (++looks == goesAfter) {
+				program.sources.remove("b");
+			}
+		};
+		program.sources.onSignal = [&](const std::string &uuid, bool) {
+			if (uuid == "a") {
+				program.startKeeping({"b"}, {"b"});
+			}
+		};
+		program.mute.restore({});
+		program.sources.onRead = nullptr;
+		program.sources.add(mutedInput("b", "name of b"));
+		program.mute.walkAgain(program.sources.walk({"b"}));
+		return std::pair(looks, program.sources.isMuted("b"));
+	};
+
+	const int looks = play(0).first;
+	REQUIRE(looks > 1);
+	for (int goesAfter = 1; goesAfter < looks; ++goesAfter) {
+		CHECK_FALSE(play(goesAfter).second);
+	}
+}
+
 TEST_CASE("a replay that cuts in while another mutes the program mutes nothing it keeps")
 {
 	Program program;

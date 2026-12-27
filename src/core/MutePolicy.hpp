@@ -231,7 +231,7 @@ private:
 	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
 	void handToUser(const std::string &uuid);
 	void giveBack();
-	void giveBack(std::set<std::string>::node_type held);
+	void giveBack(std::set<std::string>::node_type held, const SourceState &state);
 
 	ProgramSources &sources_;
 	bool airing_ = false;
