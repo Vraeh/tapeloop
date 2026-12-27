@@ -7,6 +7,8 @@ add_library(tapeloop-obs STATIC)
 target_sources(
   tapeloop-obs
   PRIVATE
+    AirAudio.cpp
+    AirAudio.hpp
     AirComposition.cpp
     AirComposition.hpp
     AirEvents.cpp

@@ -6,6 +6,7 @@
 #include "core/GopReader.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/Text.hpp"
+#include "obs/AirAudio.hpp"
 #include "obs/ProgramMuter.hpp"
 #include "obs/ReplaySource.hpp"
 
@@ -137,6 +138,7 @@ bool SequencePlayer::setShown(std::string_view sourceKey, bool shown)
 bool SequencePlayer::putOnAir(uint64_t id)
 {
 	refusal_ = AirRefusal::None;
+	silence_ = AirSilence::None;
 	const Replay *replay = library_.find(id);
 	if (closed_) {
 		return false;
@@ -274,6 +276,24 @@ void SequencePlayer::muteProgram() noexcept
 	}
 }
 
+bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio &audio)
+{
+	if (!putOnAir(id)) {
+		return false;
+	}
+	silence_ = audio.missing(*index_);
+	if (silence_ != AirSilence::None) {
+		return true;
+	}
+	// Muted first, so that the program is not heard under the replay's first samples.
+	if (choice_.orElse(usual) == AirAudioMode::MuteProgram) {
+		muteProgram();
+	}
+	audio.play();
+	choice_.forget();
+	return true;
+}
+
 void SequencePlayer::takeOffAir()
 {
 	state_.cutShort();
@@ -300,6 +320,8 @@ void SequencePlayer::close()
 {
 	closed_ = true;
 	refusal_ = AirRefusal::None;
+	silence_ = AirSilence::None;
+	choice_.forget();
 	// Off air first, so that nothing below shows the outro or starts the way back.
 	air_.cut(true);
 	// cutShort() goes to the outro when there is one; cut short again, the replay is live.

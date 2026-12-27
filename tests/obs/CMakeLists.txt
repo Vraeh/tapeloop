@@ -127,6 +127,7 @@ target_sources(
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
     ../core/HeldFiles.hpp
+    AirAudioTests.cpp
     AudioCaptureTests.cpp
     AudioFeed.hpp
     AudioThreadTests.cpp

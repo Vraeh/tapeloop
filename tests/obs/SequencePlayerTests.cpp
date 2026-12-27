@@ -26,6 +26,7 @@
 #include "core/ReplayStore.hpp"
 #include "core/ReplayWriter.hpp"
 #include "decode/PictureDecoder.hpp"
+#include "obs/AirAudio.hpp"
 #include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
@@ -65,10 +66,12 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AirAudioMode;
 using tapeloop::AirMediaKind;
 using tapeloop::AirPhase;
 using tapeloop::AirRefusal;
 using tapeloop::AirSettings;
+using tapeloop::AirSilence;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
 using tapeloop::Nanoseconds;
@@ -81,6 +84,7 @@ using tapeloop::SequenceEntry;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
 using tapeloop::decode::PictureDecoder;
+using tapeloop::obs::AirAudio;
 using tapeloop::obs::AirComposition;
 using tapeloop::obs::AirEvent;
 using tapeloop::obs::AirListener;
@@ -1099,6 +1103,31 @@ struct HeldStore {
 
 	tapeloop::ReplayStore store;
 	tapeloop::test::StoreStall stall;
+};
+
+// Notes what it is asked, and has audio for every replay until given a reason not to.
+class NotedAudio final : public AirAudio {
+public:
+	explicit NotedAudio(const MutableProgram &program) : program_(program) {}
+
+	AirSilence missing(const ReplayIndex &replay) const noexcept override
+	{
+		askedOf.push_back(replay.sources.size());
+		return silence;
+	}
+	void play() noexcept override { played.push_back(program_.muted()); }
+
+	AirSilence silence = AirSilence::None;
+	// How many sources each replay had, and whether the program was muted at each play().
+	mutable std::vector<size_t> askedOf;
+	std::vector<bool> played;
+
+private:
+	const MutableProgram &program_;
+};
+
+struct AudioSetup : SoundSetup {
+	NotedAudio audio{*this};
 };
 
 // Stands in for the frontend, which the harness does not load.
@@ -5822,6 +5851,155 @@ TEST_CASE_METHOD(ObsFixture, "a replay with sound gives the program back as it f
 	setup.runTo(nullptr);
 	setup.checkCut();
 	CHECK_FALSE(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay with its audio mutes the program or plays over it", "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	// The one asked about is the one that goes on air.
+	const Captured two(setup.library, {"a", "b"}, 120);
+	const bool mutes = GENERATE(true, false);
+	const auto mode = mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+
+	REQUIRE(setup.sequence->putOnAirWithAudio(two.id(), mode, setup.audio));
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->replayPlaying() == two.id());
+	CHECK(setup.audio.askedOf == std::vector<size_t>{2});
+	CHECK(setup.muted() == mutes);
+	// The program is silent by the time the replay sounds.
+	CHECK(setup.audio.played == std::vector<bool>{mutes});
+	CHECK(setup.sequence->airSilence() == AirSilence::None);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+
+	setup.sequence->takeOffAir();
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.audio.played.size() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "what is chosen for a replay with its audio counts for that one only",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	const bool usuallyMutes = GENERATE(true, false);
+	const auto usual = usuallyMutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+	const auto chosen = usuallyMutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram;
+	CHECK(setup.sequence->airAudio(usual) == usual);
+	setup.sequence->chooseAirAudio(chosen);
+	CHECK(setup.sequence->airAudio(usual) == chosen);
+
+	// One without audio does not use it up.
+	setup.putOnAir();
+	setup.sequence->programWentBlack();
+	CHECK(setup.sequence->airAudio(usual) == chosen);
+
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), usual, setup.audio));
+	CHECK(setup.muted() != usuallyMutes);
+	CHECK(setup.sequence->airAudio(usual) == usual);
+	setup.sequence->programWentBlack();
+
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), usual, setup.audio));
+	CHECK(setup.muted() == usuallyMutes);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay with no audio to play goes on air and mutes nothing", "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	setup.audio.silence = GENERATE(AirSilence::NoAudioSource, AirSilence::NotInReplay, AirSilence::SceneMode,
+				       AirSilence::Unsupported);
+	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
+
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	CHECK(setup.phase() == AirPhase::Source);
+	setup.muter.poll();
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.audio.played.empty());
+	CHECK(setup.sequence->airSilence() == setup.audio.silence);
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(setup.sequence->airAudio(AirAudioMode::PlayOver) == AirAudioMode::MuteProgram);
+
+	// Still told once it is off air, for a dock that was not looking.
+	setup.sequence->programWentBlack();
+	CHECK(setup.sequence->airSilence() == setup.audio.silence);
+	SECTION("until another goes on air without")
+	{
+		setup.putOnAir();
+	}
+	SECTION("until one with audio does")
+	{
+		setup.audio.silence = AirSilence::None;
+		REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::PlayOver, setup.audio));
+		CHECK(setup.muted());
+	}
+	SECTION("until the collection goes away")
+	{
+		setup.sequence->close();
+	}
+	CHECK(setup.sequence->airSilence() == AirSilence::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay refused with its audio mutes nothing and keeps the choice",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	OBSSourceAutoRelease other;
+	AirRefusal refusal = AirRefusal::None;
+	SECTION("while another source has the channel")
+	{
+		other = obs_source_create_private(tapeloop::test::kTestPatternId, "Another plugin", nullptr);
+		obs_set_output_source(kAirChannel, other);
+		refusal = AirRefusal::ChannelBusy;
+	}
+	SECTION("while a replay is on air")
+	{
+		setup.putOnAir();
+		refusal = AirRefusal::AlreadyOnAir;
+	}
+	SECTION("while no collection is loaded")
+	{
+		setup.sequence->close();
+	}
+	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
+
+	CHECK_FALSE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::PlayOver, setup.audio));
+	CHECK(setup.sequence->airRefusal() == refusal);
+	CHECK(setup.sequence->airSilence() == AirSilence::None);
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.audio.askedOf.empty());
+	CHECK(setup.audio.played.empty());
+	CHECK(setup.sequence->airAudio(AirAudioMode::PlayOver) == AirAudioMode::MuteProgram);
+	if (other) {
+		obs_set_output_source(kAirChannel, nullptr);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "asking again changes nothing of a replay on air with its audio", "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	const bool mutes = GENERATE(true, false);
+	const auto mode = mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+	const auto otherMode = mutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram;
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), mode, setup.audio));
+	setup.sequence->chooseAirAudio(otherMode);
+
+	CHECK_FALSE(setup.sequence->putOnAirWithAudio(setup.captured.id(), otherMode, setup.audio));
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.muted() == mutes);
+	CHECK(setup.audio.played.size() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a collection that goes away takes the choice for the next replay with it",
+		 "[obs][sequence][mute]")
+{
+	AudioSetup setup;
+	setup.sequence->chooseAirAudio(AirAudioMode::PlayOver);
+	setup.sequence->close();
+	setup.sequence->open();
+	CHECK(setup.sequence->airAudio(AirAudioMode::MuteProgram) == AirAudioMode::MuteProgram);
 }
 
 TEST_CASE_METHOD(ObsFixture, "with nothing on air the current replay is cued on the first source it shows",

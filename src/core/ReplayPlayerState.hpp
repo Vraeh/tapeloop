@@ -32,6 +32,16 @@ enum class AirRefusal {
 	NotReady,
 };
 
+// Why a replay put on air with its audio plays none.
+enum class AirSilence {
+	None,
+	NoAudioSource,
+	NotInReplay,
+	SceneMode,
+	// The plugin is built without replay audio.
+	Unsupported,
+};
+
 struct AirConfig {
 	bool intro = false;
 	bool outro = false;

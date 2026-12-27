@@ -14,6 +14,7 @@ add_library(tapeloop-core STATIC)
 target_sources(
   tapeloop-core
   PRIVATE
+    AirAudioChoice.hpp
     AudioClock.cpp
     AudioClock.hpp
     AudioIntake.cpp

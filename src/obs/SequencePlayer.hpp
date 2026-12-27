@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AirAudioChoice.hpp"
 #include "core/BufferSettings.hpp"
 #include "core/Gop.hpp"
 #include "core/ReplayFormat.hpp"
@@ -28,6 +29,7 @@
 
 namespace tapeloop::obs {
 
+class AirAudio;
 class ProgramMuter;
 
 // Plays the shown sources of one replay after another through a replay source of its
@@ -105,6 +107,17 @@ public:
 	// goes on air with its own sound: called right after the putOnAir() that put it there,
 	// which mutes nothing. With nothing on air, or on the way back, it does nothing.
 	void muteProgram() noexcept;
+	// As putOnAir(), and plays the replay's audio, with the program muted or not as airAudio()
+	// says. A replay with no audio to play goes on air as putOnAir() leaves it, and what was
+	// chosen stands for the next one.
+	bool putOnAirWithAudio(uint64_t replay, AirAudioMode usual, AirAudio &audio);
+	// For the next replay that plays its audio on air, in place of the setting. Forgotten once
+	// that one is on air, and on close().
+	void chooseAirAudio(AirAudioMode mode) noexcept { choice_.choose(mode); }
+	AirAudioMode airAudio(AirAudioMode usual) const noexcept { return choice_.orElse(usual); }
+	// Why the last putOnAirWithAudio() plays none. None once a replay is asked for again, with
+	// its audio or not, and on close().
+	AirSilence airSilence() const noexcept { return silence_; }
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
 	// One that throws leaves the replay live with CannotPlay, as does a replay with nothing
@@ -239,6 +252,8 @@ private:
 	bool closed_ = false;
 	bool destroyed_ = false;
 	AirRefusal refusal_ = AirRefusal::None;
+	AirAudioChoice choice_;
+	AirSilence silence_ = AirSilence::None;
 	Ahead ahead_;
 	// The token of the part follow() last set up, and the clip it loaded for a source.
 	uint64_t token_ = 0;
