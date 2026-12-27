@@ -13,39 +13,36 @@
 
 namespace tapeloop {
 
-// A captured packet as the ring gives it back.
 struct RawAudioPacket {
 	// Its format and source number are the ring's.
 	CapturedAudio captured;
-	// It had frames and the ring has none of them: they did not fit, or a plane was missing.
-	// The clock needs the packet all the same.
+	// They did not fit, or a plane was missing. The clock needs the packet all the same.
 	bool samplesLost = false;
 };
 
 struct RawAudioLosses {
-	// Packets that kept only what RawAudioPacket holds.
+	// In packets: those with samplesLost.
 	uint64_t samples = 0;
 	// Packets of which nothing is left.
 	uint64_t packets = 0;
+
+	uint64_t total() const noexcept { return samples + packets; }
 };
 
-// Takes the audio of the capture callback to the thread that times it: the callback runs
-// on the source's own thread, inside three of its mutexes, so it can only copy and leave.
-// One thread writes and another reads, and neither ever waits for the other. What does not
-// fit is lost, never what is already in. Only the constructor allocates.
+// Takes the audio of the capture callback, which can only copy and leave, to the thread that
+// times it. One thread writes and another reads, and neither ever waits for the other. What
+// does not fit is lost, never what is already in. Only the constructor allocates.
 //
-// It goes on over a change of source, while the reader keeps reading: take the callback off
-// the old source, call startSource() and put it on the new one. libobs runs the callback
-// inside the mutex that adding and removing it take, so the writing passes from thread to
-// thread in order and no packet is written meanwhile. What the old source left is still
-// read, with its own number.
+// To change the source while the reader goes on, take the callback off the old one, call
+// startSource() and put it on the new one. libobs runs the callback inside the mutex that
+// adding and removing it take, so the writing passes from thread to thread in order.
 class RawAudioRing {
 public:
-	// Enough for 12 s of packets of 3 ms, so that they outlast the samples by far: a packet
-	// without its samples can still be timed.
+	// 12 s of packets of 3 ms, far more than the samples: a packet without them can still be
+	// timed.
 	static constexpr size_t kPacketCapacity = 4096;
 	static constexpr uint32_t kSeconds = 2;
-	// Two seconds at 384 kHz, far over any rate OBS offers. A higher one gets less time.
+	// Two seconds at 384 kHz, far over any rate OBS offers.
 	static constexpr size_t kMaxFrameCapacity = 768'000;
 
 	// Throws std::invalid_argument for a format that is not valid(), and std::bad_alloc.
@@ -62,22 +59,21 @@ public:
 
 	// For the writer.
 	//
-	// Gives the packets from here on a source number that none had before.
+	// The packets from here on get a source number that none had before.
 	void startSource() noexcept { ++source_; }
-	// Copies the packet and its samples, one plane of floats per channel, as libobs hands
-	// them over. The packet's own format and source number are not looked at: the ring sets
-	// them, and after a packet of which nothing is left it goes on with another number, so
-	// that the clock knows it missed one.
+	// One plane of floats per channel, as libobs hands them over. The ring sets the packet's
+	// format and source number, and after a packet of which nothing is left it goes on with
+	// another number, so that the clock knows it missed one.
 	void push(const CapturedAudio &packet, std::span<const uint8_t *const> planes) noexcept;
 
 	// For the reader.
 	//
-	// The oldest packet, null if there is none. It stays as it is until pop().
+	// Null if there is none. It stays as it is until pop().
 	const RawAudioPacket *front() const noexcept;
-	// Copies samples of the oldest packet from one of its frames on, as many as it has and
-	// `to` takes, and returns how many those were.
+	// Of the oldest packet, from firstFrame on, as many as it has and `to` takes. Returns how
+	// many.
 	size_t copySamples(uint32_t channel, uint32_t firstFrame, std::span<float> to) const noexcept;
-	// Lets go of the oldest packet and its samples, if there is one.
+	// Does nothing if there is none.
 	void pop() noexcept;
 
 	// For any thread. Counts at least every loss before the packets the reader has seen.
@@ -86,8 +82,7 @@ public:
 private:
 	struct Slot {
 		RawAudioPacket packet;
-		// Where its samples end, in frames since the ring was made. They start as many
-		// frames before as the packet has, if they are there.
+		// Where its samples end, in frames since the ring was made.
 		uint64_t end = 0;
 	};
 
@@ -100,13 +95,13 @@ private:
 	// One channel after the other, each with room for frameCapacity_.
 	std::vector<float> samples_;
 
-	// The writer's own: where the samples it wrote end, and the number of the source.
+	// The writer's own. The end is that of the last samples, as in a Slot.
 	uint64_t end_ = 0;
 	uint64_t source_ = 0;
 
-	// The packets written and those let go of since the ring was made, each changed by one
-	// side only. A slot and its samples are the reader's from the change of written_ that
-	// counts them to the change of read_ that does, and the writer's otherwise.
+	// Packets since the ring was made, each changed by one side only. A slot and its samples
+	// are the reader's from the change of written_ that counts them to the change of read_
+	// that does, and the writer's otherwise.
 	std::atomic<uint64_t> written_{0};
 	std::atomic<uint64_t> read_{0};
 

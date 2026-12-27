@@ -99,11 +99,10 @@ struct EncoderChoice {
 	std::string name;
 };
 
-// A source replay audio can come from.
 struct AudioSourceChoice {
 	std::string uuid;
 	std::string name;
-	// The one chosen, which OBS does not have now; its name is the one it had last.
+	// Only the one chosen can be; its name is the one it had last.
 	bool missing = false;
 };
 
@@ -165,14 +164,11 @@ public:
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
-	// The sources replay audio can come from: OBS's global audio devices in OBS's order,
-	// then every other input with audio, by name regardless of case. The one chosen in the
-	// settings comes last when it is missing.
+	// OBS's global audio devices in OBS's order, then every other input with audio, by name
+	// regardless of case, then the one chosen if it is missing.
 	virtual std::vector<AudioSourceChoice> audioSources() const = 0;
-	// Whether replays can have audio on this system.
 	virtual bool replayAudioSupported() const = 0;
-	// Whether the buffers run and have received nothing for a while from the source chosen
-	// for replay audio, OBS having it or not.
+	// Only while the buffers run, and also when OBS does not have the source chosen.
 	virtual bool noReplayAudioReceived() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;

@@ -70,6 +70,9 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
   source does not cause this.
 - `[tapeloop] Saving or loading the settings failed` (error): the settings of the
   scene collection were not saved or read. Send the log.
+- `[tapeloop] Reading the settings before their scene collection failed` (error): the
+  audio of the source chosen in "Replay audio from" is listened to a moment later, once
+  the collection has loaded. Send the log.
 
 Dock texts:
 
@@ -484,8 +487,8 @@ Log lines:
   that audio, and Tapeloop tries again every second without logging it again until they
   stop. If the message about no audio stays in the dock, send the log.
 - `[tapeloop] The replay audio has gaps: %llu packets of it were dropped`: the computer
-  was too busy to take all the audio in time. The line comes once the capture ends, as
-  when the buffers stop. Replays have no sound yet, so nothing is missing from them. If it
+  was too busy to take all the audio in time. The line comes when the buffers stop, or the
+  capture ends before. Replays have no sound yet, so nothing is missing from them. If it
   comes back, send the log.
 - `[tapeloop] OBS has no transition named %s, so the replay fades`: the transition
   you chose in the on-air settings is gone from OBS. The settings list it as "%1 (not

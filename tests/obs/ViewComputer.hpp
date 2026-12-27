@@ -8,6 +8,9 @@
 #include "core/BufferSettings.hpp"
 #include "core/FileIo.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/SettingsData.hpp"
+
+#include <obs.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -62,6 +65,18 @@ inline BufferSettings capturing(std::initializer_list<std::string> uuids)
 		settings.sources[uuid].selected = true;
 	}
 	return settings;
+}
+
+// Its buffers only start by hand.
+inline OBSDataAutoRelease collectionWithAudio(const std::string &uuid, const std::string &name)
+{
+	BufferSettings settings;
+	settings.startWithOutputs = false;
+	settings.replayAudio = {uuid, name};
+	OBSDataAutoRelease data = obs::createSettingsData(saveSettings(settings));
+	OBSDataAutoRelease collection = obs_data_create();
+	obs_data_set_obj(collection, obs::kSettingsKey, data);
+	return collection;
 }
 
 } // namespace tapeloop::test

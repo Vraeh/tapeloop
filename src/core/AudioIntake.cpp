@@ -31,6 +31,10 @@ AudioIntakeStats AudioIntake::stats() const noexcept
 	if (lastArrival >= 0) {
 		stats.lastArrival = Nanoseconds{lastArrival};
 	}
+	const int64_t lastTime = lastTime_.load(std::memory_order_relaxed);
+	if (lastTime != kNoTime) {
+		stats.lastTime = Nanoseconds{lastTime};
+	}
 	return stats;
 }
 
@@ -40,6 +44,7 @@ void AudioIntake::take(const RawAudioPacket &packet) noexcept
 	std::optional<TimedAudio> timed = clock_.place(packet.captured);
 	if (timed) {
 		runs_.store(timed->run + 1, std::memory_order_relaxed);
+		lastTime_.store(timed->time.count(), std::memory_order_relaxed);
 	}
 	if (timed && !packet.samplesLost) {
 		timed->discontinuity = timed->discontinuity || gap_;

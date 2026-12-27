@@ -122,4 +122,13 @@ int ObsFixture::resetCanvas(CanvasFormat format)
 	return obs_reset_video(&video);
 }
 
+bool ObsFixture::removeAudio()
+{
+	// Without settings obs_reset_audio2 also leaves its mutexes zeroed, and the next reset or
+	// the shutdown destroys them again, which crashes on Windows. Settings that it refuses
+	// leave new ones.
+	const obs_audio_info refused = {48000, SPEAKERS_UNKNOWN};
+	return !obs_reset_audio(&refused) && !obs_get_audio();
+}
+
 } // namespace tapeloop::test

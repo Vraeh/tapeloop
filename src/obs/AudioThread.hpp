@@ -14,20 +14,16 @@
 
 namespace tapeloop::obs {
 
-// Takes the audio that a capture callback leaves in its ring and works out its times, on a
-// thread of its own. The ring, the clock and the thread are made together and end together,
-// so a capture that starts again makes another of these. It knows nothing of who writes to
-// the ring, and makes no call to libobs from the thread.
+// Works out the times of the audio that a capture callback leaves in its ring, on a thread of
+// its own that makes no call to libobs. Once stopped it does not start again.
 class AudioThread {
 public:
-	// How long the thread waits between two looks at the ring, since the callback cannot
-	// wake it: that can block. The ring holds two seconds, a hundred of these, so only a
-	// thread kept from running for that long loses audio.
+	// The callback cannot wake the thread, because that can block. The ring holds a hundred
+	// of these.
 	static constexpr std::chrono::milliseconds kPollPeriod{20};
 
 	// Throws what RawAudioRing does, and std::system_error if the thread cannot be created.
 	explicit AudioThread(AudioFormat format);
-	// Calls stop().
 	~AudioThread();
 
 	AudioThread(const AudioThread &) = delete;
@@ -38,10 +34,8 @@ public:
 	// For the callback, which has to be off its source before this object goes.
 	RawAudioRing &ring() noexcept { return intake_.ring(); }
 
-	// Ends the thread without waiting for its next look, and returns when it has taken all
-	// that was in the ring. Take the callback off before: what it leaves in the ring from
-	// here on may stay there. From the thread that owns this object, which also logs whether
-	// audio was lost.
+	// Returns when all that was in the ring has been taken. Take the callback off before: what
+	// it leaves from here on may stay there. From the thread that owns this object.
 	void stop() noexcept;
 
 	// From any thread. After stop() all the numbers agree with each other.
