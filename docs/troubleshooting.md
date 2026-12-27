@@ -470,10 +470,10 @@ Log lines:
 - `[tapeloop] The scene on air was removed, so the replay is off air`: you deleted the
   scene chosen as the replay scene while a replay was on air in it.
 - `[tapeloop] The overlay '%s' is not in this scene collection, so it is left out`: its
-  source was deleted before OBS last started or the scene collection changed, or it is a
-  scene you deleted. "Overlays..." lists it as "%1 (not found)": remove it there. It can
-  also be a source whose plugin did not load. Then keep the overlay, which shows again
-  once the plugin loads.
+  source was deleted before OBS last started or the scene collection changed, it is a
+  scene you deleted, or the plugin of the source did not load. "Overlays..." lists it as
+  "%1 (not found)". Keep it if a plugin did not load: it shows again once the plugin
+  loads. Otherwise remove it there.
 - `[tapeloop] Found the overlay '%s' again by its name` and `[tapeloop] Found the replay
   scene '%s' again by its name` are informational: the source or scene has another
   identity in this scene collection and was matched by its name.

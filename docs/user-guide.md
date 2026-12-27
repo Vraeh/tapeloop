@@ -353,8 +353,8 @@ open.
   Groups are not in the list: put the group in a scene and add the scene. Nor are the
   Tapeloop Replay View and the scene you chose for replays (see below). The new overlay
   goes on top, in the center, at the size of its source or smaller to fit the canvas. A
-  source with no size yet, such as a page still loading, gets a quarter of the canvas's
-  width and height. There can be up to 32 overlays.
+  source with no picture yet, such as a game capture whose game is not running, gets a
+  quarter of the canvas's width and height. There can be up to 32 overlays.
 - The list has the topmost overlay first. "Move up" and "Move down" change the order.
   The box of each row shows or hides that overlay.
 - "Remove" takes an overlay off the list. The source stays in OBS.
@@ -379,7 +379,7 @@ what is on air.
 
 A hidden overlay is not in the preview: select it in the list. Where overlays lie over
 each other, a click takes the top one. To move one below it, select it in the list and
-use the arrow keys or the fields, or hide the top one for a moment.
+use the fields, or hide the top one for a moment.
 
 What you place is the box of the overlay. The picture fits inside it in its proportions,
 unless you change "Fit" in the advanced settings.
@@ -392,9 +392,10 @@ unless you change "Fit" in the advanced settings.
 | Lower third | Makes it as wide as the canvas between the margins and a third of the canvas's height, at the bottom margin. |
 | Full screen | Makes it cover the canvas. |
 
-It reads "Custom" once you place the box yourself. "X" and "Y" are the top left corner
-of the box and "Width" and "Height" its size, all in pixels of the canvas. "Opacity"
-goes from 0% to 100%. If the canvas changes size, the overlays change with it.
+"Preset" reads "Custom" for a new overlay and once you place the box yourself. "X" and
+"Y" are the top left corner of the box and "Width" and "Height" its size, all in pixels
+of the canvas. "Opacity" goes from 0% to 100%. If the canvas changes size, the overlays
+change with it.
 
 "Apply" saves what you changed and leaves the window open, "OK" saves it and closes, and
 "Cancel" closes without what you had not applied. If you switch to another scene
@@ -420,9 +421,10 @@ With "Advanced settings" ticked in the dock, the window also has these:
 - An overlay with sound is heard with the program audio while it is on air, if its
   opacity is 100%. Below that it is silent, unless the source is in the program too.
   This has not been tried yet.
-- Deleting a source from your scenes does not take it off the replays: its overlay still
-  shows while OBS is open. Remove it in "Overlays..." too. After a restart, or a change
-  of scene collection, the overlay is left out and reads "(not found)" in the list.
+- Deleting a source from your scenes does not take it off the replays: its overlay, if
+  its box is ticked, still shows while OBS is open. Remove it in "Overlays..." too. After
+  a restart, or a change of scene collection, the overlay is left out and reads "(not
+  found)" in the list.
 - When the overlay is a scene, deleting that scene leaves it out at once, and undoing
   the deletion brings it back.
 - Overlays are saved with the scene collection.
@@ -436,7 +438,9 @@ goes on air for replays instead of the replay with its overlays.
    shows there. It has the size of the canvas, and you can move, resize and crop it like
    any other source. The dock lists it too: leave it unticked there.
 2. Add to the scene whatever else has to show with the replay, and a background that
-   covers the canvas. Where the scene is empty, the program shows.
+   covers the canvas, since the program shows where the scene is empty. OBS puts each new
+   source on top: move the background to the bottom of the scene's list, or it hides the
+   replay.
 3. In the dock, tick "Advanced settings", open "Overlays..." and choose the scene in
    "Replay scene (advanced)". Click "OK".
 4. Put a replay on air to check it.
