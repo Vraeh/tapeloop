@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -58,13 +59,36 @@ bool addInput(void *param, obs_source_t *source) noexcept
 	}
 	try {
 		const char *name = obs_source_get_name(source);
-		const bool video = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
+		const uint32_t flags = obs_source_get_output_flags(source);
+		const bool video = (flags & OBS_SOURCE_VIDEO) != 0;
+		const bool audio = (flags & OBS_SOURCE_AUDIO) != 0;
 		static_cast<std::vector<SourceIdentity> *>(param)->push_back(
-			{obs_source_get_uuid(source), name ? name : "", video});
+			{obs_source_get_uuid(source), name ? name : "", video, audio});
 	} catch (...) {
 		return false;
 	}
 	return true;
+}
+
+// Follows a rename in OBS. False for a source OBS does not have, which keeps the name it had.
+bool updateName(ReplayAudioSource &chosen)
+{
+	OBSSourceAutoRelease source = sourceByUuid(chosen.uuid);
+	if (!source) {
+		return false;
+	}
+	const char *name = obs_source_get_name(source);
+	chosen.name = name ? name : "";
+	return true;
+}
+
+// Finds the source again by its name once its UUID is gone, and its name as it is now.
+void findAgain(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &inputs)
+{
+	if (matchReplayAudioByName(chosen, inputs)) {
+		blog(LOG_INFO, "[tapeloop] Found the replay audio source '%s' again by its name", chosen.name.c_str());
+	}
+	updateName(chosen);
 }
 
 // Sources that restart, unpause or refresh when they become active. Holding one active
@@ -159,16 +183,22 @@ CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory 
 		};
 	}
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
+	// For as long as the manager is there and not only during a load: connecting waits while
+	// another thread signals a source it created, and if that is a scene the frontend has it
+	// wait for this thread.
+	signal_handler_connect(obs_get_signal_handler(), "source_create", handleCreate, this);
 }
 
 CaptureManager::~CaptureManager()
 {
+	signal_handler_disconnect(obs_get_signal_handler(), "source_create", handleCreate, this);
 	releaseAll();
 }
 
 void CaptureManager::setSettings(BufferSettings settings)
 {
 	settings_ = std::move(settings);
+	updateName(settings_.replayAudio);
 	lifecycle_.setStartWithOutputs(settings_.startWithOutputs);
 	reconcile();
 	saveEdit();
@@ -270,6 +300,13 @@ void CaptureManager::poll()
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
+	// Once the source is gone its name can no longer be asked for. A global audio device
+	// switched off and on again comes back with that name and another UUID.
+	if (!updateName(settings_.replayAudio) && settings_.replayAudio.chosen()) {
+		std::vector<SourceIdentity> inputs;
+		obs_enum_sources(addInput, &inputs);
+		findAgain(settings_.replayAudio, inputs);
+	}
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		if (it->second->removed) {
@@ -292,6 +329,7 @@ void CaptureManager::poll()
 	}
 
 	followOutputs();
+	followReplayAudio();
 	if (!lifecycle_.running()) {
 		return;
 	}
@@ -342,6 +380,10 @@ void CaptureManager::save(obs_data_t *collection) const
 		return;
 	}
 	SavedSettings saved = saveSettings(settings_);
+	// Unlike the sources below, this one is kept when the collection does not have it.
+	ReplayAudioSource audio = settings_.replayAudio;
+	updateName(audio);
+	saved.replayAudioSourceName = std::move(audio.name);
 	// Settings of a source the collection no longer has would only pile up.
 	std::vector<SavedSource> kept;
 	for (SavedSource &source : saved.sources) {
@@ -393,6 +435,7 @@ void CaptureManager::load(obs_data_t *collection)
 
 	std::vector<SourceIdentity> inputs;
 	obs_enum_sources(addInput, &inputs);
+	findAgain(settings.replayAudio, inputs);
 	for (const auto &move : matchSourcesByName(settings, savedNames_, inputs)) {
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());
@@ -410,6 +453,18 @@ void CaptureManager::load(obs_data_t *collection)
 		}
 	}
 	reconcile();
+}
+
+void CaptureManager::preload(obs_data_t *collection)
+{
+	loadingAudio_.reset();
+	if (!kReplayAudioSupported || exiting_) {
+		return;
+	}
+	ReplayAudioSource chosen = readReplayAudio(collection);
+	if (chosen.chosen()) {
+		loadingAudio_ = std::move(chosen);
+	}
 }
 
 SourceStatus CaptureManager::status(const std::string &uuid) const
@@ -781,6 +836,7 @@ void CaptureManager::reconcile()
 		}
 	}
 	wasRunning_ = lifecycle_.running();
+	followReplayAudio();
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		const auto source = settings_.sources.find(it->first);
@@ -1203,6 +1259,7 @@ void CaptureManager::Activation::reset() noexcept
 
 void CaptureManager::releaseAll()
 {
+	stopReplayAudio();
 	for (auto &[uuid, entry] : entries_) {
 		stop(uuid, *entry);
 	}
@@ -1219,6 +1276,73 @@ void CaptureManager::followOutputs()
 	if (recording != lifecycle_.recording()) {
 		onRecording(recording);
 	}
+}
+
+void CaptureManager::followReplayAudio()
+{
+	loadingAudio_.reset();
+	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
+		stopReplayAudio();
+		return;
+	}
+	const std::string &chosen = settings_.replayAudio.uuid;
+	OBSSourceAutoRelease source = sourceByUuid(chosen);
+	audio_.setBuffersRunning(lifecycle_.running());
+	audio_.follow(source);
+	if (!lifecycle_.running()) {
+		awaitedAudio_.reset();
+	} else if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
+		// Once the callback is off the source before, so that none of its packets is later.
+		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now()};
+	}
+}
+
+void CaptureManager::stopReplayAudio() noexcept
+{
+	loadingAudio_.reset();
+	audio_.stop();
+	awaitedAudio_.reset();
+}
+
+void CaptureManager::followCreated(obs_source_t *source) noexcept
+{
+	if (!loadingAudio_) {
+		return;
+	}
+	if (loadingAudio_->uuid == obs_source_get_uuid(source)) {
+		audio_.follow(source);
+		loadingAudio_.reset();
+		return;
+	}
+	// In a duplicated collection every source has another UUID. One with the right UUID can
+	// still come after this.
+	const char *name = obs_source_get_name(source);
+	const bool hasAudio = (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0;
+	if (hasAudio && name && loadingAudio_->name == name) {
+		audio_.follow(source);
+	}
+}
+
+void CaptureManager::handleCreate(void *data, calldata_t *params) noexcept
+{
+	// Other plugins create sources on threads of their own, where nothing else here may be
+	// touched. The frontend creates those of a collection on this one.
+	auto &manager = *static_cast<CaptureManager *>(data);
+	if (std::this_thread::get_id() != manager.uiThread_) {
+		return;
+	}
+	if (auto *source = static_cast<obs_source_t *>(calldata_ptr(params, "source"))) {
+		manager.followCreated(source);
+	}
+}
+
+bool CaptureManager::noReplayAudioReceived() const
+{
+	if (!awaitedAudio_) {
+		return false;
+	}
+	const std::optional<AudioIntakeStats> stats = audio_.stats();
+	return noAudioReceived(conditions_.now(), awaitedAudio_->since, stats ? stats->lastArrival : std::nullopt);
 }
 
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept

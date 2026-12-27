@@ -145,6 +145,7 @@
         "replay-format-fuzz",
         "parameter-sets-fuzz",
         "mute-journal-fuzz",
+        "audio-clock-fuzz",
         "replay-decode-fuzz",
         "replay-export-fuzz"
       ]

@@ -127,8 +127,12 @@ target_sources(
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
     ../core/HeldFiles.hpp
+    AudioCaptureTests.cpp
+    AudioFeed.hpp
+    AudioThreadTests.cpp
     BufferOutput.cpp
     BufferOutput.hpp
+    BusyAudio.hpp
     CaptureTests.cpp
     ClipDecoder.cpp
     ClipDecoder.hpp
@@ -142,6 +146,7 @@ target_sources(
     Mp4Reader.cpp
     Mp4Reader.hpp
     NoNewThreads.hpp
+    NoReplayAudioTests.cpp
     ObsFixture.cpp
     ObsFixture.hpp
     PictureTests.cpp
@@ -149,6 +154,7 @@ target_sources(
     PlayerClips.hpp
     PlayerTests.cpp
     ProfileHotkeyTests.cpp
+    ProgramAudioTests.cpp
     ProgramMuterTests.cpp
     ProgramScenes.cpp
     ProgramScenes.hpp

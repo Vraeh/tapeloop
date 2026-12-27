@@ -32,6 +32,12 @@ QString shownName(const std::string &name);
 // The same for a source, or that it has no name when nothing of it would be seen.
 QString shownSourceName(const std::string &name, const TextLookup &text);
 
+// name, already as shown, cut after the longest one OBS lets a user type. Only a script or a
+// damaged collection goes past it, and laying out a name of a megabyte would hold OBS for a
+// second or more.
+inline constexpr int kLongestName = 170;
+QString cutName(const QString &name);
+
 // text with a zero-width space after every kLongestWord characters without a space, so that
 // a label that wraps can break a long name there instead of growing as wide as the name.
 inline constexpr int kLongestWord = 20;

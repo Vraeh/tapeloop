@@ -86,6 +86,23 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+// A note is its text after the information icon, and stays hidden until there is one.
+void setUpNote(QWidget *note, QLabel *text, const QString &name)
+{
+	note->setObjectName(name);
+	auto *icon = new QLabel(note);
+	icon->setObjectName(name + "Icon");
+	const int iconSize = note->style()->pixelMetric(QStyle::PM_SmallIconSize);
+	icon->setPixmap(note->style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
+	text->setObjectName(name + "Text");
+	text->setWordWrap(true);
+	auto *row = new QHBoxLayout(note);
+	row->setContentsMargins(0, 0, 0, 0);
+	row->addWidget(icon, 0, Qt::AlignTop);
+	row->addWidget(text, 1);
+	note->hide();
+}
+
 const char *fallbackNote(DecodeFallback fallback)
 {
 	switch (fallback) {
@@ -351,6 +368,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  exportStatus_(new QLabel(this)),
 	  mutedForReplay_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
+	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
+	  noReplayAudio_(new QWidget(this)),
+	  noReplayAudioText_(new QLabel(noReplayAudio_)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
 {
@@ -454,18 +474,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// Names and errors come from files and the system, and are not markup.
 	exportStatus_->setTextFormat(Qt::PlainText);
 	exportStatus_->hide();
-	decodeNote_->setObjectName("decodeNote");
-	auto *decodeIcon = new QLabel(decodeNote_);
-	decodeIcon->setObjectName("decodeNoteIcon");
-	const int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
-	decodeIcon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxInformation).pixmap(iconSize, iconSize));
-	decodeNoteText_->setObjectName("decodeNoteText");
-	decodeNoteText_->setWordWrap(true);
-	auto *decodeRow = new QHBoxLayout(decodeNote_);
-	decodeRow->setContentsMargins(0, 0, 0, 0);
-	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
-	decodeRow->addWidget(decodeNoteText_, 1);
-	decodeNote_->hide();
+	setUpNote(decodeNote_, decodeNoteText_, "decodeNote");
 	mutedForReplay_->setObjectName("mutedForReplay");
 	mutedForReplay_->setWordWrap(true);
 	// It names sources.
@@ -476,6 +485,12 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	// It may name a file.
 	airStatus_->setTextFormat(Qt::PlainText);
 	airStatus_->hide();
+	noAudioSource_->setObjectName("noAudioSource");
+	noAudioSource_->setWordWrap(true);
+	noAudioSource_->hide();
+	setUpNote(noReplayAudio_, noReplayAudioText_, "noReplayAudio");
+	// It names a source.
+	noReplayAudioText_->setTextFormat(Qt::PlainText);
 	playerPlace_->setObjectName("playerPlace");
 	playerPlace_->addItem(text_("Dock.Player.InDock"));
 	playerPlace_->addItem(text_("Dock.Player.InWindow"));
@@ -555,6 +570,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(decodeNote_);
 	layout->addWidget(mutedForReplay_);
 	layout->addWidget(airStatus_);
+	layout->addWidget(noAudioSource_);
+	layout->addWidget(noReplayAudio_);
 	layout->addWidget(exportStatus_);
 
 	connect(sources_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
@@ -812,6 +829,7 @@ void TapeloopDock::refresh()
 		resolution_->setCurrentIndex(indexOfResolution(settings.resolution));
 		startWithOutputs_->setChecked(settings.startWithOutputs);
 		activateOffAir_->setChecked(settings.activateOffAir);
+		updateReplayAudio(settings.replayAudio);
 		forceH264_->setChecked(settings.forceH264);
 		// A chosen encoder decides the codec itself.
 		forceH264_->setEnabled(settings.replayEncoder.empty());
@@ -1568,6 +1586,21 @@ void TapeloopDock::updateMutedForReplay()
 	}
 }
 
+void TapeloopDock::updateReplayAudio(const ReplayAudioSource &chosen)
+{
+	const bool supported = backend_.replayAudioSupported();
+	noAudioSource_->setVisible(supported && !chosen.chosen());
+	QString text;
+	if (supported && chosen.chosen() && backend_.noReplayAudioReceived()) {
+		const QString name = cutName(shownSourceName(chosen.name, text_));
+		text = breakLongWords(text_("Dock.Air.NoAudioReceived").arg(name));
+	}
+	noReplayAudio_->setVisible(!text.isEmpty());
+	if (noReplayAudioText_->text() != text) {
+		noReplayAudioText_->setText(text);
+	}
+}
+
 void TapeloopDock::updateEncoders(const std::string &chosen)
 {
 	// Not while its list is open, which would move the user off the row they are on.
@@ -1669,15 +1702,45 @@ void TapeloopDock::applySourceSettings(const std::string &uuid, const SourceSett
 	refresh();
 }
 
+bool TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &chosen)
+{
+	BufferSettings settings = backend_.settings();
+	// The scene collection can change while the dialog is open. Of the audio source only
+	// the UUID tells, as a rename changes its name.
+	if (settings.air != opened.air || settings.replayAudio.uuid != opened.replayAudio.uuid) {
+		return false;
+	}
+	if (chosen == opened.replayAudio) {
+		return true;
+	}
+	// A source picked just now can be gone already, or be another collection's.
+	const std::vector<AudioSourceChoice> sources = backend_.audioSources();
+	if (chosen.chosen() && std::none_of(sources.begin(), sources.end(),
+					    [&](const auto &source) { return source.uuid == chosen.uuid; })) {
+		return true;
+	}
+	settings.replayAudio = chosen;
+	backend_.setSettings(settings);
+	refresh();
+	return true;
+}
+
 void TapeloopDock::openAirSettings()
 {
 	guarded([&] {
-		const AirSettings opened = backend_.settings().air;
-		auto *dialog = new AirSettingsDialog(opened, backend_.transitions(), text_, this);
+		const BufferSettings opened = backend_.settings();
+		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
+					       backend_.replayAudioSupported()};
+		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
-		connect(dialog, &QDialog::accepted, this,
-			[this, dialog, opened] { guarded([&] { applyAirSettings(opened, dialog->chosen()); }); });
+		connect(dialog, &QDialog::accepted, this, [this, dialog, opened] {
+			guarded([&] {
+				if (applyReplayAudio(opened, dialog->chosenAudio())) {
+					applyAirSettings(opened.air, dialog->chosen());
+				}
+			});
+		});
 		dialog->open();
 	});
 }

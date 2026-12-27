@@ -56,10 +56,13 @@ target_sources(
     core/AllocationCounter.cpp
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
+    core/AudioClockTests.cpp
+    core/AudioIntakeTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
     core/BufferSettingsTests.cpp
+    core/CapturedAudioTests.cpp
     core/ClaimHookScope.hpp
     core/ClipTests.cpp
     core/CopiedGops.hpp
@@ -80,6 +83,7 @@ target_sources(
     core/NalUnitWriter.hpp
     core/ParameterSetsTests.cpp
     core/PlayheadTests.cpp
+    core/RawAudioRingTests.cpp
     core/ReplayExportTests.cpp
     core/ReplayFormatTests.cpp
     core/ReplayLibraryTests.cpp

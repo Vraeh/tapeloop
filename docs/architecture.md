@@ -89,10 +89,11 @@ on it:
 - the dock's player picture, an `obs_display` that draws the replay source;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
-  removed sources, collects the store's results and lets the library forget what the
-  buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
-  its end and for the store to end a read. The AirComposition's, while it is on the
-  channel, watches for what its signals noted and the deadline of a part;
+  removed sources, looks for the replay audio source if OBS did not have it, collects
+  the store's results and lets the library forget what the buffers no longer hold. The
+  SequencePlayer's watches for the clip on air to reach its end and for the store to
+  end a read. The AirComposition's, while it is on the channel, watches for what its
+  signals noted and the deadline of a part;
 - a callback of each of those two after libobs has drawn the program, which hands what
   their ticks saw of the part on air to the UI thread.
 
@@ -124,6 +125,60 @@ its output both own, has the atomic flags and the pointer to the buffer; its mut
 the capture take the buffer away while a packet comes. In the SourceBuffer a mutex guards
 the ring of GOPs. Readers cut clips that share the GOPs (`shared_ptr<const Gop>`), so
 eviction never invalidates a clip.
+
+### The replay audio source's thread and the audio thread
+
+AudioCapture has a capture callback on the source chosen for the replay audio from when
+the scene collection is loaded or, if later, from when the source is chosen, whether the
+buffers run or not. A source with a clock of its own, such as a capture card, drifts from
+the clock of OBS, 180 ms an hour at 50 parts per million, and libobs goes on from where it
+placed the first packet. Only a clock that has listened since then knows where the program
+has the audio by the time the buffers start. Until they do, nothing of it is used but the
+time.
+
+By the time the frontend gives a module its settings, the sources of the collection have
+been created and may have sent audio. So the FrontendBridge also has a preload callback,
+which comes with the same data before any of them, and from then until the settings are
+loaded the CaptureManager puts the callback on the chosen source as libobs signals that it
+was created. That signal also comes on threads of other plugins, where it is ignored. The
+source is known by its UUID or, in a duplicated collection, by its name. Loading the
+settings decides as if nothing had been there, and leaves the callback on if it comes to
+the same source. What a source sends before its `create` returns is still missed.
+
+libobs calls the callback with each packet of the source, on whatever thread the source
+sends its audio from, and with three of the source's mutexes held. So it only asks libobs
+for where the source's audio buffer starts, its sync offset and the time, copies the
+packet into a ring and returns: it takes no lock and never allocates, waits or logs.
+
+An AudioThread owns the ring. Every 20 ms its thread empties it and has the AudioClock
+work out when the program plays each packet. The ring has one writer and one reader and
+needs no lock. A change of source, or the source going away, keeps the thread and the
+ring, and so do the buffers when they start or stop. They end when no source is chosen or
+the collection goes. The ring is made in the format of the program mix, which OBS sets
+before it loads its plugins and changes only by restarting.
+
+The callback is put on and taken off on the UI thread, and taking it off waits for one
+that is running. Everything ends in the same order: the callback comes off, the thread
+ends, and the source is forgotten. AudioCapture keeps only a weak reference, because OBS
+lets go of a global audio device that is switched off without removing it, and a strong
+one would keep the device open.
+
+So a source can be on its way out while the callback is on it. libobs destroys sources
+one after another on a thread of its own, and one that is slow to close holds up those
+behind it: the UI thread never waits for that. AudioCapture and the source's `destroy`
+signal share a small block with the pointer to the source and a mutex. libobs keeps the
+source and its mutexes until its signal comes back, and the signal clears the pointer
+under the mutex, so with the mutex held and the pointer set the callback can come off a
+source that has no reference left. The ring and the thread then end at once. The block
+stays until the signal has come, which can be after AudioCapture is gone.
+
+The dock says when nothing has come from the chosen source for five seconds. The
+CaptureManager keeps when it began to wait for that source: when the buffers started or,
+if later, when the source was chosen. Each packet has the time it came, on the same clock,
+and the seconds count from the later of the two. A source OBS does not have and one that
+cannot be captured are waited for in the same way, so the dock says it of them too. One
+that goes and comes back under the same UUID is still the same wait, and one found again
+under a new UUID starts another.
 
 ### The store's two threads
 
@@ -189,8 +244,9 @@ the UI thread, for the names of what it holds muted. It reads them through weak
 references, since a lookup by UUID or by name would wait for a lock that libobs holds
 while it calls back whoever goes through its sources.
 
-The plugin runs no code on libobs's audio thread: the capture views mix no audio and
-the plugin registers no audio processing.
+The plugin runs no code on libobs's audio thread, the one that mixes: the capture views
+mix no audio, the plugin registers no audio processing, and the replay audio is taken on
+the thread of its source.
 
 ## Buffers and storage
 
@@ -455,7 +511,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing | The program is given back before OBS saves the collection for the last time, and the sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scripting shutdown, the first event of OBS closing | The program is given back and the sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The muter lets go of the sources, the sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection cleanup | The muter lets go of the sources, the sequence closes, every capture stops, the one of the audio included, and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back. If not, and a replay with sound is on air, what went live is muted |
 | Scene changed, studio mode turned on or off | If a replay with sound is on air, what went live is muted |
