@@ -538,6 +538,19 @@ TEST_CASE("replay encoders prefer HEVC unless told otherwise, with H.264 of the 
 	CHECK(candidates(encoders, Vendor::Nvidia, false) == Ids{"obs_nvenc_h264_tex", "obs_x264"});
 }
 
+TEST_CASE("replay audio gets 96 kbps for each channel up to stereo and 64 above")
+{
+	CHECK(tapeloop::replayAudioBitrateKbps(1) == 96);
+	CHECK(tapeloop::replayAudioBitrateKbps(2) == 192);
+	CHECK(tapeloop::replayAudioBitrateKbps(3) == 192);
+	CHECK(tapeloop::replayAudioBitrateKbps(4) == 256);
+	CHECK(tapeloop::replayAudioBitrateKbps(5) == 320);
+	CHECK(tapeloop::replayAudioBitrateKbps(6) == 384);
+	CHECK(tapeloop::replayAudioBitrateKbps(8) == 512);
+	CHECK(tapeloop::replayAudioBitrateKbps(0) == 0);
+	CHECK(tapeloop::replayAudioBitrateKbps(std::numeric_limits<uint32_t>::max()) == 274'877'906'880);
+}
+
 TEST_CASE("replay byte budget is the bitrate over the length plus half")
 {
 	CHECK(tapeloop::replayByteBudget(30'000, 60s) == 337'500'000);

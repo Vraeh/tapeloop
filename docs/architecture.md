@@ -16,7 +16,7 @@ The sources live in `src`, one folder per module:
 | Module | Folder | What it is | Depends on |
 |---|---|---|---|
 | core | `src/core` | Buffers, the replay library, the replay format, the store, export, the decode planner, the playhead, the encoder policy and the sequence state | The standard library and, in FileIo, the operating system's file and I/O priority calls |
-| decode | `src/decode` | The FFmpeg decoder and the MP4 writer | core, FFmpeg |
+| decode | `src/decode` | The FFmpeg decoder, the AAC encoder and the MP4 writer | core, FFmpeg |
 | obs | `src/obs` | The glue to libobs: captures, the replay source and its player, the composition on air, hotkeys, the frontend events | core, libobs, the interfaces of decode and ui |
 | ui | `src/ui` | The Qt dock and its dialogs | core, Qt |
 | plugin | `src/plugin-main.cpp` | The module entry | everything above |
@@ -49,8 +49,8 @@ and catches what it calls, and the module exports, which `obs-module.h` declares
 without `noexcept`, catch everything themselves.
 
 FFmpeg is built and linked statically on Windows and Linux; CONTRIBUTING.md says how.
-The macOS build has no FFmpeg, so it has no decoder and no MP4 export: its replay
-sources draw nothing.
+The macOS build has no FFmpeg, so it has no decoder, no audio encoder and no MP4 export:
+its replay sources draw nothing.
 
 ## Threads
 
@@ -392,6 +392,25 @@ since encoders write H.264 pictures as one slice and slice threads have nothing 
 share. A frame then comes out one packet later, or when its GOP ends. With a device
 one thread decodes, without that delay.
 
+### The audio encoder
+
+`AudioEncoder` in core turns planes of samples into packets: start, encode and finish,
+all `noexcept`, with a status for a format it does not have, memory running out and any
+other failure. It works on one run at a time, audio in one format without a gap, and a run
+carries the configuration its packets decode with. The packets go to a sink during the
+call, each with the time its first sample plays. Those that only prepare the decoder come
+before the start of the run and are flagged.
+
+AacEncoder in decode is the implementation, with FFmpeg's own AAC encoder. It gives each
+channel 96 kbps in mono and stereo and 64 in the other layouts of OBS, and there is no
+setting for it. Every start opens an encoder of FFmpeg's; once a run is open, the plugin's
+code allocates nothing for it. Nothing in the plugin uses it yet.
+
+AAC has no number for OBS's 4.1, so it is encoded, and will be stored, as AAC's layout of
+five full channels. Tapeloop gives every channel back in its place; any other player takes
+the LFE and the rear center for the two back channels. 2.1 likewise goes as three full
+channels, and any other player takes its LFE for the center.
+
 ### The GPU path and its fallback
 
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
@@ -480,7 +499,7 @@ profile change loads the bindings again.
 | Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
-| libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
+| libobs harness | `tests/obs` | Captures, decoding, encoding audio, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
 | Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 

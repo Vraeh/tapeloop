@@ -1,12 +1,15 @@
 cmake_minimum_required(VERSION 3.28...3.30)
 
-# Decoding with FFmpeg, and writing the MP4 files of exports, without libobs. The caller
-# provides the FFmpeg targets through tapeloop_add_ffmpeg().
+# What the plugin does with FFmpeg, without libobs: decoding, encoding the audio of replays,
+# and writing the MP4 files of exports. The caller provides the FFmpeg targets through
+# tapeloop_add_ffmpeg().
 add_library(tapeloop-decode STATIC)
 
 target_sources(
   tapeloop-decode
   PRIVATE
+    AacEncoder.cpp
+    AacEncoder.hpp
     FFmpegDecoder.cpp
     FFmpegDecoder.hpp
     FFmpegHeaders.hpp

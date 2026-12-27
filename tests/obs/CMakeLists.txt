@@ -126,7 +126,9 @@ target_sources(
   PRIVATE
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
+    ../core/FakeAudioEncoder.hpp
     ../core/HeldFiles.hpp
+    AacEncoderTests.cpp
     AudioCaptureTests.cpp
     AudioFeed.hpp
     AudioThreadTests.cpp
