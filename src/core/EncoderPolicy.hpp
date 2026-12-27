@@ -142,8 +142,8 @@ EncoderSettings buildReplaySettings(const EncoderInfo &encoder, const ReplayEnco
 
 // For an encoder of that codec, as obs_get_encoder_codec names it.
 int64_t replayBitrateKbps(const ReplayEncoderParams &params, std::string_view codec);
-// For the AAC of a replay's audio, by the channels of OBS's layout: 96 kbps for each in mono
-// and stereo and 64 for each above that. Without channels there is none.
+// For all the channels of OBS's layout together. Above stereo each of them gets less, as there
+// is more for them to share.
 int64_t replayAudioBitrateKbps(uint32_t channels) noexcept;
 // The packet bytes a buffer of the given length may hold at the given bitrate, with
 // room for the bitrate to run over its target: half as much again, for now.

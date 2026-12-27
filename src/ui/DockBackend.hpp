@@ -106,11 +106,10 @@ struct AudioSourceChoice {
 	bool missing = false;
 };
 
-// The audio the buffers hold for the replays.
 struct DockReplayAudio {
 	Nanoseconds buffered{0};
 	uint64_t bytes = 0;
-	// Some of that time was lost, so replays are silent there.
+	// Some of the buffered time was lost, so replays are silent there.
 	bool gaps = false;
 	// None of what comes is kept.
 	bool notKept = false;
