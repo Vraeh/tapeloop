@@ -7,6 +7,7 @@
 
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -47,6 +48,24 @@ int milliseconds(Nanoseconds time)
 QString seconds(Nanoseconds time)
 {
 	return QString::number(static_cast<double>(milliseconds(time)) / 1000.0, 'f', 1);
+}
+
+// The keys that move a slider.
+bool isSliderKey(int key)
+{
+	switch (key) {
+	case Qt::Key_Left:
+	case Qt::Key_Right:
+	case Qt::Key_Up:
+	case Qt::Key_Down:
+	case Qt::Key_PageUp:
+	case Qt::Key_PageDown:
+	case Qt::Key_Home:
+	case Qt::Key_End:
+		return true;
+	default:
+		return false;
+	}
 }
 
 // Keeps the picture at 16:9 of the width it is given.
@@ -318,6 +337,16 @@ bool MiniPlayer::eventFilter(QObject *watched, QEvent *event)
 		} else if (type == QEvent::MouseButtonRelease &&
 			   static_cast<QMouseEvent *>(event)->buttons() == Qt::NoButton) {
 			heldClip_.reset();
+		} else if (type == QEvent::KeyPress) {
+			const auto *key = static_cast<QKeyEvent *>(event);
+			if (isSliderKey(key->key())) {
+				if (!key->isAutoRepeat()) {
+					keyClip_ = shownClip_;
+				} else if (keyClip_ && *keyClip_ != shownClip_) {
+					// Held on, End would send one clip after another to its end.
+					return true;
+				}
+			}
 		}
 	} else if (event->type() == QEvent::FocusOut && scrubbing_) {
 		auto *button = qobject_cast<QPushButton *>(watched);

@@ -3389,9 +3389,9 @@ void runTimer(TapeloopDock &dock, bool singleShot = false)
 	}
 }
 
-void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key)
+void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key, bool repeated = false)
 {
-	QKeyEvent event(type, key, Qt::NoModifier);
+	QKeyEvent event(type, key, Qt::NoModifier, QString(), repeated);
 	QApplication::sendEvent(widget, &event);
 }
 
@@ -3642,6 +3642,40 @@ TEST_CASE("the mini player's slider stays with the mouse that holds it")
 		sendKey(position, QEvent::KeyPress, Qt::Key_Right);
 		CHECK(eventually([&] { return !backend.seeks.empty(); }));
 	}
+}
+
+TEST_CASE("a key held on the mini player's slider stops at the end of its clip")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *position = child<QSlider>(dock, "position");
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	CHECK(position->value() == 200);
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
+	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{200ms});
+	backend.seeks.clear();
+
+	backend.playerState = {true, true, true, 1000, 2s, 12s};
+	backend.playerState.clip = 1;
+	dock.refresh();
+	// Another key does not have the held one go on.
+	sendKey(position, QEvent::KeyPress, Qt::Key_Control);
+	for (const Qt::Key key : {Qt::Key_Left, Qt::Key_Right, Qt::Key_Up, Qt::Key_Down, Qt::Key_PageUp,
+				  Qt::Key_PageDown, Qt::Key_Home, Qt::Key_End}) {
+		sendKey(position, QEvent::KeyPress, key, true);
+		CHECK(position->value() == 2000);
+	}
+	settle();
+	CHECK(backend.seeks.empty());
+
+	sendKey(position, QEvent::KeyRelease, Qt::Key_Right);
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
+	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2200ms});
 }
 
 TEST_CASE("a drag of the mini player's slider seeks at most once a frame")

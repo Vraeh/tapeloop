@@ -74,6 +74,8 @@ private:
 	uint64_t shownClip_ = 0;
 	// The clip the slider showed when the mouse button now down on it was pressed.
 	std::optional<uint64_t> heldClip_;
+	// The clip the slider showed when the last of its keys was pressed.
+	std::optional<uint64_t> keyClip_;
 };
 
 } // namespace tapeloop::ui
