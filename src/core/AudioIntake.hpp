@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace tapeloop {
@@ -27,6 +28,9 @@ struct AudioIntakeStats {
 	RawAudioLosses losses;
 	// When the last packet got to the callback, on the OBS clock. Empty before the first.
 	std::optional<Nanoseconds> lastArrival;
+	// When the program plays the last packet that had a time, on the same clock. Empty before
+	// the first.
+	std::optional<Nanoseconds> lastTime;
 };
 
 // How long nothing has to come from a source before it is said.
@@ -83,6 +87,9 @@ private:
 	std::atomic<uint64_t> discontinuities_{0};
 	// Negative before the first packet.
 	std::atomic<int64_t> lastArrival_{-1};
+	// kNoTime before the first with one: a time can be negative.
+	static constexpr int64_t kNoTime = std::numeric_limits<int64_t>::min();
+	std::atomic<int64_t> lastTime_{kNoTime};
 	static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free);
 };
 

@@ -3,8 +3,6 @@
 
 #include "obs/AudioThread.hpp"
 
-#include <util/base.h>
-
 namespace tapeloop::obs {
 
 AudioThread::AudioThread(AudioFormat format) : intake_(format)
@@ -28,12 +26,6 @@ void AudioThread::stop() noexcept
 	}
 	wake_.notify_all();
 	thread_.join();
-
-	const RawAudioLosses losses = intake_.stats().losses;
-	if (const uint64_t packets = losses.samples + losses.packets; packets != 0) {
-		blog(LOG_WARNING, "[tapeloop] The replay audio has gaps: %llu packets of it were dropped",
-		     static_cast<unsigned long long>(packets));
-	}
 }
 
 void AudioThread::drainLoop() noexcept

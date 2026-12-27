@@ -49,46 +49,39 @@ void AudioCapture::follow(obs_source_t *source) noexcept
 	if (source && obs_source_removed(source)) {
 		source = nullptr;
 	}
-	if (source && isOn(source)) {
-		return;
-	}
-	leave();
-	if (!source) {
-		return;
-	}
-
-	const char *name = obs_source_get_name(source);
-	std::shared_ptr<Attachment> attachment;
-	try {
-		attachment = std::make_shared<Attachment>();
-		if (!thread_) {
-			// The ring refuses a format that is not valid().
-			thread_ = std::make_unique<AudioThread>(mixFormat());
+	if (!source || !isOn(source)) {
+		leave();
+		if (!source || !attach(source)) {
+			return;
 		}
-	} catch (const std::exception &error) {
-		if (!failureLogged_) {
-			blog(LOG_WARNING, "[tapeloop] Could not start capturing the audio of '%s' for the replays: %s",
-			     name, error.what());
-		}
-		failureLogged_ = true;
+	}
+	if (buffersRunning_ && !sourceLogged_) {
+		blog(LOG_INFO, "[tapeloop] Capturing the audio of '%s' for the replays", obs_source_get_name(source));
+		sourceLogged_ = true;
+	}
+}
+
+void AudioCapture::setBuffersRunning(bool running) noexcept
+{
+	if (running == buffersRunning_) {
 		return;
 	}
-
-	attachment->source = source;
-	attachment->self = attachment;
-	signal_handler_connect(obs_source_get_signal_handler(source), "destroy", handleDestroy, attachment.get());
-	attachment_ = std::move(attachment);
-	source_ = obs_source_get_weak_source(source);
-	thread_->ring().startSource();
-	obs_source_add_audio_capture_callback(source, captureAudio, &thread_->ring());
-	blog(LOG_INFO, "[tapeloop] Capturing the audio of '%s' for the replays", name);
+	buffersRunning_ = running;
+	if (running) {
+		sourceLogged_ = false;
+		failureLogged_ = false;
+		lostBefore_ = lostPackets();
+	} else if (const uint64_t packets = lostPackets() - lostBefore_; packets != 0) {
+		blog(LOG_WARNING, "[tapeloop] The replay audio has gaps: %llu packets of it were dropped",
+		     static_cast<unsigned long long>(packets));
+	}
 }
 
 void AudioCapture::stop() noexcept
 {
 	leave();
+	setBuffersRunning(false);
 	thread_.reset();
-	failureLogged_ = false;
 }
 
 std::optional<AudioIntakeStats> AudioCapture::stats() const noexcept
@@ -107,6 +100,36 @@ bool AudioCapture::isOn(const obs_source_t *source) const noexcept
 	// Once the source is destroyed another can have its address.
 	const std::lock_guard lock(attachment_->mutex);
 	return attachment_->source == source;
+}
+
+bool AudioCapture::attach(obs_source_t *source) noexcept
+{
+	std::shared_ptr<Attachment> attachment;
+	try {
+		attachment = std::make_shared<Attachment>();
+		if (!thread_) {
+			// The ring refuses a format that is not valid(). The mix keeps the one it has:
+			// OBS sets it before it loads its plugins, and changes it only by restarting.
+			thread_ = std::make_unique<AudioThread>(mixFormat());
+		}
+	} catch (const std::exception &error) {
+		if (buffersRunning_ && !failureLogged_) {
+			blog(LOG_WARNING, "[tapeloop] Could not start capturing the audio of '%s' for the replays: %s",
+			     obs_source_get_name(source), error.what());
+			failureLogged_ = true;
+		}
+		return false;
+	}
+
+	attachment->source = source;
+	attachment->self = attachment;
+	signal_handler_connect(obs_source_get_signal_handler(source), "destroy", handleDestroy, attachment.get());
+	attachment_ = std::move(attachment);
+	source_ = obs_source_get_weak_source(source);
+	sourceLogged_ = false;
+	thread_->ring().startSource();
+	obs_source_add_audio_capture_callback(source, captureAudio, &thread_->ring());
+	return true;
 }
 
 void AudioCapture::leave() noexcept
@@ -132,6 +155,11 @@ void AudioCapture::leave() noexcept
 	}
 	attachment_.reset();
 	source_ = nullptr;
+}
+
+uint64_t AudioCapture::lostPackets() const noexcept
+{
+	return thread_ ? thread_->stats().losses.total() : 0;
 }
 
 void AudioCapture::handleDestroy(void *data, calldata_t *) noexcept

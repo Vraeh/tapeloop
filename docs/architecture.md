@@ -127,17 +127,25 @@ eviction never invalidates a clip.
 
 ### The replay audio source's thread and the audio thread
 
-While the buffers run, AudioCapture has a capture callback on the source chosen for the
-replay audio. libobs calls it with each packet of the source, on whatever thread the
-source sends its audio from, and with three of the source's mutexes held. So it only
-asks libobs for where the source's audio buffer starts, its sync offset and the time,
-copies the packet into a ring and returns: it takes no lock and never allocates, waits
-or logs.
+AudioCapture has a capture callback on the source chosen for the replay audio from when
+the scene collection is loaded or, if later, from when the source is chosen, whether the
+buffers run or not. A source with a clock of its own, such as a capture card, drifts from
+the clock of OBS, 180 ms an hour at 50 parts per million, and libobs goes on from where it
+placed the first packet. Only a clock that has listened since then knows where the program
+has the audio by the time the buffers start. Until they do, nothing of it is used but the
+time.
+
+libobs calls the callback with each packet of the source, on whatever thread the source
+sends its audio from, and with three of the source's mutexes held. So it only asks libobs
+for where the source's audio buffer starts, its sync offset and the time, copies the
+packet into a ring and returns: it takes no lock and never allocates, waits or logs.
 
 An AudioThread owns the ring. Every 20 ms its thread empties it and has the AudioClock
 work out when the program plays each packet. The ring has one writer and one reader and
 needs no lock. A change of source, or the source going away, keeps the thread and the
-ring. They end when the buffers stop, no source is chosen or the collection goes.
+ring, and so do the buffers when they start or stop. They end when no source is chosen or
+the collection goes. The ring is made in the format of the program mix, which OBS sets
+before it loads its plugins and changes only by restarting.
 
 The callback is put on and taken off on the UI thread, and taking it off waits for one
 that is running. Everything ends in the same order: the callback comes off, the thread

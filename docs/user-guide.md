@@ -332,8 +332,9 @@ another.
 ## Replay audio
 
 Replays have no sound yet. You can already choose the source it will come from. This
-version only checks that audio comes from it while the buffers run: it keeps none of it,
-and nothing you hear changes.
+version listens to it from then on, to know when its audio plays in the program, and
+checks that some comes while the buffers run. It keeps none of it, and nothing you hear
+changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can

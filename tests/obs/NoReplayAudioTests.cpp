@@ -211,6 +211,25 @@ TEST_CASE_METHOD(ObsFixture, "no replay audio is missed while the buffers are of
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay audio source has its time to send from the start of the buffers",
+		 "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	AudioFeed feed(mic);
+	Listener listener(uuidOf(mic));
+	// Heard while the buffers are stopped, long before they start and a moment before.
+	for (const Nanoseconds before : {Nanoseconds(1h), Nanoseconds(2s)}) {
+		CAPTURE(before.count());
+		const Nanoseconds start = listener.receive(feed) + before;
+		listener.setNow(start);
+		listener.manager().poll();
+		CHECK_FALSE(listener.saysIt());
+		REQUIRE(listener.manager().manualStart());
+		CHECK(listener.saysItAfter(start));
+		REQUIRE(listener.manager().manualStop());
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "each replay audio source has its own time to send", "[obs][manager][audio]")
 {
 	OBSSourceAutoRelease mic = createMic();

@@ -4,12 +4,15 @@
 #include "AudioFeed.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
+#include "ViewComputer.hpp"
 
 #include "core/AudioClock.hpp"
+#include "core/AudioIntake.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/MediaTime.hpp"
 #include "core/RawAudioRing.hpp"
 #include "obs/AudioCapture.hpp"
+#include "obs/CaptureManager.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -28,14 +31,18 @@
 using namespace std::chrono_literals;
 using tapeloop::AudioClock;
 using tapeloop::AudioFormat;
+using tapeloop::AudioIntakeStats;
 using tapeloop::framesToTime;
 using tapeloop::Nanoseconds;
 using tapeloop::RawAudioPacket;
 using tapeloop::RawAudioRing;
 using tapeloop::TimedAudio;
 using tapeloop::obs::captureAudio;
+using tapeloop::obs::CaptureManager;
 using tapeloop::obs::mixFormat;
 using tapeloop::test::AudioFeed;
+using tapeloop::test::collectionWithAudio;
+using tapeloop::test::IdleHost;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
 
@@ -169,7 +176,9 @@ public:
 		// take its place by a sample.
 		const size_t frame = 1 + sent_ * 137 % (feed_.frames() - 3) + (second_ ? 1 : 0);
 		++sent_;
-		feed_.samples()[frame] = static_cast<float>(sent_) / (second_ ? -8192 : 8192);
+		value_ = static_cast<float>(sent_) / (second_ ? -8192 : 8192);
+		into_ = framesToTime(frame, kStereo.sampleRate);
+		feed_.samples()[frame] = value_;
 		const Lateness lateness = send();
 		feed_.samples()[frame] = 0.0f;
 		return lateness;
@@ -185,6 +194,8 @@ public:
 
 	// Of the packets captured.
 	const std::vector<Click> &clicks() const { return clicks_; }
+	// The last one sent, with its packet at this time.
+	Click last(Nanoseconds packetTime) const { return {value_, packetTime + into_, packetTime}; }
 
 private:
 	Lateness send()
@@ -222,8 +233,32 @@ private:
 	RawAudioRing ring_;
 	AudioClock clock_;
 	size_t sent_ = 0;
+	float value_ = 0.0f;
+	Nanoseconds into_{0};
 	std::vector<Click> clicks_;
 };
+
+// Sends clicks and gives them the times the manager's own capture works out.
+std::vector<ClickSource::Click> sendTimed(const CaptureManager &manager, ClickSource &source, int packets)
+{
+	const auto stats = [&] {
+		return manager.replayAudioStats().value_or(AudioIntakeStats{});
+	};
+	// What was sent before may still be on its way.
+	const Nanoseconds before(static_cast<int64_t>(os_gettime_ns()));
+	source.push();
+	REQUIRE(waitFor([&] { return stats().lastArrival >= before; }, 20s));
+
+	std::vector<ClickSource::Click> clicks;
+	std::optional<Nanoseconds> last = stats().lastTime;
+	for (int i = 0; i < packets; ++i) {
+		source.push();
+		REQUIRE(waitFor([&] { return stats().lastTime != last; }, 20s));
+		last = stats().lastTime;
+		clicks.push_back(source.last(*last));
+	}
+	return clicks;
+}
 
 // How far the clock may be off the program, later if positive.
 struct Error {
@@ -437,4 +472,36 @@ TEST_CASE_METHOD(ProgramFixture, "the clock finds a source again after a while o
 	const Nanoseconds leftOut = emptied ? 0ms : kPackets * kPacket;
 	CHECK(check(program, source.clicks(), back, back + kPackets, {leftOut, leftOut}) == kPackets);
 	CHECK(check(program, source.clicks(), back + kPackets, back + 2 * kPackets) == kPackets);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "audio after the buffers start is timed with all that came before it",
+		 "[obs][audio][program]")
+{
+	// What 50 parts per million add up to in little more than an hour.
+	constexpr Nanoseconds kDrift = 200ms;
+	constexpr int kPackets = 5;
+	const bool again = GENERATE(false, true);
+	CAPTURE(again);
+	const Program program;
+	ClickSource source("Mic", 0);
+	IdleHost host;
+	CaptureManager manager(host);
+	manager.load(collectionWithAudio(obs_source_get_uuid(source.source()), "Mic"));
+
+	// On a clock of its own, which runs fast.
+	source.setStamp(os_gettime_ns() + kHour);
+	while (source.stamp() < os_gettime_ns() + kHour + static_cast<uint64_t>(kDrift.count())) {
+		source.push();
+		os_sleep_ms(5);
+	}
+	REQUIRE(manager.manualStart());
+	if (again) {
+		REQUIRE(manager.manualStop());
+		REQUIRE(manager.manualStart());
+	}
+	const std::vector<ClickSource::Click> clicks = sendTimed(manager, source, kPackets);
+	Pace pace;
+	source.pushSilence(pace);
+	REQUIRE(program.waitFor(clicks.back().value));
+	CHECK(check(program, clicks, 0, kPackets) == kPackets);
 }

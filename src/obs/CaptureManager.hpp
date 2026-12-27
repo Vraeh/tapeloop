@@ -193,8 +193,9 @@ public:
 	SourceStatus status(const std::string &uuid) const;
 	// Null when the source has no buffer.
 	const SourceBuffer *buffer(const std::string &uuid) const;
-	// Of the audio captured for the replays since the buffers started. Empty while nothing
-	// has been.
+	// Of all the audio that came from the sources chosen for the replays, whether the buffers
+	// ran or not, since the first of them was there: a scene collection starts over, and so
+	// does choosing none. Empty while no source has been.
 	std::optional<AudioIntakeStats> replayAudioStats() const noexcept { return audio_.stats(); }
 	// Whether the buffers run and nothing has come for kNoAudioAfter from the source chosen
 	// for the replay audio: also when OBS does not have it, or its audio cannot be captured.
@@ -316,7 +317,8 @@ private:
 		ViewAnswer answer;
 	};
 
-	// The source audio is awaited from, which OBS may not have, and since when.
+	// The source audio is awaited from, which OBS may not have, and since when, which is
+	// never before the buffers started.
 	struct AwaitedAudio {
 		std::string uuid;
 		Nanoseconds since{0};
@@ -361,8 +363,9 @@ private:
 	void updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source);
 	void releaseAll();
 	void followOutputs();
-	// Has the audio captured be that of the chosen source, or none while the buffers are
-	// stopped, no source is chosen or OBS does not have it.
+	// Has the audio captured be that of the chosen source, or none while no source is chosen
+	// or OBS does not have it. Whether the buffers run changes nothing in the capture, only
+	// whether audio is awaited.
 	void followReplayAudio();
 	void stopReplayAudio() noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
@@ -397,7 +400,7 @@ private:
 	ReplayLibrary library_;
 	std::map<std::string, std::unique_ptr<Entry>> entries_;
 	AudioCapture audio_;
-	// Empty while audio_ is stopped.
+	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.

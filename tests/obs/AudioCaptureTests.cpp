@@ -338,6 +338,7 @@ TEST_CASE_METHOD(ObsFixture, "the audio capture moves from source to source", "[
 	AudioFeed fromDesktop(desktop);
 	const LogCounter started(kStarted);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 	CHECK_FALSE(capture.stats());
 	capture.follow(nullptr);
 	CHECK_FALSE(capture.stats());
@@ -393,6 +394,7 @@ TEST_CASE_METHOD(ObsFixture, "the end of a source left before does not touch the
 	OBSSourceAutoRelease mic = createMic();
 	const LogCounter started(kStarted);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 	capture.follow(before);
 	capture.follow(mic);
 	before = nullptr;
@@ -699,6 +701,7 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 	const LogCounter started(kStarted);
 	const LogCounter failed(kFailed);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 
 	const auto follow = [&](int times) {
 		for (int i = 0; i < times; ++i) {
@@ -745,8 +748,99 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 	capture.stop();
 	REQUIRE(obs_reset_audio2(nullptr));
 	follow(2);
+	CHECK(failed.lines == 1);
+	capture.setBuffersRunning(true);
+	follow(2);
 	CHECK(failed.lines == 2);
-	capture.stop();
+	capture.setBuffersRunning(false);
+	follow(2);
+	capture.setBuffersRunning(true);
 	follow(2);
 	CHECK(failed.lines == 3);
+
+	AudioCapture early;
+	early.follow(mic);
+	CHECK_FALSE(early.stats());
+	CHECK(failed.lines == 3);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the captured source is logged only while the buffers run", "[obs][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	OBSSourceAutoRelease desktop = createMic("Desktop");
+	const LogCounter started(kStarted);
+	AudioCapture capture;
+	capture.follow(mic);
+	capture.follow(desktop);
+	capture.follow(mic);
+	CHECK(started.lines == 0);
+
+	// The capture that was there before the buffers is said as they start.
+	for (int run = 1; run <= 2; ++run) {
+		capture.setBuffersRunning(true);
+		capture.follow(mic);
+		CHECK(started.lines == run);
+		CHECK(started.lastHolds("'Mic'"));
+		capture.setBuffersRunning(true);
+		capture.follow(mic);
+		capture.setBuffersRunning(false);
+		capture.follow(mic);
+		CHECK(started.lines == run);
+	}
+	AudioFeed(mic).push();
+	CHECK(counts(capture, 1));
+	CHECK(capture.stats()->runs == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "audio lost while the buffers run is logged once, at their end", "[obs][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	AudioFeed feed(mic);
+	const LogCounter gaps("The replay audio has gaps");
+	auto capture = std::make_unique<AudioCapture>();
+	capture->follow(mic);
+	const auto lost = [&] {
+		return capture->stats()->losses.total();
+	};
+	// More at once than the ring holds, until the thread is too late for some of it.
+	const auto lose = [&] {
+		const uint64_t before = lost();
+		REQUIRE(waitFor(
+			[&] {
+				feed.push(300);
+				return lost() != before;
+			},
+			20s));
+		return lost() - before;
+	};
+
+	lose();
+	capture->setBuffersRunning(true);
+	capture->setBuffersRunning(false);
+	lose();
+	CHECK(gaps.lines == 0);
+
+	capture->setBuffersRunning(true);
+	const std::string packets = ": " + std::to_string(lose()) + " packets";
+	CHECK(gaps.lines == 0);
+	SECTION("the buffers stop")
+	{
+		capture->setBuffersRunning(false);
+	}
+	SECTION("the capture stops")
+	{
+		capture->stop();
+	}
+	SECTION("the capture goes")
+	{
+		capture.reset();
+	}
+	CHECK(gaps.lines == 1);
+	CHECK(gaps.lastHolds(packets.c_str()));
+	if (capture) {
+		capture->setBuffersRunning(true);
+		capture->follow(mic);
+	}
+	capture.reset();
+	CHECK(gaps.lines == 1);
 }

@@ -333,10 +333,10 @@ void CaptureManager::poll()
 	}
 
 	followOutputs();
+	followReplayAudio();
 	if (!lifecycle_.running()) {
 		return;
 	}
-	followReplayAudio();
 
 	std::optional<std::vector<EncoderInfo>> candidates;
 	roundRoom_.reset();
@@ -1272,15 +1272,18 @@ void CaptureManager::followOutputs()
 
 void CaptureManager::followReplayAudio()
 {
-	if (!kReplayAudioSupported || !lifecycle_.running() || !settings_.replayAudio.chosen()) {
+	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
 		stopReplayAudio();
 		return;
 	}
 	const std::string &chosen = settings_.replayAudio.uuid;
 	OBSSourceAutoRelease source = sourceByUuid(chosen);
+	audio_.setBuffersRunning(lifecycle_.running());
 	audio_.follow(source);
-	// Once the callback is off the source before, so that none of its packets is later.
-	if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
+	if (!lifecycle_.running()) {
+		awaitedAudio_.reset();
+	} else if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
+		// Once the callback is off the source before, so that none of its packets is later.
 		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now()};
 	}
 }

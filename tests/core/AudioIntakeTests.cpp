@@ -116,6 +116,7 @@ TEST_CASE("Audio that follows on is taken in as one run")
 	CHECK(before.packets == 0);
 	CHECK(before.runs == 0);
 	CHECK_FALSE(before.lastArrival);
+	CHECK_FALSE(before.lastTime);
 
 	source.send(3);
 	CHECK(intake.stats().packets == 0);
@@ -132,6 +133,7 @@ TEST_CASE("Audio that follows on is taken in as one run")
 	CHECK(stats.losses.samples == 0);
 	CHECK(stats.losses.packets == 0);
 	CHECK(stats.lastArrival == source.now() - kLength);
+	CHECK(stats.lastTime == source.now() - kLength);
 
 	intake.drain();
 	CHECK(intake.stats().packets == 5);
@@ -187,6 +189,7 @@ TEST_CASE("A packet without frames is no discontinuity in captured audio")
 	CHECK(intake.stats().packets == 1);
 	CHECK(intake.stats().runs == 0);
 	CHECK(intake.stats().lastArrival == kStart);
+	CHECK_FALSE(intake.stats().lastTime);
 
 	source.send();
 	source.sendWithoutFrames();
@@ -205,6 +208,8 @@ TEST_CASE("Audio that has no place on the clock leaves a gap in what was capture
 	Source source(intake.ring());
 	source.send();
 	source.sendFromNowhere();
+	intake.drain();
+	CHECK(intake.stats().lastTime == kStart);
 	source.send(2);
 	intake.drain();
 	const AudioIntakeStats stats = intake.stats();
@@ -243,6 +248,7 @@ TEST_CASE("The audio after a packet of which nothing is left is a new run")
 	CHECK(stats.runs == 2);
 	CHECK(stats.discontinuities == 2);
 	CHECK(stats.losses.packets == 2);
+	CHECK(stats.losses.total() == stats.losses.samples + 2);
 	CHECK(stats.losses.samples == 0);
 }
 

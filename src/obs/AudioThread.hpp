@@ -40,8 +40,7 @@ public:
 
 	// Ends the thread without waiting for its next look, and returns when it has taken all
 	// that was in the ring. Take the callback off before: what it leaves in the ring from
-	// here on may stay there. From the thread that owns this object, which also logs whether
-	// audio was lost.
+	// here on may stay there. From the thread that owns this object.
 	void stop() noexcept;
 
 	// From any thread. After stop() all the numbers agree with each other.

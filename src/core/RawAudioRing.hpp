@@ -27,6 +27,8 @@ struct RawAudioLosses {
 	uint64_t samples = 0;
 	// Packets of which nothing is left.
 	uint64_t packets = 0;
+
+	uint64_t total() const noexcept { return samples + packets; }
 };
 
 // Takes the audio of the capture callback to the thread that times it: the callback runs
