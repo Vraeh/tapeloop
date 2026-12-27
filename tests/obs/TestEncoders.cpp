@@ -8,9 +8,11 @@
 #include <obs-module.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 
 namespace tapeloop::test {
@@ -21,6 +23,7 @@ int av1Initializations = 0;
 std::atomic<bool> nvencEnabled{false};
 std::atomic<bool> nvencFails{false};
 std::atomic<bool> nvencStoreFails{false};
+std::atomic<bool> nvencLate{false};
 std::atomic<bool> nvencKeyframesHeld{false};
 // How many frames later than the one before a frame comes while keyframes are held, about
 // a second at the 60 fps of the fixture.
@@ -94,6 +97,9 @@ bool encodeNvenc(void *data, encoder_frame *frame, encoder_packet *packet, bool 
 {
 	if (nvencFails) {
 		return false;
+	}
+	if (nvencLate.exchange(false)) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
 	}
 	auto &state = *static_cast<NvencState *>(data);
 	const bool held = nvencKeyframesHeld;
@@ -188,6 +194,7 @@ void registerTestEncoders()
 	nvencEnabled = false;
 	nvencFails = false;
 	nvencStoreFails = false;
+	nvencLate = false;
 	nvencKeyframesHeld = false;
 	nvencDestroyHeld = false;
 	for (const auto &[id, codec] : {std::pair{kNvencHevcId, "hevc"}, std::pair{kNvencH264Id, "h264"}}) {
@@ -224,6 +231,11 @@ void holdTestNvencDestroy(bool hold)
 void failTestNvencStore()
 {
 	nvencStoreFails = true;
+}
+
+void delayTestNvenc()
+{
+	nvencLate = true;
 }
 
 int av1EncoderInitializations()

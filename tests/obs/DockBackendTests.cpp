@@ -259,6 +259,22 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees the video inputs of the scene collec
 	obs_source_remove(obs_scene_get_source(scene));
 }
 
+TEST_CASE_METHOD(ObsFixture, "the dock sees the frames OBS skips for the encoder of a source", "[obs][dock]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	BufferSettings settings = capturing({obs_source_get_uuid(camera)});
+	settings.replayEncoder = tapeloop::test::kNvencHevcId;
+	backend.setSettings(settings);
+	tapeloop::test::enableTestNvenc();
+	tapeloop::test::delayTestNvenc();
+	REQUIRE(backend.toggleRunning());
+	CHECK(waitFor([&] { return backend.sources().front().skippedFrames > 0; }, std::chrono::seconds(30)));
+	REQUIRE(backend.toggleRunning());
+}
+
 TEST_CASE_METHOD(ObsFixture, "the dock sees a source waiting for its size", "[obs][dock]")
 {
 	OBSDataAutoRelease settings = obs_data_create();

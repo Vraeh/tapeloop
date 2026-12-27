@@ -210,6 +210,20 @@ TEST_CASE_METHOD(ObsFixture, "an overlay is placed above the replay as its model
 	CHECK(box.y.y == 90.0f);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a composition fits the replay to the canvas before any overlay is set",
+		 "[obs][composition]")
+{
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const Composition composition(replay);
+	const std::vector<obs_sceneitem_t *> items = itemsOf(composition.source());
+	REQUIRE(items.size() == 1);
+	vec2 bounds = {};
+	obs_sceneitem_get_bounds(items[0], &bounds);
+	CHECK(bounds.x == 640.0f);
+	CHECK(bounds.y == 360.0f);
+	CHECK(obs_sceneitem_get_bounds_type(items[0]) == OBS_BOUNDS_SCALE_INNER);
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays stack in their order and hidden ones are left out", "[obs][composition]")
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
@@ -462,6 +476,34 @@ TEST_CASE_METHOD(ObsFixture, "overlays of one source each keep their scene item"
 	CHECK(std::equal(before.begin(), before.end() - 1, after.begin()));
 	CHECK(overlayTarget(obs_sceneitem_get_source(after[4])) == logo.Get());
 	CHECK(obs_sceneitem_get_source(after[4]) != logo.Get());
+}
+
+TEST_CASE_METHOD(ObsFixture, "of two overlays of a source, the one shown is drawn at its own opacity",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(100, 50, "Logo");
+	const HoldingScene user{logo};
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(logo), overlayOf(logo)};
+	overlays.items[1].opacity = 50;
+	overlays.items[1].visible = false;
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+
+	std::swap(overlays.items[0].visible, overlays.items[1].visible);
+	composition.setOverlays(overlays);
+	composition.apply();
+	const std::vector<obs_source_t *> sources = sourcesOf(composition.source());
+	REQUIRE(sources.size() == 2);
+	CHECK(sources[1] != logo.Get());
+	CHECK(overlayTarget(sources[1]) == logo.Get());
+	const OBSDataAutoRelease settings = obs_source_get_settings(sources[1]);
+	CHECK(obs_data_get_int(settings, "opacity") == 50);
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS removes is let go of",
@@ -1168,6 +1210,45 @@ TEST_CASE_METHOD(ObsFixture, "every setting of the overlays is saved with the co
 	CaptureManager loaded(host);
 	loaded.load(collection);
 	CHECK(loaded.settings().overlays == settings.overlays);
+	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the numbers of an overlay are saved whole where they are, and never changed",
+		 "[obs][composition]")
+{
+	tapeloop::SavedSettings saved;
+	tapeloop::SavedOverlay overlay;
+	overlay.name = "Logo";
+	overlay.x = -12;
+	overlay.y = 0.5;
+	overlay.width = 1e30;
+	saved.overlays.items = {overlay};
+	const OBSDataAutoRelease data = tapeloop::obs::createSettingsData(saved);
+	const tapeloop::SavedSettings read = tapeloop::obs::readSettingsData(data);
+	REQUIRE(read.overlays.items.size() == 1);
+	CHECK(read.overlays.items[0].x == -12);
+	CHECK(read.overlays.items[0].y == 0.5);
+	CHECK(read.overlays.items[0].width == 1e30);
+
+	const OBSDataAutoRelease overlays = obs_data_get_obj(data, "overlays");
+	const OBSDataArrayAutoRelease items = obs_data_get_array(overlays, "items");
+	const OBSDataAutoRelease entry = obs_data_array_item(items, 0);
+	obs_data_item_t *x = obs_data_item_byname(entry, "x");
+	CHECK(obs_data_item_numtype(x) == OBS_DATA_NUM_INT);
+	obs_data_item_release(&x);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a loaded overlay of a scene is found again by the scene's name", "[obs][composition]")
+{
+	const OBSSceneAutoRelease scene = obs_scene_create("Graphics");
+	const OBSDataAutoRelease collection = obs_data_create_from_json(R"({"tapeloop": {"version": 1,
+		"overlays": {"items": [{"uuid": "9f1c0a7e-0000-4000-8000-000000000007", "name": "Graphics"}]}}})");
+	REQUIRE(collection);
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	REQUIRE(manager.settings().overlays.items.size() == 1);
+	CHECK(manager.settings().overlays.items[0].uuid == obs_source_get_uuid(obs_scene_get_source(scene)));
 	obs_source_remove(obs_scene_get_source(scene));
 }
 

@@ -38,6 +38,9 @@ void holdTestNvencDestroy(bool hold);
 // The next keyframe makes the first allocation after it on the encoder's thread fail,
 // which is the one that stores it in the buffer.
 void failTestNvencStore();
+// The next frame takes a second to encode. More come meanwhile than OBS keeps for an encoder,
+// so it skips some.
+void delayTestNvenc();
 
 // How many times libobs initialized an encoder of kAv1EncoderId since
 // registerTestEncoders.
