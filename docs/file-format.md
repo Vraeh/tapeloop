@@ -264,8 +264,8 @@ packets of the one before it end where the new ones of the later one are first h
 A chunk has one codec, format and configuration, but its packets can come from several
 runs of the encoder, and a decoder starts over where another run does. That is at
 pre-roll that comes after a packet that is heard, and at a packet that does not go on
-from one that is heard: its time is neither the end of that one nor 1 ns later, which it
-can be because times and lengths are each rounded down.
+from one that is heard: its time is more than 1 ns from the end of that one. It can be
+1 ns off because times and lengths are each rounded.
 
 ## Manifests (.tplp)
 

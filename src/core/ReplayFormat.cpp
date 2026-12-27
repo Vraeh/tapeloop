@@ -282,8 +282,12 @@ bool startsAudioRun(const AudioPacketRecord &previous, const AudioPacketRecord &
 	if (previous.preroll) {
 		return false;
 	}
+	// Lengths are rounded down and times towards the start of the run. So the packet after the
+	// one that plays across that start can come 1 ns before the end of it, and any other 1 ns
+	// after.
 	const Nanoseconds end = endTimeOf(previous, format);
-	const bool goesOn = packet.time == end || packet.time == saturatingAdd(end, Nanoseconds{1});
+	const bool goesOn = packet.time > previous.time && packet.time >= saturatingSub(end, Nanoseconds{1}) &&
+			    packet.time <= saturatingAdd(end, Nanoseconds{1});
 	return packet.preroll || !goesOn;
 }
 
