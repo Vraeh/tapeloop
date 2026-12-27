@@ -392,6 +392,21 @@ TEST_CASE("the dock says when replays waiting to be written were dropped")
 	CHECK(dropped->geometry().top() > share->geometry().bottom());
 }
 
+TEST_CASE("the dock says when files of saved replays were deleted")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *deleted = child<QLabel>(dock, "footageDeleted");
+	CHECK_FALSE(deleted->isVisible());
+	CHECK(deleted->text() == localeText()("Dock.FootageDeleted"));
+	CHECK(deleted->text() != "Dock.FootageDeleted");
+	backend.deleted = true;
+	dock.refresh();
+	CHECK(deleted->isVisible());
+}
+
 TEST_CASE("the dock selects no row for a current replay that became damaged")
 {
 	using tapeloop::ReplayState;

@@ -49,8 +49,8 @@ can still change from one version to the next.
 - A list of the replays of every broadcast, newest first. They are checked when the list
   is read from disk, and one whose file is damaged, or whose footage files are missing,
   is marked and cannot be selected. Footage files deleted while OBS runs are noticed at
-  the next capture or selection in that broadcast. Damage inside the footage is only
-  found when it is played or exported.
+  the next capture or selection in that broadcast, and the dock says so. Damage inside
+  the footage is only found when it is played or exported.
 - Tags on replays, saved with them, and a filter that shows only the replays with a tag.
 - A mini player, in the dock or in its own window, to look at a replay and find the
   moment before it goes on air. It can show the controls, the picture or both.

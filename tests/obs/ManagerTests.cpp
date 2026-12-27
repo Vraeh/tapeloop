@@ -2787,14 +2787,17 @@ TEST_CASE_METHOD(ObsFixture, "picking a replay finds the ones of its broadcast w
 {
 	SavedReplays saved;
 	CaptureManager &manager = saved.manager;
+	const tapeloop::obs::ManagerDockBackend backend(manager);
 	saved.pick("three");
 	CHECK(saved.told.lines == 0);
+	CHECK_FALSE(backend.footageDeleted());
 
 	REQUIRE(fs::remove(saved.data / "a-000001.tpls"));
 	saved.pick("three");
 	CHECK(saved.state("one") == ReplayState::Damaged);
 	CHECK(saved.state("two") == ReplayState::Damaged);
 	CHECK(saved.state("three") == ReplayState::Stored);
+	CHECK(backend.footageDeleted());
 	CHECK(saved.told.lines == 1);
 	CHECK(saved.told.lastHolds("Footage of 2 saved replays"));
 	CHECK(saved.told.lastHolds("Copa 2026-10-01 10-00"));
@@ -2825,6 +2828,7 @@ TEST_CASE_METHOD(ObsFixture, "a deleted manifest or a drive that is gone damages
 	saved.pick("two");
 	CHECK(saved.state("two") == ReplayState::Stored);
 	CHECK(saved.told.lines == 0);
+	CHECK_FALSE(saved.manager.footageDeleted());
 
 	// The drive is back without the broadcast, and the replay whose manifest went counts too.
 	fs::rename(away, base);
@@ -2866,6 +2870,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay cued or on air stays while its footage is
 	saved.pick("one");
 	sequence->cueCurrent();
 	CHECK(saved.told.lines == 1);
+	CHECK(manager.footageDeleted());
 	CHECK(saved.state("one") == ReplayState::Stored);
 	CHECK(saved.state("two") == ReplayState::Damaged);
 	if (onAir) {
@@ -2962,6 +2967,7 @@ TEST_CASE_METHOD(ObsFixture, "a capture finds the replays of its broadcast whose
 	const uint64_t kept = capture();
 	CHECK(told.lines == 1);
 	CHECK(told.lastHolds("Footage of 1 saved replays"));
+	CHECK(manager.footageDeleted());
 	// The buffers still have what it needs.
 	CHECK(state(lost) == ReplayState::Stored);
 	CHECK(manager.library().find(lost)->index != nullptr);

@@ -199,6 +199,8 @@ public:
 	// of the replay that plays are neither dropped nor counted, so together they can keep
 	// far more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
+	// Whether footage of saved replays was found deleted since OBS started.
+	bool footageDeleted() const noexcept { return footageDeleted_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// Reads the library's replays for whoever plays them.
 	ReplayStore &store() noexcept { return store_; }
@@ -397,6 +399,7 @@ private:
 	// Whether the log says the store falls behind, until a capture finds it caught up.
 	bool backlogLogged_ = false;
 	bool writesDropped_ = false;
+	bool footageDeleted_ = false;
 	ReplayStore store_;
 };
 

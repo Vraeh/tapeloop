@@ -43,6 +43,7 @@ public:
 	uint64_t needed = 0;
 	uint64_t budget = uint64_t{4} << 30;
 	bool dropped = false;
+	bool deleted = false;
 	bool replayTakes = false;
 	tapeloop::DecodedCacheBounds cacheBounds{128, 2048};
 	std::vector<tapeloop::ui::EncoderChoice> choices = {{"obs_nvenc_hevc_tex", "NVIDIA NVENC HEVC"},
@@ -157,6 +158,7 @@ public:
 	uint64_t memoryNeeded() const override { return needed; }
 	uint64_t memoryBudget() const override { return budget; }
 	bool writesDropped() const override { return dropped; }
+	bool footageDeleted() const override { return deleted; }
 	bool replayTakesMemory() const override { return replayTakes; }
 	tapeloop::DecodedCacheBounds decodedCacheBounds() const override { return cacheBounds; }
 	bool tagReplay(uint64_t id, const std::string &tag) override

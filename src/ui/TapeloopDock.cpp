@@ -327,6 +327,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  memoryWarning_(new QLabel(text_("Dock.BufferMemory.Unsafe"), this)),
 	  memoryShort_(new QLabel(this)),
 	  writesDropped_(new QLabel(text_("Dock.WritesDropped"), this)),
+	  footageDeleted_(new QLabel(text_("Dock.FootageDeleted"), this)),
 	  airSettings_(new QPushButton(text_("Dock.AirSettings"), this)),
 	  note_(new QLabel(text_("Dock.ApplyNote"), this)),
 	  startStop_(new QPushButton(this)),
@@ -416,6 +417,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	writesDropped_->setObjectName("writesDropped");
 	writesDropped_->setWordWrap(true);
 	writesDropped_->hide();
+	footageDeleted_->setObjectName("footageDeleted");
+	footageDeleted_->setWordWrap(true);
+	footageDeleted_->hide();
 	otherAdapters_->setToolTip(text_("Dock.OtherAdapters.Tooltip"));
 	note_->setObjectName("note");
 	note_->setWordWrap(true);
@@ -523,6 +527,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(note_);
 	layout->addWidget(memoryShort_);
 	layout->addWidget(writesDropped_);
+	layout->addWidget(footageDeleted_);
 	layout->addWidget(startStop_);
 	layout->addWidget(followsOutputs_);
 	layout->addWidget(captureReplay_);
@@ -1370,6 +1375,7 @@ void TapeloopDock::updateReplays()
 	exportMp4_->setEnabled(stored);
 	exportReplay_->setEnabled(stored);
 	deleteTag_->setEnabled(!tagFilter_->currentData().toString().isEmpty());
+	footageDeleted_->setVisible(backend_.footageDeleted());
 }
 
 void TapeloopDock::updateMemory(int64_t settingMiB)

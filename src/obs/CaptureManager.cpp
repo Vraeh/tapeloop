@@ -750,6 +750,7 @@ void CaptureManager::takeStoreResults()
 				}
 			}
 			if (deleted != 0 && look) {
+				footageDeleted_ = true;
 				blog(LOG_WARNING, "[tapeloop] Footage of %zu saved replays was deleted from '%s'",
 				     deleted, utf8FromPath(look.mapped()).c_str());
 			}

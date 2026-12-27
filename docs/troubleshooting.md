@@ -307,11 +307,12 @@ A source that restarts when it becomes active:
   tooltip "The file of this replay is damaged, or a part of it is gone, so it cannot
   play." It cannot be repaired from the dock. Check that the whole broadcast folder
   is still there.
-- `[tapeloop] Footage of %zu saved replays was deleted from '%s'`: files in the `data`
-  folder of that broadcast are gone since the list was read or the replays were saved,
-  so those replays are listed as damaged once the buffers no longer hold them. If the
-  files were deleted by mistake, put them back in their place and restart OBS. New
-  replays are saved as usual.
+- "Files of some saved replays were deleted. Those replays play only while the buffers
+  still hold them, and then the list shows them as damaged." in the dock, and
+  `[tapeloop] Footage of %zu saved replays was deleted from '%s'` in the log: files in
+  the `data` folder of that broadcast are gone since the list was read or the replays
+  were saved. If they were deleted by mistake, put them back in their place and restart
+  OBS. The message stays until OBS restarts. New replays are saved as usual.
 - `[tapeloop] Deleted '%s', which a crash left half written` is informational.
 - `[tapeloop] The tags of '%s' could not be saved: %s`: the tag edit did not reach
   the disk. Check the reason that follows.
