@@ -45,9 +45,12 @@ void AudioBlockBuilder::append(const EncodedAudioPacket &packet)
 
 	if (packets_.empty()) {
 		// Room for a block half again as large as the last one, so that a slightly larger
-		// one does not reallocate halfway through. Past the cap only appending makes it
-		// grow.
-		bytes_.reserve(std::min(lastByteCount_ + lastByteCount_ / 2, kMaxReservedBytes));
+		// one does not reallocate halfway through. A buffer with room for a quarter more is
+		// kept, since asking for half again each time would replace it at every block a
+		// little larger than all before it. Past the cap only appending makes it grow.
+		if (bytes_.capacity() < lastByteCount_ + lastByteCount_ / 4) {
+			bytes_.reserve(std::min(lastByteCount_ + lastByteCount_ / 2, kMaxReservedBytes));
+		}
 		packets_.reserve(kAudioBlockPackets);
 	}
 

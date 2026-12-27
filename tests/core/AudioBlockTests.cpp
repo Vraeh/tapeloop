@@ -324,6 +324,16 @@ TEST_CASE("AudioBlockBuilder keeps its buffer until a block needs far less than 
 	CHECK(builder.takeExcess().capacity() == 0);
 }
 
+TEST_CASE("AudioBlockBuilder keeps its buffer when it is cleared with nothing in it")
+{
+	AudioBlockBuilder builder;
+	builder.setRun(makeRun());
+	append(builder, 0, 20, 100'000);
+	builder.clear();
+	builder.clear();
+	CHECK(builder.takeExcess().capacity() == 0);
+}
+
 TEST_CASE("AudioBlockBuilder caps what it reserves for the next block")
 {
 	AudioBlockBuilder builder;
