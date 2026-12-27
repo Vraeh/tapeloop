@@ -10,6 +10,7 @@
 
 #include "FuzzInput.hpp"
 #include "ReplayDamage.hpp"
+#include "StoredAudio.hpp"
 
 #include <array>
 #include <cstddef>
@@ -21,13 +22,6 @@
 #include <vector>
 
 namespace tapeloop::fuzz {
-
-inline size_t readSize(FuzzInput &input)
-{
-	const size_t low = input.byte();
-	const size_t high = input.byte();
-	return low | high << 8;
-}
 
 inline Nanoseconds readFrameDuration(FuzzInput &input)
 {
@@ -46,10 +40,16 @@ struct ChunkFile {
 	uint32_t chunks = 0;
 };
 
-// The runs, GOPs and frames of a source from the input, their chunks appended to the
-// file the source's GOPs go to. Packets hold the input's bytes as they are, so that
-// whatever reads them gets the input's own bitstreams.
-inline StoredSource readSource(FuzzInput &input, size_t number, bool own, ChunkFile &file)
+// A source of a replay, and what of its audio is in the files, from the first frame on.
+struct WrittenSource {
+	StoredSource source;
+	AudioBlocks audio;
+};
+
+// The runs, GOPs and frames of a source from the input, and audio if it is to have any, their
+// chunks appended to the file the source's GOPs go to. Packets of video hold the input's bytes
+// as they are, so that whatever reads them gets the input's own bitstreams.
+inline WrittenSource readSource(FuzzInput &input, size_t number, bool own, bool withAudio, ChunkFile &file)
 {
 	StoredSource source;
 	source.key = std::to_string(number);
@@ -57,6 +57,7 @@ inline StoredSource readSource(FuzzInput &input, size_t number, bool own, ChunkF
 	int64_t frame = 0;
 	// An hour into the OBS clock, as a replay of a match is.
 	Nanoseconds time{3'600'000'000'000};
+	std::vector<std::shared_ptr<const Gop>> gops;
 	for (int runs = 1 + input.byte() % 2; runs > 0; --runs) {
 		const VideoCodec codec = input.flag() ? VideoCodec::Hevc : VideoCodec::H264;
 		const Nanoseconds frameDuration = readFrameDuration(input);
@@ -68,8 +69,7 @@ inline StoredSource readSource(FuzzInput &input, size_t number, bool own, ChunkF
 		source.runs.push_back({codec, frameDuration, config, runKeyOf(codec, config.get())});
 		GopBuilder builder(frameDuration);
 		builder.setCodecConfig(codec, config);
-		bool firstOfRun = true;
-		for (int gops = 1 + input.byte() % 3; gops > 0; --gops) {
+		for (int count = 1 + input.byte() % 3; count > 0; --count) {
 			for (int packets = 1 + input.byte() % 32, i = 0; i < packets; ++i) {
 				const uint8_t flags = input.byte();
 				EncodedPacket packet;
@@ -84,33 +84,67 @@ inline StoredSource readSource(FuzzInput &input, size_t number, bool own, ChunkF
 				++frame;
 				time += frameDuration;
 			}
-			const std::shared_ptr<const Gop> gop = builder.seal();
-			if (firstOfRun) {
-				appendRunChunk(file.bytes, file.chunks++, *gop);
-				firstOfRun = false;
-			}
-			const ChunkPlace place = appendGopChunk(file.bytes, file.chunks++, *gop);
-			source.gops.push_back({own ? kOwnFile : 0, static_cast<uint32_t>(gop->packets().size()),
-					       place.offset, place.size, place.headerCrc,
-					       static_cast<uint32_t>(source.runs.size() - 1)});
+			gops.push_back(builder.seal());
+			source.gops.push_back({.packetCount = static_cast<uint32_t>(gops.back()->packets().size()),
+					       .run = static_cast<uint32_t>(source.runs.size() - 1)});
 		}
 	}
 	const size_t count = source.frameTimes.size();
 	const size_t in = input.byte() % count;
 	source.in = source.frameTimes[in];
 	source.out = source.frameTimes[count - 1 - input.byte() % (count - in)];
-	return source;
+
+	const Nanoseconds end = gops.back()->endTime();
+	AudioBlocks audio;
+	if (withAudio) {
+		audio = readAudioBlocks(input, source.frameTimes.front(), end);
+	}
+	for (size_t g = 0; g < gops.size(); ++g) {
+		StoredGop &stored = source.gops[g];
+		if (g == 0 || stored.run != source.gops[g - 1].run) {
+			appendRunChunk(file.bytes, file.chunks++, *gops[g]);
+		}
+		const ChunkPlace place = appendGopChunk(file.bytes, file.chunks++, *gops[g]);
+		stored.segment = own ? kOwnFile : 0;
+		stored.offset = place.offset;
+		stored.size = place.size;
+		stored.headerCrc = place.headerCrc;
+		// Up to the next GOP, as the audio of a GOP is written.
+		const AudioSlice slice =
+			sliceAudio(audio, gops[g]->startTime(), g + 1 < gops.size() ? gops[g + 1]->startTime() : end);
+		const ChunkPlace audioPlace = appendAudioChunk(file.bytes, file.chunks, gopKeyOf(*gops[g]), slice);
+		if (audioPlace.size > 0) {
+			++file.chunks;
+			stored.audioSize = static_cast<uint32_t>(audioPlace.size);
+			stored.audioHeaderCrc = audioPlace.headerCrc;
+		}
+	}
+	return {std::move(source), std::move(audio)};
 }
 
+struct StoredReplay {
+	std::filesystem::path manifest;
+	// Whether any byte of its files was changed after writing them.
+	bool damaged = false;
+	// Whether its CRCs were then computed again. If not, what still reads is what was written.
+	bool resealed = false;
+	// What was written for each source, if the replay was to have audio.
+	std::vector<AudioBlocks> audio;
+};
+
 // A replay from the input, written into folder the way the plugin writes one: a manifest
-// with a segment of GOP chunks for each source under data, or a self-contained replay
+// with a segment of the chunks of each source under data, or a self-contained replay
 // holding them. Each file is then damaged a little, and when the input says so the CRCs
 // are computed again, the index taking the chunks' new ones, which gets the damage past
-// them to the checks behind. Returns the path of the manifest.
-inline std::filesystem::path writeStoredReplay(FuzzInput &input, const std::filesystem::path &folder)
+// them to the checks behind.
+inline StoredReplay writeStoredReplay(FuzzInput &input, const std::filesystem::path &folder)
 {
-	const bool own = input.flag();
+	const uint8_t kind = input.byte();
+	const bool own = (kind & 1) != 0;
+	const bool withAudio = (kind & 2) != 0;
 	const bool reseal = input.flag();
+	StoredReplay replay;
+	replay.resealed = reseal;
 	ReplayIndex index;
 	std::vector<ChunkFile> files;
 	ChunkFile ownFile;
@@ -121,7 +155,11 @@ inline std::filesystem::path writeStoredReplay(FuzzInput &input, const std::file
 		if (!own) {
 			segment.bytes = encodeSegmentHeader({{}, 0, std::to_string(number), {}});
 		}
-		index.sources.push_back(readSource(input, number, own, own ? ownFile : segment));
+		WrittenSource written = readSource(input, number, own, withAudio, own ? ownFile : segment);
+		index.sources.push_back(std::move(written.source));
+		if (withAudio) {
+			replay.audio.push_back(std::move(written.audio));
+		}
 		if (!own) {
 			files.push_back(std::move(segment));
 		}
@@ -130,10 +168,10 @@ inline std::filesystem::path writeStoredReplay(FuzzInput &input, const std::file
 	index.end = index.sources.front().out;
 
 	if (own) {
-		damage(input, std::span<uint8_t>(ownFile.bytes).subspan(kManifestIndexOffset));
+		replay.damaged = damage(input, std::span<uint8_t>(ownFile.bytes).subspan(kManifestIndexOffset));
 	}
 	for (ChunkFile &file : files) {
-		damage(input, file.bytes);
+		replay.damaged |= damage(input, file.bytes);
 	}
 	if (reseal) {
 		for (size_t s = 0; s < index.sources.size(); ++s) {
@@ -143,11 +181,15 @@ inline std::filesystem::path writeStoredReplay(FuzzInput &input, const std::file
 					stored.headerCrc = resealChunk(
 						std::span<uint8_t>(bytes).subspan(stored.offset, stored.size));
 				}
+				if (stored.audioSize > 0) {
+					stored.audioHeaderCrc = resealChunk(std::span<uint8_t>(bytes).subspan(
+						audioOffsetOf(stored), stored.audioSize));
+				}
 			}
 		}
 	}
 
-	const std::filesystem::path manifestPath = folder / "replay.tplp";
+	replay.manifest = folder / "replay.tplp";
 	std::vector<uint8_t> manifest;
 	const uint64_t indexOffset = own ? ownFile.bytes.size() : kManifestIndexOffset;
 	if (own) {
@@ -158,17 +200,17 @@ inline std::filesystem::path writeStoredReplay(FuzzInput &input, const std::file
 	} else {
 		manifest = encodeManifest(index, {});
 	}
-	damage(input, manifest);
+	replay.damaged |= damage(input, manifest);
 	if (reseal) {
 		resealManifest(manifest, indexOffset);
 	}
-	File(manifestPath, File::Mode::CreateNew).writeAt(0, manifest);
+	File(replay.manifest, File::Mode::CreateNew).writeAt(0, manifest);
 	for (size_t s = 0; s < files.size(); ++s) {
-		const std::filesystem::path path = segmentPath(manifestPath, index.sources[s], 0);
+		const std::filesystem::path path = segmentPath(replay.manifest, index.sources[s], 0);
 		std::filesystem::create_directories(path.parent_path());
 		File(path, File::Mode::CreateNew).writeAt(0, files[s].bytes);
 	}
-	return manifestPath;
+	return replay;
 }
 
 } // namespace tapeloop::fuzz

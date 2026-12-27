@@ -16,13 +16,16 @@
 
 namespace tapeloop::fuzz {
 
-// Flips a few bytes the input chooses; the rest of the input is read afterwards.
-inline void damage(FuzzInput &input, std::span<uint8_t> bytes)
+// Flips a few bytes the input chooses; the rest of the input is read afterwards. Returns
+// whether it chose any.
+inline bool damage(FuzzInput &input, std::span<uint8_t> bytes)
 {
-	for (int flips = input.byte() % 4; flips > 0 && !bytes.empty(); --flips) {
+	const int flips = input.byte() % 4;
+	for (int i = 0; i < flips && !bytes.empty(); ++i) {
 		const size_t at = static_cast<size_t>(input.u64() % bytes.size());
 		bytes[at] ^= static_cast<uint8_t>(input.byte() | 1);
 	}
+	return flips > 0 && !bytes.empty();
 }
 
 inline uint64_t load64(std::span<const uint8_t> bytes, size_t at)

@@ -103,6 +103,12 @@ jobs:
           ../build_tests/linux-clang-fuzz/fuzz/replay-format-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-format" fuzz/corpus/replay-format
 
+      - name: Fuzz the stored audio
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-chunk" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-chunk-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-chunk" fuzz/corpus/audio-chunk
+
       - name: Fuzz the parameter set filter
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/parameter-sets" "$RUNNER_TEMP/crashes"
