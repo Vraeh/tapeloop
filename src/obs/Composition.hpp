@@ -51,7 +51,7 @@ private:
 	OverlaySettings overlays_;
 	bool stale_ = true;
 	CanvasSize placedAt_{0, 0};
-	// Whether each visible overlay's source was found when the scene was built.
+	// Whether each visible overlay's source could be shown when the scene was built.
 	std::vector<bool> found_;
 };
 

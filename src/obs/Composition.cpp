@@ -4,6 +4,7 @@
 #include "obs/Composition.hpp"
 
 #include "obs/OverlayOpacity.hpp"
+#include "obs/ReplayView.hpp"
 #include "obs/SourceLookup.hpp"
 
 #include <obs.hpp>
@@ -347,7 +348,8 @@ void Composition::apply()
 			continue;
 		}
 		OBSSourceAutoRelease source = sourceByUuid(item.uuid.c_str());
-		const bool shown = showable(source);
+		// A view in a scene would draw the replay a second time, inside the overlay's box.
+		const bool shown = showable(source) && !holdsReplayView(source);
 		found.push_back(shown);
 		if (shown) {
 			layers.push_back({&item, source.Get()});
@@ -371,7 +373,9 @@ void Composition::apply()
 			continue;
 		}
 		if (!found[layer++]) {
-			blog(LOG_INFO, "[tapeloop] The overlay '%s' is not in this scene collection, so it is left out",
+			blog(LOG_INFO,
+			     "[tapeloop] The overlay '%s' is not in this scene collection or has a replay view in "
+			     "it, so it is left out",
 			     item.name.empty() ? item.uuid.c_str() : item.name.c_str());
 		}
 	}

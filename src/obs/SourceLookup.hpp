@@ -14,7 +14,9 @@ namespace tapeloop::obs {
 OBSSourceAutoRelease sourceByUuid(const char *uuid);
 
 // One of the user's inputs or scenes with video. Private sources are left out, the
-// replay and the composition among them, and so are Tapeloop's replay views.
+// replay and the composition among them, and so are Tapeloop's replay views. A scene that
+// holds a view is not: this is asked with OBS's list of scenes locked, and looking inside
+// a scene takes the scene's own locks.
 bool showable(obs_source_t *source);
 
 } // namespace tapeloop::obs

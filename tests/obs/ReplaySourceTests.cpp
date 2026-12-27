@@ -12,12 +12,14 @@
 #include "core/FrameDecoder.hpp"
 #include "core/GopSource.hpp"
 #include "core/MediaTime.hpp"
+#include "core/OverlayLayout.hpp"
 #include "core/Playhead.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayStore.hpp"
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/Picture.hpp"
 #include "decode/PictureDecoder.hpp"
+#include "obs/Composition.hpp"
 #include "obs/RenderAdapter.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
@@ -51,16 +53,21 @@ using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
 using tapeloop::FrameMemory;
 using tapeloop::Nanoseconds;
+using tapeloop::OverlayFit;
+using tapeloop::OverlayItem;
+using tapeloop::OverlaySettings;
 using tapeloop::ScrubDirection;
 using tapeloop::ScrubHolder;
 using tapeloop::VideoCodec;
 using tapeloop::decode::FFmpegDecoder;
 using tapeloop::decode::Picture;
 using tapeloop::decode::PictureDecoder;
+using tapeloop::obs::Composition;
 using tapeloop::obs::createReplaySource;
 using tapeloop::obs::kReplaySourceId;
 using tapeloop::obs::kReplayViewId;
 using tapeloop::obs::kSpeedPresets;
+using tapeloop::obs::mainCanvas;
 using tapeloop::obs::PlayerMemory;
 using tapeloop::obs::playerMemory;
 using tapeloop::obs::PlayerState;
@@ -73,6 +80,7 @@ using tapeloop::obs::setViewedReplayOnAir;
 using tapeloop::obs::unsetViewedReplay;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::captureClip;
+using tapeloop::test::createTestPattern;
 using tapeloop::test::expectedFrames;
 using tapeloop::test::ExpectedFrame;
 using tapeloop::test::gopStarts;
@@ -826,6 +834,70 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay on air in the middl
 	unsetViewedReplay(run.source());
 	screen.draw(true);
 	CHECK(screen.drewNothing());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene with a replay view as an overlay does not draw the replay twice",
+		 "[obs][player][source][view][composition]")
+{
+	const Clip clip = captureClip(1);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// The overlay lies in the margin beside the replay.
+	constexpr uint32_t kCanvasWidth = kClipWidth * 2;
+	constexpr uint32_t kLeft = kClipWidth / 2;
+	REQUIRE(ObsFixture::resetCanvas({kCanvasWidth, kClipHeight, 30}) == OBS_VIDEO_SUCCESS);
+	registerReplaySource(makeDecoder);
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	const OBSSourceAutoRelease pattern = createTestPattern(kCanvasWidth, kClipHeight);
+	REQUIRE(view);
+	const OBSSceneAutoRelease scene = obs_scene_create("Scene");
+	const OBSSceneAutoRelease nesting = obs_scene_create("Nesting");
+	REQUIRE(obs_scene_add(nesting, obs_scene_get_source(scene)));
+	obs_source_t *overlay = nullptr;
+	SECTION("straight")
+	{
+		overlay = obs_scene_get_source(scene);
+	}
+	SECTION("in a scene inside it")
+	{
+		overlay = obs_scene_get_source(nesting);
+	}
+
+	SourceRun run(expected);
+	setViewedReplay(run.source());
+	setViewedReplayOnAir(run.source(), true);
+	{
+		Composition composition(run.source());
+		REQUIRE(composition.source());
+		OverlaySettings overlays;
+		overlays.canvas = mainCanvas();
+		OverlayItem item;
+		item.uuid = obs_source_get_uuid(overlay);
+		item.width = static_cast<int32_t>(kLeft);
+		item.height = static_cast<int32_t>(kClipHeight);
+		item.fit = OverlayFit::Stretch;
+		overlays.items = {item};
+		composition.setOverlays(overlays);
+		SourceScreen screen(composition.source(), kCanvasWidth, kLeft);
+		REQUIRE(run.control().load(gopsOf(clip)));
+		run.control().play();
+		const auto marginAlpha = [&] {
+			composition.apply();
+			const PlayerState state = run.frame();
+			CHECK(screen.draw(true) == expected[state.frame].number);
+			return static_cast<int>(screen.alphaAt(kLeft / 2, kClipHeight / 2));
+		};
+
+		obs_sceneitem_t *shown = obs_scene_add(scene, pattern);
+		CHECK(marginAlpha() == 255);
+		obs_sceneitem_remove(shown);
+		CHECK(marginAlpha() == 0);
+		REQUIRE(obs_scene_add(scene, view));
+		CHECK(marginAlpha() == 0);
+	}
+	unsetViewedReplay(run.source());
+	obs_source_remove(obs_scene_get_source(nesting));
+	obs_source_remove(obs_scene_get_source(scene));
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay when nothing else draws it", "[obs][player][source][view]")

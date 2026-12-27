@@ -376,6 +376,67 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	CHECK(said.lines == 6);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a scene with a replay view is left out of the overlays while it holds one",
+		 "[obs][composition]")
+{
+	registerReplayView("Replay view");
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+	const OBSSceneAutoRelease board = obs_scene_create("Board");
+	obs_source_t *boardSource = obs_scene_get_source(board);
+	const NestedScene outer(boardSource);
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("has a replay view in it");
+
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(boardSource), overlayOf(outer.source()), overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) ==
+	      std::vector<obs_source_t *>{replay, boardSource, outer.source(), logo});
+	CHECK(said.lines == 0);
+
+	obs_sceneitem_t *item = obs_scene_add(board, view);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	CHECK(said.lines == 2);
+	CHECK(composition.overlays() == overlays);
+
+	obs_sceneitem_remove(item);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) ==
+	      std::vector<obs_source_t *>{replay, boardSource, outer.source(), logo});
+	obs_source_remove(boardSource);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene with a replay view keeps its saved overlay", "[obs][composition]")
+{
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+	const OBSSceneAutoRelease board = obs_scene_create("Board");
+	REQUIRE(obs_scene_add(board, view));
+	// The UUID it had before its collection was duplicated.
+	const OBSDataAutoRelease collection = obs_data_create_from_json(R"({"tapeloop": {"version": 1,
+		"overlays": {"items": [{"uuid": "9f1c0a7e-0000-4000-8000-000000000007", "name": "Board"}]}}})");
+	REQUIRE(collection);
+
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	const OBSDataAutoRelease saved = obs_data_create();
+	manager.save(saved);
+	manager.load(saved);
+	const OverlaySettings &got = manager.settings().overlays;
+	REQUIRE(got.items.size() == 1);
+	CHECK(got.items[0].uuid == obs_source_get_uuid(obs_scene_get_source(board)));
+	CHECK(got.items[0].name == "Board");
+	obs_source_remove(obs_scene_get_source(board));
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of", "[obs][composition]")
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");

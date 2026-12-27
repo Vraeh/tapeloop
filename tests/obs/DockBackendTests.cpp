@@ -1046,6 +1046,48 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 	obs_source_remove(obs_scene_get_source(scene));
 }
 
+TEST_CASE_METHOD(ObsFixture, "the dock is not offered a scene with a replay view as an overlay", "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplayView("Replay view");
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	const ManagerDockBackend backend(manager);
+
+	const OBSSceneAutoRelease plain = obs_scene_create("Plain");
+	const OBSSceneAutoRelease direct = obs_scene_create("Direct");
+	const OBSSceneAutoRelease hidden = obs_scene_create("Hidden");
+	const OBSSceneAutoRelease nesting = obs_scene_create("Nesting");
+	const OBSSceneAutoRelease grouping = obs_scene_create("Grouping");
+	const OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "View", nullptr, nullptr);
+	const OBSSourceAutoRelease input = createTestPattern(64, 36, "Input");
+	obs_scene_add(plain, input);
+	obs_scene_add(direct, view);
+	obs_sceneitem_set_visible(obs_scene_add(hidden, view), false);
+	obs_scene_add(nesting, obs_scene_get_source(direct));
+	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
+	obs_sceneitem_group_add_item(group, obs_scene_add(grouping, view));
+	const auto listed = [&backend] {
+		std::vector<std::string> names;
+		for (const tapeloop::ui::OverlaySource &source : backend.overlaySources()) {
+			names.push_back(source.name);
+		}
+		return names;
+	};
+	CHECK(listed() == std::vector<std::string>{"Input", "Plain"});
+
+	// It is offered while it holds none.
+	obs_sceneitem_t *item = obs_scene_add(plain, view);
+	CHECK(listed() == std::vector<std::string>{"Input"});
+	obs_sceneitem_remove(item);
+	CHECK(listed() == std::vector<std::string>{"Input", "Plain"});
+
+	obs_source_remove(obs_sceneitem_get_source(group));
+	for (obs_scene_t *scene : {plain.Get(), direct.Get(), hidden.Get(), nesting.Get(), grouping.Get()}) {
+		obs_source_remove(obs_scene_get_source(scene));
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "the dock lists the sources that only the current replay has", "[obs][dock][missing]")
 {
 	tapeloop::obs::registerReplaySource({});
