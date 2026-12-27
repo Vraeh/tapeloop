@@ -173,6 +173,9 @@ private:
 		bool pictureless = false;
 		// The source said it ended since it was made. Written by its signal.
 		std::atomic<bool> ended{false};
+		// Set on the graphics thread, by the pass in which libobs sees it go off air. One that is
+		// back by then never does, and plays on.
+		std::atomic<bool> wentOff{false};
 	};
 
 	struct Task {
@@ -260,6 +263,7 @@ private:
 	static void handleMediaStarted(void *data, calldata_t *call) noexcept;
 	static void handleMediaEnded(void *data, calldata_t *call) noexcept;
 	static void noteMediaEnded(void *data, calldata_t *call) noexcept;
+	static void noteWentOff(void *data, calldata_t *call) noexcept;
 	static void handleTransitionStop(void *data, calldata_t *call) noexcept;
 
 	obs_source_t *replay_ = nullptr;

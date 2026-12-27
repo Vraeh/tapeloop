@@ -82,6 +82,17 @@ bool showedPicture(obs_source_t *video)
 	return obs_source_get_width(video) > 0;
 }
 
+// For a video that is stopped, before it starts again. Its sound is stamped from the last
+// stop, and libobs takes it for the rest of what played before. It would be late by all the
+// time since, and libobs makes room for that by delaying all of OBS's sound for good. Turning
+// this on is the one call that makes it match the clocks again; on its own it changes nothing
+// here.
+void matchClocks(obs_source_t *video)
+{
+	obs_source_set_async_decoupled(video, true);
+	obs_source_set_async_decoupled(video, false);
+}
+
 } // namespace
 
 AirComposition::AirComposition(obs_source_t *replay, ReplayStore &store, AirListener &listener,
@@ -171,6 +182,11 @@ void AirComposition::show(AirPhase part)
 		watch(target, nullptr, giveUpAt_);
 	} else {
 		watch(nullptr, nullptr, now + nanoseconds(media.imageTime.count()));
+	}
+
+	// One still playing goes on by the clock it has, and matched again, its sound can come late.
+	if (video && !videoOutro && intro_.wentOff.exchange(false)) {
+		matchClocks(target);
 	}
 
 	if (!onChannel_ || leaving_) {
@@ -277,12 +293,8 @@ void AirComposition::startOutro()
 {
 	outroStarted_ = true;
 	stopOwed_ = false;
-	// Its sound is stamped from the last stop, and libobs takes it for the rest of what played
-	// before, off air as it was made at the least. It would be late by all the time since, and
-	// libobs makes room for that by delaying all of OBS's sound for good. Turning this on is
-	// the one call that makes it match the clocks again; on its own it changes nothing here.
-	obs_source_set_async_decoupled(outro_.source, true);
-	obs_source_set_async_decoupled(outro_.source, false);
+	// It played off air as it was made, at the least.
+	matchClocks(outro_.source);
 	obs_source_media_restart(outro_.source);
 }
 
@@ -561,12 +573,14 @@ void AirComposition::makeMedia(Media &media)
 	}
 	media.pictureless = false;
 	media.ended = false;
+	media.wentOff = false;
 	media.source = obs_source_create_private(id, media.name, settings);
 	if (media.source && video) {
 		signal_handler_t *signals = obs_source_get_signal_handler(media.source);
 		signal_handler_connect(signals, "media_started", handleMediaStarted, this);
 		signal_handler_connect(signals, "media_ended", handleMediaEnded, this);
 		signal_handler_connect(signals, "media_ended", noteMediaEnded, &media);
+		signal_handler_connect(signals, "deactivate", noteWentOff, &media);
 		// It opens its file on a thread of its own, and may have given up on it already.
 		if (obs_source_media_get_state(media.source) == OBS_MEDIA_STATE_ENDED) {
 			media.ended = true;
@@ -589,6 +603,7 @@ void AirComposition::releaseMedia(Media &media)
 	signal_handler_disconnect(signals, "media_started", handleMediaStarted, this);
 	signal_handler_disconnect(signals, "media_ended", handleMediaEnded, this);
 	signal_handler_disconnect(signals, "media_ended", noteMediaEnded, &media);
+	signal_handler_disconnect(signals, "deactivate", noteWentOff, &media);
 	obs_source_release(media.source);
 	media.source = nullptr;
 	if (&media == &outro_) {
@@ -1020,6 +1035,11 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 void AirComposition::noteMediaEnded(void *data, calldata_t *) noexcept
 {
 	static_cast<Media *>(data)->ended = true;
+}
+
+void AirComposition::noteWentOff(void *data, calldata_t *) noexcept
+{
+	static_cast<Media *>(data)->wentOff = true;
 }
 
 void AirComposition::handleTransitionStop(void *data, calldata_t *call) noexcept

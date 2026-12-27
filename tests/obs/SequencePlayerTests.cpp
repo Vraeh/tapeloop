@@ -6662,6 +6662,63 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it
 	}
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "a video intro cut short is heard on time when it is shown again",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	AirSettings settings;
+	settings.intro = {AirMediaKind::Video, fileIn(setup.folder, "intro.mp4")};
+	settings.back.duration = 20000ms;
+	air.setSettings(settings);
+	REQUIRE(waitFor(
+		[&] {
+			air.takeLooks();
+			return air.hasIntro();
+		},
+		10s));
+	const OBSSourceAutoRelease source = obs_source_get_ref(air.partSource(AirPhase::Intro));
+	REQUIRE(source);
+	const AsyncMedia &intro = AsyncMedia::of(source);
+	// Soon after it was made: libobs matches the clocks by itself over a jump of 2 s.
+	air.show(AirPhase::Intro);
+	REQUIRE(waitFor([&] { return intro.starts() == 1; }, 10s));
+	waitForPasses(5);
+	SECTION("off air")
+	{
+		air.cut();
+	}
+	SECTION("in the way back of the replay after it")
+	{
+		air.show(AirPhase::Source);
+		REQUIRE(air.leave());
+	}
+	std::this_thread::sleep_for(1200ms);
+	air.show(AirPhase::Intro);
+	REQUIRE(waitFor([&] { return intro.starts() >= 2; }, 10s));
+
+	// libobs puts it right after a second or so, so the end is too late to look.
+	bool heard = false;
+	int64_t late = 0;
+	const bool onTime = holdsFor(300ms, [&] {
+		if (const uint64_t next = obs_source_get_audio_timestamp(source)) {
+			heard = true;
+			late = std::max(late, static_cast<int64_t>(os_gettime_ns() - next));
+		}
+		return late < 400'000'000;
+	});
+	CAPTURE(late);
+	CHECK(onTime);
+	CHECK(heard);
+
+	// One still playing goes on by the same clock.
+	REQUIRE(air.leave());
+	waitForPasses(2);
+	REQUIRE(obs_source_get_audio_timestamp(source) != 0);
+	air.show(AirPhase::Intro);
+	CHECK(obs_source_get_audio_timestamp(source) != 0);
+}
+
 TEST_CASE_METHOD(AsyncMediaFixture, "an intro stays on air until the video outro after it has a frame",
 		 "[obs][sequence][air]")
 {
