@@ -315,14 +315,18 @@ void ProgramMuter::askForSave() noexcept
 
 // OBS tells of the public sources that go live. The private copies that studio mode shows come
 // with a transition, which is looked at again on each walk: the change of the channel it came
-// with asked for one, which runs once whoever changed it has also started it.
+// with asked for one, which runs once whoever changed it has also started it. Studio mode is
+// only for the main canvas, so the transitions of the others are not listened to, and a
+// private source that one of those brings waits for the poll.
 void ProgramMuter::hearProgram() noexcept
 {
 	if (!std::exchange(hearsProgram_, true)) {
 		signal_handler_t *signals = obs_get_signal_handler();
 		channels_.Connect(signals, "channel_change", channelChanged, this);
 		activations_.Connect(signals, "source_activate", sourceActivated, this);
+		newCanvases_.Connect(signals, "canvas_create", canvasChanged, this);
 	}
+	hearOtherCanvases();
 	const OBSSourceAutoRelease program = obs_get_output_source(0);
 	signal_handler_t *signals = program ? obs_source_get_signal_handler(program) : nullptr;
 	if (signals == transitionSignals_) {
@@ -335,10 +339,36 @@ void ProgramMuter::hearProgram() noexcept
 	transitionSignals_ = signals;
 }
 
+// OBS tells of the main canvas's channels among its own signals, and of another's only among
+// that canvas's.
+void ProgramMuter::hearOtherCanvases() noexcept
+{
+	try {
+		std::map<signal_handler_t *, OBSSignal> heard;
+		for (const OBSCanvasAutoRelease &canvas : programCanvases()) {
+			if (isMainCanvas(canvas)) {
+				continue;
+			}
+			signal_handler_t *signals = obs_canvas_get_signal_handler(canvas);
+			if (auto known = canvases_.extract(signals)) {
+				heard.insert(std::move(known));
+			} else {
+				heard[signals].Connect(signals, "channel_change", canvasChanged, this);
+			}
+		}
+		// OBS no longer mixes what is left.
+		canvases_.swap(heard);
+		// NOLINTNEXTLINE(bugprone-empty-catch): the next walk listens to the rest.
+	} catch (...) {
+	}
+}
+
 void ProgramMuter::stopHearingProgram() noexcept
 {
 	channels_.Disconnect();
 	activations_.Disconnect();
+	newCanvases_.Disconnect();
+	canvases_.clear();
 	hearsProgram_ = false;
 	transition_.Disconnect();
 	transitionSignals_ = nullptr;
@@ -497,6 +527,13 @@ void ProgramMuter::channelChanged(void *param, calldata_t *data) noexcept
 	if (calldata_int(data, "channel") != muter.airChannel_) {
 		muter.askForWalk();
 	}
+}
+
+// Any thread, as a canvas is made or, with the lock of its channels held, as one of them
+// changes.
+void ProgramMuter::canvasChanged(void *param, calldata_t *) noexcept
+{
+	static_cast<ProgramMuter *>(param)->askForWalk();
 }
 
 // The graphics thread, on the frame after the source went live.

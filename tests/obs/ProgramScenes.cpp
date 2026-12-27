@@ -105,6 +105,21 @@ OnChannel::~OnChannel()
 	obs_set_output_source(channel_, nullptr);
 }
 
+Canvas::Canvas(const char *name, uint32_t flags, bool video)
+{
+	obs_video_info info = {};
+	REQUIRE(obs_get_video_info(&info));
+	canvas_ = obs_canvas_create(name, video ? &info : nullptr, flags);
+	REQUIRE(canvas_);
+	REQUIRE(obs_canvas_has_video(canvas_) == video);
+}
+
+void Canvas::remove()
+{
+	obs_canvas_remove(canvas_);
+	canvas_ = nullptr;
+}
+
 WalkWatch::WalkWatch(uint32_t channel, std::function<void()> walked) : channel_(channel)
 {
 	obs_source_info info = {};

@@ -37,25 +37,69 @@ bool addToAll(void *param, obs_source_t *source) noexcept
 	return true;
 }
 
+struct FoundCanvases {
+	std::vector<OBSCanvasAutoRelease> canvases;
+	bool outOfMemory = false;
+};
+
+// libobs calls this with the lock of its list of canvases held, so it only takes the
+// reference.
+bool addCanvas(void *param, obs_canvas_t *canvas) noexcept
+{
+	FoundCanvases &found = *static_cast<FoundCanvases *>(param);
+	// OBS mixes a canvas along with its picture, so one without video is not heard either.
+	if ((obs_canvas_get_flags(canvas) & MIX_AUDIO) == 0 || !obs_canvas_has_video(canvas)) {
+		return true;
+	}
+	OBSCanvasAutoRelease reference = obs_canvas_get_ref(canvas);
+	if (!reference) {
+		return true;
+	}
+	try {
+		found.canvases.push_back(std::move(reference));
+	} catch (...) {
+		found.outOfMemory = true;
+	}
+	return !found.outOfMemory;
+}
+
 } // namespace
+
+std::vector<OBSCanvasAutoRelease> programCanvases()
+{
+	FoundCanvases found;
+	obs_enum_canvases(addCanvas, &found);
+	if (found.outOfMemory) {
+		throw std::bad_alloc();
+	}
+	return std::move(found.canvases);
+}
+
+bool isMainCanvas(const obs_canvas_t *canvas) noexcept
+{
+	return (obs_canvas_get_flags(canvas) & MAIN) != 0;
+}
 
 std::vector<OBSSourceAutoRelease> programSources(uint32_t airChannel)
 {
 	Found found;
-	for (uint32_t channel = 0; channel < MAX_CHANNELS; ++channel) {
-		if (channel == airChannel) {
-			continue;
+	for (const OBSCanvasAutoRelease &canvas : programCanvases()) {
+		const bool main = isMainCanvas(canvas);
+		for (uint32_t channel = 0; channel < MAX_CHANNELS; ++channel) {
+			if (main && channel == airChannel) {
+				continue;
+			}
+			OBSSourceAutoRelease shown = obs_canvas_get_channel(canvas, channel);
+			// Under a channel whose source was removed OBS mixes nothing at all.
+			if (!shown || obs_source_removed(shown)) {
+				continue;
+			}
+			obs_source_enum_active_tree(shown, addSource, &found);
+			if (found.outOfMemory) {
+				throw std::bad_alloc();
+			}
+			found.sources.push_back(std::move(shown));
 		}
-		OBSSourceAutoRelease shown = obs_get_output_source(channel);
-		// Under a channel whose source was removed OBS mixes nothing at all.
-		if (!shown || obs_source_removed(shown)) {
-			continue;
-		}
-		obs_source_enum_active_tree(shown, addSource, &found);
-		if (found.outOfMemory) {
-			throw std::bad_alloc();
-		}
-		found.sources.push_back(std::move(shown));
 	}
 	return std::move(found.sources);
 }

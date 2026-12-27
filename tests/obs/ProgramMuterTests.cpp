@@ -45,6 +45,7 @@ using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
+using tapeloop::test::Canvas;
 using tapeloop::test::kToneId;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
@@ -687,6 +688,153 @@ TEST_CASE_METHOD(ObsFixture, "what goes live as the program is looked at is mute
 	obs_set_output_source(kOtherDevice, nullptr);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay with sound silences what other canvases mix", "[obs][mute]")
+{
+	// Whether OBS mixes the canvas and whether that makes active what it shows, which the
+	// buffers can do too.
+	struct Kind {
+		uint32_t flags;
+		bool heldActive;
+		bool heard;
+	};
+	const Kind kind = GENERATE(Kind{PROGRAM, false, true}, Kind{MIX_AUDIO, true, true},
+				   Kind{MIX_AUDIO, false, false}, Kind{DEVICE, false, false});
+	CAPTURE(kind.flags, kind.heldActive);
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease tone = obs_source_create(kToneId, "Tone", nullptr, nullptr);
+	REQUIRE(tone);
+	const Canvas canvas("Vertical", kind.flags);
+	canvas.show(kAirChannel, tone);
+	if (kind.heldActive) {
+		obs_source_inc_active(tone);
+	}
+	const ProgramSound sound;
+	CHECK(sound.settles(kind.heard));
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	CHECK(obs_source_muted(tone) == ((kind.flags & MIX_AUDIO) != 0));
+	CHECK(sound.settles(false));
+	muter.restore();
+	CHECK(muted() == Names{});
+	CHECK(sound.settles(kind.heard));
+	if (kind.heldActive) {
+		obs_source_dec_active(tone);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source on two canvases is muted once and given back once", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const Canvas vertical("Vertical");
+	vertical.show(0, match.scene.source());
+	vertical.show(4, match.desktop);
+	const LogCounter mutedLines("Muted %s");
+	const LogCounter unmutedLines("Unmuted %s");
+	int changes = 0;
+	const OBSSignal heard(
+		obs_source_get_signal_handler(match.camera), "mute",
+		[](void *param, calldata_t *) noexcept { ++*static_cast<int *>(param); }, &changes);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	muter.poll();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	CHECK(changes == 1);
+	CHECK(mutedLines.lines == 1);
+	CHECK(mutedLines.lastLine() == "[tapeloop] Muted 'Camera', 'Guest', 'Desktop'");
+	muter.restore();
+	CHECK(muted() == Names{});
+	CHECK(changes == 2);
+	CHECK(unmutedLines.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a canvas removed during a replay with sound leaves nothing muted", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease music = silence("Music");
+	const OBSSourceAutoRelease late = silence("Late");
+	Canvas vertical("Vertical");
+	vertical.show(0, music);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest", "Music"});
+
+	SECTION("for good")
+	{
+		const OBSWeakCanvasAutoRelease removed = obs_canvas_get_weak_canvas(vertical.get());
+		vertical.remove();
+		const OBSCanvasAutoRelease left = obs_weak_canvas_get_canvas(removed);
+		CHECK(left == nullptr);
+		UiThread::runPasses();
+		muter.poll();
+		CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Music"});
+	}
+	SECTION("while someone holds it")
+	{
+		const OBSCanvasAutoRelease holder = obs_canvas_get_ref(vertical.get());
+		vertical.remove();
+		obs_canvas_set_channel(holder, 1, late);
+		UiThread::runPasses();
+		CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Late", "Music"});
+	}
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+// Of sources that are active already, of which OBS says nothing as they go live.
+TEST_CASE_METHOD(ObsFixture, "what comes on another canvas during a replay with sound is muted at once", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	const Match match;
+	const Canvas vertical("Vertical");
+	const Canvas device("Device", DEVICE);
+	const Canvas recorder("Recorder", DEVICE);
+	const OBSSourceAutoRelease first = silence("Late 1");
+	const OBSSourceAutoRelease second = silence("Late 2");
+	const OBSSourceAutoRelease third = silence("Late 3");
+	recorder.show(0, first);
+	recorder.show(1, second);
+	recorder.show(2, third);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	Names all{"Camera", "Desktop", "Guest"};
+	REQUIRE(muted() == all);
+	REQUIRE(UiThread::pendingPasses() == 0);
+
+	doOn(anotherThread, [&] { device.show(0, first); });
+	CHECK(UiThread::pendingPasses() == 0);
+	doOn(anotherThread, [&] { vertical.show(kAirChannel, first); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	all.emplace_back("Late 1");
+	CHECK(muted() == all);
+	doOn(anotherThread, [&] { vertical.show(0, second); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	all.emplace_back("Late 2");
+	CHECK(muted() == all);
+
+	// One made meanwhile, which the muter listens to from the pass that it brings.
+	std::unique_ptr<Canvas> made;
+	doOn(anotherThread, [&] { made = std::make_unique<Canvas>("Made meanwhile"); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	doOn(anotherThread, [&] { made->show(0, third); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	all.emplace_back("Late 3");
+	CHECK(muted() == all);
+
+	muter.restore();
+	CHECK(muted() == Names{});
+	CHECK(UiThread::pendingPasses() == 0);
+}
+
 TEST_CASE_METHOD(ObsFixture, "OBS says what else goes live during a replay with sound", "[obs][mute]")
 {
 	const UiThread ui;
@@ -743,9 +891,21 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 			obs_sceneitem_set_visible(item, true);
 			return UiThread::pendingPasses();
 		};
+		const Canvas vertical("Vertical");
+		const auto passesAfterCanvasChange = [&] {
+			vertical.show(0, match.desktop);
+			vertical.show(0, nullptr);
+			return UiThread::pendingPasses();
+		};
+		const auto passesAfterNewCanvas = [&] {
+			const Canvas made("Made meanwhile");
+			return UiThread::pendingPasses();
+		};
 		CHECK(passesAfterStart() == 0);
 		CHECK(passesAfterChange() == 0);
 		CHECK(passesAfterShow() == 0);
+		CHECK(passesAfterCanvasChange() == 0);
+		CHECK(passesAfterNewCanvas() == 0);
 		for (const bool again : {false, true}) {
 			CAPTURE(again);
 			plugin.muter.start();
@@ -755,11 +915,17 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 			UiThread::runPasses();
 			CHECK(passesAfterShow() == 1);
 			UiThread::runPasses();
+			CHECK(passesAfterCanvasChange() == 1);
+			UiThread::runPasses();
+			CHECK(passesAfterNewCanvas() == 1);
+			UiThread::runPasses();
 			if (!again) {
 				plugin.muter.restore();
 				CHECK(passesAfterStart() == 0);
 				CHECK(passesAfterChange() == 0);
 				CHECK(passesAfterShow() == 0);
+				CHECK(passesAfterCanvasChange() == 0);
+				CHECK(passesAfterNewCanvas() == 0);
 			}
 		}
 		const bool released = GENERATE(false, true);
@@ -773,6 +939,8 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 		CHECK(passesAfterStart() == 0);
 		CHECK(passesAfterChange() == 0);
 		CHECK(passesAfterShow() == 0);
+		CHECK(passesAfterCanvasChange() == 0);
+		CHECK(passesAfterNewCanvas() == 0);
 	}
 	obs_wait_for_destroy_queue();
 	CHECK(obs_weak_source_expired(transition));
@@ -969,9 +1137,10 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread whose signal it wa
 // channels too.
 TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the program", "[obs][mute]")
 {
-	const std::string change = GENERATE("channel_change", "transition_start", "source_activate");
+	const std::string change = GENERATE("channel_change", "transition_start", "source_activate", "another canvas");
 	CAPTURE(change);
 	const bool byTransition = change == "transition_start";
+	const bool onCanvas = change == "another canvas";
 	const UiThread ui;
 	const Match match;
 	const Scene interval("Interval");
@@ -980,13 +1149,17 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the p
 	const OBSSourceAutoRelease users = plainTransition("User's");
 	showThrough(users, match.scene);
 	const OBSSourceAutoRelease microphone = silence("Microphone");
+	const Canvas vertical("Vertical");
 	waitForFrame();
 	ProgramMuter muter(kAirChannel, [] {});
 
 	// Listens before the muter does, which is told once this returns.
 	std::atomic<bool> signaling{false};
+	signal_handler_t *signals = byTransition ? obs_source_get_signal_handler(users)
+				    : onCanvas   ? obs_canvas_get_signal_handler(vertical.get())
+						 : obs_get_signal_handler();
 	const OBSSignal slow(
-		byTransition ? obs_source_get_signal_handler(users) : obs_get_signal_handler(), change.c_str(),
+		signals, onCanvas ? "channel_change" : change.c_str(),
 		[](void *param, calldata_t *) noexcept {
 			if (!static_cast<std::atomic<bool> *>(param)->exchange(true)) {
 				// Enough for the UI thread to come to wait for the signal.
@@ -999,6 +1172,8 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread that changes the p
 		script = std::thread([&] {
 			if (byTransition) {
 				goTo(interval, users);
+			} else if (onCanvas) {
+				vertical.show(0, microphone);
 			} else if (change == "channel_change") {
 				obs_set_output_source(kOtherDevice, microphone);
 			} else {
@@ -1399,6 +1574,24 @@ TEST_CASE_METHOD(ObsFixture, "a lack of memory leaves nothing muted and loses no
 					muter.restore();
 				});
 	}
+	SECTION("at the start, with other canvases to listen to")
+	{
+		const Canvas vertical("Vertical");
+		const Canvas square("Square");
+		withEachFailing([](ProgramMuter &) {}, [](ProgramMuter &muter) { muter.start(); },
+				[&](ProgramMuter &muter) {
+					muter.poll();
+					UiThread::runPasses();
+					for (const Canvas *canvas : {&vertical, &square}) {
+						canvas->show(0, match.desktop);
+						CHECK(UiThread::pendingPasses() == 1);
+						UiThread::runPasses();
+						canvas->show(0, nullptr);
+						UiThread::runPasses();
+					}
+					muter.restore();
+				});
+	}
 	SECTION("on the way back")
 	{
 		withEachFailing([](ProgramMuter &muter) { muter.start(); },
@@ -1458,7 +1651,7 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	ProgramMuter muter(kAirChannel, [] {});
 
 	std::atomic<bool> stop{false};
-	std::atomic<int> running{5};
+	std::atomic<int> running{6};
 	std::thread mutes([&] {
 		for (bool mute = true; !stop; mute = !mute) {
 			obs_source_set_muted(users, mute);
@@ -1504,6 +1697,17 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 		--running;
 	});
 
+	std::thread canvases([&] {
+		while (!stop) {
+			Canvas vertical("Vertical");
+			vertical.show(0, microphone);
+			std::this_thread::sleep_for(1ms);
+			vertical.show(0, match.desktop);
+			vertical.remove();
+		}
+		--running;
+	});
+
 	const auto end = std::chrono::steady_clock::now() + 1s;
 	int airings = 0;
 	bool allMuted = true;
@@ -1527,6 +1731,7 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	comesAndGoes.join();
 	devices.join();
 	cuts.join();
+	canvases.join();
 	CHECK(airings > 10);
 	CHECK(allMuted);
 	muter.poll();

@@ -181,7 +181,8 @@ the UI thread for it from the graphics thread. The handlers make no libobs call 
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on. The ProgramMuter
 listens to the `mute` signal of the sources it has met and, while a replay with sound is
-on air, to `channel_change`, to `source_activate` and to the `transition_start` of the
+on air, to `channel_change`, which each canvas but the main one has among signals of its
+own, to `canvas_create`, to `source_activate` and to the `transition_start` of the
 program's transition. Its handlers note at most the change of a mute, and queue a task to
 the UI thread by way of the thread on which libobs destroys sources.
 
@@ -422,11 +423,14 @@ over each time. The store looks for its file again too, so one deleted since cou
 missing. If another source takes the channel, the composition leaves it and goes off air.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
-into the program from the other channels. Nothing in the dock or the hotkeys asks for
-one yet. Until it is over the muter looks at the program again when a transition starts
-or stops, when the scene, studio mode or another channel changes, when a public source
-goes live, and once a second for what none of these tells, like a source given a track.
-It mutes what has come to sound meanwhile. The AirComposition says when the program
+into the program from the other channels, and from every channel of the other canvases
+with `MIX_AUDIO`, whose sound goes there too. OBS does not list private canvases, so one
+of those that mixes audio is still heard. Nothing in the dock or the hotkeys asks for
+such a replay yet. Until it is over the muter looks at the program again when a
+transition of the main canvas starts or stops, when the scene, studio mode or another
+channel of those canvases changes, when a canvas is made, when a public source goes live,
+and once a second for what none of these tells, like a source given a track. It mutes
+what has come to sound meanwhile. The AirComposition says when the program
 returns, as the way back starts or as the replay is cut for any reason, and the muter
 then gives back what it muted, but for what someone else muted or unmuted meanwhile. OBS
 saves the sources muted here as muted, so the scene collection says which ones they are,

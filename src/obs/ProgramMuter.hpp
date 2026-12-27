@@ -104,6 +104,7 @@ private:
 	void askForSave() noexcept;
 
 	void hearProgram() noexcept;
+	void hearOtherCanvases() noexcept;
 	void stopHearingProgram() noexcept;
 	std::vector<WalkedSource> walk() noexcept;
 	std::vector<WalkedSource> listenAndLook(const std::vector<OBSSourceAutoRelease> &sources);
@@ -115,6 +116,7 @@ private:
 
 	static void muteChanged(void *param, calldata_t *data) noexcept;
 	static void channelChanged(void *param, calldata_t *data) noexcept;
+	static void canvasChanged(void *param, calldata_t *data) noexcept;
 	static void sourceActivated(void *param, calldata_t *data) noexcept;
 	static void transitionStarted(void *param, calldata_t *data) noexcept;
 	void askForWalk() noexcept;
@@ -145,6 +147,9 @@ private:
 	bool hearsProgram_ = false;
 	OBSSignal channels_;
 	OBSSignal activations_;
+	OBSSignal newCanvases_;
+	// The channels of each canvas in the program but the main one, by its signals.
+	std::map<signal_handler_t *, OBSSignal> canvases_;
 	signal_handler_t *transitionSignals_ = nullptr;
 	OBSSignal transition_;
 

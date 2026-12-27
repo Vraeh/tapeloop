@@ -46,6 +46,27 @@ private:
 	uint32_t channel_;
 };
 
+// A canvas beside OBS's main one, as a plugin makes for a vertical video.
+class Canvas {
+public:
+	explicit Canvas(const char *name, uint32_t flags = PROGRAM, bool video = true);
+	~Canvas() = default;
+
+	Canvas(const Canvas &) = delete;
+	Canvas &operator=(const Canvas &) = delete;
+	Canvas(Canvas &&) = delete;
+	Canvas &operator=(Canvas &&) = delete;
+
+	obs_canvas_t *get() const { return canvas_; }
+	void show(uint32_t channel, obs_source_t *source) const { obs_canvas_set_channel(canvas_, channel, source); }
+
+	// It is there for as long as someone else holds it.
+	void remove();
+
+private:
+	OBSCanvasAutoRelease canvas_;
+};
+
 // Puts a source on the channel that calls back each time this thread looks at what is live
 // there.
 class WalkWatch {

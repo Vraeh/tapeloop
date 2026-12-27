@@ -26,6 +26,7 @@ using tapeloop::WalkedSource;
 using tapeloop::obs::kAirChannel;
 using tapeloop::obs::programSources;
 using tapeloop::obs::walkedSource;
+using tapeloop::test::Canvas;
 using tapeloop::test::kTestPatternId;
 using tapeloop::test::kToneId;
 using tapeloop::test::ObsFixture;
@@ -151,6 +152,63 @@ TEST_CASE_METHOD(ObsFixture, "the walk finds what OBS mixes into the program", "
 	CHECK(contains(both, "Music"));
 }
 
+TEST_CASE_METHOD(ObsFixture, "the walk finds what other canvases mix into the program", "[obs][mute]")
+{
+	const Scene match("Match");
+	const Scene tall("Tall");
+	const Scene nested("Nested");
+	const OBSSourceAutoRelease camera = silence("Camera");
+	const OBSSourceAutoRelease guest = silence("Guest");
+	const OBSSourceAutoRelease music = silence("Music");
+	const OBSSourceAutoRelease replay = silence("Replay");
+	const OBSSourceAutoRelease held = silence("Held");
+	const OBSSourceAutoRelease recorded = silence("Recorded");
+	const OBSSourceAutoRelease dark = silence("Dark");
+	match.add(camera);
+	tall.add(camera);
+	nested.add(guest);
+	tall.add(nested.source());
+	const OnChannel program(0, match.source());
+	const OnChannel air(kAirChannel, replay);
+
+	Canvas vertical("Vertical");
+	vertical.show(0, tall.source());
+	// Only the main canvas has the replay on that channel.
+	vertical.show(kAirChannel, music);
+	vertical.show(MAX_CHANNELS - 1, camera);
+	const Canvas passive("Passive", MIX_AUDIO);
+	passive.show(0, held);
+	const Canvas device("Device", DEVICE);
+	device.show(0, recorded);
+	const Canvas withoutVideo("Without video", PROGRAM, false);
+	withoutVideo.show(0, dark);
+	REQUIRE(obs_source_active(recorded));
+	REQUIRE(obs_source_active(dark));
+
+	const std::vector<WalkedSource> walked = walk();
+	CHECK(namesOf(walked) ==
+	      Names{"Camera", "Camera", "Camera", "Guest", "Held", "Match", "Music", "Nested", "Tall"});
+	CHECK(namesOf(selectMutes(walked).toMute) == Names{"Camera", "Guest", "Held", "Music"});
+
+	// OBS goes on mixing one that was removed while someone holds it.
+	const OBSCanvasAutoRelease holder = obs_canvas_get_ref(vertical.get());
+	vertical.remove();
+	CHECK(contains(namesOf(walk()), "Music"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a walk leaves no canvas behind", "[obs][mute]")
+{
+	const OBSSourceAutoRelease music = silence("Music");
+	Canvas vertical("Vertical");
+	vertical.show(0, music);
+	const OBSWeakCanvasAutoRelease removed = obs_canvas_get_weak_canvas(vertical.get());
+	REQUIRE(contains(namesOf(walk()), "Music"));
+	vertical.remove();
+	const OBSCanvasAutoRelease left = obs_weak_canvas_get_canvas(removed);
+	CHECK(left == nullptr);
+	CHECK(namesOf(walk()) == Names{});
+}
+
 TEST_CASE_METHOD(ObsFixture, "a walked source says what OBS does with its sound", "[obs][mute]")
 {
 	const OBSSourceAutoRelease source = obs_source_create(kToneId, "Microphone", nullptr, nullptr);
@@ -261,6 +319,9 @@ TEST_CASE_METHOD(ObsFixture, "a walk cut short by a lack of memory says so", "[o
 	match.add(guest);
 	const OnChannel program(0, match.source());
 	const OnChannel globalDevice(3, desktop);
+	const OBSSourceAutoRelease music = silence("Music");
+	const Canvas vertical("Vertical");
+	vertical.show(0, music);
 
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
@@ -280,7 +341,7 @@ TEST_CASE_METHOD(ObsFixture, "a walk cut short by a lack of memory says so", "[o
 		CHECK(threw == triggered);
 		if (!triggered) {
 			CHECK(skip > 0);
-			CHECK(found == 4);
+			CHECK(found == 5);
 			break;
 		}
 	}
