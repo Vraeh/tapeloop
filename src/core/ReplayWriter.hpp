@@ -107,11 +107,9 @@ struct ReplayWriterConfig {
 // to is flushed, and only then is the manifest written as `<stem>.tplp.part`, flushed and
 // renamed. A crash loses at most the capture being written. GOPs are known by their key,
 // so one shared by several replays is stored once; one too old for any buffer to hold is
-// forgotten. So is one whose segment was deleted since, which the next capture that has it
-// writes again. While the writer stays in a folder, a source never gives a segment the
-// number of one it had there. A writer appends only to segments it created: one from before
-// OBS restarted cannot hold a GOP of the buffers, which start empty. Not thread-safe; one
-// thread does all the writing.
+// forgotten. So is one whose segment was deleted since, to be written again. A writer
+// appends only to segments it created: one from before OBS restarted cannot hold a GOP of
+// the buffers, which start empty. Not thread-safe; one thread does all the writing.
 class ReplayWriter {
 public:
 	explicit ReplayWriter(ReplayWriterConfig config = {});
@@ -167,8 +165,8 @@ private:
 	// WrittenReplay.
 	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
-	// Lets go of the segments of the source that are no longer in the folder: the open one,
-	// and the places of the GOPs in any. The numbers go on.
+	// The numbers go on, since the manifests of earlier replays can still name the segments
+	// that are gone.
 	void forgetGoneSegments(SourceState &state, const std::string &key);
 	// Fills in where the GOPs of the source landed.
 	void writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written);
