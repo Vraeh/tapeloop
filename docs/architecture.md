@@ -250,6 +250,13 @@ cannot be captured are waited for in the same way, so the dock says it of them t
 that goes and comes back under the same UUID is still the same wait, and one found again
 under a new UUID starts another.
 
+At each poll the CaptureManager also compares how much audio was kept and how much was lost,
+wherever it was lost, with the poll before. It does so while the buffers are stopped too,
+because the audio thread can still find losses in what came before the stop, and once more
+when that thread goes. The dock says that the audio has gaps while the last loss is not older
+than the audio in the AudioRing, whose times include the source's sync offset, and that it
+cannot be kept when losses go on for five seconds and nothing is kept in between.
+
 ### The store's two threads
 
 ReplayStore runs every write of a replay or its tags and every folder scan on one

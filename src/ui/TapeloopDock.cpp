@@ -82,6 +82,12 @@ const char *readbackNote(ReadbackReason reason)
 	return "Dock.Status.Readback.Tooltip";
 }
 
+QString withHeld(const QString &text, Nanoseconds buffered, uint64_t bytes)
+{
+	return text.arg(std::chrono::duration<double>(buffered).count(), 0, 'f', 1)
+		.arg(static_cast<double>(bytes) / 1'000'000.0, 0, 'f', 1);
+}
+
 // A note is its text after the information icon, and stays hidden until there is one.
 void setUpNote(QWidget *note, QLabel *text, const QString &name)
 {
@@ -327,6 +333,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  text_(std::move(text)),
 	  sources_(new SourceTable([this](int from, int to) { moveSource(from, to); }, this)),
 	  sourceNote_(new QLabel(this)),
+	  replayAudio_(new QLabel(this)),
 	  sourceSettings_(new QPushButton(text_("Dock.SourceSettings"), this)),
 	  length_(new QSpinBox(this)),
 	  resolution_(new QComboBox(this)),
@@ -396,6 +403,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	anyWidth.setHorizontalPolicy(QSizePolicy::Ignored);
 	sourceNote_->setSizePolicy(anyWidth);
 	sourceNote_->hide();
+	replayAudio_->setObjectName("replayAudio");
+	replayAudio_->setWordWrap(true);
+	replayAudio_->hide();
 	sourceSettings_->setObjectName("sourceSettings");
 	sourceSettings_->setEnabled(false);
 	length_->setObjectName("length");
@@ -531,6 +541,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	auto *layout = new QVBoxLayout(this);
 	layout->addWidget(sources_, 1);
 	layout->addWidget(sourceNote_);
+	layout->addWidget(replayAudio_);
 	layout->addWidget(sourceSettings_);
 	layout->addLayout(form);
 	layout->addWidget(advancedSettings_);
@@ -1240,11 +1251,8 @@ QString TapeloopDock::statusText(const DockSource &source) const
 		return {};
 	}
 	switch (source.state) {
-	case SourceState::Running: {
-		const double buffered = std::chrono::duration<double>(source.buffered).count();
-		const double megabytes = static_cast<double>(source.bytes) / 1'000'000.0;
-		return text_("Dock.Status.Running").arg(buffered, 0, 'f', 1).arg(megabytes, 0, 'f', 1);
-	}
+	case SourceState::Running:
+		return withHeld(text_("Dock.Status.Running"), source.buffered, source.bytes);
 	case SourceState::Failed:
 		return text_("Dock.Status.Failed");
 	case SourceState::Waiting:
@@ -1552,10 +1560,27 @@ void TapeloopDock::updateReplayAudio(const ReplayAudioSource &chosen)
 {
 	const bool supported = backend_.replayAudioSupported();
 	noAudioSource_->setVisible(supported && !chosen.chosen());
+	QString held;
+	const char *trouble = nullptr;
+	if (supported && chosen.chosen()) {
+		const DockReplayAudio audio = backend_.replayAudio();
+		// The figures of the sources show only while they run too.
+		if (backend_.running()) {
+			held = withHeld(text_(audio.gaps ? "Dock.ReplayAudio.Gaps" : "Dock.ReplayAudio"),
+					audio.buffered, audio.bytes);
+		}
+		if (backend_.noReplayAudioReceived()) {
+			trouble = "Dock.Air.NoAudioReceived";
+		} else if (audio.notKept) {
+			trouble = "Dock.Air.AudioNotKept";
+		}
+	}
+	replayAudio_->setText(held);
+	replayAudio_->setVisible(!held.isEmpty());
+
 	QString text;
-	if (supported && chosen.chosen() && backend_.noReplayAudioReceived()) {
-		const QString name = cutName(shownSourceName(chosen.name, text_));
-		text = breakLongWords(text_("Dock.Air.NoAudioReceived").arg(name));
+	if (trouble) {
+		text = breakLongWords(text_(trouble).arg(cutName(shownSourceName(chosen.name, text_))));
 	}
 	noReplayAudio_->setVisible(!text.isEmpty());
 	if (noReplayAudioText_->text() != text) {

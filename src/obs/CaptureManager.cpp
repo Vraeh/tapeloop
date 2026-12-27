@@ -1302,6 +1302,7 @@ void CaptureManager::releaseAll()
 	entries_.clear();
 	// Once the audio thread is gone, which had audio to add until then.
 	replayAudio_.clear();
+	audioLastLost_.reset();
 }
 
 void CaptureManager::followOutputs()
@@ -1336,19 +1337,42 @@ void CaptureManager::followReplayAudio()
 	OBSSourceAutoRelease source = sourceByUuid(chosen);
 	audio_.setBuffersRunning(lifecycle_.running());
 	audio_.follow(source);
+	const Nanoseconds offset = source ? Nanoseconds(obs_source_get_sync_offset(source)) : audioOffset_;
+	// What was lost since the last look can be from before the source or its offset changed.
+	noteLostAudio(audio_.counts(), std::max(offset, audioOffset_));
+	audioOffset_ = offset;
 	if (!lifecycle_.running()) {
 		awaitedAudio_.reset();
 	} else if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
 		// Once the callback is off the source before, so that none of its packets is later.
-		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now()};
+		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now(), std::nullopt, Nanoseconds{0}};
 	}
 }
 
 void CaptureManager::stopReplayAudio() noexcept
 {
 	loadingAudio_.reset();
-	audio_.stop();
+	noteLostAudio(audio_.stop(), audioOffset_);
+	audioCounts_ = {};
 	awaitedAudio_.reset();
+}
+
+void CaptureManager::noteLostAudio(const AudioCounts &counts, Nanoseconds offset) noexcept
+{
+	const AudioCounts before = std::exchange(audioCounts_, counts);
+	// What is dropped while the buffers are stopped was not to be kept.
+	const bool dropped = awaitedAudio_ && counts.dropped > before.dropped;
+	if (dropped || counts.leftOut > before.leftOut) {
+		const Nanoseconds now = conditions_.now();
+		audioLastLost_ = saturatingAdd(now, offset);
+		if (awaitedAudio_) {
+			awaitedAudio_->lostSince = awaitedAudio_->lostSince.value_or(now);
+			awaitedAudio_->lostUntil = now;
+		}
+	}
+	if (awaitedAudio_ && counts.kept > before.kept) {
+		awaitedAudio_->lostSince.reset();
+	}
 }
 
 void CaptureManager::followCreated(obs_source_t *source) noexcept
@@ -1394,6 +1418,19 @@ bool CaptureManager::noReplayAudioReceived() const
 	}
 	const std::optional<AudioIntakeStats> stats = audio_.stats();
 	return noAudioReceived(conditions_.now(), awaitedAudio_->since, stats ? stats->lastArrival : std::nullopt);
+}
+
+bool CaptureManager::replayAudioNotKept() const
+{
+	// Up to the last loss and not up to now: none comes while the source is paused.
+	return awaitedAudio_ && awaitedAudio_->lostSince &&
+	       saturatingSub(awaitedAudio_->lostUntil, *awaitedAudio_->lostSince) >= kNoAudioAfter;
+}
+
+bool CaptureManager::replayAudioHasGaps() const
+{
+	const AudioRingStats held = replayAudio_.stats();
+	return audioLastLost_ && held.packetCount != 0 && *audioLastLost_ >= held.oldestTime;
 }
 
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept

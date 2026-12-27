@@ -434,6 +434,17 @@ Dock messages:
   in the audio mixer. If it does and the message stays, look in the log for the `Could not
   start capturing the audio` line below. The message goes when audio comes, and when the
   buffers stop. Replays have no sound yet, so nothing else is affected.
+- "The audio from %1, the replay audio source, cannot be kept, so replays are left without
+  it. Their video is not affected." Audio comes, but for 5 seconds none of it could be
+  compressed or stored. A pause of the source between two losses counts in the 5 seconds,
+  so after one the message can show at once. Tapeloop keeps trying, and the message goes as
+  soon as some is kept, or when the buffers stop. The log has the reason just after they
+  stop, in the line `could not be kept` or the one about gaps, both below. During a match
+  there is no need to stop them for it.
+- "Replay audio: %1 s, %2 MB, with gaps" Some of the audio of the time the buffers hold was
+  lost. "with gaps" goes when that part is too old for them. The same log lines say how
+  much was lost: `could not be kept` in seconds, and the one about gaps in packets, most of
+  them of 10 to 20 ms. If it stays or comes back, send the log.
 - "Another source is on the replay's channel, so the replay did not go on air."
   Log: `Another source is on the replay's channel, so replay %llu cannot go on air`.
   Something else uses the output channel the replay needs. See "Putting a replay on

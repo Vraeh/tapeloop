@@ -106,6 +106,16 @@ struct AudioSourceChoice {
 	bool missing = false;
 };
 
+// The audio the buffers hold for the replays.
+struct DockReplayAudio {
+	Nanoseconds buffered{0};
+	uint64_t bytes = 0;
+	// Some of that time was lost, so replays are silent there.
+	bool gaps = false;
+	// None of what comes is kept.
+	bool notKept = false;
+};
+
 // The controls of the replay player, as its hotkeys have them.
 enum class PlayerControl {
 	PlayPause,
@@ -170,6 +180,7 @@ public:
 	virtual bool replayAudioSupported() const = 0;
 	// Only while the buffers run, and also when OBS does not have the source chosen.
 	virtual bool noReplayAudioReceived() const = 0;
+	virtual DockReplayAudio replayAudio() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

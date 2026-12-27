@@ -88,7 +88,6 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
-	// Says that no source is chosen, or that no audio comes from the one that is.
 	void updateReplayAudio(const ReplayAudioSource &chosen);
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
@@ -125,6 +124,7 @@ private:
 	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
+	QLabel *replayAudio_;
 	QPushButton *sourceSettings_;
 	QSpinBox *length_;
 	QComboBox *resolution_;

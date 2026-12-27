@@ -20,6 +20,7 @@
 #include "core/MomentCutter.hpp"
 #include "obs/AudioCapture.hpp"
 #include "obs/CaptureManager.hpp"
+#include "obs/ManagerDockBackend.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -59,6 +60,7 @@ using tapeloop::AudioRing;
 using tapeloop::AudioSlice;
 using tapeloop::BufferSettings;
 using tapeloop::EncodedAudioPacket;
+using tapeloop::kNoAudioAfter;
 using tapeloop::MomentCut;
 using tapeloop::MomentSource;
 using tapeloop::Nanoseconds;
@@ -66,6 +68,7 @@ using tapeloop::SourceBuffer;
 using tapeloop::obs::AudioCapture;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
+using tapeloop::obs::ManagerDockBackend;
 using tapeloop::test::AudioFeed;
 using tapeloop::test::collectionWithAudio;
 using tapeloop::test::createBusyAudio;
@@ -80,7 +83,9 @@ using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::sliceOf;
 using tapeloop::test::tone;
+using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
+using tapeloop::ui::DockReplayAudio;
 
 namespace {
 
@@ -348,6 +353,67 @@ std::thread::id threadOf(obs_task_type type)
 		true);
 	return id;
 }
+
+// The replay audio as the dock hears of it, of a manager whose clock and encoder the test
+// sets.
+struct ShownAudio : ObsFixture {
+	IdleHost host;
+	ViewComputer computer;
+	Gate gate;
+	std::atomic<bool> failing{false};
+	CaptureManager manager{host, {}, computer.conditions(), watchedBy([this] {
+				       gate.pass();
+				       return failing ? AudioEncodeStatus::Failed : AudioEncodeStatus::Ok;
+			       })};
+	ManagerDockBackend backend{manager};
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed feed{mic};
+
+	ShownAudio()
+	{
+		computer.now = obsClock();
+		load();
+	}
+
+	void load() { manager.load(collectionWithAudio(uuidOf(mic), "Mic")); }
+	DockReplayAudio shown() const { return backend.replayAudio(); }
+	AudioFeedStats fed() const { return manager.replayAudioFeedStats().value_or(AudioFeedStats{}); }
+	uint64_t dropped() const { return manager.replayAudioStats().value_or(AudioIntakeStats{}).losses.total(); }
+
+	// An encoder that failed is only tried again a second later.
+	void keep()
+	{
+		failing = false;
+		const uint64_t before = fed().packets;
+		REQUIRE(waitFor(
+			[&] {
+				feed.push();
+				return fed().packets > before;
+			},
+			60s));
+	}
+	void lose()
+	{
+		failing = true;
+		const uint64_t before = fed().framesLeftOut;
+		feed.push(10);
+		// More, if some of what keep() sent is still on its way.
+		REQUIRE(waitFor([&] { return fed().framesLeftOut >= before + 10 * kPacketFrames; }, 60s));
+	}
+	// More than there is room for while the encoder does not go on.
+	void drop()
+	{
+		const uint64_t before = dropped();
+		feed.push(300);
+		REQUIRE(dropped() > before);
+	}
+	void holdEncoder()
+	{
+		gate.close();
+		feed.push(10);
+		REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
+	}
+};
 
 } // namespace
 
@@ -1008,4 +1074,336 @@ TEST_CASE_METHOD(ObsFixture, "without an encoder there is video and no replay au
 	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
 	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 1; }, 60s));
 	CHECK(manager.captureReplay() != 0);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "the dock has the figures of the replay audio kept", "[obs][dock][audio]")
+{
+	ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	CHECK(backend.replayAudio().buffered == 0ns);
+	CHECK(backend.replayAudio().bytes == 0);
+
+	REQUIRE(manager.manualStart());
+	AudioFeed feed(mic);
+	feed.push(100);
+	REQUIRE(manager.manualStop());
+	REQUIRE(waitForPackets(ring(), 100));
+	const AudioSlice slice = sliceOf(ring());
+	uint64_t bytes = 0;
+	for (const EncodedAudioPacket &packet : slice.packets) {
+		bytes += packet.data.size();
+	}
+	const DockReplayAudio shown = backend.replayAudio();
+	CHECK(shown.buffered > 950ms);
+	CHECK(shown.buffered < 1050ms);
+	CHECK(shown.buffered == slice.packets.back().time - slice.packets.front().time);
+	CHECK(bytes != 0);
+	CHECK(shown.bytes == bytes);
+
+	// Nothing of this is a loss: a stop, what is sent until the next start, another source.
+	feed.push(10);
+	manager.poll();
+	REQUIRE(manager.manualStart());
+	feed.push(50);
+	manager.poll();
+	choose(manager, other);
+	AudioFeed otherFeed(other);
+	otherFeed.setStamp(feed.stamp());
+	otherFeed.push(50);
+	REQUIRE(waitFor([&] { return received() == 210; }, 60s));
+	manager.poll();
+	CHECK(backend.replayAudio().bytes > bytes);
+	CHECK_FALSE(backend.replayAudio().gaps);
+	CHECK_FALSE(backend.replayAudio().notKept);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the dock hears of lost replay audio while the buffers hold that time",
+		 "[obs][dock][audio]")
+{
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	CHECK_FALSE(shown().gaps);
+	const Nanoseconds oldest = manager.replayAudio().stats().oldestTime;
+	computer.now = oldest;
+
+	SECTION("and not of audio that has left them")
+	{
+		const bool held = GENERATE(false, true);
+		CAPTURE(held);
+		computer.now = held ? oldest : oldest - 1ns;
+		lose();
+		manager.poll();
+		CHECK(shown().gaps == held);
+	}
+	SECTION("lost before the encoder had it")
+	{
+		holdEncoder();
+		drop();
+		manager.poll();
+		CHECK(shown().gaps);
+		gate.open();
+	}
+	SECTION("lost just before a stop, and after the next start")
+	{
+		lose();
+		REQUIRE(manager.manualStop());
+		CHECK(shown().gaps);
+		REQUIRE(manager.manualStart());
+		manager.poll();
+		CHECK(shown().gaps);
+	}
+	SECTION("heard before a stop, and lost after it")
+	{
+		const bool polled = GENERATE(false, true);
+		CAPTURE(polled);
+		holdEncoder();
+		feed.push(50);
+		failing = true;
+		REQUIRE(manager.manualStop());
+		CHECK_FALSE(shown().gaps);
+		gate.open();
+		REQUIRE(waitFor([&] { return fed().framesLeftOut >= 50 * kPacketFrames; }, 60s));
+		if (polled) {
+			manager.poll();
+			CHECK(shown().gaps);
+		}
+		REQUIRE(manager.manualStart());
+		CHECK(shown().gaps);
+	}
+	SECTION("lost just before another source is chosen")
+	{
+		lose();
+		OBSSourceAutoRelease other = createSilence("Other");
+		choose(manager, other);
+		CHECK(shown().gaps);
+	}
+	SECTION("lost just before none is chosen, until the same one is again")
+	{
+		lose();
+		choose(manager, nullptr);
+		CHECK(shown().gaps);
+		choose(manager, mic);
+		manager.poll();
+		CHECK(shown().gaps);
+	}
+	SECTION("lost while the choice of none waits for the encoder")
+	{
+		holdEncoder();
+		feed.push(50);
+		failing = true;
+		std::thread opener([this] {
+			os_sleep_ms(200);
+			gate.open();
+		});
+		choose(manager, nullptr);
+		opener.join();
+		CHECK(shown().gaps);
+	}
+	SECTION("lost with the end of a run that nothing comes after")
+	{
+		// The encoder is asked for the end once nothing has come for half a second.
+		const Nanoseconds before = obsClock();
+		feed.push();
+		REQUIRE(waitFor([&] { return manager.replayAudioStats()->lastArrival > before; }, 60s));
+		std::this_thread::sleep_for(50ms);
+		failing = true;
+		REQUIRE(waitFor([&] { return fed().encoderFailures != 0; }, 60s));
+		manager.poll();
+		CHECK(fed().framesLeftOut == 0);
+		CHECK(shown().gaps);
+	}
+	SECTION("lost by a new capture, though less than by the one before")
+	{
+		// The first packet only primes a decoder, and does not stay when another run comes.
+		keep();
+		computer.now = oldest - 1ns;
+		lose();
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+		choose(manager, nullptr);
+		computer.now = oldest;
+		// Before the manager first looks at what the new one has lost.
+		bool lost = false;
+		const LogCounter capturing("Capturing the audio of", [&] {
+			feed.push();
+			lost = waitFor([&] { return fed().framesLeftOut != 0; }, 60s);
+		});
+		choose(manager, mic);
+		REQUIRE(lost);
+		CHECK(shown().gaps);
+	}
+	SECTION("not what was lost while they were stopped")
+	{
+		holdEncoder();
+		REQUIRE(manager.manualStop());
+		drop();
+		manager.poll();
+		REQUIRE(manager.manualStart());
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+		gate.open();
+	}
+	SECTION("not in another collection")
+	{
+		computer.now += 1h;
+		lose();
+		manager.poll();
+		CHECK(shown().gaps);
+		manager.onSceneCollectionCleanup();
+		CHECK_FALSE(shown().gaps);
+		load();
+		REQUIRE(manager.manualStart());
+		keep();
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+	}
+}
+
+TEST_CASE_METHOD(ShownAudio, "the sync offset moves the losses of the replay audio with it", "[obs][dock][audio]")
+{
+	const Nanoseconds offset = GENERATE(Nanoseconds{1s}, Nanoseconds{-900ms});
+	CAPTURE(offset.count());
+	obs_source_set_sync_offset(mic, offset.count());
+	const Nanoseconds sent(static_cast<int64_t>(feed.stamp()));
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	const Nanoseconds oldest = manager.replayAudio().stats().oldestTime;
+	REQUIRE(oldest > sent + offset - 100ms);
+	REQUIRE(oldest < sent + offset + 100ms);
+
+	const bool held = GENERATE(false, true);
+	const bool noneChosen = GENERATE(false, true);
+	CAPTURE(held, noneChosen);
+	computer.now = oldest - offset - (held ? 0ns : 1ns);
+	lose();
+	if (noneChosen) {
+		choose(manager, nullptr);
+	} else {
+		manager.poll();
+	}
+	CHECK(shown().gaps == held);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the replay audio lost before a new sync offset keeps its time", "[obs][dock][audio]")
+{
+	const bool lostBefore = GENERATE(false, true);
+	CAPTURE(lostBefore);
+	const Nanoseconds before = lostBefore ? 1s : 0s;
+	obs_source_set_sync_offset(mic, before.count());
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	computer.now = manager.replayAudio().stats().oldestTime - 1s;
+
+	if (lostBefore) {
+		lose();
+		obs_source_set_sync_offset(mic, 0);
+	} else {
+		obs_source_set_sync_offset(mic, Nanoseconds{1s}.count());
+		lose();
+	}
+	manager.poll();
+	CHECK(shown().gaps);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the dock hears that no replay audio can be kept", "[obs][dock][audio]")
+{
+	REQUIRE(manager.manualStart());
+	lose();
+	manager.poll();
+	CHECK_FALSE(shown().notKept);
+	computer.now += kNoAudioAfter - 1ns;
+	lose();
+	manager.poll();
+	CHECK_FALSE(shown().notKept);
+
+	SECTION("once none was for long enough")
+	{
+		computer.now += 1ns;
+		lose();
+		manager.poll();
+		CHECK(shown().notKept);
+		CHECK_FALSE(shown().gaps);
+
+		SECTION("until some is")
+		{
+			keep();
+			manager.poll();
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until the buffers stop")
+		{
+			REQUIRE(manager.manualStop());
+			CHECK_FALSE(shown().notKept);
+			REQUIRE(manager.manualStart());
+			lose();
+			manager.poll();
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until another source is chosen")
+		{
+			OBSSourceAutoRelease other = createSilence("Other");
+			choose(manager, other);
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until none is chosen")
+		{
+			choose(manager, nullptr);
+			CHECK_FALSE(shown().notKept);
+		}
+	}
+	SECTION("whatever becomes of the sync offset meanwhile")
+	{
+		const bool longEnough = GENERATE(false, true);
+		CAPTURE(longEnough);
+		const Nanoseconds change = longEnough ? -10s : 10s;
+		obs_source_set_sync_offset(mic, change.count());
+		computer.now += longEnough ? 1ns : 0ns;
+		lose();
+		manager.poll();
+		CHECK(shown().notKept == longEnough);
+	}
+	SECTION("not when some was kept in between")
+	{
+		keep();
+		manager.poll();
+		computer.now += 1ns;
+		lose();
+		manager.poll();
+		CHECK_FALSE(shown().notKept);
+	}
+	SECTION("not while nothing more comes")
+	{
+		computer.now += 1ns;
+		manager.poll();
+		CHECK_FALSE(shown().notKept);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock hears that no replay audio can be stored", "[obs][dock][audio]")
+{
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions(), [] { return std::make_unique<HollowEncoder>(); });
+	const ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed feed(mic);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	const auto refuse = [&] {
+		const uint64_t before = manager.replayAudioFeedStats().value_or(AudioFeedStats{}).refused;
+		feed.push(10);
+		REQUIRE(waitFor([&] { return manager.replayAudioFeedStats()->refused > before; }, 60s));
+		manager.poll();
+	};
+	REQUIRE(manager.manualStart());
+	refuse();
+	CHECK_FALSE(backend.replayAudio().notKept);
+	computer.now += kNoAudioAfter;
+	refuse();
+	REQUIRE(manager.replayAudioFeedStats()->framesLeftOut == 0);
+	CHECK(backend.replayAudio().notKept);
 }

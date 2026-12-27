@@ -342,6 +342,13 @@ have audio, by name. It starts at "None", and until you pick a source the dock s
 replay audio source is chosen in the on-air settings." You can change it at any time:
 the buffers keep running and keep what they hold.
 
+While the buffers run, a line below the list of sources says how much of that audio they
+hold, as "Replay audio: %1 s, %2 MB". The seconds go from the oldest audio to the newest,
+so a pause of the source in between counts too. The line ends in "with gaps" while some of
+the audio of that time was lost. If audio comes but none can be kept for 5 seconds, the dock
+says so too. The video is not affected, and the log says what happened once the buffers
+stop.
+
 If nothing comes from the source for 5 seconds while the buffers run, the dock says "No
 audio received from" and its name, until audio comes. That can be normal: a media source
 sends nothing while it is stopped or paused, for instance. A muted source does not cause
@@ -351,7 +358,7 @@ If the source you chose is no longer in OBS, Tapeloop takes the one with audio t
 the same name, as when you disable an audio device and enable it again. If there is none,
 it keeps the choice, the list shows it as "(not found)" and the dock says that no audio is
 received from it while the buffers run. On macOS the list is disabled and the dock shows
-neither message.
+none of this.
 
 ## Export
 

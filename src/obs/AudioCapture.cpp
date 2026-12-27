@@ -147,7 +147,7 @@ void AudioCapture::logLosses() noexcept
 	}
 }
 
-void AudioCapture::stop() noexcept
+AudioCounts AudioCapture::stop() noexcept
 {
 	leave();
 	if (thread_) {
@@ -156,8 +156,10 @@ void AudioCapture::stop() noexcept
 	}
 	setBuffersRunning(false);
 	logLosses();
+	const AudioCounts last = counts();
 	thread_.reset();
 	logged_ = {};
+	return last;
 }
 
 std::optional<AudioIntakeStats> AudioCapture::stats() const noexcept
@@ -174,6 +176,15 @@ std::optional<AudioFeedStats> AudioCapture::feedStats() const noexcept
 		return std::nullopt;
 	}
 	return thread_->feedStats();
+}
+
+AudioCounts AudioCapture::counts() const noexcept
+{
+	const AudioFeedStats fed = feedStats().value_or(AudioFeedStats{});
+	// What an encoder still held when it failed is in no other count.
+	return {.kept = fed.packets,
+		.dropped = lostPackets(),
+		.leftOut = fed.framesLeftOut + fed.refused + fed.encoderFailures};
 }
 
 bool AudioCapture::isOn(const obs_source_t *source) const noexcept

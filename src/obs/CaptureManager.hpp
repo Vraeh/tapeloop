@@ -208,6 +208,10 @@ public:
 	// Nothing for kNoAudioAfter while the buffers run, also when OBS does not have the source
 	// or its audio cannot be captured.
 	bool noReplayAudioReceived() const;
+	// Nothing kept for kNoAudioAfter while the buffers run, though audio came and was lost.
+	bool replayAudioNotKept() const;
+	// Whether any was lost while the buffers ran, in the time of what replayAudio() holds.
+	bool replayAudioHasGaps() const;
 
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer
@@ -330,6 +334,10 @@ private:
 		std::string uuid;
 		// Never before the buffers started.
 		Nanoseconds since{0};
+		// Of the losses since any was kept, the first and the last. On the OBS clock, which
+		// the sync offset does not move.
+		std::optional<Nanoseconds> lostSince;
+		Nanoseconds lostUntil{0};
 	};
 
 	// What a start found out about the source.
@@ -380,6 +388,7 @@ private:
 	// Whether the buffers run changes nothing in the capture, only whether audio is awaited.
 	void followReplayAudio();
 	void stopReplayAudio() noexcept;
+	void noteLostAudio(const AudioCounts &counts, Nanoseconds offset) noexcept;
 	// The settings and the wait for audio are left to followReplayAudio().
 	void followCreated(obs_source_t *source) noexcept;
 	static void handleCreate(void *data, calldata_t *params) noexcept;
@@ -421,6 +430,13 @@ private:
 	AudioCapture audio_;
 	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
+	// When losses were last looked for.
+	AudioCounts audioCounts_;
+	// Of the last source captured, which can be gone by now, at the last look.
+	Nanoseconds audioOffset_{0};
+	// On the clock of the times in replayAudio_, which have the sync offset. Goes with what
+	// that holds, which stays when the buffers stop.
+	std::optional<Nanoseconds> audioLastLost_;
 	// From preload() until load() or anything else says which source to capture.
 	std::optional<ReplayAudioSource> loadingAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
