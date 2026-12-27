@@ -10,6 +10,7 @@
 #include <util/base.h>
 #include <util/platform.h>
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -18,6 +19,29 @@
 #include <utility>
 
 namespace tapeloop::obs {
+namespace {
+
+Nanoseconds obsClock() noexcept
+{
+	return Nanoseconds(static_cast<int64_t>(os_gettime_ns()));
+}
+
+const char *describe(AudioEncodeStatus status) noexcept
+{
+	switch (status) {
+	case AudioEncodeStatus::Ok:
+		return "no error";
+	case AudioEncodeStatus::Unsupported:
+		return "format not supported";
+	case AudioEncodeStatus::OutOfMemory:
+		return "out of memory";
+	case AudioEncodeStatus::Failed:
+		return "encoding error";
+	}
+	return "unknown";
+}
+
+} // namespace
 
 AudioFormat mixFormat() noexcept
 {
@@ -45,6 +69,9 @@ void captureAudio(void *ring, obs_source_t *source, const audio_data *audio, boo
 
 void AudioCapture::follow(obs_source_t *source) noexcept
 {
+	if (!buffersRunning_ && thread_ && thread_->settled()) {
+		logLosses();
+	}
 	// One removed can still be found while something holds it.
 	if (source && obs_source_removed(source)) {
 		source = nullptr;
@@ -68,20 +95,69 @@ void AudioCapture::setBuffersRunning(bool running) noexcept
 	}
 	buffersRunning_ = running;
 	if (running) {
+		// Before the thread counts any of this run. What it has not counted yet of the last
+		// one is logged with this one's.
+		if (!thread_ || thread_->settled()) {
+			logLosses();
+		}
 		sourceLogged_ = false;
 		failureLogged_ = false;
 		lostBefore_ = lostPackets();
-	} else if (const uint64_t packets = lostPackets() - lostBefore_; packets != 0) {
+	} else {
+		lostInRun_ = lostInRun_.value_or(0) + lostPackets() - lostBefore_;
+	}
+	if (thread_) {
+		thread_->setOn(running, obsClock());
+	}
+}
+
+void AudioCapture::logLosses() noexcept
+{
+	if (!lostInRun_) {
+		return;
+	}
+	const uint64_t packets = *lostInRun_;
+	lostInRun_.reset();
+	if (packets != 0) {
 		blog(LOG_WARNING, "[tapeloop] The replay audio has gaps: %llu packets of it were dropped",
 		     static_cast<unsigned long long>(packets));
+	}
+	const AudioFeedStats stats = feedStats().value_or(AudioFeedStats{});
+	const uint64_t failures = stats.encoderFailures - logged_.encoderFailures;
+	const uint64_t refused = stats.refused - logged_.refused;
+	const uint64_t frames = stats.framesLeftOut - logged_.framesLeftOut;
+	logged_ = stats;
+	if (!thread_) {
+		return;
+	}
+	const Nanoseconds leftOut = framesToTime(frames, thread_->captured().format().sampleRate);
+	const double seconds = std::chrono::duration<double>(leftOut).count();
+	if (failures != 0 || refused != 0) {
+		blog(LOG_WARNING,
+		     "[tapeloop] %.1f s of the replay audio could not be kept: the encoder failed %llu times (%s), "
+		     "and %llu parts could not be stored",
+		     seconds, static_cast<unsigned long long>(failures),
+		     describe(failures != 0 ? stats.lastFailure : AudioEncodeStatus::Ok),
+		     static_cast<unsigned long long>(refused));
+	} else if (frames != 0 && packets == 0) {
+		// Dropped packets leave out frames too, which their own line has.
+		blog(LOG_WARNING,
+		     "[tapeloop] %.1f s of the replay audio could not be kept: the source sends it with too many gaps",
+		     seconds);
 	}
 }
 
 void AudioCapture::stop() noexcept
 {
 	leave();
+	if (thread_) {
+		// Before the log, which has all of the run then.
+		thread_->stop();
+	}
 	setBuffersRunning(false);
+	logLosses();
 	thread_.reset();
+	logged_ = {};
 }
 
 std::optional<AudioIntakeStats> AudioCapture::stats() const noexcept
@@ -90,6 +166,14 @@ std::optional<AudioIntakeStats> AudioCapture::stats() const noexcept
 		return std::nullopt;
 	}
 	return thread_->stats();
+}
+
+std::optional<AudioFeedStats> AudioCapture::feedStats() const noexcept
+{
+	if (!thread_) {
+		return std::nullopt;
+	}
+	return thread_->feedStats();
 }
 
 bool AudioCapture::isOn(const obs_source_t *source) const noexcept
@@ -110,7 +194,8 @@ bool AudioCapture::attach(obs_source_t *source) noexcept
 		if (!thread_) {
 			// The ring refuses a format that is not valid(). The mix keeps the one it has:
 			// OBS sets it before it loads its plugins, and changes it only by restarting.
-			thread_ = std::make_unique<AudioThread>(mixFormat());
+			thread_ = std::make_unique<AudioThread>(mixFormat(), encoders_(), kept_);
+			thread_->setOn(buffersRunning_, obsClock());
 		}
 	} catch (const std::exception &error) {
 		if (buffersRunning_ && !failureLogged_) {
@@ -127,8 +212,8 @@ bool AudioCapture::attach(obs_source_t *source) noexcept
 	attachment_ = std::move(attachment);
 	source_ = obs_source_get_weak_source(source);
 	sourceLogged_ = false;
-	thread_->ring().startSource();
-	obs_source_add_audio_capture_callback(source, captureAudio, &thread_->ring());
+	thread_->captured().startSource();
+	obs_source_add_audio_capture_callback(source, captureAudio, &thread_->captured());
 	return true;
 }
 
@@ -143,7 +228,8 @@ void AudioCapture::leave() noexcept
 		// lock.
 		const std::lock_guard lock(attachment_->mutex);
 		if (attachment_->source) {
-			obs_source_remove_audio_capture_callback(attachment_->source, captureAudio, &thread_->ring());
+			obs_source_remove_audio_capture_callback(attachment_->source, captureAudio,
+								 &thread_->captured());
 		}
 	}
 	// With a reference held the signal cannot come. Without one it is on its way or has come,

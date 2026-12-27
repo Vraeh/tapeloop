@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AacAudio.hpp"
 #include "AudioFeed.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -46,6 +47,7 @@ using tapeloop::obs::mixFormat;
 using tapeloop::test::AudioFeed;
 using tapeloop::test::collectionWithAudio;
 using tapeloop::test::IdleHost;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
 
@@ -574,7 +576,7 @@ TEST_CASE_METHOD(ProgramFixture, "audio after the buffers start is timed with al
 	const Program program;
 	ClickSource source("Mic", 0);
 	IdleHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(obs_source_get_uuid(source.source()), "Mic"));
 
 	// On a clock of its own, which runs fast.
@@ -604,7 +606,7 @@ TEST_CASE_METHOD(ProgramFixture, "audio is timed right only from the first packe
 	LateAudio::registerSource();
 	const Program program;
 	IdleHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	OBSDataAutoRelease collection = collectionWithAudio("4f8beeda-0000-4000-8000-000000000001", "Mic");
 	if (fromCreation) {
 		manager.preload(collection);
@@ -636,7 +638,7 @@ TEST_CASE_METHOD(ProgramFixture, "audio is timed right from a source that begins
 	LateAudio::registerSource();
 	const Program program;
 	IdleHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio("4f8beeda-0000-4000-8000-000000000001", "Mic"));
 	if (running) {
 		REQUIRE(manager.manualStart());

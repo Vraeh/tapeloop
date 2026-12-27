@@ -3,6 +3,7 @@
 
 #include "obs/CaptureManager.hpp"
 
+#include "core/AudioRing.hpp"
 #include "core/BufferBudget.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/FileIo.hpp"
@@ -20,6 +21,7 @@
 #include <util/platform.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -178,11 +180,13 @@ void logViewTrouble(obs_source_t *source, ViewTrouble trouble, ViewDoubt doubt, 
 
 } // namespace
 
-CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions)
+CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions,
+			       AudioCapture::EncoderFactory audioEncoders)
 	: host_(host),
 	  exporter_(std::move(mp4)),
 	  conditions_(std::move(conditions)),
-	  physicalMemory_(os_get_sys_total_size())
+	  physicalMemory_(os_get_sys_total_size()),
+	  audio_(replayAudio_, std::move(audioEncoders))
 {
 	if (!conditions_.room) {
 		conditions_.room = videoMemoryRoom;
@@ -330,6 +334,7 @@ void CaptureManager::poll()
 		}
 		entry->capture.settleByteNeed(now);
 	}
+	evictReplayAudio(now);
 
 	followOutputs();
 	followReplayAudio();
@@ -510,7 +515,8 @@ uint64_t CaptureManager::captureReplay()
 			reach = std::max(reach, source.buffer.get().window());
 		}
 	}
-	MomentCut cut = cutMoment(sources, now, reach);
+	// Whatever source is chosen by now, or none: what the ring holds was kept with this video.
+	MomentCut cut = cutMoment(sources, now, reach, &replayAudio_);
 	if (cut.moment.clips.empty()) {
 		return 0;
 	}
@@ -899,13 +905,40 @@ void CaptureManager::applyBudget()
 			needs.push_back(need);
 		}
 	}
-	const std::vector<size_t> shares = shareBudget(needs, memoryBudget());
+	const std::vector<size_t> shares = shareBudget(needs, budgetBesideAudio(memoryBudget(), replayAudioByteNeed()));
 	for (size_t i = 0; i < running.size(); ++i) {
 		running[i]->capture.limitBytes(shares[i]);
 		// The margin of a need is for a bitrate that runs over; a share without it still
 		// holds the length.
 		running[i]->budgetLimited = shares[i] < nominalReplayBytes(needs[i]);
 	}
+}
+
+size_t CaptureManager::replayAudioByteNeed() const
+{
+	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
+		return 0;
+	}
+	Nanoseconds longest{0};
+	for (const std::string &uuid : settings_.selectedSources()) {
+		// A buffer that runs keeps the length it started with.
+		const auto found = entries_.find(uuid);
+		const bool runs = found != entries_.end() && found->second->capture.byteNeed() != 0;
+		longest =
+			std::max(longest, runs ? found->second->capture.buffer()->window() : settings_.lengthFor(uuid));
+	}
+	return audioByteNeed(replayAudioBitrateKbps(mixFormat().channels), longest);
+}
+
+void CaptureManager::evictReplayAudio(Nanoseconds now)
+{
+	std::optional<Nanoseconds> oldest;
+	for (const auto &[uuid, entry] : entries_) {
+		if (const SourceBuffer *held = entry->capture.buffer()) {
+			oldest = earliestStart(std::array{oldest, held->oldestStart()});
+		}
+	}
+	replayAudio_.evict(oldest, now);
 }
 
 std::vector<KeyedBuffer> CaptureManager::keyedBuffers() const
@@ -977,7 +1010,7 @@ Vendor CaptureManager::renderVendor() const
 
 uint64_t CaptureManager::memoryNeeded() const
 {
-	uint64_t needed = 0;
+	uint64_t needed = nominalReplayBytes(replayAudioByteNeed());
 	std::optional<std::vector<EncoderInfo>> candidates;
 	for (const std::string &uuid : settings_.selectedSources()) {
 		const auto found = entries_.find(uuid);
@@ -1267,6 +1300,8 @@ void CaptureManager::releaseAll()
 		stop(uuid, *entry);
 	}
 	entries_.clear();
+	// Once the audio thread is gone, which had audio to add until then.
+	replayAudio_.clear();
 }
 
 void CaptureManager::followOutputs()

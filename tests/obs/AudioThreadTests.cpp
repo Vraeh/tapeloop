@@ -8,8 +8,10 @@
 #include "ObsFixture.hpp"
 
 #include "core/AudioIntake.hpp"
+#include "core/AudioRing.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/RawAudioRing.hpp"
+#include "decode/AacEncoder.hpp"
 #include "obs/AudioThread.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -20,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <optional>
 #include <span>
@@ -30,10 +33,11 @@
 using namespace std::chrono_literals;
 using tapeloop::AudioFormat;
 using tapeloop::AudioIntakeStats;
+using tapeloop::AudioRing;
 using tapeloop::CapturedAudio;
 using tapeloop::Nanoseconds;
 using tapeloop::RawAudioRing;
-using tapeloop::obs::AudioThread;
+using tapeloop::decode::AacEncoder;
 using tapeloop::test::waitFor;
 
 namespace {
@@ -41,10 +45,22 @@ namespace {
 constexpr AudioFormat kStereo{48000, 2, 2};
 constexpr uint32_t kFrames = 480;
 
+// Where the audio of the thread is kept, which goes after it.
+struct Kept {
+	AudioRing kept;
+};
+class AudioThread : public Kept, public tapeloop::obs::AudioThread {
+public:
+	explicit AudioThread(AudioFormat format)
+		: tapeloop::obs::AudioThread(format, std::make_unique<AacEncoder>(), kept)
+	{
+	}
+};
+
 // Stands in for the callback of a source whose packets of 10 ms follow each other.
 class Callback {
 public:
-	explicit Callback(AudioThread &thread) : ring_(thread.ring()) {}
+	explicit Callback(AudioThread &thread) : ring_(thread.captured()) {}
 
 	void deliver(bool withSamples = true) noexcept
 	{
@@ -101,7 +117,7 @@ TEST_CASE("Stopping the audio thread leaves nothing in the ring", "[obs][audio]"
 			callback.deliver();
 		}
 		thread.stop();
-		CHECK(thread.ring().front() == nullptr);
+		CHECK(thread.captured().front() == nullptr);
 		CHECK(thread.stats().packets == 5);
 		CHECK(thread.stats().frames == 5 * kFrames);
 	}

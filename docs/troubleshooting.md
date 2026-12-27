@@ -487,9 +487,18 @@ Log lines:
   that audio, and Tapeloop tries again every second without logging it again until they
   stop. If the message about no audio stays in the dock, send the log.
 - `[tapeloop] The replay audio has gaps: %llu packets of it were dropped`: the computer
-  was too busy to take all the audio in time. The line comes when the buffers stop, or the
-  capture ends before. Replays have no sound yet, so nothing is missing from them. If it
-  comes back, send the log.
+  was too busy to take all the audio in time. The line comes just after the buffers stop,
+  or when the capture ends. Replays have no sound yet, so you hear nothing missing from
+  them. If it comes back, send the log.
+- `[tapeloop] %.1f s of the replay audio could not be kept: the encoder failed %llu times
+  (%s), and %llu parts could not be stored`: the audio came, but some of it could not be
+  compressed or stored, and is left out. The video of the replays is not affected. If parts
+  could not be stored, or it says "out of memory", the computer was short of memory: close
+  other programs or set less memory for buffers. Otherwise, send the log. The line comes
+  just after the buffers stop, or when the capture ends.
+- `[tapeloop] %.1f s of the replay audio could not be kept: the source sends it with too
+  many gaps`: the audio of the source stops and starts more than ten times a second, and
+  Tapeloop leaves some of it out. Look at the device or the program the audio comes from.
 - `[tapeloop] OBS has no transition named %s, so the replay fades`: the transition
   you chose in the on-air settings is gone from OBS. The settings list it as "%1 (not
   found)".

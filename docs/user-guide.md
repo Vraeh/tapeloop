@@ -332,9 +332,9 @@ another.
 ## Replay audio
 
 Replays have no sound yet. You can already choose the source it will come from. This
-version listens to it from then on, to know when its audio plays in the program, and
-checks that some comes while the buffers run. It keeps none of it, and nothing you hear
-changes.
+version listens to it from then on, to know when its audio plays in the program. While the
+buffers run, it keeps that audio compressed in memory, beside the video of the same time,
+and checks that some comes. It saves none of it, and nothing you hear changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
@@ -395,8 +395,12 @@ moment of its video at first and, as the video leaves the buffers and has to be 
 from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. The
 buffers share the rest, so the dock can show less than you set, and says that the
 current replay takes part of it. The buffers always keep at least half of the memory you
-set. A replay that needs more than the other half still plays, and then the total goes
-over it.
+set, together with the replay audio. A replay that needs more than the other half still
+plays, and then the total goes over it.
+
+Once you choose a source in "Replay audio from", its audio takes part of that memory too:
+about 2 MB for each minute of the longest buffer length in stereo, and up to 6 MB in 7.1.
+The memory the dock says the sources need includes it.
 
 The total can also go over the memory you set while replays wait for a slow disk. The
 older ones take at most a quarter of that memory on top. The one being written, the

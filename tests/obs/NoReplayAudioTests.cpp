@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AacAudio.hpp"
 #include "AudioFeed.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -29,6 +30,7 @@ using tapeloop::Nanoseconds;
 using tapeloop::obs::CaptureManager;
 using tapeloop::test::AudioFeed;
 using tapeloop::test::IdleHost;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
@@ -66,7 +68,7 @@ void destroy(OBSSourceAutoRelease &source)
 // packets have.
 class Listener {
 public:
-	explicit Listener(const std::string &uuid = "") : manager_(host_, {}, computer_.conditions())
+	explicit Listener(const std::string &uuid = "") : manager_(host_, {}, computer_.conditions(), makeAacEncoder)
 	{
 		computer_.now = Nanoseconds(static_cast<int64_t>(os_gettime_ns()));
 		choose(uuid);
