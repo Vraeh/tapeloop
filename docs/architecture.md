@@ -15,17 +15,17 @@ The sources live in `src`, one folder per module:
 
 | Module | Folder | What it is | Depends on |
 |---|---|---|---|
-| core | `src/core` | Buffers, the replay library, the replay format, the store, export, the decode planner, the playhead, the encoder policy and the sequence state | The standard library and, in FileIo, the operating system's file and I/O priority calls |
+| core | `src/core` | Buffers, the replay library, the replay format, the store, export, the decode planner, the playhead, the encoder policy, the sequence state and the layout of the overlays | The standard library and, in FileIo, the operating system's file and I/O priority calls |
 | decode | `src/decode` | The FFmpeg decoder and the MP4 writer | core, FFmpeg |
-| obs | `src/obs` | The glue to libobs: captures, the replay source and its player, the composition on air, hotkeys, the frontend events | core, libobs, the interfaces of decode and ui |
+| obs | `src/obs` | The glue to libobs: captures, the replay source and its player, the composition on air, the overlay editor's preview, hotkeys, the frontend events | core, libobs, the interfaces of decode and ui |
 | ui | `src/ui` | The Qt dock and its dialogs | core, Qt |
 | plugin | `src/plugin-main.cpp` | The module entry | everything above |
 
 core, decode and obs build as static libraries (`tapeloop-core`, `tapeloop-decode` and
-`tapeloop-obs`). The plugin target compiles `src/plugin-main.cpp`, the ui sources and
-`src/obs/FrontendBridge.cpp` itself, and links the three libraries. FrontendBridge is
-the one obs file that needs the frontend API, which is why it is not in
-`tapeloop-obs`.
+`tapeloop-obs`). The plugin target compiles `src/plugin-main.cpp`, the ui sources,
+`src/obs/FrontendBridge.cpp` and `src/obs/PreviewDisplay.cpp` itself, and links the
+three libraries. FrontendBridge needs the frontend API and PreviewDisplay is a Qt widget,
+which is why they are not in `tapeloop-obs`.
 
 The rules between them:
 
@@ -36,13 +36,16 @@ The rules between them:
 - `tapeloop-obs` uses decode only through its header-only interfaces,
   `decode/Picture.hpp` and `decode/PictureDecoder.hpp`. The plugin entry creates the
   FFmpeg decoder and FrontendBridge the MP4 writer.
-- ui never includes libobs. It reaches OBS through two interfaces it declares,
-  `ui::DockBackend` and `ui::PictureSurface`, which obs implements
-  (`ManagerDockBackend` and `SourceDisplay`) and the dock tests replace.
+- ui never includes libobs. It reaches OBS through three interfaces it declares,
+  `ui::DockBackend`, `ui::PictureSurface` and `ui::OverlayView`, which obs implements
+  (`ManagerDockBackend`, `SourceDisplay` and `PreviewDisplay`) and the dock tests
+  replace.
 
-`obs_module_load` registers the capture output and the replay source type, creates the
-FrontendBridge and adds the dock. The FrontendBridge owns the CaptureManager, the
-SequencePlayer and the hotkeys, and answers OBS's frontend events.
+`obs_module_load` registers the capture output and three source types: the replay
+source, the Tapeloop Replay View and the private source that draws an overlay below full
+opacity. It then creates the FrontendBridge and adds the dock. The FrontendBridge owns
+the CaptureManager, the SequencePlayer and the hotkeys, and answers OBS's frontend
+events.
 
 No exception crosses into libobs. Every callback the plugin registers is `noexcept`
 and catches what it calls, and the module exports, which `obs-module.h` declares
@@ -62,7 +65,7 @@ OBS's main thread, where Qt runs. Almost everything that changes state runs here
 - every call into CaptureManager, which owns the captures, the buffers' lifecycle, the
   replay library, the store and the exporter;
 - SequencePlayer and AirComposition, which own the replay source, the private
-  transitions, the intro and outro, and the output channel;
+  transitions, the intro and outro, the scene with the overlays, and the output channel;
 - the frontend events, the save callback and the hotkey actions.
 
 ReplayLibrary is not thread-safe and is only touched here. Work reaches the UI thread
@@ -85,7 +88,11 @@ on it:
 - the replay source's `video_tick` and `video_render`, which call the player's
   `tick()` and `render()` and draw the picture with the plugin's own effect,
   converting it to RGB;
-- the dock's player picture, an `obs_display` that draws the replay source;
+- the `video_render` of a Tapeloop Replay View, which draws the replay source while it
+  is on air, and that of an overlay below full opacity, which draws the overlay's source
+  into a texture and then the texture at the opacity;
+- the dock's player picture, an `obs_display` that draws the replay source, and the
+  overlay editor's preview, another that draws the overlays being edited;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
   removed sources, collects the store's results and lets the library forget what the
@@ -179,6 +186,13 @@ handlers only note what they saw, under a mutex, and the composition queues a ta
 the UI thread for it from the graphics thread. The handlers make no libobs call while
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
+
+The handlers of OBS's own `source_remove` signal queue tasks themselves. When a scene is
+removed, a task on the UI thread looks whether it is the one on air. For any source, a
+task on OBS's destroy queue takes the overlays of removed sources out of the scene that
+holds them. OBS can raise the signal with its list of sources locked, while a draw that
+has that scene's lock and the graphics waits for the list, so the handler waits for
+neither.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -370,10 +384,10 @@ start.
 
 ## On air
 
-A replay goes on air over the program, on output channel 32, without touching the
-user's scenes. Channels draw in order over the program on channel 0. The frontend
-keeps channels 1 to 6 for its audio devices, and the downstream keyer plugin starts at
-7.
+A replay goes on air over the program, on the output channel the settings give, 32 by
+default, without touching the user's scenes. Channels draw in order over the program on
+channel 0. The frontend keeps channels 1 to 6 for its audio devices, and the downstream
+keyer plugin starts at 7.
 
 SequencePlayer owns a private replay source and plays one replay through it. Its order
 comes from ReplayPlayerState in core: the intro if there is one, then every shown
@@ -403,6 +417,20 @@ read ended and queues a UI task, which takes the result only if the replay is st
 current one. With another replay on air, from its intro to the end of the way back, the
 result waits and the clip loaded stays.
 
+The part with the replay is a private scene, which Composition builds: the replay source
+fitted to the canvas and the overlays above it, each a scene item placed by the layout
+in core. An overlay below full opacity is in it through a private source that draws it,
+since a scene item has no opacity. With a replay scene chosen, that scene of the user's
+is the part instead, and the replay shows in it where it holds a Tapeloop Replay View. A
+view draws nothing while no replay is on air, nor in the intro and the outro. If the
+scene is not there, the private one goes on air. The overlays and the scene are looked
+up when they are set and before each replay, never while a part or the way back is on
+the channel, so a change made on air shows from the next replay.
+
+The overlay editor works on a copy of the overlays, and its preview draws them with a
+Composition of its own, over a placeholder for the replay. What it edits reaches the one
+on air only when the user applies it.
+
 AirComposition puts the parts on the channel. The first part enters through the
 "Going on air" transition when nothing was on air, each later part cuts from the one
 before, and the way back to live goes through the "Back to live" transition. The
@@ -415,6 +443,7 @@ the source is made again for the next replay, since OBS opens a file only when i
 is made. One still opening, or that opened too late, is kept: made again, it would start
 over each time. The store looks for its file again too, so one deleted since counts as
 missing. If another source takes the channel, the composition leaves it and goes off air.
+It also does when the scene of the user's that is on air is removed.
 
 What the sequence answers, all on the UI thread:
 
@@ -422,7 +451,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown and the on-air settings go back to their defaults, which stay unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops and its buffer goes, and the order of the sources, which of them are shown, the on-air settings and the overlays go back to their defaults, which stay unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
@@ -439,10 +468,10 @@ profile change loads the bindings again.
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
 | Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
-| Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
+| Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the overlay layout, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
-| libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
-| Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
+| libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the overlays and their preview, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
+| Dock tests | `tests/ui` | The dock, its dialogs, the overlay editor and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests) gives the commands for the core presets,
