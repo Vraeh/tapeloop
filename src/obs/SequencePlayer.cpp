@@ -84,6 +84,14 @@ std::vector<ReplaySource> playableOf(const ReplayIndex &index)
 	return playable;
 }
 
+// Whether playing that clip starts it over, as it stands on its last frame. Until OBS ticks,
+// the player's state can still be of the clip loaded before it.
+bool startsOver(const ReplayPlayer &player, uint64_t clip) noexcept
+{
+	const PlayerState state = player.state();
+	return state.clip == clip && state.position >= state.end;
+}
+
 } // namespace
 
 SequencePlayer::SequencePlayer(const ReplayLibrary &library, ReplayStore &store)
@@ -228,9 +236,8 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		state_.setRate(cuedRate);
 		// One on its last frame is loaded again, since it starts over: kept, it would show
 		// that picture on air until its first one is decoded, and a scrub held there would
-		// run through it. The state can still be of the clip loaded before it.
-		const PlayerState cue = player_->state();
-		if (cue.clip != clip_ || cue.position < cue.end) {
+		// run through it.
+		if (!startsOver(*player_, clip_)) {
 			carriedClip_ = clip_;
 			carriedSource_ = std::move(cuedSource_);
 			// It goes on from here once its source is on air, after the intro if there is one.
@@ -333,7 +340,11 @@ void SequencePlayer::follow()
 		token_ = token;
 		const AirPhase phase = state_.phase();
 		if (phase == AirPhase::Source) {
-			if (carriedClip_ != 0 && state_.source() == carriedSource_) {
+			// A scrub held at the press goes on under the intro, and can have brought the
+			// cue to its last frame since putOnAir() looked. Without an intro that look was
+			// made just now.
+			const bool spent = air_.shown() == AirPhase::Intro && startsOver(*player_, carriedClip_);
+			if (carriedClip_ != 0 && state_.source() == carriedSource_ && !spent) {
 				clip_ = carriedClip_;
 				player_->setRate(state_.rate());
 				player_->play();

@@ -181,8 +181,8 @@ or "paused", the speed and the position in seconds), and these buttons: "<< Hold
   quarter of a second and reaches 4x after a second and a half, and stops when
   released. With more than one scrub button or hotkey held, it goes the way of the last
   one pressed that is still held, and stops when none is. It also stops when the player
-  goes on to another source or replay, when the replay goes on air with the player on the
-  last frame, or when the replay goes off air.
+  goes on to another source or replay, when the replay goes on air or its intro ends with
+  the player on the last frame, or when the replay goes off air.
 
 Off air the player shows the selected replay cued on its first shown source, and
 the controls work on it, so you can find the moment before going on air. The replay

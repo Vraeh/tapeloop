@@ -1202,6 +1202,95 @@ struct ColorSetup {
 	const HeldRead slow{manifest};
 };
 
+// A cue of 60 pictures, of which the player keeps about half, so that the first is decoded
+// again once the last is on screen.
+struct CueSetup {
+	explicit CueSetup(bool intro)
+	{
+		constexpr size_t kMiB = size_t{1} << 20;
+		registerReplaySource([this](bool) { return std::make_unique<ColorDecoder>(gate, 4 * kMiB); },
+				     tapeloop::obs::PlayerMemory{{0, 8192 * kMiB}, tapeloop::FrameMemory::System});
+		sequence.emplace(library, store);
+		REQUIRE(sequence->player());
+		if (intro) {
+			AirSettings air;
+			air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
+			setAir(*sequence, air);
+			setSize(sequence->air().partSource(AirPhase::Intro));
+		}
+		sequence->setDecodedCache(128);
+		sequence->cueCurrent();
+		REQUIRE(cuedOn(*sequence, captured.id(), "a"));
+		cued = player().state().clip;
+	}
+
+	~CueSetup()
+	{
+		gate.open();
+		sequence.reset();
+		obs_wait_for_destroy_queue();
+	}
+
+	CueSetup(const CueSetup &) = delete;
+	CueSetup &operator=(const CueSetup &) = delete;
+	CueSetup(CueSetup &&) = delete;
+	CueSetup &operator=(CueSetup &&) = delete;
+
+	tapeloop::obs::ReplayPlayer &player() const { return *sequence->player(); }
+
+	bool untilDrawn(size_t frame) const
+	{
+		return runUntil([&] {
+			drawOffAir(sequence->source());
+			return player().state().drawn == frame;
+		});
+	}
+
+	// From the first frame, with each picture on the way decoded.
+	void stepTo(size_t last) const
+	{
+		for (size_t frame = 1; frame <= last; ++frame) {
+			player().step(1);
+			REQUIRE(untilDrawn(frame));
+		}
+	}
+
+	// With the source on air and the gate closed: nothing is drawn of it since that pass, and
+	// once the gate opens it plays from its first frame to its end.
+	void checkStartsOver(PassWatch &passes, size_t since)
+	{
+		REQUIRE(playing(*sequence) == "a");
+		CHECK(player().state().clip > cued);
+		CHECK_FALSE(player().state().scrubbing);
+		CHECK(player().state().rate == 1000);
+		waitForPasses(5);
+		const std::string drawn = passes.drawn().substr(since);
+		const std::optional<size_t> frame = player().state().drawn;
+		CAPTURE(drawn, frame.value_or(0));
+		CHECK_FALSE(frame);
+		CHECK(drawn.find('1') == std::string::npos);
+		CHECK(drawn.back() == '-');
+		gate.open();
+		CHECK(passes.untilDrawn('1'));
+		// A key let go of only now changes nothing.
+		player().releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		waitForPasses(2);
+		CHECK(player().state().playing);
+		CHECK(runUntil([&] { return sequence->state().phase() == AirPhase::Live; }));
+	}
+
+	static constexpr size_t kLastFrame = 59;
+
+	DecodeGate gate;
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	ReplayStore store;
+	const Captured captured{library, {"a"}, 12};
+	std::optional<SequencePlayer> sequence;
+	uint64_t cued = 0;
+};
+
 // OBS's program: its transition on channel 0, showing a scene.
 struct ProgramSetup : EventSetup {
 	ProgramSetup()
@@ -5781,111 +5870,106 @@ TEST_CASE_METHOD(ObsFixture, "a cue stepped to its last frame plays on air from 
 
 TEST_CASE_METHOD(ObsFixture, "a cue left on its last frame never shows that picture on air", "[obs][sequence][cue]")
 {
-	constexpr size_t kMiB = size_t{1} << 20;
-	DecodeGate gate;
-	// The player keeps about half of the clip's pictures, so the first is decoded again.
-	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate, 4 * kMiB); },
-			     tapeloop::obs::PlayerMemory{{0, 8192 * kMiB}, tapeloop::FrameMemory::System});
-	const UiTasks ui;
-	const TempDirectory folder;
-	ReplayLibrary library;
-	const Captured captured(library, {"a"}, 12);
-	ReplayStore store;
-	std::optional<SequencePlayer> sequence(std::in_place, library, store);
-	REQUIRE(sequence->player());
-	tapeloop::obs::ReplayPlayer &player = *sequence->player();
 	const bool intro = GENERATE(false, true);
-	if (intro) {
-		AirSettings air;
-		air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
-		setAir(*sequence, air);
-		setSize(sequence->air().partSource(AirPhase::Intro));
-	}
-	sequence->setDecodedCache(128);
-	sequence->cueCurrent();
-	REQUIRE(cuedOn(*sequence, captured.id(), "a"));
-	const uint64_t cued = player.state().clip;
-	bool held = false;
+	CueSetup setup(intro);
+	tapeloop::obs::ReplayPlayer &player = setup.player();
 	SECTION("played to its end")
 	{
 		player.play();
-		REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.ended; }));
+		REQUIRE(playerUntil(*setup.sequence, [](const PlayerState &state) { return state.ended; }));
 	}
 	SECTION("stepped there")
 	{
-		// Each picture on the way is decoded, which takes the first one out of the cache.
-		for (size_t frame = 1; frame < 60; ++frame) {
-			player.step(1);
-			REQUIRE(runUntil([&] {
-				drawOffAir(sequence->source());
-				return player.state().drawn == frame;
-			}));
-		}
+		setup.stepTo(CueSetup::kLastFrame);
 	}
 	SECTION("dragged there, to play in reverse")
 	{
 		player.setRate(-1000);
-		player.seekFromStart(60s, cued);
+		player.seekFromStart(60s, setup.cued);
 	}
 	SECTION("scrubbed there, with the scrub still held")
 	{
-		held = true;
 		player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
 	}
-	REQUIRE(runUntil([&] {
-		drawOffAir(sequence->source());
-		const PlayerState state = player.state();
-		return state.drawn && *state.drawn + 1 == state.frames;
-	}));
+	REQUIRE(setup.untilDrawn(CueSetup::kLastFrame));
 
-	std::optional<PassWatch> passes(std::in_place, *sequence);
-	gate.close(0);
+	PassWatch passes(*setup.sequence);
+	setup.gate.close(0);
 	size_t before = 0;
 	{
 		const TicksHeld ticks;
-		before = passes->drawn().size();
-		REQUIRE(sequence->putOnAir(captured.id()));
+		before = passes.drawn().size();
+		REQUIRE(setup.sequence->putOnAir(setup.captured.id()));
 	}
 	if (intro) {
-		REQUIRE(passes->untilDrawn('i'));
-		REQUIRE(sequence->state().phase() == AirPhase::Intro);
+		REQUIRE(passes.untilDrawn('i'));
+		REQUIRE(setup.sequence->state().phase() == AirPhase::Intro);
 		const PlayerState waiting = player.state();
-		CHECK(waiting.clip > cued);
+		CHECK(waiting.clip > setup.cued);
 		CHECK(waiting.frame == 0);
 		CHECK_FALSE(waiting.playing);
 		CHECK_FALSE(waiting.scrubbing);
 		const TicksHeld ticks;
-		sequence->skip();
+		setup.sequence->skip();
 	}
-	REQUIRE(playing(*sequence) == "a");
-	CHECK_FALSE(player.state().scrubbing);
-	CHECK(player.state().rate == 1000);
-	waitForPasses(5);
-	const std::string drawn = passes->drawn().substr(before);
-	const std::optional<size_t> frame = player.state().drawn;
-	CAPTURE(drawn, frame.value_or(0));
-	CHECK_FALSE(frame);
-	CHECK(drawn.find('1') == std::string::npos);
-	CHECK(drawn.back() == '-');
-	gate.open();
-	CHECK(passes->untilDrawn('1'));
-	if (held) {
-		// The key is let go of only now, and that changes nothing.
-		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
-		waitForPasses(2);
-		CHECK(player.state().playing);
-	}
-	CHECK(runUntil([&] { return sequence->state().phase() == AirPhase::Live; }));
+	setup.checkStartsOver(passes, before);
+}
 
-	passes.reset();
-	sequence.reset();
-	obs_wait_for_destroy_queue();
+TEST_CASE_METHOD(ObsFixture, "a cue that comes to its last frame under the intro never shows it on air",
+		 "[obs][sequence][cue]")
+{
+	CueSetup setup(true);
+	tapeloop::obs::ReplayPlayer &player = setup.player();
+	bool letGo = false;
+	bool stepped = false;
+	SECTION("scrubbed there, with the scrub still held") {}
+	SECTION("scrubbed there, with the scrub let go of")
+	{
+		letGo = true;
+	}
+	SECTION("stepped there in the frame of the press")
+	{
+		stepped = true;
+	}
+	setup.stepTo(stepped ? CueSetup::kLastFrame - 1 : 40);
+	{
+		const TicksHeld ticks;
+		if (stepped) {
+			player.step(1);
+		} else {
+			player.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		}
+		REQUIRE(setup.sequence->putOnAir(setup.captured.id()));
+	}
+	REQUIRE(setup.untilDrawn(CueSetup::kLastFrame));
+	REQUIRE(setup.sequence->state().phase() == AirPhase::Intro);
+	CHECK(player.state().clip == setup.cued);
+	if (letGo) {
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		REQUIRE(playerUntil(*setup.sequence, [](const PlayerState &state) { return !state.scrubbing; }));
+	}
+
+	PassWatch passes(*setup.sequence);
+	setup.gate.close(0);
+	size_t before = 0;
+	{
+		const TicksHeld ticks;
+		before = passes.drawn().size();
+		setup.sequence->skip();
+	}
+	setup.checkStartsOver(passes, before);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a cue short of its last frame goes on air with the scrub held on it",
 		 "[obs][sequence][cue]")
 {
+	const bool intro = GENERATE(false, true);
 	AirSetup setup;
+	if (intro) {
+		AirSettings air;
+		air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 60000ms};
+		setAir(*setup.sequence, air);
+	}
 	setup.sequence->cueCurrent();
 	REQUIRE(cuedOn(*setup.sequence, setup.captured.id(), "a"));
 	tapeloop::obs::ReplayPlayer &player = *setup.sequence->player();
@@ -5896,6 +5980,11 @@ TEST_CASE_METHOD(ObsFixture, "a cue short of its last frame goes on air with the
 			    [](const PlayerState &state) { return state.scrubbing && state.frame < 500; }));
 
 	setup.putOnAir();
+	if (intro) {
+		REQUIRE(setup.phase() == AirPhase::Intro);
+		waitForPasses(5);
+		setup.sequence->skip();
+	}
 	REQUIRE(playerUntil(*setup.sequence, [](const PlayerState &state) { return state.playing; }));
 	CHECK(player.state().clip == cued);
 	CHECK(player.state().scrubbing);

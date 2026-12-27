@@ -390,7 +390,10 @@ The replay source holds one clip at a time, and going on to the next source load
 next clip. The picture on screen stays until that one has its first, however long its
 footage takes to read and decode, and goes at once with the replay. The intro gives way
 to a picture as well, since the first source is loaded as the intro starts, or again when
-the user changes which one is first, and waits paused until the intro is over.
+the user changes which one is first, and waits paused until the intro is over. The
+exception is a cued source that comes to its last frame after the press, with a scrub
+still held for one: it is loaded again when the intro ends, and the program shows until
+it has a picture.
 
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the

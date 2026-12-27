@@ -93,7 +93,8 @@ public:
 	// its outro. Only the library's current replay is read ahead: another one plays while its
 	// index is in memory. One that could not be read is read again for the next time it is
 	// asked for. The replay cued goes on from where the playhead of its first source stands,
-	// forward at the speed it has.
+	// or from its first frame with no scrub held when it stands on the last, forward at the
+	// speed it has.
 	bool putOnAir(uint64_t replay);
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
@@ -241,19 +242,17 @@ private:
 	LoadedClip loaded_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
-	// The clip kept for the first source through the intro: the cued one, when the replay
-	// put on air was cued and shows that source first, or one loaded for it.
+	// The clip kept for the first source through the intro: the cued one, when it is of that
+	// source and not on its last frame, or one loaded for it.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
 	// Whether a source of the replay on air has had its clip.
 	bool anyLoaded_ = false;
-	// Set while a source plays, so that the graphics thread looks for its end only then: the
-	// end of a cue moves nothing on. Set after the clip is told to play, never before: a cue
-	// that came to its end on its way on air is still there for the next tick to see, but
-	// plays again by the pass that hands that end over, so the UI thread ignores it. Relaxed
-	// is enough: the flag only gates a look at the player's state, which the player's own
-	// lock orders. A stale value costs a tick's delay, or an end that the UI thread checks
-	// again and ignores.
+	// Set while a source plays, for the graphics thread to look for its end, and only after
+	// the clip is told to play: a cue that came to its end on its way on air still says so at
+	// the next tick, but plays again by the pass that hands that end over, so onEnded()
+	// ignores it. Relaxed is enough: the flag only gates a look at the player's state, which
+	// the player's own lock orders.
 	std::atomic<bool> watching_{false};
 	// The graphics thread only: the clip and end it saw last, and how many reads the store
 	// had done.
