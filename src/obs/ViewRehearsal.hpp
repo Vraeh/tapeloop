@@ -7,17 +7,17 @@
 
 namespace tapeloop::obs {
 
-// The view a capture is about to create.
 struct ViewPlan {
 	FrameSize source;
 	FrameSize output;
-	// The encoder tried first takes OBS's textures, for which libobs makes a queue of them.
+	// The encoder tried first takes OBS's textures, for which libobs makes a queue of
+	// them.
 	bool encoderTextures = false;
 };
 
 // Creates the textures libobs would create for this view and its encoder, all of them at
-// once, and lets go of them. False when one could not be created. Unlike a view that
-// fails, this loses no memory and starts no thread. Enters the graphics context itself.
+// once, and lets go of them. Unlike a view that fails, this loses no memory and starts no
+// thread. Enters the graphics context itself.
 bool rehearseView(const ViewPlan &view) noexcept;
 
 } // namespace tapeloop::obs

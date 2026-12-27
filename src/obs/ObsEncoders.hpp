@@ -11,14 +11,13 @@
 
 namespace tapeloop::obs {
 
-// Every registered video encoder type, as the encoder policy sees it.
 std::vector<EncoderInfo> registeredVideoEncoders();
 
-// The vendor of the adapter OBS renders on. Enters the graphics context, so it must not
-// be called from a render callback or with the context already entered.
+// Enters the graphics context, so it must not be called from a render callback or with
+// the context already entered.
 Vendor renderAdapterVendor();
 
-// The settings in the obs_data form encoders read. The caller owns the result.
+// The caller owns the result.
 obs_data_t *createEncoderSettings(const EncoderSettings &settings);
 
 } // namespace tapeloop::obs

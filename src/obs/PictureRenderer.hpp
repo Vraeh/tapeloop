@@ -14,11 +14,10 @@
 
 namespace tapeloop::obs {
 
-// Draws decoded pictures with OBS. A picture in memory is copied into textures of the
-// renderer's own, reused while the size and layout stay the same, and converted to RGB
-// by an effect of the plugin's own while it is drawn. Everything here, destruction
-// included, runs inside the graphics context, on whichever thread entered it: OBS's
-// graphics thread, or a thread another plugin draws the replay source on.
+// Copies a picture in memory into textures of its own, and converts it to RGB while
+// drawing. Everything here, destruction included, runs inside the graphics context, on
+// whichever thread entered it: OBS's graphics thread, or a thread another plugin draws
+// the replay source on.
 class PictureRenderer {
 public:
 	PictureRenderer() = default;
@@ -29,19 +28,17 @@ public:
 	PictureRenderer(PictureRenderer &&) = delete;
 	PictureRenderer &operator=(PictureRenderer &&) = delete;
 
-	// Copies a picture in memory; the picture can be released once this returns. False
-	// for a picture on the GPU, or when the effect or a texture cannot be created, which
-	// leaves nothing to draw.
+	// The picture can be released once this returns. A failure leaves nothing to
+	// draw.
 	bool upload(const decode::Picture &picture) noexcept;
-	// Draws the last picture uploaded, scaled to width by height at the origin of the
-	// current matrix. False when there is none.
+	// At the origin of the current matrix. False when there is no picture.
 	bool draw(uint32_t width, uint32_t height) noexcept;
-	// Draws NV12 planes held elsewhere, such as the textures of SharedPictures, with the
-	// colors of picture, whose planes are not read. False when the effect cannot be made.
+	// For planes held elsewhere, such as the textures of SharedPictures. The planes
+	// of colors are not read.
 	bool drawNv12(gs_texture_t *luma, gs_texture_t *chroma, const decode::Picture &colors, uint32_t width,
 		      uint32_t height) noexcept;
 	bool hasPicture() const noexcept { return ready_; }
-	// Lets go of the picture and every texture; the next upload makes them again.
+	// Also frees the textures.
 	void clear() noexcept;
 
 private:
@@ -52,7 +49,7 @@ private:
 			uint32_t width, uint32_t height) noexcept;
 
 	gs_effect_t *effect_ = nullptr;
-	// The effect's parameters, looked up once when it is made.
+	// Looked up once, when the effect is made.
 	struct Params {
 		gs_eparam_t *luma = nullptr;
 		gs_eparam_t *chroma = nullptr;
@@ -67,7 +64,7 @@ private:
 	uint32_t width_ = 0;
 	uint32_t height_ = 0;
 	decode::Picture colors_;
-	// The rows of the YUV to RGB matrix, and the range the YUV values are clamped to.
+	// Rows of the YUV to RGB matrix, and the range the YUV values are clamped to.
 	std::array<vec4, 3> toRgb_{};
 	vec3 rangeMin_{};
 	vec3 rangeMax_{};

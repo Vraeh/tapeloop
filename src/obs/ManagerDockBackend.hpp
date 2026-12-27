@@ -9,13 +9,9 @@
 
 namespace tapeloop::obs {
 
-// The dock's view of the capture manager and the sequence player: the video inputs of the
-// scene collection with their selection and capture state, and the sources of the current
-// replay that OBS does not have, in the order of the sequence and then, for those it does
-// not list yet, by name regardless of case. Every edit of the list is saved with the
-// settings, which leave out what OBS does not have: a missing source's place and Shown last
-// until OBS closes or the scene collection changes. Without a sequence player every source
-// is shown, they stay sorted by name and neither changes, and no missing source is listed.
+// The sources come in the order of the sequence and then, for those it does not list yet,
+// by name. The settings leave out what OBS does not have, so a missing source's place and
+// Shown last until OBS closes or the scene collection changes.
 class ManagerDockBackend : public ui::DockBackend {
 public:
 	explicit ManagerDockBackend(CaptureManager &manager, SequencePlayer *sequence = nullptr)
@@ -36,7 +32,6 @@ public:
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }
 	bool toggleRunning() override { return manager_.running() ? manager_.manualStop() : manager_.manualStart(); }
-	// The cue follows the replay captured or picked.
 	uint64_t captureReplay() override;
 	std::vector<ui::DockReplay> replays(const std::string &tag = {}) const override;
 	std::vector<std::string> replayTags() const override;
@@ -79,10 +74,10 @@ public:
 	void log(const std::string &message) override;
 
 private:
-	// Adds the listed sources the sequence does not have yet after its own, in the order
-	// listed, which is where sources() puts them.
+	// Adds the ones the sequence does not have after its own, in the order listed,
+	// which is where sources() puts them.
 	void enlist(const std::vector<ui::DockSource> &listed);
-	// Hands the sequence's list to the manager, which saves it with the settings.
+	// The manager saves the list with the settings.
 	void keepSequence();
 
 	CaptureManager &manager_;

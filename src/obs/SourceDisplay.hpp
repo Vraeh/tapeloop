@@ -9,11 +9,9 @@
 
 namespace tapeloop::obs {
 
-// Draws a source into a window of the UI through an obs_display of its own: once per
-// frame on the graphics thread while enabled, scaled to fit with black bars, and nothing
-// that shows while the source has no size. It holds the source weakly, so it draws
-// nothing once the source is gone. Not on Wayland, where a window id is not enough to
-// draw into.
+// Draws once per frame on the graphics thread while enabled. It holds the source weakly,
+// so it draws nothing once the source is gone. Not on Wayland, where a window id is not
+// enough to draw into.
 class SourceDisplay final : public ui::PictureSurface {
 public:
 	explicit SourceDisplay(obs_source_t *source);

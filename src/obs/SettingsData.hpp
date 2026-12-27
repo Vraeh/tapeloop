@@ -9,11 +9,10 @@
 
 namespace tapeloop::obs {
 
-// The obs_data form of the saved settings, stored under kSettingsKey in the scene
-// collection. Optional fields are left out when not set.
+// In the scene collection's data.
 inline constexpr const char *kSettingsKey = "tapeloop";
 
-// The caller owns the result.
+// The caller owns the result. Optional fields are left out when not set.
 obs_data_t *createSettingsData(const SavedSettings &saved);
 SavedSettings readSettingsData(obs_data_t *data);
 

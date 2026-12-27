@@ -8,11 +8,9 @@
 
 namespace tapeloop::obs {
 
-// Gives a hotkey registered with obs_hotkey_register_frontend the bindings a profile
-// holds for it, none when it holds none. OBS's settings write the bindings of every such
-// hotkey into the profile, section Hotkeys, under the hotkey's name, as JSON with the
-// bindings under "bindings"; the frontend reads back only its own, when it starts and
-// when the profile changes. UI thread.
+// OBS's settings write the bindings of every frontend hotkey into the profile, section
+// Hotkeys, as JSON with the bindings under "bindings", but the frontend reads back only
+// its own. Without an entry there the hotkey is left with no bindings. UI thread.
 void loadProfileHotkey(obs_hotkey_id id, const char *name, config_t *profile) noexcept;
 
 } // namespace tapeloop::obs

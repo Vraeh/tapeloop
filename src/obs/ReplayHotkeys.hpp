@@ -40,15 +40,13 @@ enum class HotkeyAction {
 
 inline constexpr size_t kHotkeyActions = 16;
 
-// Tapeloop's hotkeys, registered as the frontend's own, so that OBS's settings list them
-// and write their bindings into the profile. Every press, and the release of a scrub,
-// goes to the handler on a later pass of the UI thread, never while libobs is calling the
-// hotkey, in the order they came, unless the hotkeys are gone by then. A scrub key's
-// press goes only with room for its release. Created and destroyed on the UI thread.
+// Registered as the frontend's own, so that OBS's settings list them and write their
+// bindings into the profile. The handler runs on a later pass of the UI thread, never
+// while libobs is calling the hotkey, in the order of the presses. Only the scrub keys
+// send their release. Created and destroyed on the UI thread.
 class ReplayHotkeys {
 public:
 	using Handler = std::function<void(HotkeyAction action, bool pressed)>;
-	// text gives the description of a locale key.
 	ReplayHotkeys(Handler handler, const char *(*text)(const char *key));
 	~ReplayHotkeys();
 
@@ -57,10 +55,9 @@ public:
 	ReplayHotkeys(ReplayHotkeys &&) = delete;
 	ReplayHotkeys &operator=(ReplayHotkeys &&) = delete;
 
-	// The bindings the profile holds for each.
 	void load(config_t *profile) noexcept;
 	obs_hotkey_id id(HotkeyAction action) const noexcept;
-	// The name the profile keeps its bindings under, and the locale key of its description.
+	// The name the profile keeps its bindings under.
 	static const char *name(HotkeyAction action) noexcept;
 	static const char *textKey(HotkeyAction action) noexcept;
 
@@ -69,8 +66,9 @@ private:
 	struct Binding {
 		ReplayHotkeys *owner = nullptr;
 		HotkeyAction action = HotkeyAction::CaptureReplay;
-		// The release of a scrub key, made with its press so that the release is never
-		// lost for want of memory. Only handle() touches it, under libobs's hotkey lock.
+		// The release of a scrub key, made with its press so that it is never
+		// lost for want of memory. Only handle() touches it, under libobs's
+		// hotkey lock.
 		std::unique_ptr<Task> release;
 	};
 
@@ -84,21 +82,15 @@ private:
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
 
-// What each hotkey does: the buffers and the replay list through the manager, the replay
-// on air through the sequence. The controls of the player act while a source is on air,
-// and off air on the replay cued. Newer and older move the replay that goes on air next
-// through every replay that is not damaged, newest first, and the cue with it, as does a
-// capture. The scrub keys hold a scrub as runScrub() does. None of them does anything
-// while the sequence is closed. UI thread.
+// The controls of the player act on the replay on air, or off air on the one cued.
+// Nothing while the sequence is closed. UI thread.
 void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, SequencePlayer &sequence);
 
-// A press holds a scrub one way for the holder, on the player the controls act on, and
-// its release lets go of that hold only: the scrub goes on while another input holds it,
-// as the Playhead's holdScrub() says. Nothing while the sequence is closed. UI thread.
+// A release lets go of the holder's own hold only, as the Playhead's releaseScrub() says.
+// Nothing while the sequence is closed. UI thread.
 void runScrub(ScrubHolder holder, ScrubDirection direction, bool pressed, SequencePlayer &sequence) noexcept;
 
-// The player the controls act on: the one on air, or the one holding the cued replay.
-// Null when there is neither.
+// The player of the replay on air, or of the one cued. Null when there is neither.
 ReplayPlayer *controlledPlayer(const SequencePlayer &sequence) noexcept;
 
 } // namespace tapeloop::obs
