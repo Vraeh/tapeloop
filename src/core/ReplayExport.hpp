@@ -163,8 +163,9 @@ private:
 							GopReader &reader);
 	std::shared_ptr<const Gop> readGop(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
 					   size_t source, size_t gop);
-	// Appends a copy of the audio stored with a GOP. The size of its place is zero if there is
-	// none, or if it is damaged: the replay plays without it, and so does the copy.
+	// The size of the place is zero if the GOP has no audio or it is damaged: the replay plays
+	// without it, and so does the copy. Throws std::runtime_error if it cannot be read just
+	// then.
 	static ChunkPlace copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request,
 				    const ReplayIndex &index, GopReader &reader, size_t source, size_t gop,
 				    const GopKey &key);

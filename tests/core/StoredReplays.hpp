@@ -147,7 +147,7 @@ inline void requireReadsBack(const std::filesystem::path &manifest, const Stored
 	}
 }
 
-// The audio written with a GOP, whole, as its chunk gives it back. Empty for a GOP without.
+// All the audio stored with a GOP, which can go on after it. Empty for a GOP without.
 inline AudioSlice readAudioBack(const std::filesystem::path &manifest, const StoredSource &source, size_t index,
 				const Gop &gop)
 {
@@ -163,7 +163,7 @@ inline AudioSlice readAudioBack(const std::filesystem::path &manifest, const Sto
 	return tapeloop::sliceAudio(blocks, gop.startTime(), Nanoseconds::max());
 }
 
-// Whether two slices are the same for a decoder: every packet, and what it is started with.
+// The same for a decoder: every packet, and what it is started with.
 inline bool sameAudio(const AudioSlice &a, const AudioSlice &b)
 {
 	const auto samePacket = [](const EncodedAudioPacket &x, const EncodedAudioPacket &y) {

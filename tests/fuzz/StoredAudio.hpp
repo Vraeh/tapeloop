@@ -31,9 +31,7 @@ inline size_t readSize(FuzzInput &input)
 	return low | high << 8;
 }
 
-// Where a run starts, given where the audio has got to and where the video ends: most often
-// right there or a nanosecond off, as rounding leaves it, or else after a gap or in place of
-// some of what there was.
+// Often right where the audio ends or a nanosecond off, as rounding leaves it.
 inline Nanoseconds readRunStart(FuzzInput &input, Nanoseconds audioEnd, Nanoseconds videoEnd)
 {
 	constexpr int64_t kMillisecond = 1'000'000;
@@ -57,9 +55,8 @@ inline Nanoseconds readRunStart(FuzzInput &input, Nanoseconds audioEnd, Nanoseco
 	}
 }
 
-// Audio from the input, near a video of [from, to), as the ring gives it to a capture: runs
-// with their priming, of packets that at times play later than their run has them. Most
-// often all are in one format.
+// Audio near a video of [from, to), as the ring gives it to a capture: runs with their
+// priming, of packets that at times play later than their run has them.
 inline AudioBlocks readAudioBlocks(FuzzInput &input, Nanoseconds from, Nanoseconds to)
 {
 	constexpr std::array<AudioFormat, 4> kFormats{{{48000, 2, 2}, {44100, 2, 2}, {8000, 1, 1}, {96000, 8, 8}}};
@@ -119,10 +116,10 @@ inline bool sameAudio(const AudioSlice &a, const AudioSlice &b)
 	       (a.empty() || sameConfig(*a.run(), *b.run()));
 }
 
-// Whether the packets alone tell where the runs start, as those of a recording do. A chunk does
-// not say which run each was of, nor when that one started if it was not with a packet. So the
-// slice of [from, to) out of chunks is only sure to be that of the blocks they were made of if
-// this holds, and if neither end of it is between the start of a run and its first packet heard.
+// Whether the packets alone tell where the runs start, as those of a recording do, and neither
+// end of [from, to) is between the start of a run and its first packet heard. A chunk does not
+// say what run a packet was of, so only then is the slice of [from, to) out of chunks sure to
+// be that of the blocks they were made of.
 inline bool packetsTellRuns(std::span<const std::shared_ptr<const AudioBlock>> blocks, Nanoseconds from, Nanoseconds to)
 {
 	const AudioRun *run = nullptr;

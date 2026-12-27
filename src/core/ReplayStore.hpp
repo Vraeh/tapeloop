@@ -158,9 +158,9 @@ private:
 		bool dropped = false;
 	};
 
-	// A GOP or a block of audio as one capture holds it, the other one null: with the
-	// buffer of its source, if it has one, and the place of the capture in jobs_, or 0 when
-	// the capture may not be dropped.
+	// A GOP or a block of audio as one capture holds it, the other one null: a GOP with the
+	// buffer of its source, if it has one, and either with the place of the capture in jobs_,
+	// or 0 when the capture may not be dropped.
 	struct HeldPart {
 		const Gop *gop = nullptr;
 		const AudioBlock *block = nullptr;

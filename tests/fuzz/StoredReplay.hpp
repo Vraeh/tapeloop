@@ -40,9 +40,9 @@ struct ChunkFile {
 	uint32_t chunks = 0;
 };
 
-// A source of a replay, and what of its audio is in the files, from the first frame on.
 struct WrittenSource {
 	StoredSource source;
+	// All of it. The files have what is heard from the first frame to the end of the last.
 	AudioBlocks audio;
 };
 
@@ -124,11 +124,11 @@ inline WrittenSource readSource(FuzzInput &input, size_t number, bool own, bool 
 
 struct StoredReplay {
 	std::filesystem::path manifest;
-	// Whether any byte of its files was changed after writing them.
 	bool damaged = false;
-	// Whether its CRCs were then computed again. If not, what still reads is what was written.
+	// Its CRCs were computed again after the damage. If not, what still reads is what was
+	// written.
 	bool resealed = false;
-	// What was written for each source, if the replay was to have audio.
+	// Per source, as in WrittenSource. Empty if the replay was to have none.
 	std::vector<AudioBlocks> audio;
 };
 

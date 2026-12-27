@@ -105,9 +105,8 @@ public:
 	// the builder keeps it and this is empty. The builder must be empty.
 	std::vector<uint8_t> takeExcess() noexcept;
 
-	// The run of the packets appended from now on, none until set, and how many packets of it
-	// came before them. Gives back the one it had, to free it outside a lock too. The builder
-	// must be empty.
+	// The run of the packets appended from now on, none until set. Gives back the one it had,
+	// to free it outside a lock too. The builder must be empty.
 	std::shared_ptr<const AudioRun> setRun(std::shared_ptr<const AudioRun> run, uint64_t firstIndex = 0) noexcept;
 	const AudioRun *run() const noexcept { return run_.get(); }
 
