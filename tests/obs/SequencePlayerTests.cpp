@@ -3925,6 +3925,9 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	// The dock lists them until the picture is gone.
 	CHECK(sequence->replaySources().size() == 2);
 
+	// A channel chosen now waits until the replay is back to live.
+	air.channel = 40;
+	setAir(*sequence, air);
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK_FALSE(sequence->air().leaving());
 	CHECK(channelName() == "Tapeloop in");
