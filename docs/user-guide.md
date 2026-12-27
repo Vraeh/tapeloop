@@ -25,6 +25,13 @@ To install Tapeloop, close OBS and copy the `tapeloop` folder into
 Start OBS, open the Docks menu and tick Tapeloop. OBS adds a new dock hidden and as a
 floating window, so tick it once and drag it into place.
 
+`tapeloop.dll` is not signed. On Windows 11, Smart App Control can block apps and files
+that are not signed when it is on. This has not been seen with Tapeloop so far, but if it
+happens OBS starts without Tapeloop in the Docks menu. To see whether it is on, open
+Windows Security and look under App & browser control. Windows has no way to let a single
+app through; [Microsoft's page](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)
+says how it decides.
+
 A hardware encoder is recommended. NVIDIA NVENC is the only one tried so far. Intel
 Quick Sync and AMD AMF can be used, but have not been tried. Without a usable
 hardware encoder Tapeloop falls back to x264, which costs CPU time.

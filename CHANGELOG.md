@@ -96,6 +96,9 @@ can still change from one version to the next.
 
 ### Known limitations
 
+- `tapeloop.dll` is not signed. On Windows 11, Smart App Control can block it where it is
+  on, and OBS then starts without the Tapeloop dock. This has not been seen so far. The
+  [user guide](docs/user-guide.md#installing) says where to look.
 - Replays have no audio: not in the player, on air or in the exported MP4 files. The
   program audio goes on as it was. The sound of an intro or outro video, or of a
   stinger not set to "Monitor Only (mute output)", is added to it, but this has not been

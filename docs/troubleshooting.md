@@ -43,6 +43,11 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
 - `[tapeloop] plugin loaded successfully (version %s)` appears once when OBS starts.
   If it is missing, the plugin did not load: check the install steps in the
   [user guide](user-guide.md#installing) and the log for lines about `tapeloop`.
+- No Tapeloop in the Docks menu on Windows 11, with the folder in the right place: Smart
+  App Control can block `tapeloop.dll`, which is not signed. Windows Security, under App &
+  browser control, shows whether it is on. Windows has no way to let a single app
+  through. If it is on and Tapeloop does not load, say so in your report: this has not
+  been seen so far.
 - `[tapeloop] decoding with FFmpeg %s` follows it in builds that include FFmpeg.
   Without it the build has no decoder: replays show no picture in the player or on
   air, and MP4 export is not offered.
