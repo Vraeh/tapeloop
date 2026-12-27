@@ -13,23 +13,22 @@
 
 namespace tapeloop {
 
-// Paths come from OBS as UTF-8 on every platform. A std::filesystem::path built from a
-// plain std::string takes the Windows code page instead, so paths are built with these,
-// which also work where the plugin's build turns char8_t off.
+// Paths come from OBS as UTF-8 on every platform, but a std::filesystem::path built from
+// a std::string takes the Windows code page. These also work where the plugin's build
+// turns char8_t off.
 std::filesystem::path pathFromUtf8(std::string_view utf8);
 std::string utf8FromPath(const std::filesystem::path &path);
 
-// A file for positioned reads and writes, which never move a shared file position, so
-// one thread can write a file while another reads it. Failures throw std::system_error.
-// Only a regular file opens, and on Windows a volume or a whole disk as well: a named
-// pipe or another device at the path is refused at once. On POSIX systems an open waits
-// up to two seconds for a lease another process holds on the file to be let go, and
-// then fails.
+// Positioned reads and writes never move a shared file position, so one thread can write
+// a file while another reads it. Failures throw std::system_error. Only a regular file
+// opens, so that a named pipe at the path cannot block; on Windows a volume or a whole
+// disk opens too. On POSIX systems an open waits up to two seconds for a lease another
+// process holds on the file, and then fails.
 class File {
 public:
 	enum class Mode {
-		// Creates the file for reading and writing; fails with std::errc::file_exists
-		// when anything has its name, a link included, wherever it leads.
+		// Fails with std::errc::file_exists when anything has its name, a link
+		// included.
 		CreateNew,
 		ReadWrite,
 		ReadOnly,
@@ -46,10 +45,10 @@ public:
 
 	bool isOpen() const noexcept;
 	void writeAt(uint64_t offset, std::span<const uint8_t> bytes);
-	// How many bytes were read: fewer than asked only at the end of the file.
+	// Fewer bytes than asked only at the end of the file.
 	size_t readAt(uint64_t offset, std::span<uint8_t> bytes);
 	uint64_t size() const;
-	// Returns once everything written so far is on the disk, not only in a cache.
+	// To the disk, not only to a cache.
 	void flush();
 	void close() noexcept;
 
@@ -62,8 +61,8 @@ private:
 };
 
 #ifdef TAPELOOP_FILE_HOOK
-// Test builds only: every File calls the hook before each write and each flush, so that a
-// test can follow their order, or cut one short by throwing. Null removes it.
+// Test builds only. Called before each write and flush, which it can cut short by
+// throwing.
 enum class FileStep {
 	Write,
 	Flush,
@@ -71,60 +70,45 @@ enum class FileStep {
 using FileHook = void (*)(FileStep step, uint64_t offset, size_t size);
 void setFileHook(FileHook hook) noexcept;
 
-// Test builds only. Called right before a file is opened with ReadOnly, so that a test can
-// keep whoever reads it waiting. Null removes it.
+// Test builds only.
 using OpenHook = void (*)(const std::filesystem::path &path);
 void setOpenHook(OpenHook hook) noexcept;
 #endif
 
-// Makes a new or renamed entry of the directory durable. Windows has nothing to do here:
-// its renames are written through and its file creation is durable with the file.
+// Makes a new or renamed entry durable. Windows needs nothing: its renames are written
+// through and its file creation is durable with the file.
 void syncDirectory(const std::filesystem::path &directory);
 
-// What became of a rename that did not fail.
 enum class RenameResult {
-	// Something has the new name already, so nothing was renamed.
 	NameTaken,
 	Durable,
-	// The file has its new name, but its directory could not be flushed, so losing power
-	// can still undo the rename. Never on Windows.
+	// Renamed, but its directory could not be flushed, so losing power can still undo
+	// it. Never on Windows.
 	NotDurable,
 };
 
-// Renames from to to, replacing to if it exists. Throws only when the file does not have
-// its new name. For NotDurable it sets flushError, unless null, to why the directory could
-// not be flushed.
+// Replaces `to`. Throws only when the file does not have its new name. flushError, unless
+// null, says why the rename is NotDurable.
 RenameResult renameFile(const std::filesystem::path &from, const std::filesystem::path &to,
 			std::error_code *flushError = nullptr);
 
-// Renames from to to unless anything has the name to, a link to nothing included. Throws
-// only when the file does not have its new name. On a file system that can neither rename
-// exclusively nor make hard links, it looks at to first and renames after, and whatever
-// another writer puts at to in between is replaced. On one that makes hard links but
-// cannot rename exclusively, the old name stays when it cannot be removed. flushError is
-// renameFile's.
+// The same, unless anything has the name `to`. On a file system that can neither rename
+// exclusively nor make hard links, what another writer puts at `to` after the check is
+// replaced. On one with hard links only, the old name stays when it cannot be removed.
 RenameResult renameIfFree(const std::filesystem::path &from, const std::filesystem::path &to,
 			  std::error_code *flushError = nullptr);
 
-// Whether anything has the name path, a link counting whatever it leads to, or the name
-// cannot be checked. Never follows a link, so a loop is taken like any other.
+// True also when the name cannot be checked. Never follows a link.
 bool nameTaken(const std::filesystem::path &path) noexcept;
 
-// Lowers the I/O priority of the calling thread, so that its writes yield to OBS's own
-// recording on a shared disk. Best effort: false where the platform refuses or has no
-// such setting.
+// Of the calling thread, so that its writes yield to OBS's own recording on a shared
+// disk.
 bool lowerThreadIoPriority() noexcept;
 
 #ifdef TAPELOOP_FILE_HOOK
-// Test builds only. Called right before a file is created by CreateNew ("create"),
-// renamed without replacing ("exclusive rename") or hard linked ("link"), with the path
-// the call makes, before the old name of a linked file is removed ("unlink"), and before
-// a directory is flushed ("directory flush"). It can put something at that path first, as
-// another writer would, and makes the call fail by returning an error code (errno, or a
-// Windows error code) instead of 0. Exclusive renames are tried on Linux and Windows, and
-// links and the removals after them on Linux and macOS. Windows has no directory to flush,
-// but syncDirectory calls the hook there as well, and takes an errno from it, so that
-// tests see the same on every platform.
+// Test builds only. Called right before the call named, with its path. It can put
+// something there first, as another writer would, or make the call fail by returning an
+// errno, or a Windows error code, instead of 0.
 using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
 void setClaimHook(ClaimHook hook) noexcept;
 #endif

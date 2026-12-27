@@ -5,16 +5,12 @@
 
 namespace tapeloop {
 
-// Why replays are decoded in memory where they could have stayed on the GPU, for the note
-// that says so. None too where there is no such path to miss.
+// Why replays are decoded in memory instead of on the GPU.
 enum class DecodeFallback {
 	None,
-	// The adapter or OBS's renderer has no NV12 textures to share with the decoder.
 	NoSharedTextures,
-	// It has them, but making those the pictures need failed.
 	TexturesFailed,
-	// The decoder was asked for pictures on the GPU and gave them in memory: it got no
-	// device there, or the adapter does not decode the stream.
+	// The decoder got no device there, or the adapter does not decode the stream.
 	NotDecodedOnGpu,
 };
 

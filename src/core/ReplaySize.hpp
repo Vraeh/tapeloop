@@ -15,8 +15,6 @@ struct FrameSize {
 	bool operator==(const FrameSize &) const = default;
 };
 
-// Which height a replay is encoded at: the canvas (base) height, the scaled output
-// height, or a fixed height.
 enum class ResolutionMode { Canvas, Output, Fixed };
 
 struct ReplayResolution {
@@ -29,10 +27,8 @@ struct ReplayResolution {
 
 uint32_t targetHeight(ReplayResolution resolution, FrameSize canvas, FrameSize output);
 
-// The size a source is encoded at in its buffer: the target height, never above the
-// source's own, and the width that keeps the source's aspect ratio, both rounded down
-// to even numbers as NV12 needs. Empty when that leaves less than 2x2, or when the
-// source is larger than any video OBS can render.
+// Never above the source's own height, with its aspect ratio kept, and even as NV12
+// needs. Empty below 2x2, or when the source is larger than any video OBS can render.
 std::optional<FrameSize> replayOutputSize(FrameSize source, uint32_t targetHeight);
 
 } // namespace tapeloop

@@ -27,17 +27,15 @@
 namespace tapeloop {
 
 enum class ExportFormat {
-	// One MP4 per source by remux, and one more each time the encoder of a source fell back
-	// from HEVC to H.264 or changed its picture size.
+	// One per source, by remux, and one more each time the codec or the picture size
+	// changed.
 	Mp4,
-	// One self-contained .tplp, which plays without the broadcast folder.
+	// One file that plays without the broadcast folder.
 	Replay,
 };
 
-// Writes the packets of one source to a video file; the decode module writes MP4 with
-// FFmpeg. Each call throws std::runtime_error, naming what failed, when it cannot do its
-// part, and the caller then deletes the file, except when open fails: open creates the
-// file only where none is, and removes it again itself if a later step of it fails.
+// Each call may throw std::runtime_error, and the caller then deletes the file, except
+// when open fails: open creates it only where none is, and cleans up after itself.
 class VideoFileWriter {
 public:
 	VideoFileWriter() = default;
@@ -48,42 +46,33 @@ public:
 	VideoFileWriter(VideoFileWriter &&) = delete;
 	VideoFileWriter &operator=(VideoFileWriter &&) = delete;
 
-	// Starts a file at path for GOPs of first's codec and configuration.
 	virtual void open(const std::filesystem::path &path, const Gop &first) = 0;
-	// Whether gop, of the codec of the file, can go on in it. One that cannot starts a file
-	// of its own.
+	// A GOP that cannot go on in the file starts one of its own.
 	virtual bool fits(const Gop &gop) const = 0;
-	// A packet of gop, in decode order, at time from the file's start, which is negative
-	// for the frames before it that only serve decoding. A GOP of another configuration of
-	// the same codec carries it along.
+	// In decode order. time counts from the file's start and is negative for the
+	// frames before it that only serve decoding.
 	virtual void write(const Gop &gop, size_t packet, Nanoseconds time) = 0;
 	virtual void finish() = 0;
 };
 
-// The GOPs of the MP4 files of a source with one codec: those with a frame between its in
-// and out points, as long as they keep that codec. A part goes on in a new file from a GOP
-// that does not fit the one open (VideoFileWriter::fits).
+// The GOPs with a frame between the in and out points, split where the codec changes.
 struct Mp4Part {
 	size_t firstGop = 0;
 	size_t endGop = 0;
 };
 std::vector<Mp4Part> mp4Parts(const StoredSource &source);
 
-// "<name> - <source>" for the MP4 files of a replay whose manifest is named <name>.tplp.
+// "<name> - <source>", for a manifest named <name>.tplp.
 std::string mp4Stem(const std::filesystem::path &manifest, const std::string &sourceName);
 
-// Where the exports of the replay with this manifest go: the Export folder of its
-// broadcast folder.
 std::filesystem::path exportFolderOf(const std::filesystem::path &manifest);
 
-// The first of stem + extension, stem (2) + extension and so on that is neither in the
-// folder nor among taken. Throws std::runtime_error when a thousand are.
+// Adds (2), (3) and so on. Throws std::runtime_error when a thousand are taken.
 std::filesystem::path freeExportPath(const std::filesystem::path &folder, const std::string &stem,
 				     const std::string &extension, const std::vector<std::filesystem::path> &taken);
 
-// Deletes the file at path if it is one an export stopped by a crash leaves, named for
-// the export's file with .tapeloop-part after it, and no export of this process is
-// writing it. Returns whether it did; error says why it could not.
+// False, and the file stays, unless it has the name of an export's temporary file and no
+// export of this process is writing it.
 bool removeStaleExportPart(const std::filesystem::path &path, std::error_code &error);
 
 struct ExportRequest {
@@ -91,18 +80,16 @@ struct ExportRequest {
 	std::filesystem::path manifest;
 	// Read from the manifest when null.
 	std::shared_ptr<const ReplayIndex> index;
-	// Per source and per GOP of the index, the buffers' own GOPs, read instead of the
-	// segments while they last. May be empty.
+	// Per source and per GOP of the index, read instead of the segments while they
+	// last.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live;
-	// What a self-contained replay carries.
 	std::vector<std::string> tags;
 };
 
 struct ExportResult {
 	uint64_t ticket = 0;
-	// What it wrote, in order.
 	std::vector<std::filesystem::path> files;
-	// Why it failed, empty when it did not. A failed export leaves no file behind.
+	// A failed export leaves no file behind.
 	std::string error;
 };
 
@@ -112,17 +99,15 @@ struct ExportProgress {
 	uint64_t packets = 0;
 };
 
-// Exports, on a thread of their own at low I/O priority, one at a time in the order they
-// were asked for. Each writes its files under a temporary name and renames them when
-// they are complete, so a file with its final name is always whole. Safe to call from
-// any thread.
+// One export at a time, on a thread of its own at low I/O priority. Files are written
+// under a temporary name and renamed when they are complete, so a file with its final
+// name is always whole. Safe to call from any thread.
 class ReplayExporter {
 public:
 	using WriterFactory = std::function<std::unique_ptr<VideoFileWriter>()>;
 
 	// Without a factory, MP4 exports fail.
 	explicit ReplayExporter(WriterFactory mp4 = {});
-	// Stops, as stop() does.
 	~ReplayExporter();
 
 	ReplayExporter(const ReplayExporter &) = delete;
@@ -131,27 +116,22 @@ public:
 	ReplayExporter &operator=(ReplayExporter &&) = delete;
 
 	bool canExport(ExportFormat format) const noexcept;
-	// Returns the ticket its result will carry, from 1 up. Once stopped, the export is
-	// dropped and no result carries it.
+	// The ticket its result will carry. Once stopped, no result does.
 	uint64_t exportReplay(ExportRequest request);
-	// The results of the exports finished since the last call, in the order they finished.
-	// Running out of memory leaves them for the next call.
+	// Running out of memory leaves the results for the next call.
 	std::vector<ExportResult> poll();
-	// The export running; nothing while none runs.
 	std::optional<ExportProgress> progress() const;
-	// Exports asked for that have not finished.
 	size_t pending() const;
-	// Returns once every export asked for so far has finished.
 	void waitUntilIdle();
-	// Stops the export running, which then leaves no file and reports why, and drops the
-	// others, which report nothing. Returns once the export running has stopped.
+	// Returns once the export running has stopped, with an error and no file. The
+	// others report nothing.
 	void stop();
 
 private:
 	struct Job {
 		uint64_t ticket = 0;
 		ExportRequest request;
-		// Its result, made by the thread that asks, so that finishing it never allocates.
+		// Made by the thread that asks, so that finishing it never allocates.
 		std::list<ExportResult> slot;
 	};
 

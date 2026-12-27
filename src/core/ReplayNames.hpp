@@ -12,7 +12,6 @@
 
 namespace tapeloop {
 
-// A moment as the local clock shows it, for the names of folders and files.
 struct LocalTime {
 	int year = 1970;
 	int month = 1;
@@ -29,26 +28,19 @@ LocalTime localTimeOf(std::chrono::system_clock::time_point time) noexcept;
 
 inline constexpr size_t kMaxFileNameBytes = 120;
 
-// The name made valid as a file or folder name on Windows, macOS and Linux: characters
-// one of them refuses and bytes that are not UTF-8 become '_', as does a leading dot,
-// which would hide it; trailing spaces and dots go, since Windows drops them; a Windows
-// device name gets a '_' in front; and it is cut to at most maxBytes, at a character
-// boundary. Never empty.
+// Valid as a file or folder name on Windows, macOS and Linux: what one of them refuses
+// becomes '_', as does a leading dot, which would hide it, and trailing spaces and dots
+// go, since Windows drops them. Never empty.
 std::string safeFileName(std::string_view name, size_t maxBytes = kMaxFileNameBytes);
 
-// "<scene collection> YYYY-MM-DD HH-MM", the folder of one broadcast, with the
-// collection's name shortened when it is too long for the date to fit.
+// "<scene collection> YYYY-MM-DD HH-MM", with the name shortened to fit.
 std::string broadcastFolderName(std::string_view sceneCollection, LocalTime time);
-// "YYYY-MM-DD HH-MM-SS", the name of a replay's manifest without its extension.
+// "YYYY-MM-DD HH-MM-SS".
 std::string replayFileStem(LocalTime time);
-// The folder of a broadcast folder that exported replays go to.
 inline constexpr std::string_view kExportFolderName = "Export";
 
-// "<source key>-NNNNNN.tpls", one segment of a source in the data folder, with the key
-// made safe.
+// "<source key>-NNNNNN.tpls".
 std::string segmentFileName(std::string_view sourceKey, uint32_t sequence);
-// The sequence of a segment of this source from its file name; nothing for any other
-// file.
 std::optional<uint32_t> segmentSequenceOf(std::string_view fileName, std::string_view sourceKey);
 
 } // namespace tapeloop

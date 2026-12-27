@@ -15,19 +15,19 @@
 namespace tapeloop {
 
 struct MomentClip {
-	// Chosen by the caller to tell sources apart; the core does not interpret it.
+	// The core does not interpret it.
 	std::string sourceKey;
 	Clip clip;
 };
 
-// One marked instant, cut from one or more sources, each over its own part of the range.
 struct Moment {
+	// The range asked for, which the clips may cover only in part.
 	Nanoseconds start{0};
 	Nanoseconds end{0};
 	std::vector<MomentClip> clips;
 };
 
-// A view for one call: the buffer must outlive the call to cutMoment.
+// The buffer must outlive the call to cutMoment.
 struct MomentSource {
 	std::string sourceKey;
 	std::reference_wrapper<const SourceBuffer> buffer;
@@ -35,16 +35,11 @@ struct MomentSource {
 
 struct MomentCut {
 	Moment moment;
-	// Sources that held nothing in the requested range.
 	std::vector<std::string> skipped;
 };
 
-// Cuts the range [anchor - preRoll, anchor] from every source, but never reaching back
-// further than the source's own buffer window, a negative pre-roll or window taken as
-// zero: what is older than that is footage the buffer only kept for decoding, or that
-// came before the buffer stopped or before an outage. Each clip covers the part of its
-// range the buffer holds and records its own in and out frames; the moment's start and
-// end are the range asked for, not the part the clips cover.
+// Cuts [anchor - preRoll, anchor] from every source, but never further back than its own
+// window: older footage was only kept for decoding, or came before an outage.
 MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll);
 
 } // namespace tapeloop

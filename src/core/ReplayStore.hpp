@@ -25,24 +25,19 @@
 
 namespace tapeloop {
 
-// What one job of the store came to.
 struct StoreResult {
 	enum class Kind { Capture, Tags, Scan };
 
 	uint64_t ticket = 0;
 	Kind kind = Kind::Capture;
-	// Why the job failed; empty when it did not.
 	std::string error;
-	// A capture that was written.
 	std::optional<WrittenReplay> written;
-	// The manifest a tag edit was for.
+	// Only for a tag edit. A capture's is in written.
 	std::filesystem::path manifest;
-	// A scan that ran.
 	std::optional<ReplayScan> scan;
 };
 
-// Something the store reads on a thread of its own for whoever asked, who looks in now and
-// then rather than wait. Once nobody holds it, it is not read, or what it read goes.
+// To be polled. Skipped if nobody holds it any more when its turn comes.
 class StoreRead {
 public:
 	enum class Kind { Index, Exists };
@@ -51,7 +46,7 @@ public:
 
 	// The rest says nothing until this is true.
 	bool done() const noexcept { return done_.load(std::memory_order_acquire); }
-	// Null when the manifest could not be read or a file with its GOPs is gone.
+	// Null too when a file with its GOPs is gone.
 	std::shared_ptr<const ReplayIndex> index() const noexcept { return done() ? index_ : nullptr; }
 	bool found() const noexcept { return done() && found_; }
 
@@ -68,29 +63,25 @@ private:
 	std::atomic<bool> done_{false};
 };
 
-// The buffer the clips of a capture's source are cut from, by the source's key.
 struct KeyedBuffer {
 	std::string_view key;
 	const SourceBuffer *buffer = nullptr;
 };
 
-// Every replay write and scan, on one thread of its own at low I/O priority, one job at a
-// time in the order they were asked for, so a tag edit asked for after a capture lands
-// after it. A capture keeps its GOPs alive until it is written or dropped and lets go of
-// them before its result is reported: once on disk, a replay holds no picture in memory.
-// What is read for the UI thread has a second thread, at the usual priority since someone
-// waits for it, so that no read waits for a job and no job for a read. They need no lock
-// between them: no job replaces or deletes a file that a read may have open. Safe to call
-// from any thread.
+// Writes and scans run on one thread at low I/O priority, in the order they were asked
+// for, so a tag edit asked for after a capture lands after it. A capture lets go of its
+// GOPs before its result is reported: once on disk, a replay holds no picture in memory.
+// Reads for the UI thread have a thread of their own at the usual priority, since someone
+// waits for them, and need no lock with the other, as no job replaces or deletes a file
+// that a read may have open. Safe to call from any thread.
 class ReplayStore {
 public:
-	// Why a capture dropped while it waited is not saved. Short enough for a string's own
-	// buffer, so setting it needs no memory.
+	// Short enough for a string's own buffer, so setting it needs no memory.
 	static constexpr std::string_view kDropped = "disk too slow";
 
 	explicit ReplayStore(ReplayWriterConfig config = {});
-	// Waits for the captures and tag edits still asked for, so that none is lost when OBS
-	// exits; scans and reads not started yet are dropped.
+	// Waits for the captures and tag edits still asked for, so that none is lost when
+	// OBS exits; scans and reads not started yet are dropped.
 	~ReplayStore();
 
 	ReplayStore(const ReplayStore &) = delete;
@@ -98,45 +89,33 @@ public:
 	ReplayStore(ReplayStore &&) = delete;
 	ReplayStore &operator=(ReplayStore &&) = delete;
 
-	// Each returns the ticket its result will carry, from 1 up. A capture's files, when
-	// given, are set once it is written and before it lets go of its GOPs, so that a
-	// replay played meanwhile finds each GOP in the buffer or on disk, unless the capture
-	// was dropped.
+	// Each returns the ticket its result will carry. files are set before the capture
+	// lets go of its GOPs, so that a replay played meanwhile finds each in the buffer
+	// or on disk.
 	uint64_t write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files = nullptr);
 	uint64_t writeTags(std::filesystem::path manifest, std::vector<std::string> tags);
 	uint64_t scan(std::filesystem::path base);
 
-	// Reads a replay's index, or looks whether there is a file at the path. Neither is a
-	// job: they have no result to poll, and pending() and waitUntilIdle() leave them out.
-	// One at a time, the indexes first, so that a replay waits for at most one look at a
-	// folder that does not answer.
+	// Not jobs: pending() and waitUntilIdle() leave them out. The indexes go first,
+	// so that a replay waits for at most one look at a folder that does not answer.
 	std::shared_ptr<const StoreRead> readIndex(std::filesystem::path manifest);
 	std::shared_ptr<const StoreRead> lookFor(std::filesystem::path file);
-	// How many reads are done, to notice cheaply that one of them is.
+	// To notice cheaply that a read is done.
 	uint64_t readsDone() const noexcept { return readsDone_.load(std::memory_order_acquire); }
 
-	// The results of the jobs finished since the last call, in the order they finished.
-	// Running out of memory leaves them for the next call.
+	// Running out of memory leaves the results for the next call.
 	std::vector<StoreResult> poll();
-	// Returns once every job asked for so far has finished.
 	void waitUntilIdle();
-	// Jobs asked for that have not finished.
 	size_t pending() const;
 
-	// Drops captures waiting to be written until dropping the rest of them would free no
-	// more than bound. The capture being written, the newest one and those whose ticket is
-	// in keep are never dropped. What the others would free is the bytes of the GOPs that
-	// neither these nor the buffer of the source hold, each GOP counted once; a source
-	// without a buffer among those given has none. So the captures that stay can hold far
-	// more than bound, up to every GOP they have, and that costs no replay. When dropping one
-	// capture is enough, the oldest that is enough goes. Otherwise, from the newest to the
-	// oldest, each stays if what it adds to those that stay fits in bound. So none goes that
-	// would still fit beside those that stay. A capture dropped lets go of its GOPs at once
-	// and fails with kDropped, its files never set. Returns how many it dropped. It locks the
-	// buffers while it holds the store's own lock, so nothing holding a buffer's lock may
-	// call the store.
+	// Drops captures waiting to be written until dropping the rest would free no more
+	// than bound, and returns how many. Never the newest one or those in keep. GOPs
+	// that these buffers or a capture that stays hold do not count, as dropping would
+	// not free them. A capture dropped still gives a result, failed with kDropped,
+	// and its files are never set. Locks the buffers under the store's own lock, so
+	// nothing holding a buffer's lock may call the store.
 	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {});
-	// Whether the jobs' thread could lower its I/O priority; nothing until it has tried.
+	// Nothing until the thread has tried.
 	std::optional<bool> lowPriority() const noexcept;
 
 private:
@@ -147,15 +126,14 @@ private:
 		std::shared_ptr<ReplayFiles> files;
 		std::filesystem::path path;
 		std::vector<std::string> tags;
-		// Its result, made by the thread that asks, so that finishing it never allocates.
+		// Made by the thread that asks, so that finishing it never allocates.
 		std::list<StoreResult> slot;
-		// Dropped while it waited: its result is out and its GOPs are gone, and the
-		// jobs' thread only takes it off the queue.
+		// Its result is out and its GOPs are gone; only the jobs' thread takes it
+		// off the queue.
 		bool dropped = false;
 	};
 
-	// A GOP as one capture holds it: with the buffer of its source, if it has one, and
-	// the place of the capture in jobs_, or 0 when the capture may not be dropped.
+	// job is a place in jobs_, or 0 when the capture may not be dropped.
 	struct HeldGop {
 		const Gop *gop = nullptr;
 		const SourceBuffer *buffer = nullptr;
@@ -168,11 +146,9 @@ private:
 	void runReads() noexcept;
 	void stop();
 	StoreResult execute(const Job &job, bool stopping) noexcept;
-	// The bytes that dropping every capture that may be dropped would free. Leaves those
-	// captures in droppable_, and the GOPs they would free in counted_.
+	// Leaves the captures that may be dropped in droppable_, and the GOPs they would
+	// free in counted_.
 	size_t countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep);
-	// The bytes of those GOPs that the capture at this place in jobs_ holds and no other
-	// capture not dropped does.
 	size_t heldAlone(size_t job) const;
 
 	// Touched only by the jobs' thread.

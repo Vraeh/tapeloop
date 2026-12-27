@@ -10,24 +10,21 @@
 
 namespace tapeloop {
 
-// The memory every buffer may hold together: a quarter of the computer's memory unless
-// the user sets another amount, in whole MiB, zero meaning automatic. With the computer's
-// memory unknown, the automatic budget sets no limit.
+// For every buffer together. A setting of zero means automatic, a quarter of the
+// computer's memory, with no limit when that is unknown.
 uint64_t bufferBudget(int64_t settingMiB, uint64_t physicalMemory) noexcept;
 uint64_t automaticBufferBudget(uint64_t physicalMemory) noexcept;
 
-// What the buffers may share of a budget while playing a replay may hold playback bytes: at
-// least half, as a replay from another computer may have GOPs of any size. Without a limit
-// there is none after it either.
+// Leaves the buffers at least half, as a replay from another computer may have GOPs of
+// any size.
 uint64_t budgetBesidePlayback(uint64_t budget, uint64_t playback) noexcept;
 
-// Above half of the computer's memory a budget leaves OBS and everything else running
-// short, and the setting says so.
+// Above half of the computer's memory, which leaves OBS and everything else running
+// short.
 bool budgetAboveSafeShare(uint64_t budget, uint64_t physicalMemory) noexcept;
 
-// What each buffer may hold: all it needs while the buffers need no more than the budget
-// together, and otherwise a share of the budget in proportion to its need, so that each
-// holds about the same part of its length.
+// In proportion to the needs when they do not fit, so that each buffer holds about the
+// same part of its length.
 std::vector<size_t> shareBudget(std::span<const size_t> needs, uint64_t budget);
 
 } // namespace tapeloop

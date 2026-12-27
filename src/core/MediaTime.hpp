@@ -12,8 +12,8 @@ namespace tapeloop {
 // Every time in the core is on the shared OBS system clock.
 using Nanoseconds = std::chrono::nanoseconds;
 
-// Times come from encoders and callers the core does not control, so sums and
-// differences clamp to the representable range instead of overflowing.
+// Times come from encoders and callers the core does not control, so these clamp to the
+// representable range instead of overflowing.
 constexpr Nanoseconds saturatingAdd(Nanoseconds a, Nanoseconds b) noexcept
 {
 	constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
@@ -53,9 +53,7 @@ struct Rational {
 
 inline constexpr Rational kNanosecondTimebase{1, 1'000'000'000};
 
-// Converts a tick count from one timebase to another, rounding half away from zero.
-// Exact for every input whose result fits in int64_t; results that do not fit
-// saturate to the nearest representable value.
+// Rounds half away from zero. Results that do not fit int64_t saturate.
 int64_t rescale(int64_t value, Rational from, Rational to) noexcept;
 
 } // namespace tapeloop

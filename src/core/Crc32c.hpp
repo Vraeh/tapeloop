@@ -8,8 +8,7 @@
 
 namespace tapeloop {
 
-// CRC-32C (Castagnoli), the checksum of every chunk of a stored replay. A previous
-// result passed as seed continues it over more data.
+// A previous result passed as seed continues that checksum over more data.
 uint32_t crc32c(std::span<const uint8_t> data, uint32_t seed = 0) noexcept;
 
 } // namespace tapeloop
