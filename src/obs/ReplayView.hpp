@@ -31,14 +31,13 @@ void setViewedReplayOnAir(obs_source_t *replay, bool onAir);
 void unsetViewedReplay(obs_source_t *replay);
 
 // Whether the scene holds a view anywhere in it, hidden or inside a nested scene or
-// group. Takes the locks of the scenes it looks in, so it is not to be asked with another
-// of OBS's locks held.
+// group. Takes the locks of the scenes it looks in, one after another except inside an
+// input that shows scenes, so it is not to be asked with another of OBS's locks held.
 bool holdsReplayView(obs_source_t *scene);
 
 // Whether one shows when the scene does, on air or not: a hidden view does not count, nor
 // one inside a hidden nested scene or group. An input counts with any view it shows, since
-// OBS does not tell what it hides. Takes the locks of the scenes too, one after another
-// except inside such an input.
+// OBS does not tell what it hides. Takes the locks of the scenes too.
 bool showsReplayView(obs_source_t *scene);
 
 } // namespace tapeloop::obs
