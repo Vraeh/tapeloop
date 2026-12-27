@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <new>
 #include <span>
 #include <utility>
 
@@ -799,6 +800,7 @@ void ReplayPlayer::decode(Request &request) noexcept
 			handedOff_.reset();
 			filler_.reset();
 			audioGops_.reset();
+			fillerRetryAt_.reset();
 			saidUnheard_ = false;
 			if (!request.withAudio) {
 				window_.prepare({}, Nanoseconds{0});
@@ -880,6 +882,10 @@ void ReplayPlayer::fillAudio() noexcept
 		return;
 	}
 	if (!filler_) {
+		const Nanoseconds before = clock_();
+		if (fillerRetryAt_ && before < *fillerRetryAt_) {
+			return;
+		}
 		try {
 			if (!audioDecoder_ && audioDecoders_) {
 				audioDecoder_ = audioDecoders_();
@@ -891,6 +897,14 @@ void ReplayPlayer::fillAudio() noexcept
 				config.clock = clock_;
 				filler_.emplace(window_, *audioGops_, *audioDecoder_, decodingClip_, config);
 			}
+		} catch (const std::bad_alloc &) {
+			// Paced and said as the filler does it when its own memory runs out.
+			const Nanoseconds after = clock_();
+			const Nanoseconds pause =
+				std::clamp(4 * (after - before), kGopRetryInterval, kMaxGopRetryInterval);
+			fillerRetryAt_ = saturatingAdd(after, pause);
+			sayUnheard({.problem = AudioFill::Problem::OutOfMemory, .reason = "out of memory"});
+			return;
 			// NOLINTNEXTLINE(bugprone-empty-catch): it is said below.
 		} catch (...) {
 		}

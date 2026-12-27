@@ -36,6 +36,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -64,9 +65,11 @@ using tapeloop::obs::AudioOutput;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::UntilReady;
 using tapeloop::test::AllocationCounter;
+using tapeloop::test::AllocationFailure;
 using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeClipAudio;
 using tapeloop::test::FakeClock;
+using tapeloop::test::kAllocationFailures;
 using tapeloop::test::LogCounter;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::quadTime;
@@ -875,6 +878,119 @@ TEST_CASE("a replay without a decoder for its audio plays silent", "[obs][player
 	playback.load();
 	playback.run(100ms);
 	CHECK(playback.audioDecoders == 2);
+}
+
+TEST_CASE("a replay plays its audio once there is memory for its decoder", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	// The pictures' line has the same format.
+	LogCounter counter("[tapeloop] %s: %s");
+	LogCounter without("because no decoder could be made for it");
+	bool fails = true;
+	playback.makeAudioDecoder = [&]() -> std::unique_ptr<tapeloop::AudioDecoder> {
+		if (fails) {
+			throw std::bad_alloc();
+		}
+		return std::make_unique<FakeAudioDecoder>();
+	};
+	player.startAudio(1.0f);
+	playback.load();
+	player.play();
+
+	SECTION("which comes back")
+	{
+		playback.run(100ms);
+		CHECK(playback.audioDecoders == 1);
+		CHECK(counter.lines == 1);
+		CHECK(counter.level == LOG_INFO);
+		CHECK(counter.lastHolds("does not play until it can: out of memory"));
+		CHECK(playback.speakers.loud(0ns) == 0ns);
+		fails = false;
+		const Nanoseconds from = playback.video + kGopRetryInterval;
+		playback.run(2s);
+		CHECK(playback.audioDecoders == 2);
+		CHECK(counter.lines == 1);
+		CHECK(playback.speakers.loud(from) > 1700ms);
+		CHECK(playback.speakers.clicks() == 0);
+	}
+
+	SECTION("which does not come back")
+	{
+		playback.run(50s);
+		// Four times a second, each at the tick after its time.
+		CHECK(playback.audioDecoders > 180);
+		CHECK(playback.audioDecoders <= 201);
+		CHECK(counter.lines == 1);
+		playback.run(20s);
+		CHECK(counter.lines == 2);
+		CHECK(counter.lastHolds("more times"));
+		CHECK(playback.speakers.chunks == 0);
+	}
+
+	SECTION("which takes long to say that it is out")
+	{
+		const auto [took, pause] = GENERATE(table<Nanoseconds, Nanoseconds>({{1s, 4s}, {10s, 30s}}));
+		CAPTURE(took);
+		playback.makeAudioDecoder = [&, slow = took]() -> std::unique_ptr<tapeloop::AudioDecoder> {
+			FakeClock::now += slow;
+			throw std::bad_alloc();
+		};
+		playback.run(pause - 100ms);
+		CHECK(playback.audioDecoders == 1);
+		playback.run(200ms);
+		CHECK(playback.audioDecoders == 2);
+	}
+
+	SECTION("and another clip does not wait for the last one")
+	{
+		playback.tickOnly();
+		while (player.decodeNext()) {
+		}
+		REQUIRE(playback.audioDecoders == 1);
+		fails = false;
+		playback.load();
+		playback.tickOnly();
+		while (player.decodeNext()) {
+		}
+		CHECK(playback.audioDecoders == 2);
+		CHECK_FALSE(playback.audio.reads.empty());
+	}
+
+	CHECK(without.lines == 0);
+}
+
+TEST_CASE("a replay keeps the audio decoder it made when memory ran out after it", "[obs][player][audio]")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	LogCounter counter("[tapeloop] %s: %s");
+	std::optional<AllocationFailure> failure;
+	playback.makeAudioDecoder = [&]() -> std::unique_ptr<tapeloop::AudioDecoder> {
+		auto decoder = std::make_unique<FakeAudioDecoder>();
+		// The first allocation that the player does with it.
+		failure.emplace();
+		return decoder;
+	};
+	player.startAudio(1.0f);
+	playback.load();
+	player.play();
+	playback.run(100ms);
+	REQUIRE(failure);
+	CHECK(failure->triggered());
+	failure.reset();
+	CHECK(counter.lines == 1);
+	CHECK(counter.lastHolds("out of memory"));
+	CHECK(playback.audio.reads.empty());
+	CHECK(playback.speakers.loud(0ns) == 0ns);
+
+	playback.run(1s);
+	CHECK(playback.audioDecoders == 1);
+	CHECK(counter.lines == 1);
+	CHECK(playback.speakers.loud(0ns) > 700ms);
 }
 
 // Never has room for a picture.

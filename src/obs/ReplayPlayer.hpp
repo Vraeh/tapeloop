@@ -150,7 +150,7 @@ public:
 	// or an exception, leaves the clip without pictures, and the next load() tries again.
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
 	// The same for the first clip that plays audio. Null, or an exception, leaves the clip
-	// without audio.
+	// without audio, except for std::bad_alloc: that is tried again while the clip is loaded.
 	using AudioDecoderFactory = std::function<std::unique_ptr<AudioDecoder>()>;
 
 	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
@@ -393,8 +393,9 @@ private:
 	// the playhead will have once a tick applies them.
 	Playhead ahead_;
 	Airing airing_;
-	// As of the last tick.
+	// Whether the last tick had the audio on, or the one that is running does.
 	bool audioWasOn_ = false;
+	// As of the last tick.
 	Nanoseconds audioEnd_ = Nanoseconds::min();
 	bool audioDue_ = false;
 	// The clip that has no audio to play, as the decoding side found.
@@ -456,6 +457,8 @@ private:
 	std::unique_ptr<AudioDecoder> audioDecoder_;
 	std::unique_ptr<GopSource> audioGops_;
 	std::optional<AudioFiller> filler_;
+	// When to make the filler again after memory ran out, on clock_.
+	std::optional<Nanoseconds> fillerRetryAt_;
 	bool moreAudio_ = false;
 	bool saidUnheard_ = false;
 
