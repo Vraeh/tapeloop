@@ -40,6 +40,10 @@ can still change from one version to the next.
   them again on its own, and the other buffers go on. The dock says when a source waits,
   and what to do if Tapeloop stops trying. A buffer may also start while video memory is
   short, and its note in the dock then says that OBS may stutter.
+- Buffers that start again on their own when their encoder fails, up to three times each
+  until they are stopped, and keep what they hold. The dock shows "Encoder failed" in
+  the meantime. If that does not go away, untick the source and tick it again, which
+  empties its buffer.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS
