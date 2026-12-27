@@ -23,7 +23,11 @@ namespace {
 constexpr const char *kTargetKey = "target";
 constexpr const char *kOpacityKey = "opacity";
 
-std::atomic<uint64_t> allTextureBytes{0};
+std::atomic<uint64_t> &allTextureBytes() noexcept
+{
+	static std::atomic<uint64_t> bytes{0};
+	return bytes;
+}
 
 // How the target lies in the texture along one side: at this scale, from this many pixels
 // in, which a negative offset puts before its first one.
@@ -58,7 +62,7 @@ const char *name(void *) noexcept
 
 void setTextureBytes(OverlayOpacity &wrapper, uint64_t bytes)
 {
-	allTextureBytes += bytes - wrapper.textureBytes;
+	allTextureBytes() += bytes - wrapper.textureBytes;
 	wrapper.textureBytes = bytes;
 }
 
@@ -225,12 +229,14 @@ void render(void *data, gs_effect_t *) noexcept
 	// nothing is scaled here.
 	matrix4 transform = {};
 	gs_matrix_get(&transform);
+	// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): the vectors of libobs are unions.
 	const bool upright = transform.x.y == 0.0f && transform.y.x == 0.0f && transform.x.x > 0.0f &&
 			     transform.y.y > 0.0f;
 	if (upright && scalesAsDrawn(wrapper.target)) {
 		across = sideOf(cx, transform.x.x, transform.t.x);
 		down = sideOf(cy, transform.y.y, transform.t.y);
 	}
+	// NOLINTEND(cppcoreguidelines-pro-type-union-access)
 	if (across.pixels == 0 || down.pixels == 0) {
 		return;
 	}
@@ -322,7 +328,7 @@ obs_source_t *overlayTarget(obs_source_t *source)
 
 uint64_t overlayTextureBytes() noexcept
 {
-	return allTextureBytes;
+	return allTextureBytes();
 }
 
 } // namespace tapeloop::obs
