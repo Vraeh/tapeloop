@@ -307,12 +307,13 @@ A source that restarts when it becomes active:
   tooltip "The file of this replay is damaged, or a part of it is gone, so it cannot
   play." It cannot be repaired from the dock. Check that the whole broadcast folder
   is still there.
-- "Files of some saved replays were deleted. Those replays play only while the buffers
-  still hold them, and then the list shows them as damaged." in the dock, and
-  `[tapeloop] Footage of %zu saved replays was deleted from '%s'` in the log: files in
-  the `data` folder of that broadcast are gone since the list was read or the replays
-  were saved. If they were deleted by mistake, put them back in their place and restart
-  OBS. The message stays until OBS restarts. New replays are saved as usual.
+- "Files of some saved replays were deleted. Those replays go on air only while the
+  buffers still hold them whole." in the dock, and `[tapeloop] Footage of %zu saved
+  replays was deleted from '%s'` in the log: files in the `data` folder of that broadcast
+  are gone since the list was read or the replays were saved. The list shows such a replay
+  as damaged once the buffers hold none of it, but not while it is on air or cued. If the
+  files were deleted by mistake, put them back in their place and restart OBS. The message
+  stays until OBS restarts. New replays are saved as usual.
 - `[tapeloop] Deleted '%s', which a crash left half written` is informational.
 - `[tapeloop] The tags of '%s' could not be saved: %s`: the tag edit did not reach
   the disk. Check the reason that follows.
@@ -427,7 +428,9 @@ Dock messages:
   air only when you ask again. If it stays long, the disk or network folder is slow or
   does not answer. Log: `Replay %llu is still being read, so it does not go on air`.
 - "That replay is damaged, so it did not go on air." Log: `Replay %llu is damaged, so it
-  cannot go on air`. See "Replay list and files".
+  cannot go on air`. A replay the list does not show as damaged is refused too when its
+  footage files were deleted and the buffers no longer hold it whole. See "Replay list and
+  files".
 - "That replay has no shown source that can play, so it was not shown." Usually every
   source the replay has is unticked under "Shown" in the dock, or has fewer than two
   frames in it. Log: `No shown source of replay %llu has anything to play, so it cannot

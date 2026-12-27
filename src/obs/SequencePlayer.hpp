@@ -87,10 +87,11 @@ public:
 	// the end, shown, by name. A source with fewer than two frames has nothing to play and
 	// is left out. False while closed or a replay is on air, while another source holds
 	// the channel the replay goes on air through or takes it during this call, for an
-	// unknown or damaged replay or one whose index is not read yet or cannot be, and when
-	// none of its shown sources has a clip or none can be loaded. An intro plays before that
-	// last is known: when none can be loaded by its end, the replay goes back to live without
-	// its outro. Only the library's current replay is read ahead: another one plays while its
+	// unknown or damaged replay or one whose index is not read yet or cannot be, for one that
+	// misses a segment unless the buffers still hold what it would show, and when none of its
+	// shown sources has a clip or none can be loaded. An intro plays before that last is
+	// known: when none can be loaded by its end, the replay goes back to live without its
+	// outro. Only the library's current replay is read ahead: another one plays while its
 	// index is in memory. One that could not be read is read again for the next time it is
 	// asked for. The replay cued goes on from where the playhead of its first source stands,
 	// forward at the speed it has.
@@ -183,6 +184,7 @@ private:
 	// Has the store read the library's current replay, and takes what it read.
 	void lookAhead();
 	void refuseChannel(uint64_t replay);
+	void refuseDamaged(uint64_t replay);
 	// What follows the state's part on air, if it changed: the clip of a source, during
 	// the intro the one that comes after it, or else nothing loaded, and the cue once the
 	// replay is live.

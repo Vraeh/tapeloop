@@ -283,9 +283,11 @@ Footage can be deleted while OBS runs. Once a capture is written, and when a rep
 picked, the store looks for the segments of the stored replays of that broadcast folder,
 on the thread that writes. The library keeps their names, so no manifest is read for it.
 A replay that misses one becomes damaged, as a scan would find it, once the buffers hold
-none of it and the player has let go of it. A segment counts as there while the folder of
-every broadcast is not, as when its drive is gone, and when the lookup fails for any
-reason but the file not being there.
+none of it and the player has let go of it. Until then it goes on air only if the
+buffers hold every GOP of the sources it would show, but for the last one of each, most
+often a copy of the GOP being encoded at the capture that they never held. A segment
+counts as there while the folder of every broadcast is not, as when its drive is gone,
+and when the lookup fails for any reason but the file not being there.
 
 ### Reading back
 

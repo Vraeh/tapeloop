@@ -135,9 +135,10 @@ the list says "saving".
 
 If you delete footage files while OBS runs, Tapeloop finds out when it saves the next
 replay of that broadcast or when you select one of its replays. The dock then says so,
-and lists the replays that used those files as damaged. One that the buffers still hold,
-or that is on air or cued, stays as it is until they let go of it. If you put the files
-back, the replays are listed as usual again when OBS next starts.
+and lists the replays that used those files as damaged. One that the buffers still hold
+some of, or that is on air or cued, stays in the list as it was until they let go of it,
+but goes on air only while the buffers hold it whole. If you put the files back, the
+replays are listed as usual again when OBS next starts.
 
 The hotkeys "Tapeloop: Newer replay" and "Tapeloop: Older replay" move through
 every replay, newest to oldest, whatever the filter shows, and skip damaged replays.

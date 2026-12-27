@@ -2879,6 +2879,9 @@ TEST_CASE_METHOD(ObsFixture, "a replay cued or on air stays while its footage is
 		sequence->takeOffAir();
 	}
 	CHECK(sequence->cuedReplay() == one);
+	CHECK_FALSE(sequence->putOnAir(one));
+	CHECK(sequence->airRefusal() == tapeloop::AirRefusal::Damaged);
+	CHECK(sequence->cuedReplay() == one);
 
 	// The player goes on to another.
 	REQUIRE(cue("three"));
@@ -2937,6 +2940,8 @@ TEST_CASE_METHOD(ObsFixture, "an export goes on when its replay is found without
 TEST_CASE_METHOD(ObsFixture, "a capture finds the replays of its broadcast whose footage was deleted",
 		 "[obs][manager][replay][deleted]")
 {
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
 	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
 	const std::string uuid = uuidOf(pattern);
 	FakeHost host;
@@ -2970,7 +2975,17 @@ TEST_CASE_METHOD(ObsFixture, "a capture finds the replays of its broadcast whose
 	CHECK(manager.footageDeleted());
 	// The buffers still have what it needs.
 	CHECK(state(lost) == ReplayState::Stored);
-	CHECK(manager.library().find(lost)->index != nullptr);
+	const tapeloop::Replay &held = *manager.library().find(lost);
+	CHECK(held.index != nullptr);
+	// But for the copy of the GOP that was being encoded, without which it goes on air too.
+	REQUIRE(held.live.size() == 1);
+	CHECK(held.live[0].back().expired());
+	{
+		SequencePlayer sequence(manager.library(), manager.store());
+		CHECK(sequence.putOnAir(lost));
+		CHECK(sequence.airRefusal() == tapeloop::AirRefusal::None);
+	}
+	obs_wait_for_destroy_queue();
 	CHECK(state(kept) == ReplayState::Stored);
 
 	const uint64_t next = capture();

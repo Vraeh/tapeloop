@@ -84,6 +84,29 @@ std::vector<ReplaySource> playableOf(const ReplayIndex &index)
 	return playable;
 }
 
+// Whether the buffers still hold the GOPs of a source. The last of several does not count: it
+// is most often a copy of the one being encoded at the capture, which nothing holds once the
+// replay is saved, and without it the end holds the picture before it.
+bool heldWhole(const std::vector<std::weak_ptr<const Gop>> &gops) noexcept
+{
+	const auto needed = gops.begin() + static_cast<std::ptrdiff_t>(gops.size() > 1 ? gops.size() - 1 : gops.size());
+	return !gops.empty() && std::all_of(gops.begin(), needed, [](const auto &gop) { return !gop.expired(); });
+}
+
+// The same for every source the sequence would show, those that would join it included.
+bool heldWhole(const std::vector<ReplaySource> &playable, const ReplaySequence &sequence, const ReplayIndex &index,
+	       const std::vector<std::vector<std::weak_ptr<const Gop>>> &live) noexcept
+{
+	return std::all_of(playable.begin(), playable.end(), [&](const ReplaySource &source) {
+		const std::optional<size_t> at = sequence.indexOf(source.key);
+		if (at && !sequence.entries()[*at].shown) {
+			return true;
+		}
+		const auto place = static_cast<size_t>(sourceIn(index, source.key) - index.sources.data());
+		return place < live.size() && heldWhole(live[place]);
+	});
+}
+
 } // namespace
 
 SequencePlayer::SequencePlayer(const ReplayLibrary &library, ReplayStore &store)
@@ -158,9 +181,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 		return false;
 	}
 	if (replay->state == ReplayState::Damaged) {
-		refusal_ = AirRefusal::Damaged;
-		blog(LOG_WARNING, "[tapeloop] Replay %llu is damaged, so it cannot go on air",
-		     static_cast<unsigned long long>(id));
+		refuseDamaged(id);
 		return false;
 	}
 	if (!air_.channelFree()) {
@@ -202,6 +223,10 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
 
 	std::vector<ReplaySource> playable = playableOf(*index);
+	if (replay->missesSegment && !heldWhole(playable, state_.sequence(), *index, live)) {
+		refuseDamaged(id);
+		return false;
+	}
 	std::vector<std::string> sources;
 	std::vector<SequenceEntry> joining;
 	for (const ReplaySource &source : playable) {
@@ -263,6 +288,13 @@ void SequencePlayer::refuseChannel(uint64_t id)
 {
 	refusal_ = AirRefusal::ChannelBusy;
 	blog(LOG_WARNING, "[tapeloop] Another source is on the replay's channel, so replay %llu cannot go on air",
+	     static_cast<unsigned long long>(id));
+}
+
+void SequencePlayer::refuseDamaged(uint64_t id)
+{
+	refusal_ = AirRefusal::Damaged;
+	blog(LOG_WARNING, "[tapeloop] Replay %llu is damaged, so it cannot go on air",
 	     static_cast<unsigned long long>(id));
 }
 

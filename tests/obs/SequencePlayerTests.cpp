@@ -1953,6 +1953,120 @@ TEST_CASE_METHOD(ObsFixture, "a replay that did not go on air says why until the
 	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
 }
 
+namespace {
+
+// A stored replay of two sources whose footage was deleted: it plays only from the GOPs the
+// test holds.
+struct DeletedFootage {
+	DeletedFootage()
+	{
+		registerReplaySource([this](bool) { return std::make_unique<ColorDecoder>(gate); });
+		sequence.emplace(library, store);
+		REQUIRE(sequence->player());
+		const auto capture = captureOf(folder.path(), {sourceOf("a", a), sourceOf("b", b)});
+		id = library.addCaptured(capture, "Broadcast");
+		library.stored(id, tapeloop::ReplayWriter().write(capture).manifest, tapeloop::indexOf(capture));
+		std::filesystem::remove_all(folder.path());
+		REQUIRE(library.missesSegment(id));
+	}
+
+	~DeletedFootage()
+	{
+		sequence.reset();
+		obs_wait_for_destroy_queue();
+	}
+
+	DeletedFootage(const DeletedFootage &) = delete;
+	DeletedFootage &operator=(const DeletedFootage &) = delete;
+	DeletedFootage(DeletedFootage &&) = delete;
+	DeletedFootage &operator=(DeletedFootage &&) = delete;
+
+	void checkRefused()
+	{
+		const tapeloop::test::LogCounter logged("is damaged, so it cannot go on air");
+		CHECK_FALSE(sequence->putOnAir(id));
+		CHECK(sequence->airRefusal() == AirRefusal::Damaged);
+		CHECK(sequence->state().phase() == AirPhase::Live);
+		CHECK(logged.lines == 1);
+		CHECK(library.find(id)->state == tapeloop::ReplayState::Stored);
+		CHECK(library.current() == id);
+	}
+
+	void checkGoesOnAir()
+	{
+		PassWatch watch(*sequence);
+		REQUIRE(sequence->putOnAir(id));
+		CHECK(sequence->airRefusal() == AirRefusal::None);
+		CHECK(watch.untilDrawn('1'));
+	}
+
+	DecodeGate gate;
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	ReplayStore store;
+	Gops a = makeGops(20);
+	Gops b = makeGops(20, kColorApart);
+	uint64_t id = 0;
+	std::optional<SequencePlayer> sequence;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "a replay without its footage goes on air while the buffers hold it whole",
+		 "[obs][sequence][air][deleted]")
+{
+	DeletedFootage deleted;
+	SECTION("all of it") {}
+	SECTION("all but the GOP that was being encoded at the capture")
+	{
+		deleted.a.pop_back();
+		deleted.b.pop_back();
+	}
+	SECTION("all of the source that is shown")
+	{
+		deleted.sequence->setEntries({{"a", true}, {"b", false}});
+		deleted.b.clear();
+	}
+	deleted.checkGoesOnAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay without its footage is refused once the buffers let go of some",
+		 "[obs][sequence][air][deleted]")
+{
+	DeletedFootage deleted;
+	SECTION("the first GOP")
+	{
+		deleted.a.erase(deleted.a.begin());
+	}
+	SECTION("half of the second source")
+	{
+		deleted.b.erase(deleted.b.begin(), deleted.b.begin() + 10);
+	}
+	SECTION("all of it")
+	{
+		deleted.a.clear();
+		deleted.b.clear();
+	}
+	deleted.checkRefused();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay left cued without its footage is refused and stays cued",
+		 "[obs][sequence][air][deleted]")
+{
+	DeletedFootage deleted;
+	SequencePlayer &sequence = *deleted.sequence;
+	sequence.cueCurrent();
+	REQUIRE(runUntil([&] { return sequence.cuedReplay() == deleted.id && deleted.gate.untilGiven(0, 1); }));
+	deleted.a.clear();
+	deleted.b.clear();
+	// The player holds the GOP it is paused on.
+	CHECK(deleted.library.releaseExpired() == 0);
+	CHECK(deleted.library.damageMissing(sequence.replayPlaying()) == 0);
+	deleted.checkRefused();
+	CHECK(sequence.cuedReplay() == deleted.id);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a press with a replay on air says so and leaves it alone", "[obs][sequence][air]")
 {
 	AirSetup setup;
