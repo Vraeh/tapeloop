@@ -280,7 +280,7 @@ TEST_CASE_METHOD(ObsFixture, "each replay audio source has its own time to send"
 TEST_CASE_METHOD(ObsFixture, "replay audio that cannot be captured is noticed until it can", "[obs][manager][audio]")
 {
 	OBSSourceAutoRelease mic = createMic();
-	REQUIRE(obs_reset_audio2(nullptr));
+	REQUIRE(removeAudio());
 	Listener listener(uuidOf(mic));
 	const Nanoseconds start = listener.now();
 	REQUIRE(listener.manager().manualStart());
@@ -342,6 +342,21 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source that goes from OBS is notice
 		REQUIRE(listener.manager().settings().replayAudio.uuid == uuidOf(mic));
 		CHECK_FALSE(listener.saysIt());
 		CHECK(listener.saysItAfter(found));
+	}
+	SECTION("either of them, heard before the next poll")
+	{
+		const bool same = GENERATE(true, false);
+		CAPTURE(same);
+		mic = same ? OBSSourceAutoRelease(obs_load_source(saved)) : createMic();
+		CHECK(listener.saysIt());
+		AudioFeed feed(mic);
+		const Nanoseconds back = listener.receive(feed);
+		const Nanoseconds found = back + 1ms;
+		listener.setNow(found);
+		CHECK_FALSE(listener.saysIt());
+		listener.manager().poll();
+		CHECK_FALSE(listener.saysIt());
+		CHECK(listener.saysItAfter(same ? back : found));
 	}
 	obs_set_output_source(kChannel, nullptr);
 }

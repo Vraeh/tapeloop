@@ -13,10 +13,9 @@
 
 namespace tapeloop::test {
 
-// An audio source that sends from a thread of its own, as a capture card's does, but one
-// packet after another without a pause. Like there, the thread ends only when libobs
-// destroys the source, so it goes on sending after the last reference is gone. Its stamps
-// soon run far ahead of the clock: overlapping ones would make libobs log without a pause.
+// Sends without a pause from a thread of its own, which goes on after the last reference is
+// gone, until libobs destroys the source, as a capture card's does. Its stamps soon run far
+// ahead of the clock: overlapping ones would make libobs log without a pause.
 inline constexpr const char *kBusyAudioId = "tapeloop_test_busy_audio";
 
 class BusyAudio {

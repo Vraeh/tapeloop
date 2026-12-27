@@ -2524,7 +2524,7 @@ TEST_CASE("the on-air settings dialog shows the names of audio sources as they a
 
 TEST_CASE("the list of audio sources marks a character that would change a name's layout")
 {
-	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
 	// A newline, and the mark that turns what follows it around.
 	const ReplayAudioSource mic{"uuid-mic", "Mic\nAux"};
 	const ReplayAudioSource gone{"uuid-gone", "\xE2\x80\xAEyaD"};
@@ -3905,6 +3905,13 @@ TEST_CASE("the dock says that no audio comes from the replay audio source")
 		const QLayout *layout = dock.layout();
 		CHECK(layout->indexOf(note) == layout->indexOf(noSource) + 1);
 	}
+	SECTION("beside its icon, across the dock")
+	{
+		QApplication::processEvents();
+		CHECK(icon->geometry().left() == 0);
+		CHECK(text->geometry().left() > icon->geometry().right());
+		CHECK(text->geometry().right() == note->rect().right());
+	}
 	SECTION("until some comes")
 	{
 		backend.noAudioReceived = false;
@@ -3959,7 +3966,7 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 	const auto saying = [](const QString &name) {
 		return localeText()("Dock.Air.NoAudioReceived").arg(name);
 	};
-	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
 
 	CHECK(shown("<b>Mic</b> %1") == saying("<b>Mic</b> %1"));
 	CHECK(shown("Mic\n\xE2\x80\xAExuA") == saying("Mic" + mark + mark + "xuA"));

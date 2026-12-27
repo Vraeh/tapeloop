@@ -67,8 +67,7 @@ inline BufferSettings capturing(std::initializer_list<std::string> uuids)
 	return settings;
 }
 
-// A scene collection whose replay audio comes from this source, with buffers that only start
-// by hand.
+// Its buffers only start by hand.
 inline OBSDataAutoRelease collectionWithAudio(const std::string &uuid, const std::string &name)
 {
 	BufferSettings settings;
