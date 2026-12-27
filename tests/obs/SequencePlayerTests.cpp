@@ -3120,7 +3120,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air plays on from the captures waiting
 	gops.clear();
 	REQUIRE(sequence->replayPlaying() == id);
 	const std::vector<uint64_t> keep{onAir};
-	CHECK(held.store.dropWaiting(0, {}, keep) == 1);
+	CHECK(held.store.dropWaiting(0, {}, nullptr, keep) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	CHECK(dropped[0].ticket == other);
@@ -3157,7 +3157,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped plays from the bu
 	const uint64_t id = library.addCaptured(capture, "Broadcast");
 	const uint64_t ticket = held.store.write(std::move(capture), library.find(id)->files);
 	held.store.write(captureOf(folder.path(), {sourceOf("c", makeGops(2, 9000))}, "newer"));
-	REQUIRE(held.store.dropWaiting(0, {}) == 1);
+	REQUIRE(held.store.dropWaiting(0, {}, nullptr) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	CHECK(dropped[0].ticket == ticket);
@@ -3300,7 +3300,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped cannot be read on
 	const uint64_t id = library.addCaptured(capture, "Broadcast");
 	held.store.write(std::move(capture), library.find(id)->files);
 	held.store.write(captureOf(folder.path(), {sourceOf("c", makeGops(2, 9000))}, "newer"));
-	REQUIRE(held.store.dropWaiting(0, {}) == 1);
+	REQUIRE(held.store.dropWaiting(0, {}, nullptr) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	REQUIRE(library.notSaved(id, dropped[0].error));

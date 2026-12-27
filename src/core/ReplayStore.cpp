@@ -135,8 +135,8 @@ size_t ReplayStore::pending() const
 	return jobs_.size() - dropped_;
 }
 
-size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep,
-				const AudioRing *audio)
+size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, const AudioRing *audio,
+				std::span<const uint64_t> keep)
 {
 	// Before the lock, so that what the captures dropped hold goes once it is released.
 	std::vector<std::vector<CaptureSource>> released;

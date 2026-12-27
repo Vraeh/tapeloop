@@ -28,6 +28,7 @@
 #include <new>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -69,6 +70,11 @@ using tapeloop::test::TempDirectory;
 namespace fs = std::filesystem;
 
 namespace {
+
+template<typename... Arguments> concept DropsWith = requires(ReplayStore & store, Arguments... arguments)
+{
+	store.dropWaiting(arguments...);
+};
 
 bool waitUntil(const std::function<bool()> &condition)
 {
@@ -323,17 +329,17 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	CHECK(store.pending() == 6);
 
 	// What the newest holds counts for nothing, as it stays, whatever was asked for since.
-	CHECK(store.dropWaiting(2 * each, {}) == 0);
+	CHECK(store.dropWaiting(2 * each, {}, nullptr) == 0);
 	CHECK(store.pending() == 6);
 
-	CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
+	CHECK(store.dropWaiting(2 * each - 1, {}, nullptr) == 1);
 	CHECK(store.pending() == 5);
 	CHECK(held[0].expired());
 	CHECK_FALSE(held[1].expired());
-	CHECK(store.dropWaiting(each, {}) == 0);
+	CHECK(store.dropWaiting(each, {}, nullptr) == 0);
 
 	// The tag edit between them stays.
-	CHECK(store.dropWaiting(each - 1, {}) == 1);
+	CHECK(store.dropWaiting(each - 1, {}, nullptr) == 1);
 	CHECK(store.pending() == 4);
 	CHECK(held[1].expired());
 	CHECK_FALSE(held[2].expired());
@@ -348,7 +354,7 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	}
 
 	// The capture being written and the newest one stay, however little room is left.
-	CHECK(store.dropWaiting(0, {}) == 0);
+	CHECK(store.dropWaiting(0, {}, nullptr) == 0);
 	CHECK(store.poll().empty());
 
 	stall.release();
@@ -427,9 +433,9 @@ TEST_CASE("a capture waiting to be written counts for what its buffer no longer 
 	{
 		buffers.clear();
 	}
-	CHECK(store.dropWaiting(counted, buffers) == 0);
+	CHECK(store.dropWaiting(counted, buffers, nullptr) == 0);
 	// Neither of the two frees anything without the other, so both go.
-	CHECK(store.dropWaiting(counted - 1, buffers) == 2);
+	CHECK(store.dropWaiting(counted - 1, buffers, nullptr) == 2);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{one, two});
 }
 
@@ -489,10 +495,18 @@ TEST_CASE("a capture waiting to be written counts for the audio its ring no long
 	{
 		ring = nullptr;
 	}
-	CHECK(store.dropWaiting(counted, {}, {}, ring) == 0);
+	CHECK(store.dropWaiting(counted, {}, ring) == 0);
 	// Neither of the two frees anything without the other, so both go.
-	CHECK(store.dropWaiting(counted - 1, {}, {}, ring) == 2);
+	CHECK(store.dropWaiting(counted - 1, {}, ring) == 2);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{one, two});
+}
+
+TEST_CASE("captures are not dropped without naming the ring of their audio")
+{
+	// Left out, the blocks that the ring still holds would count as freed.
+	STATIC_REQUIRE(DropsWith<size_t, std::span<const KeyedBuffer>, const AudioRing *>);
+	STATIC_REQUIRE_FALSE(DropsWith<size_t, std::span<const KeyedBuffer>>);
+	STATIC_REQUIRE_FALSE(DropsWith<size_t, std::span<const KeyedBuffer>, std::span<const uint64_t>>);
 }
 
 TEST_CASE("audio counts once, and for nothing while a capture that stays holds it")
@@ -523,10 +537,10 @@ TEST_CASE("audio counts once, and for nothing while a capture that stays holds i
 
 	// The oldest two free a block each and the last one two, so it is enough by itself. If
 	// any other block counted it would not be, and it would stay in place of those two.
-	CHECK(store.dropWaiting(4 * each, {}, kept) == 0);
-	CHECK(store.dropWaiting(2 * each, {}, kept) == 1);
+	CHECK(store.dropWaiting(4 * each, {}, nullptr, kept) == 0);
+	CHECK(store.dropWaiting(2 * each, {}, nullptr, kept) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{last});
-	CHECK(store.dropWaiting(0, {}, kept) == 2);
+	CHECK(store.dropWaiting(0, {}, nullptr, kept) == 2);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{oldest, middle});
 }
 
@@ -556,16 +570,16 @@ TEST_CASE("the capture that goes is chosen by its audio too, and lets go of it a
 	// Its GOPs stay with the newest, so without its audio it would seem to free nothing.
 	const size_t silent = bytesOf(slice(gops, 24, 28));
 	REQUIRE(audio > silent);
-	CHECK(store.dropWaiting(silent + audio, {}) == 0);
+	CHECK(store.dropWaiting(silent + audio, {}, nullptr) == 0);
 	for (const std::weak_ptr<const AudioBlock> &block : held) {
 		CHECK_FALSE(block.expired());
 	}
-	CHECK(store.dropWaiting(silent, {}) == 1);
+	CHECK(store.dropWaiting(silent, {}, nullptr) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{loud});
 	for (const std::weak_ptr<const AudioBlock> &block : held) {
 		CHECK(block.expired());
 	}
-	CHECK(store.dropWaiting(silent, {}) == 0);
+	CHECK(store.dropWaiting(silent, {}, nullptr) == 0);
 }
 
 TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
@@ -583,15 +597,15 @@ TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
 		// the older one holds a single one by itself.
 		const uint64_t older = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 8))}, "older"));
 		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 9))}, "newest"));
-		CHECK(store.dropWaiting(gops[0]->byteSize(), {}) == 0);
-		CHECK(store.dropWaiting(gops[0]->byteSize() - 1, {}) == 1);
+		CHECK(store.dropWaiting(gops[0]->byteSize(), {}, nullptr) == 0);
+		CHECK(store.dropWaiting(gops[0]->byteSize() - 1, {}, nullptr) == 1);
 		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{older});
 	}
 	SECTION("the newest, all of them")
 	{
 		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 8))}, "older"));
 		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 9))}, "newest"));
-		CHECK(store.dropWaiting(0, {}) == 0);
+		CHECK(store.dropWaiting(0, {}, nullptr) == 0);
 		CHECK(store.poll().empty());
 	}
 	SECTION("one after it that may be dropped too")
@@ -600,12 +614,12 @@ TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
 		const uint64_t longer =
 			store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 4))}, "longer"));
 		store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 5, 7))}, "newest"));
-		CHECK(store.dropWaiting(3 * each, {}) == 0);
+		CHECK(store.dropWaiting(3 * each, {}, nullptr) == 0);
 		// Only the longer one frees anything, and with it gone the older one is what
 		// keeps the rest.
-		CHECK(store.dropWaiting(3 * each - 1, {}) == 1);
+		CHECK(store.dropWaiting(3 * each - 1, {}, nullptr) == 1);
 		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{longer});
-		CHECK(store.dropWaiting(2 * each - 1, {}) == 1);
+		CHECK(store.dropWaiting(2 * each - 1, {}, nullptr) == 1);
 		CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{older});
 	}
 }
@@ -625,7 +639,7 @@ TEST_CASE("one capture goes when what it frees is just enough")
 	const uint64_t small = capture(0, 1);
 	capture(1, 4);
 	capture(4, 6);
-	CHECK(store.dropWaiting(3 * each, {}) == 1);
+	CHECK(store.dropWaiting(3 * each, {}, nullptr) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{small});
 }
 
@@ -647,9 +661,9 @@ TEST_CASE("the captures that still fit stay when dropping one is not enough")
 	capture(7, 10);
 	capture(10, 12);
 	// Of the three alike the newest stays, and beside it there is room for the oldest.
-	CHECK(store.dropWaiting(4 * each, {}) == 2);
+	CHECK(store.dropWaiting(4 * each, {}, nullptr) == 2);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{two, three});
-	CHECK(store.dropWaiting(4 * each, {}) == 0);
+	CHECK(store.dropWaiting(4 * each, {}, nullptr) == 0);
 }
 
 TEST_CASE("captures cut from a buffer are dropped by what each frees, however much they share")
@@ -714,7 +728,7 @@ TEST_CASE("captures cut from a buffer are dropped by what each frees, however mu
 			stall.waitReached();
 			files.reset();
 		}
-		store.dropWaiting(bound, buffers);
+		store.dropWaiting(bound, buffers, nullptr);
 		for (const uint64_t ticket : ticketsOf(store.poll())) {
 			dropped.push_back(ticket);
 		}
@@ -772,7 +786,7 @@ TEST_CASE("a buffer takes packets while the store looks for what it holds")
 	});
 	size_t dropped = 0;
 	for (int i = 0; i < 200; ++i) {
-		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), buffers);
+		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), buffers, nullptr);
 	}
 	done = true;
 	encoding.join();
@@ -805,7 +819,7 @@ TEST_CASE("a ring takes audio while the store looks for what it holds")
 	});
 	size_t dropped = 0;
 	for (int i = 0; i < 200; ++i) {
-		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), {}, {}, &ring);
+		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), {}, &ring);
 	}
 	done = true;
 	encoding.join();
@@ -827,11 +841,11 @@ TEST_CASE("a capture asked to be kept is never dropped")
 	// What it holds counts for nothing, the GOP it shares included.
 	const std::vector<uint64_t> keep{kept};
 	const size_t counted = bytesOf(slice(gops, 3, 5));
-	CHECK(store.dropWaiting(counted, {}, keep) == 0);
-	CHECK(store.dropWaiting(counted - 1, {}, keep) == 1);
+	CHECK(store.dropWaiting(counted, {}, nullptr, keep) == 0);
+	CHECK(store.dropWaiting(counted - 1, {}, nullptr, keep) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{other});
-	CHECK(store.dropWaiting(0, {}, keep) == 0);
-	CHECK(store.dropWaiting(0, {}) == 1);
+	CHECK(store.dropWaiting(0, {}, nullptr, keep) == 0);
+	CHECK(store.dropWaiting(0, {}, nullptr) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{kept});
 }
 
@@ -851,10 +865,10 @@ TEST_CASE("the capture being written keeps its GOPs in memory")
 	const uint64_t waiting = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 5))}, "waiting"));
 	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 6, 8))}, "newest"));
 	CHECK(store.pending() == 3);
-	CHECK(store.dropWaiting(gops[4]->byteSize(), {}) == 0);
-	CHECK(store.dropWaiting(gops[4]->byteSize() - 1, {}) == 1);
+	CHECK(store.dropWaiting(gops[4]->byteSize(), {}, nullptr) == 0);
+	CHECK(store.dropWaiting(gops[4]->byteSize() - 1, {}, nullptr) == 1);
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{waiting});
-	CHECK(store.dropWaiting(0, {}) == 0);
+	CHECK(store.dropWaiting(0, {}, nullptr) == 0);
 
 	stall.release();
 	store.waitUntilIdle();

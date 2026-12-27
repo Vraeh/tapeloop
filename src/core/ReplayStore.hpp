@@ -135,11 +135,12 @@ public:
 	// oldest that is enough goes. Otherwise, from the newest to the oldest, each stays if what
 	// it adds to those that stay fits in bound. So none goes that would still fit beside those
 	// that stay. A capture dropped lets go of what it holds at once and fails with kDropped,
-	// its files never set. Returns how many it dropped. It locks the buffers and the ring
-	// while it holds the store's own lock, so nothing holding the lock of either may call the
-	// store.
-	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {},
-			   const AudioRing *audio = nullptr);
+	// its files never set. Returns how many it dropped. The ring is audio, null only if no
+	// capture has audio: without it, blocks that it still holds count as freed. It locks the
+	// buffers and the ring while it holds the store's own lock, so nothing holding the lock of
+	// either may call the store.
+	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, const AudioRing *audio,
+			   std::span<const uint64_t> keep = {});
 	// Whether the jobs' thread could lower its I/O priority; nothing until it has tried.
 	std::optional<bool> lowPriority() const noexcept;
 
