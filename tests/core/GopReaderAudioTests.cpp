@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
@@ -350,6 +351,8 @@ TEST_CASE("audio is unavailable, not damaged, when memory runs out while it is r
 			CHECK(read.failure == GopFailure::Unavailable);
 			CHECK(std::string(read.reason) == "out of memory");
 		}
+		// All of the cache's record of it is there or nothing is.
+		CHECK((read.blocks.use_count() > 1) == (reader.cachedAudioBytes() > 0));
 		const StoredAudio again = reader.readAudio(stored.manifest(), stored.source(), 1);
 		CHECK(sameAudio(audioIn(again, *stored.gops[1]), stored.audioOf(1)));
 		// Audio read with no memory left to cache it plays all the same.
@@ -384,14 +387,22 @@ TEST_CASE("audio read again comes from the cache, and what was damaged is not re
 	CHECK(reader.readAudio(stored.manifest(), stored.source(), 2).failure == GopFailure::Damaged);
 	CHECK(reader.readAudio(stored.manifest(), stored.source(), 0).failure == GopFailure::Unavailable);
 
-	// Another chunk at the same place is another one.
-	StoredSource changed = stored.source();
-	changed.gops[1].audioHeaderCrc += 1;
-	CHECK(reader.readAudio(stored.manifest(), changed, 1).failure == GopFailure::Unavailable);
-	// So is that of a GOP the index lists with other times.
-	changed = stored.source();
-	changed.frameTimes[tapeloop::test::kGopLength] += 1ns;
-	CHECK(reader.readAudio(stored.manifest(), changed, 1).failure == GopFailure::Unavailable);
+	// What the index lists differently in anything is another one.
+	using Change = void (*)(StoredSource &);
+	for (const Change change : std::initializer_list<Change>{
+		     [](StoredSource &source) { source.gops[1].audioHeaderCrc += 1; },
+		     [](StoredSource &source) { source.gops[1].audioSize += 1; },
+		     [](StoredSource &source) { source.gops[1].offset += tapeloop::kReplayAlignment; },
+		     [](StoredSource &source) { source.gops[1].packetCount += 1; },
+		     [](StoredSource &source) { source.runs[0].key += 1; },
+		     [](StoredSource &source) { source.gops[1].segment += 1; },
+		     [](StoredSource &source) {
+			     source.frameTimes[tapeloop::test::kGopLength] += 1ns;
+		     }}) {
+		StoredSource changed = stored.source();
+		change(changed);
+		CHECK(reader.readAudio(stored.manifest(), changed, 1).failure == GopFailure::Unavailable);
+	}
 }
 
 TEST_CASE("the cache for audio keeps the last read within its size, and pushes out no GOP", "[audio]")
@@ -488,6 +499,87 @@ TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]"
 	if (tapeloop::test::kAllocationHooks) {
 		// With room for the runtime's own rounding.
 		CHECK(live <= static_cast<int64_t>(counted + counted / 4 + slack + 1024));
+	}
+}
+
+TEST_CASE("the cache for audio takes off what it lets go of", "[audio]")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), 3);
+	StoredSource source = stored.source();
+	replaceAudio(stored, source, 2, tinyPackets(*stored.gops[2], 1, 20'000));
+	const auto sizeOf = [&](size_t gop) {
+		GopReader one;
+		REQUIRE(one.readAudio(stored.manifest(), source, gop).blocks);
+		return one.cachedAudioBytes();
+	};
+	const size_t first = sizeOf(0);
+	const size_t second = sizeOf(1);
+	const size_t large = sizeOf(2);
+	REQUIRE(large > 3 * (first + second));
+	GopReader reader(tapeloop::kDefaultGopCacheBytes, large + first);
+	for (const size_t gop : {size_t{2}, size_t{0}, size_t{1}}) {
+		REQUIRE(reader.readAudio(stored.manifest(), source, gop).blocks);
+	}
+	CHECK(reader.cachedAudioBytes() == first + second);
+	REQUIRE(reader.readAudio(stored.manifest(), source, 0).blocks);
+	CHECK(reader.stats().audioCached == 1);
+}
+
+TEST_CASE("audio that is too much for any read is decoded once, and what is after it plays", "[audio]")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), 3);
+	StoredSource source = stored.source();
+	replaceAudio(stored, source, 1, tinyPackets(*stored.gops[1], 1, 300'000));
+	CHECK(source.gops[1].audioSize < 6'000'000);
+
+	tapeloop::StoredGops played(stored.manifest(), source, {});
+	const tapeloop::AudioRead all = played.readAudio(Nanoseconds::min(), Nanoseconds::max());
+	CHECK(all.damaged);
+	REQUIRE_FALSE(all.slice.empty());
+	CHECK(all.slice.packets.front().time <= stored.gops[0]->startTime());
+	CHECK(all.slice.packets.back().time > stored.gops[2]->startTime());
+
+	// Too much for this cache too, but not that it is.
+	GopReader reader(tapeloop::kDefaultGopCacheBytes, 100'000);
+	CHECK(reader.readAudio(stored.manifest(), source, 1).failure == GopFailure::Damaged);
+	fs::rename(stored.segment(), dir.path() / "away");
+	CHECK(reader.readAudio(stored.manifest(), source, 1).failure == GopFailure::Damaged);
+	CHECK(reader.readAudio(stored.manifest(), source, 0).failure == GopFailure::Unavailable);
+}
+
+TEST_CASE("the cache for audio counts what it takes to know that a chunk is damaged", "[audio]")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("allocations are not counted in this configuration");
+	}
+	TempDirectory dir;
+	// Each one has the path of its segment, which can be long.
+	const Stored stored = store(dir.path() / std::string(100, 'a'), 2);
+	StoredSource source = stored.source();
+	const LiveBytes bytes;
+	GopReader reader;
+	for (int chunk = 0; chunk < 1000; ++chunk) {
+		// Another chunk each time, and none of them is there.
+		++source.gops[1].audioHeaderCrc;
+		REQUIRE(reader.readAudio(stored.manifest(), source, 1).failure == GopFailure::Damaged);
+	}
+	const size_t counted = reader.cachedAudioBytes();
+	const int64_t live = bytes.bytes() - static_cast<int64_t>(reader.scratchBytes());
+	CAPTURE(live, counted);
+	CHECK(live > 0);
+	CHECK(live <= static_cast<int64_t>(counted + 1024));
+
+	// All of them are found again, and leave room when the cache has none.
+	const size_t before = tapeloop::audioPlacesLookedAt();
+	CHECK(reader.readAudio(stored.manifest(), source, 1).failure == GopFailure::Damaged);
+	CHECK(tapeloop::audioPlacesLookedAt() - before < 50);
+	GopReader small(tapeloop::kDefaultGopCacheBytes, counted / 100);
+	for (int chunk = 0; chunk < 1000; ++chunk) {
+		++source.gops[1].audioHeaderCrc;
+		REQUIRE(small.readAudio(stored.manifest(), source, 1).failure == GopFailure::Damaged);
+		REQUIRE(small.cachedAudioBytes() <= counted / 100);
 	}
 }
 

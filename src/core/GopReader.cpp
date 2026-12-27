@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -16,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace tapeloop {
@@ -25,6 +27,22 @@ constexpr const char *kNoFiles = "it has no files yet";
 constexpr const char *kNotListed = "its index does not say where they are";
 constexpr const char *kNoMemory = "out of memory";
 constexpr const char *kNeverSaved = "it was never saved";
+constexpr const char *kTooMuchAudio = "its files hold more audio than a replay can have";
+
+#ifdef TAPELOOP_COUNT_COMPARISONS
+std::atomic<size_t> &lookCount() noexcept
+{
+	static std::atomic<size_t> count{0};
+	return count;
+}
+
+void countLooks(size_t looks) noexcept
+{
+	lookCount().fetch_add(looks, std::memory_order_relaxed);
+}
+#else
+void countLooks(size_t) noexcept {}
+#endif
 
 // The index times and cuts the replay by its frame times, so a GOP whose own times differ
 // is not the one it lists, whatever its CRCs say.
@@ -55,6 +73,31 @@ bool lists(const StoredSource &source, size_t gop) noexcept
 uint64_t mostKeptOf(uint64_t chunkSize) noexcept
 {
 	return 3 * chunkSize + 4096;
+}
+
+// Somewhat more than the blocks take, whatever their chunk was, with these bytes for each packet
+// besides its data.
+size_t memoryOfBlocks(const StoredAudio::Blocks &blocks, size_t packetBytes) noexcept
+{
+	// Itself and a block that may not be full.
+	constexpr size_t kRunBytes = 256;
+	size_t bytes = 0;
+	const AudioRun *run = nullptr;
+	for (const std::shared_ptr<const AudioBlock> &block : blocks) {
+		bytes += block->byteSize() + packetBytes * block->packets().size();
+		if (run != &block->run()) {
+			run = &block->run();
+			bytes += kRunBytes + run->config.size();
+		}
+	}
+	return bytes;
+}
+
+// What the audio of a GOP counts for in a read. A packet has its record and its share of a block,
+// and its places in the lists that slicing and joining make.
+size_t readBytesOf(const StoredAudio::Blocks &blocks) noexcept
+{
+	return memoryOfBlocks(blocks, sizeof(AudioPacketRecord) + 200);
 }
 
 // When the out frame ends, as Clip::endTime says.
@@ -110,6 +153,17 @@ GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSourc
 
 StoredAudio GopReader::readAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) noexcept
 {
+	const size_t first = firstFrameOf(source, gop);
+	countLooks(gop);
+	if (first >= source.frameTimes.size()) {
+		return audioFailed(GopFailure::Damaged, kNotListed);
+	}
+	return readAudio(manifest, source, gop, source.frameTimes[first]);
+}
+
+StoredAudio GopReader::readAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+				 Nanoseconds firstTime) noexcept
+{
 	if (manifest.empty()) {
 		return audioFailed(GopFailure::Damaged, kNoFiles);
 	}
@@ -120,7 +174,7 @@ StoredAudio GopReader::readAudio(const std::filesystem::path &manifest, const St
 		return {};
 	}
 	try {
-		return readStoredAudio(manifest, source, gop);
+		return readStoredAudio(manifest, source, gop, firstTime);
 	} catch (const std::bad_alloc &) {
 		return audioFailed(GopFailure::Unavailable, kNoMemory);
 	} catch (const std::exception &e) {
@@ -188,13 +242,10 @@ GopRead GopReader::readSegment(const std::filesystem::path &segment, const Store
 	return {std::move(gop)};
 }
 
-StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop)
+StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+				       Nanoseconds firstTime)
 {
 	const StoredGop &stored = source.gops[gop];
-	const size_t first = firstFrameOf(source, gop);
-	if (first >= source.frameTimes.size()) {
-		return audioFailed(GopFailure::Damaged, kNotListed);
-	}
 	const std::filesystem::path segment = segmentPath(manifest, source, stored.segment);
 	const auto damaged = [&] {
 		return audioFailed(GopFailure::Damaged,
@@ -206,18 +257,17 @@ StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, co
 		       .headerCrc = stored.audioHeaderCrc,
 		       .runKey = source.runs[stored.run].key,
 		       .packetCount = stored.packetCount,
-		       .firstTime = source.frameTimes[first],
+		       .firstTime = firstTime,
 		       .segment = segment.native()};
 
-	const auto known = std::find_if(audio_.begin(), audio_.end(),
-					[&](const AudioEntry &other) { return other.place == entry.place; });
-	if (known != audio_.end()) {
-		audio_.splice(audio_.begin(), audio_, known);
-		if (!known->blocks) {
+	if (const auto found = audioByPlace_.find(&entry.place); found != audioByPlace_.end()) {
+		audio_.splice(audio_.begin(), audio_, found->second);
+		const std::shared_ptr<const StoredAudio::Blocks> &blocks = found->second->blocks;
+		if (!blocks) {
 			return damaged();
 		}
 		++stats_.audioCached;
-		return {known->blocks};
+		return {blocks};
 	}
 
 	const std::optional<GopFailure> failure = readChunk(segment, entry.place.offset, entry.place.size,
@@ -228,6 +278,11 @@ StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, co
 	}
 	if (!failure) {
 		entry.blocks = decodeAudio(entry.place);
+		// No read could have it. Kept as it is, it can be too much for the cache as well, and
+		// each read would decode it again.
+		if (entry.blocks && readBytesOf(*entry.blocks) > kMaxAudioReadBytes) {
+			entry.blocks = nullptr;
+		}
 	}
 	StoredAudio read{entry.blocks};
 	if (read.blocks) {
@@ -348,7 +403,11 @@ void GopReader::rememberAudio(AudioEntry entry) noexcept
 		return;
 	}
 	try {
-		audio_.push_front(std::move(entry));
+		// First on its own, so that running out of memory halfway leaves the cache as it was.
+		std::list<AudioEntry> added;
+		added.push_front(std::move(entry));
+		audioByPlace_.emplace(&added.front().place, added.begin());
+		audio_.splice(audio_.begin(), added);
 	} catch (const std::bad_alloc &) {
 		// Another read of it goes to the disk again, and that is all.
 		return;
@@ -356,31 +415,29 @@ void GopReader::rememberAudio(AudioEntry entry) noexcept
 	audioBytes_ += size;
 	while (audioBytes_ > audioLimit_) {
 		audioBytes_ -= memoryOf(audio_.back());
+		audioByPlace_.erase(&audio_.back().place);
 		audio_.pop_back();
 	}
 }
 
-// Somewhat more than it takes, whatever the chunk was.
+bool GopReader::PlaceBefore::operator()(const AudioPlace *a, const AudioPlace *b) const noexcept
+{
+	countLooks(1);
+	const auto fields = [](const AudioPlace &place) {
+		return std::tie(place.offset, place.headerCrc, place.size, place.runKey, place.packetCount,
+				place.firstTime, place.segment);
+	};
+	return fields(*a) < fields(*b);
+}
+
 size_t GopReader::memoryOf(const AudioEntry &entry) noexcept
 {
-	// A packet has its record and its share of a block. A run has itself and a block that may
-	// not be full.
+	// A packet has its record and its share of a block. The entry has its place in the list and
+	// in the index of it.
 	constexpr size_t kPacketBytes = sizeof(AudioPacketRecord) + 8;
-	constexpr size_t kRunBytes = 256;
-	constexpr size_t kEntryBytes = sizeof(AudioEntry) + 128;
-	size_t bytes = kEntryBytes + entry.place.segment.size() * sizeof(std::filesystem::path::value_type);
-	if (!entry.blocks) {
-		return bytes;
-	}
-	const AudioRun *run = nullptr;
-	for (const std::shared_ptr<const AudioBlock> &block : *entry.blocks) {
-		bytes += block->byteSize() + kPacketBytes * block->packets().size();
-		if (run != &block->run()) {
-			run = &block->run();
-			bytes += kRunBytes + run->config.size();
-		}
-	}
-	return bytes;
+	constexpr size_t kEntryBytes = sizeof(AudioEntry) + 192;
+	return kEntryBytes + entry.place.segment.size() * sizeof(std::filesystem::path::value_type) +
+	       (entry.blocks ? memoryOfBlocks(*entry.blocks, kPacketBytes) : 0);
 }
 
 StoredGops::StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
@@ -463,9 +520,12 @@ AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
 
 	AudioRead read;
 	std::vector<AudioSlice> parts;
+	size_t held = 0;
+	size_t damaged = 0;
 	size_t frame = 0;
 	for (size_t gop = 0; gop < source_.gops.size() && frame < times.size() && times[frame] < to; ++gop) {
-		const Nanoseconds start = std::max(from, times[frame]);
+		const Nanoseconds firstTime = times[frame];
+		const Nanoseconds start = std::max(from, firstTime);
 		frame += source_.gops[gop].packetCount;
 		const Nanoseconds end = frame < times.size() ? std::min(to, times[frame]) : to;
 		if (start >= end) {
@@ -490,17 +550,26 @@ AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
 			continue;
 		}
 		if (!part) {
-			const StoredAudio stored = reader_.readAudio(manifest(), source(), gop);
+			const StoredAudio stored = reader_.readAudio(manifest(), source(), gop, firstTime);
 			if (stored.failure == GopFailure::Unavailable) {
 				return {.slice = {}, .unavailable = true, .reason = stored.reason};
 			}
 			if (stored.failure) {
 				read.damaged = true;
 				read.reason = stored.reason;
+				if (++damaged == kMaxDamagedAudio) {
+					break;
+				}
 				continue;
 			}
 			if (!stored.blocks) {
 				continue;
+			}
+			held += readBytesOf(*stored.blocks);
+			if (held > kMaxAudioReadBytes) {
+				read.damaged = true;
+				read.reason = kTooMuchAudio;
+				break;
 			}
 			part = sliceAudio(*stored.blocks, start, end);
 		}
@@ -548,6 +617,13 @@ void StoredGops::takeFiles()
 		}
 	}
 }
+
+#ifdef TAPELOOP_COUNT_COMPARISONS
+size_t audioPlacesLookedAt() noexcept
+{
+	return lookCount().load(std::memory_order_relaxed);
+}
+#endif
 
 uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
 		       size_t cacheBytes) noexcept

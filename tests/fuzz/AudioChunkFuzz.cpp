@@ -75,8 +75,9 @@ uint64_t payloadSizeOf(const AudioBlocks &blocks)
 
 // Decodes a chunk and checks what holds whatever is in it. A chunk decodes only if its
 // header can be read on its own, as the reader does first, to the size and the GOP it was
-// asked for. It takes in memory a few times its size, plus what its runs do: a chunk of a few
-// megabytes could say that each packet starts one, with a configuration as large as itself.
+// asked for. It takes in memory a few times its size, plus what its runs and packets do: a
+// chunk of a few megabytes could say that each packet starts a run, with a configuration as
+// large as itself. One that does not decode takes nothing for them.
 AudioBlocks decode(std::span<const uint8_t> chunk, uint32_t headerCrc, const GopKey &key)
 {
 	heap = {.measured = true};
@@ -84,15 +85,19 @@ AudioBlocks decode(std::span<const uint8_t> chunk, uint32_t headerCrc, const Gop
 	heap.measured = false;
 
 	constexpr size_t kRunBytes = 256;
-	size_t runBytes = tapeloop::kMaxAudioChunkSize;
+	constexpr size_t kPacketBytes = 48;
+	size_t overhead = 0;
 	if (!blocks.empty()) {
 		requireSound(blocks);
-		size_t runs = 1;
-		for (size_t i = 1; i < blocks.size(); ++i) {
-			runs += &blocks[i]->run() != &blocks[i - 1]->run() ? 1 : 0;
+		const AudioRun *run = nullptr;
+		for (const std::shared_ptr<const tapeloop::AudioBlock> &block : blocks) {
+			overhead += kPacketBytes * block->packets().size();
+			if (run != &block->run()) {
+				run = &block->run();
+				overhead += kRunBytes + run->config.size();
+			}
 		}
-		runBytes = runs * (kRunBytes + blocks.front()->run().config.size());
-		require(runBytes <= tapeloop::kMaxAudioChunkSize);
+		require(overhead <= tapeloop::kMaxAudioChunkSize);
 
 		const std::optional<uint64_t> size =
 			tapeloop::audioChunkSizeFromHeader(chunk.first(tapeloop::kChunkHeaderSize), headerCrc);
@@ -100,7 +105,7 @@ AudioBlocks decode(std::span<const uint8_t> chunk, uint32_t headerCrc, const Gop
 		require(tapeloop::peekAudioGopKey(chunk) == key);
 		require(tapeloop::fuzz::load64(chunk, 8) == payloadSizeOf(blocks));
 	}
-	require(heap.peak <= 3 * chunk.size() + runBytes + 4096);
+	require(heap.peak <= 3 * chunk.size() + overhead + 4096);
 	return blocks;
 }
 

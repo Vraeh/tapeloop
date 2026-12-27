@@ -4,6 +4,7 @@
 #include "core/AudioBlock.hpp"
 #include "core/AudioRing.hpp"
 #include "core/AudioSlice.hpp"
+#include "core/BufferSettings.hpp"
 #include "core/Clip.hpp"
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
@@ -61,6 +62,7 @@ using tapeloop::test::encodeSilence;
 using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::Gops;
 using tapeloop::test::kStereo;
+using tapeloop::test::LiveBytes;
 using tapeloop::test::makeGops;
 using tapeloop::test::RingSink;
 using tapeloop::test::sameAudio;
@@ -600,6 +602,156 @@ TEST_CASE("audio that is damaged is silent until the next GOP, and the rest play
 	CHECK_FALSE(held.readAudio(kVideoStart, to).damaged);
 }
 
+TEST_CASE("a read of audio takes only so much memory, and what is after it plays", "[audio]")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	const Gops gops = makeGops(10, kFirstFrame);
+	// All but the first and the last GOP have 500 runs of a packet, each of which takes 32 KB
+	// once it is read and 16 bytes in its file.
+	Captured captured;
+	{
+		AudioRing ring;
+		for (size_t gop = 0; gop < gops.size(); ++gop) {
+			const int runs = gop == 0 || gop == 9 ? 1 : 500;
+			for (int run = 0; run < runs; ++run) {
+				const Nanoseconds start = gops[gop]->startTime() + run * 1us;
+				ring.startRun(std::make_shared<const AudioRun>(AudioRun{
+					AudioCodec::AacLc, kStereo, std::vector<uint8_t>(32'000, 0x11), start}));
+				REQUIRE(ring.push({std::vector<uint8_t>{0x5A}, start, 1}));
+			}
+		}
+		captured = store(writer, dir.path(), clipOf(gops, ring));
+		captured.clip = {};
+		captured.held.clear();
+	}
+	CHECK(fs::file_size(segmentOf(captured)) < 1'000'000);
+
+	const LiveBytes bytes;
+	StoredGops stored(captured.files->get()->manifest, storedSource(captured), {});
+	const AudioRead all = stored.readAudio(kVideoStart, kAlways);
+	CHECK_FALSE(all.unavailable);
+	CHECK(all.damaged);
+	CHECK(std::string(all.reason) == "its files hold more audio than a replay can have");
+	// Four such GOPs fit, and none is looked at after the one that does not.
+	CHECK(all.slice.packets.size() == 1 + 4 * 500);
+	CHECK(stored.stats().audioRead == 1 + 5);
+	if (tapeloop::test::kAllocationHooks) {
+		CHECK(bytes.bytes() <= static_cast<int64_t>(tapeloop::kMaxAudioReadBytes +
+							    tapeloop::kDefaultAudioCacheBytes + 1'000'000));
+	}
+
+	// A GOP counts whole, since all of it is read, though only its end is asked for.
+	const AudioRead part = stored.readAudio(gops[1]->startTime() + 480us, gops[6]->startTime());
+	CHECK(part.damaged);
+	// A packet lasts 20.8 us, so the 20 before that time are still heard at it.
+	CHECK(part.slice.packets.size() == 20 + 20 + 3 * 500);
+
+	const Nanoseconds last = gops[9]->startTime();
+	const AudioRead one = stored.readAudio(gops[8]->startTime(), last);
+	CHECK_FALSE(one.damaged);
+	CHECK(one.slice.packets.size() == 500);
+	const AudioRead after = stored.readAudio(last, kAlways);
+	CHECK_FALSE(after.damaged);
+	CHECK(heardTimes(after.slice) == std::vector<Nanoseconds>{last});
+	CHECK(heardTimes(stored.readAudio(kVideoStart, gops[1]->startTime()).slice) ==
+	      std::vector<Nanoseconds>{kVideoStart});
+}
+
+TEST_CASE("a read of audio counts its packets, which can take far more than their data", "[audio]")
+{
+	// Each GOP but the last has four seconds of packets of a sample and a byte. They are 3.3 MB
+	// in its file and the lists of them more than half of what a read may take.
+	Gops gops = makeGops(1, kFirstFrame);
+	gops.push_back(makeGops(1, kFirstFrame + 240).front());
+	gops.push_back(makeGops(1, kFirstFrame + 480).front());
+	AudioRing ring;
+	const auto run = std::make_shared<const AudioRun>(
+		AudioRun{AudioCodec::AacLc, kStereo, std::vector<uint8_t>{0x11, 0x90}, kVideoStart});
+	ring.startRun(run);
+	for (int64_t packet = 0; run->timeOf(packet) < gops[2]->startTime(); ++packet) {
+		REQUIRE(ring.push({std::vector<uint8_t>{0x5A}, run->timeOf(packet), 1}));
+	}
+	TempDirectory dir;
+	ReplayWriter writer;
+	const Captured captured = store(writer, dir.path(), clipOf(gops, ring));
+	CHECK(storedSource(captured).gops[0].audioSize < 3'300'000);
+	StoredGops stored(captured.files->get()->manifest, storedSource(captured), {});
+	const AudioRead all = stored.readAudio(kVideoStart, kAlways);
+	CHECK(all.damaged);
+	CHECK(all.slice.packets.size() == 4 * 48'000);
+	CHECK_FALSE(stored.readAudio(kVideoStart, gops[1]->startTime()).damaged);
+	CHECK_FALSE(stored.readAudio(gops[1]->startTime(), kAlways).damaged);
+}
+
+TEST_CASE("the audio of the longest buffer is read whole at once", "[audio]")
+{
+	// In 7.1 at 512 kb/s, which is the most that is recorded, and all of it with the GOP before
+	// a gap in the video.
+	constexpr AudioFormat kSurround{48000, 8, 8};
+	Gops gops = makeGops(1, kFirstFrame);
+	gops.push_back(makeGops(1, kFirstFrame + 60 * (tapeloop::kMaxBufferLength / 1s) - 5).front());
+	AudioRing ring;
+	const auto run = std::make_shared<const AudioRun>(
+		AudioRun{AudioCodec::AacLc, kSurround, std::vector<uint8_t>(16, 0x11), kVideoStart});
+	ring.startRun(run);
+	const std::vector<uint8_t> data(512'000 / 8 * 1024 / 48'000, 0x5A);
+	int64_t packets = 0;
+	for (; run->timeOf(packets * 1024) < gops[1]->endTime(); ++packets) {
+		REQUIRE(ring.push({data, run->timeOf(packets * 1024), 1024}));
+	}
+	TempDirectory dir;
+	ReplayWriter writer;
+	const Captured captured = store(writer, dir.path(), clipOf(gops, ring));
+	CHECK(captured.clip.endTime() - captured.clip.startTime() == tapeloop::kMaxBufferLength);
+	CHECK(storedSource(captured).gops[0].audioSize > 19'000'000);
+	StoredGops stored(captured.files->get()->manifest, storedSource(captured), {});
+	for (int time = 0; time < 2; ++time) {
+		const AudioRead all = stored.readAudio(kVideoStart, kAlways);
+		CHECK_FALSE(all.damaged);
+		CHECK(all.slice.packets.size() == static_cast<size_t>(packets));
+	}
+	// Both are still in the cache the second time.
+	CHECK(stored.stats().audioRead == 2);
+}
+
+TEST_CASE("a read of audio gives up after so many damaged GOPs", "[audio]")
+{
+	constexpr size_t kMost = tapeloop::kMaxDamagedAudio;
+	TempDirectory dir;
+	ReplayWriter writer;
+	const Gops gops = makeShortGops(kMost + 8);
+	AudioRing ring;
+	record(ring, 0ms, gops.back()->endTime() - kVideoStart);
+	const Captured captured = store(writer, dir.path(), clipOf(gops, ring));
+	const Nanoseconds end = captured.clip.endTime();
+	const Nanoseconds good = gops[kMost]->startTime();
+	StoredSource source = storedSource(captured);
+	for (size_t gop = 0; gop < kMost; ++gop) {
+		++source.gops[gop].audioHeaderCrc;
+	}
+	StoredGops stored(captured.files->get()->manifest, source, {});
+	// The second time it knows that they are.
+	for (int time = 0; time < 2; ++time) {
+		CAPTURE(time);
+		const AudioRead all = stored.readAudio(kVideoStart, end);
+		CHECK(all.damaged);
+		CHECK(std::string(all.reason) == "the audio in a-000001.tpls is damaged");
+		CHECK(all.slice.empty());
+		CHECK(stored.stats().audioRead == 0);
+	}
+	CHECK_FALSE(stored.readAudio(good, end).damaged);
+
+	// With one less it goes on to the ones after them.
+	source.gops[5] = storedSource(captured).gops[5];
+	StoredGops fewer(captured.files->get()->manifest, source, {});
+	const AudioRead all = fewer.readAudio(kVideoStart, end);
+	CHECK(all.damaged);
+	CHECK_FALSE(all.slice.empty());
+	CHECK(all.slice.packets.back().time >= gops.back()->startTime() - 22ms);
+	CHECK(fewer.stats().audioRead == 9);
+}
+
 TEST_CASE("audio that cannot be read now is unavailable, whole, and is read later", "[audio]")
 {
 	TempDirectory dir;
@@ -763,6 +915,30 @@ TEST_CASE("going through the audio of a long replay reads each chunk once and no
 	CHECK(heard == heardTimes(sliceAudio(captured.clip.audio(), kVideoStart, end)).size());
 	CHECK(stored.stats().audioRead == gops.size());
 	CHECK(stored.stats().read <= gops.size());
+}
+
+TEST_CASE("a read of audio looks at few places for each of its GOPs, however many they are", "[audio]")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	AudioRing ring;
+	const Gops gops = makeShortGops(1000);
+	record(ring, 0ms, gops.back()->endTime() - kVideoStart);
+	const Captured captured = store(writer, dir.path(), clipOf(gops, ring));
+	const Nanoseconds end = captured.clip.endTime();
+	StoredGops stored(captured.files->get()->manifest, storedSource(captured), {});
+	// From the disk and then from the cache.
+	for (int time = 0; time < 2; ++time) {
+		CAPTURE(time);
+		const size_t before = tapeloop::audioPlacesLookedAt();
+		CHECK(sameAudio(stored.readAudio(kVideoStart, end).slice,
+				sliceAudio(captured.clip.audio(), kVideoStart, end)));
+		const size_t looked = tapeloop::audioPlacesLookedAt() - before;
+		CHECK(looked >= gops.size() - 1);
+		CHECK(looked <= 40 * gops.size());
+	}
+	CHECK(stored.stats().audioRead == gops.size());
+	CHECK(stored.stats().audioCached == gops.size());
 }
 
 TEST_CASE("slicing compares a configuration once for each run, however many packets there are", "[audio]")

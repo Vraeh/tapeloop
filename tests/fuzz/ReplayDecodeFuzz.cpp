@@ -22,6 +22,7 @@
 #include <vector>
 
 using tapeloop::AudioRead;
+using tapeloop::AudioRun;
 using tapeloop::AudioSlice;
 using tapeloop::DecodePlanner;
 using tapeloop::DecodePlannerConfig;
@@ -158,6 +159,21 @@ size_t bytesHeld(const std::vector<std::weak_ptr<const AudioBlocks>> &given)
 	return bytes;
 }
 
+// What the blocks of a slice take in memory, at the least.
+size_t bytesHeld(const AudioSlice &slice)
+{
+	size_t bytes = 0;
+	const AudioRun *run = nullptr;
+	for (const std::shared_ptr<const tapeloop::AudioBlock> &block : slice.blocks) {
+		bytes += block->byteSize() + block->packets().size_bytes();
+		if (run != &block->run()) {
+			run = &block->run();
+			bytes += sizeof(AudioRun) + run->config.size();
+		}
+	}
+	return bytes;
+}
+
 // The audio of a source asked for as a player does, a span at a time: with all of it still in
 // the buffer, with some, and with none, so that it comes from the files. It is sound whatever
 // was damaged. It is the slice of what was written too, or the reader says that it is not all
@@ -222,6 +238,7 @@ void listen(FuzzInput &input, const StoredReplay &replay, const ReplayIndex &ind
 			requireSound(read->slice);
 			require(replay.damaged || (!read->unavailable && !read->damaged));
 		}
+		require(bytesHeld(fromFiles.slice) <= tapeloop::kMaxAudioReadBytes);
 		if (!asWritten) {
 			continue;
 		}

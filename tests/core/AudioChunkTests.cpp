@@ -725,9 +725,10 @@ TEST_CASE("a chunk of audio that says what cannot be is refused", "[audio]")
 TEST_CASE("a chunk of audio cannot make its runs take far more memory than it", "[audio]")
 {
 	// Each packet is a run, 1 s after the one before, with the whole configuration. In memory
-	// a run counts as 256 bytes and its configuration, and all of them can take 64 MiB.
+	// a run counts as 256 bytes and its configuration, a packet as 48 besides its data, and
+	// all of them can take 64 MiB.
 	const GopKey key = keyAt(kStart);
-	const std::vector<uint8_t> config((size_t{1} << 20) - 256, 0x11);
+	const std::vector<uint8_t> config((size_t{1} << 20) - 256 - 48, 0x11);
 	std::vector<PacketAt> packets;
 	for (int run = 0; run < 64; ++run) {
 		packets.push_back({kStart + run * 1s, 480});
@@ -737,10 +738,27 @@ TEST_CASE("a chunk of audio cannot make its runs take far more memory than it", 
 	CHECK(decodePayload(payloadOf(key, packets, config), key).empty());
 
 	packets.clear();
-	for (int64_t run = 0; run < 64 << 12; ++run) {
+	for (int64_t run = 0; run < (64 << 20) / (256 + 48); ++run) {
 		packets.push_back({kStart + run * 1s, 480});
 	}
 	CHECK(decodePayload(payloadOf(key, packets, {}), key).size() == packets.size());
 	packets.push_back({kStart - 1s, 480});
+	CHECK(decodePayload(payloadOf(key, packets, {}), key).empty());
+}
+
+TEST_CASE("a chunk of audio cannot make its packets take far more memory than it", "[audio]")
+{
+	// All in one run, so that only the packets count.
+	const GopKey key = keyAt(kStart);
+	std::vector<PacketAt> packets;
+	for (int64_t packet = 0; packet < ((64 << 20) - 256) / 48; ++packet) {
+		packets.push_back({kStart + packet * 10ms, 480});
+	}
+	size_t held = 0;
+	for (const auto &block : decodePayload(payloadOf(key, packets, {}), key)) {
+		held += block->packets().size();
+	}
+	CHECK(held == packets.size());
+	packets.push_back({packets.back().time + 10ms, 480});
 	CHECK(decodePayload(payloadOf(key, packets, {}), key).empty());
 }

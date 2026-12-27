@@ -514,7 +514,8 @@ What the readers enforce:
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
 | AUD chunk | At most 64 MiB, header included; a larger one is neither written nor read |
 | Packets of an AUD chunk | At least one, each with at least one byte and one sample |
-| Runs of an AUD chunk | Each takes 256 bytes and its own copy of the configuration, counted together at most 64 MiB |
+| Runs and packets of an AUD chunk | 256 bytes and a copy of the configuration for each run and 48 bytes for each packet, counted together at most 64 MiB |
+| Audio of one read, over all the GOPs it covers | At most 64 MiB in memory and 1024 GOPs with damaged audio; what is after them is silent in that read. A GOP whose audio takes more by itself has it damaged |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
 | Decoded picture | At most 35389440 pixels (as many as 8192 x 4320), counted on the coded size, by the decoder, not the format |
 
