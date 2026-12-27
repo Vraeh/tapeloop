@@ -68,6 +68,15 @@ can still change from one version to the next.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live. The dock says when the file of one is
   missing, or when a video could not be played.
+- Overlays on replays: up to 32 sources and scenes of yours drawn over a replay while it
+  is on air. "Overlays..." in the dock sets their order, place, size and opacity, with
+  presets and a preview to drag them in. The advanced settings add an anchor, how each
+  fits its box, a crop and a blending mode.
+- A scene of your own to put replays on air in, instead of the replay with its overlays,
+  chosen in the advanced settings. The new source "Tapeloop Replay View" shows the
+  replay where you place it in that scene.
+- Stats in the advanced settings: the memory each buffer holds, the frames skipped
+  because its encoder did not keep up, and the video memory Tapeloop keeps for overlays.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
@@ -89,7 +98,7 @@ can still change from one version to the next.
   program audio goes on as it was. The sound of an intro or outro video, or of a
   stinger not set to "Monitor Only (mute output)", is added to it, but this has not been
   tried yet.
-- There are no overlays on replays.
+- Overlays and the replay scene have run in tests only, not inside OBS yet.
 - There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Going on air, coming off air and skipping to the next source have no button in the
   dock, only hotkeys.

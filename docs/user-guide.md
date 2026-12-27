@@ -329,6 +329,121 @@ does not open it again; the one after does. A file that was only slow to open is
 and plays once it is ready. The dock stops naming a video once it plays, or when you pick
 another.
 
+## Overlays
+
+Overlays are sources of yours, such as a logo, a scoreboard or a "Replay" sign, drawn
+over the replay while it is on air. They come and go with the replay, in the same
+transition, and stay as it goes from one source to the next. They do not show over the
+intro or the outro. So far they have run in tests only, not inside OBS, so try yours
+before a match.
+
+"Overlays..." in the dock opens their window. You can use the dock and OBS while it is
+open.
+
+- "Add..." lists the sources that have a picture and the scenes of the scene collection.
+  Groups are not in the list: put the group in a scene and add the scene. Nor are the
+  Tapeloop Replay View and the scene you chose for replays (see below). The new overlay
+  goes on top, in the center, at the size of its source or smaller to fit the canvas.
+  There can be up to 32 overlays.
+- The list has the topmost overlay first. "Move up" and "Move down" change the order.
+  The box of each row shows or hides that overlay.
+- "Remove" takes an overlay off the list. The source stays in OBS.
+- "Properties..." opens the properties of the source itself. What you change there
+  changes the source everywhere it is used, at once.
+
+In the list, Space shows or hides the selected overlay, Delete removes it, and Alt+Up
+and Alt+Down move it.
+
+### Placing an overlay
+
+The preview shows the overlays over a gray area that stands for the replay. It is not
+what is on air.
+
+- Click an overlay to select it and drag it to move it. Drag one of its eight handles to
+  resize it; hold Shift to keep its proportions.
+- It snaps to the edges and the center of the canvas, and to a margin of 5% inside the
+  edges. Hold Ctrl to move it freely.
+- The arrow keys move it one pixel, and ten with Shift.
+- Escape undoes the drag you are making. With no drag, it closes the window as "Cancel"
+  does.
+
+A hidden overlay is not in the preview: select it in the list.
+
+"Preset" places the selected overlay for you:
+
+| Preset | What it does |
+|---|---|
+| Top left corner, Top right corner, Bottom left corner, Bottom right corner | Moves it to that corner, inside the 5% margin, at the size it has. |
+| Lower third | Makes it as wide as the canvas between the margins and a third of its height, at the bottom margin. |
+| Full screen | Makes it cover the canvas. |
+
+It reads "Custom" when the overlay is in none of these places. "X" and "Y" are the top
+left corner of the overlay and "Width" and "Height" its size, all in pixels of the
+canvas. "Opacity" goes from 0% to 100%. If the canvas changes size, the overlays change
+with it.
+
+"Apply" saves what you changed and leaves the window open, "OK" saves it and closes, and
+"Cancel" closes without what you had not applied. If you switch to another scene
+collection while the window is open, what you had not applied is lost.
+
+A change you apply while a replay is on air shows from the next replay. A replay put on
+air while the last one is still going back to live keeps the overlays from before the
+change too.
+
+With "Advanced settings" ticked in the dock, the window also has these:
+
+| Setting | What it does |
+|---|---|
+| Anchor | The corner, side or center of the canvas that "Distance" is measured from. A picture that does not fill its box also keeps to that side of it. Changing the anchor does not move the box. |
+| Distance | How far the overlay is from its anchor, inward. From the center, to the right and down. |
+| Fit | "Fit inside" shows the whole source in its proportions, "Stretch" fills the box, and "Fill and crop" fills it in proportion and cuts what is left over. |
+| Crop | Pixels of the source to cut from the left, top, right and bottom. |
+| Blend | How the overlay mixes with what is under it, with the blending modes of OBS. |
+
+### Good to know
+
+- The mini player shows the replay without its overlays.
+- An overlay with sound is heard with the program audio while it is on air, if its
+  opacity is 100%. Below that it is silent, unless the source is in the program too.
+  This has not been tried yet.
+- An overlay whose source was deleted shows as "(not found)" in the list and is left out
+  on air. If you undo the deletion it is back. Otherwise it is gone from the list once
+  OBS restarts or the scene collection changes.
+- Overlays are saved with the scene collection.
+
+## A scene of your own for replays
+
+If you want the replay in a frame, or beside something else, make a scene for it. It
+goes on air for replays instead of the replay with its overlays.
+
+1. In OBS, create a scene and add the source "Tapeloop Replay View" to it. The replay
+   shows there. It has the size of the canvas, and you can move, resize and crop it like
+   any other source.
+2. Add to the scene whatever else has to show with the replay.
+3. In the dock, tick "Advanced settings", open "Overlays..." and choose the scene in
+   "Replay scene (advanced)". Click "OK".
+4. Put a replay on air to check it.
+
+The scene goes over the program as a replay does, and OBS does not switch scenes. The
+intro, the outro and the transitions stay the same. The overlays of the list do not
+show, but they are kept, and "None: the overlays above" goes back to them. The scene
+goes on being used when you untick "Advanced settings"; the "Overlays..." window then
+says so. What you change in the scene in OBS shows at once, on air too. Choosing another
+scene while a replay is on air counts from the next one. The sources of the scene are
+heard with the program audio, which has not been tried yet.
+
+The view shows the replay only while it is on air, from its first source until it is
+back to live. It is empty the rest of the time, during the intro and the outro too, so
+you will not see the replay in it while you set up the scene.
+
+- If the scene is missing, replays go on air with the overlays of the list, and the dock
+  says "The replay scene is missing, so replays go on air with the overlays instead:
+  %1". It is used again once it is back.
+- If the scene holds no Tapeloop Replay View, it goes on air without the replay. Only
+  the "Overlays..." window warns you, so look at it after choosing the scene.
+
+The choice of the scene is saved with the scene collection.
+
 ## Export
 
 Both buttons work on the selected replay, once it is saved on disk, and write to an
@@ -349,7 +464,8 @@ replays are listed when the buffers next start.
 
 ## Settings and the RAM budget
 
-"Advanced settings" shows five more settings:
+"Advanced settings" shows the stats of each buffer (below), more fields in the
+"Overlays..." window (see "Overlays") and these settings:
 
 | Setting | What it does |
 |---|---|
@@ -358,6 +474,14 @@ replays are listed when the buffers next start.
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 | Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
+
+"Stats" has a row for each source you ticked. "Memory" is what its buffer holds now.
+"Skipped frames" counts the frames lost since the buffer started because its encoder had
+not taken the ones before. If the count keeps growing, the encoder cannot keep up: use a
+lower resolution, fewer sources or another encoder. "Encoder load" always reads "Not
+reported", as OBS does not report it. Below the table is the video memory Tapeloop keeps
+for overlays. Only overlays below 100% opacity take any. They keep it once they have
+been on air, and the "Overlays..." window takes its own while it is open.
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
@@ -379,14 +503,15 @@ older ones take at most a quarter of that memory on top. The one being written, 
 newest one and the current one are not part of that quarter: each can take up to as much
 as the buffers do.
 
-Buffer settings, on-air settings, the order of the sources and the Shown boxes are saved
-with the scene collection. Replays are saved in the recording folder.
+Buffer settings, on-air settings, overlays, the replay scene, the order of the sources
+and the Shown boxes are saved with the scene collection. Replays are saved in the
+recording folder.
 
 ## Limits of this alpha
 
 - Replays play without audio. This applies to the player, to going on air and to
   the MP4 files.
-- No overlays on replays yet.
+- Overlays and the replay scene have run in tests only, not inside OBS yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Putting on air and taking off air have no dock button.
 - Replays cannot be deleted from the dock, and old ones are never deleted (see

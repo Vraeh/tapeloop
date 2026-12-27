@@ -40,6 +40,11 @@ one version to the next.
   you set.
 - On air: a replay goes on air over the program and back to live, with a transition,
   and an optional intro and outro (video or image) set in the on-air settings.
+- Overlays: sources and scenes of yours drawn over the replay while it is on air, placed
+  in a preview, with an opacity for each. A whole scene of yours can go on air for
+  replays instead, with the replay where you put it.
+- Stats of each buffer in the advanced settings: the memory it holds and the frames its
+  encoder skipped.
 - Export: each source of a replay to MP4 without encoding it again, in one file, or
   in several where its codec or picture size changed during the replay, or the whole
   replay to a single `.tplp` file. Placed in a folder inside another computer's
@@ -52,7 +57,6 @@ one version to the next.
 ## Not there yet
 
 - Replay audio. Replays play without sound for now.
-- Overlays on replays.
 - Stream Deck and MIDI controls.
 
 ## Requirements
