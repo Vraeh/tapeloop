@@ -1727,6 +1727,18 @@ TEST_CASE("a collection loaded with the journal of a replay on air is given back
 	CHECK(program.mute.journal().empty());
 }
 
+TEST_CASE("a private copy of a source renamed since the load gave it back is given back")
+{
+	LoadedCollection collection;
+	collection.sources.add(mutedInput("a", "Mic"));
+	collection.load({{"a", "Mic"}});
+	REQUIRE(collection.sources.takeCalls() == Calls{"-a"});
+	collection.sources.rename("a", "Commentary");
+	collection.sources.add(mutedCopy("copy", "Mic"));
+	collection.mute.restore(collection.sources.walk({"copy", "a"}));
+	CHECK(collection.sources.calls == Calls{"-copy"});
+}
+
 TEST_CASE("a mute changed while a load gives others back stays as it was set")
 {
 	Program program;
