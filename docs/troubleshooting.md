@@ -456,10 +456,30 @@ Dock messages:
   deleted, or the scene collection no longer has it. Undo the deletion, or pick another
   scene there, with the advanced settings on.
 
+The replay scene can also be there and not show the replay. "Overlays..." then says "The
+scene %1 holds no Tapeloop Replay View, so the replay does not show in it.", and neither
+the dock nor the log does. Add a Tapeloop Replay View to the scene. The view is empty
+while no replay is on air; see "A scene of your own for replays" in the
+[user guide](user-guide.md#a-scene-of-your-own-for-replays).
+
 Log lines:
 
 - `[tapeloop] Another source took the replay's channel, so the replay is off air` is
   informational.
+- `[tapeloop] The scene on air was removed, so the replay is off air`: you deleted the
+  scene chosen as the replay scene while a replay was on air in it.
+- `[tapeloop] The overlay '%s' is not in this scene collection, so it is left out`: its
+  source was deleted. "Overlays..." lists it as "%1 (not found)". Undo the deletion, or
+  remove the overlay and add another source.
+- `[tapeloop] Found the overlay '%s' again by its name` and `[tapeloop] Found the replay
+  scene '%s' again by its name` are informational: the source or scene has another
+  identity in this scene collection and was matched by its name.
+- `[tapeloop] effects/opacity.effect is missing, so overlays are drawn at full opacity`
+  (error) and `[tapeloop] The overlay opacity effect '%s' does not load: %s` (error):
+  overlays set below 100% show at 100%. For the first, the `data` folder of the plugin is
+  incomplete: install Tapeloop again. For the second, send the log.
+- `[tapeloop] could not make the overlay editor's preview`: "Overlays..." shows no
+  preview. The list and the fields still work. Send the log.
 - `[tapeloop] OBS has no transition named %s, so the replay fades`: the transition
   you chose in the on-air settings is gone from OBS. The settings list it as "%1 (not
   found)".
