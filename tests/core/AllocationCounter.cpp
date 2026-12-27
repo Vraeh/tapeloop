@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <new>
+#include <utility>
 
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -18,6 +19,7 @@ namespace {
 thread_local size_t *activeCount = nullptr;
 thread_local int64_t *activeBytes = nullptr;
 thread_local AllocationFailure *activeFailure = nullptr;
+thread_local ReleaseHook *activeHook = nullptr;
 
 int64_t blockSize(void *memory) noexcept
 {
@@ -55,6 +57,11 @@ void *allocate(std::size_t size)
 
 void release(void *memory) noexcept
 {
+	if (activeHook && memory && !activeHook->calling_) {
+		activeHook->calling_ = true;
+		activeHook->called_();
+		activeHook->calling_ = false;
+	}
 	if (activeBytes && memory) {
 		*activeBytes -= blockSize(memory);
 	}
@@ -89,6 +96,16 @@ AllocationFailure::AllocationFailure(size_t skip) : remaining_(skip), previous_(
 AllocationFailure::~AllocationFailure()
 {
 	activeFailure = previous_;
+}
+
+ReleaseHook::ReleaseHook(std::function<void()> called) : called_(std::move(called)), previous_(activeHook)
+{
+	activeHook = this;
+}
+
+ReleaseHook::~ReleaseHook()
+{
+	activeHook = previous_;
 }
 
 } // namespace tapeloop::test

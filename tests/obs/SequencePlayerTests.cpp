@@ -5637,6 +5637,145 @@ TEST_CASE_METHOD(ObsFixture, "the replay cued waits through its intro on the fra
 	}));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a cue at its end goes on air from its first frame, and ends there in its turn",
+		 "[obs][sequence][cue]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	ReplayLibrary library;
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	tapeloop::obs::ReplayPlayer &player = *sequence->player();
+	std::vector<std::string> sources{"a"};
+	SECTION("with another source after it")
+	{
+		sources.emplace_back("b");
+	}
+	SECTION("with no other source") {}
+	const Captured captured(library, sources, 12);
+	sequence->cueCurrent();
+	REQUIRE(cuedOn(*sequence, captured.id(), "a"));
+
+	player.setRate(2000);
+	player.play();
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.ended; }));
+	// Whatever a tick tells the UI thread of that end is queued by now, and not run.
+	waitForPasses(2);
+	{
+		const TicksHeld held;
+		REQUIRE(sequence->putOnAir(captured.id()));
+		UiTasks::run();
+		REQUIRE(sequence->state().phase() == AirPhase::Source);
+		CHECK(sequence->state().source() == "a");
+	}
+	CHECK(sequence->state().rate() == 2000);
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	CHECK(player.state().frame < 30);
+	CHECK(player.state().rate == 2000);
+
+	REQUIRE(runUntil([&] { return sequence->state().source() != "a"; }));
+	CHECK(sequence->state().source() == (sources.size() > 1 ? "b" : ""));
+	CHECK(runUntil([&] { return sequence->state().phase() == AirPhase::Live; }));
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a cue that ends in the middle of the press plays on air to its next end",
+		 "[obs][sequence][cue]")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator delete cannot be replaced under this sanitizer");
+	}
+	registerReplaySource({});
+	const UiTasks ui;
+	ReplayLibrary library;
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	tapeloop::obs::ReplayPlayer &player = *sequence->player();
+	std::vector<std::string> sources{"a"};
+	SECTION("with another source after it")
+	{
+		sources.emplace_back("b");
+	}
+	SECTION("with no other source") {}
+	const Captured captured(library, sources, 12);
+	sequence->cueCurrent();
+	REQUIRE(cuedOn(*sequence, captured.id(), "a"));
+	const uint64_t cued = player.state().clip;
+
+	player.play();
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	std::optional<TicksHeld> held(std::in_place);
+	REQUIRE(player.state().playing);
+	// The next tick counts the time of the hold, which is longer than the clip.
+	std::this_thread::sleep_for(1100ms);
+	bool endedMeanwhile = false;
+	{
+		// The press frees memory after it took the cue, which is not at its end yet, and
+		// before it plays it on. The UI thread stalls there for as long as OBS takes to end
+		// the cue and to tell of it.
+		bool stalled = false;
+		const tapeloop::test::ReleaseHook stall([&] {
+			if (stalled || sequence->cuedReplay() != 0) {
+				return;
+			}
+			stalled = true;
+			held.reset();
+			endedMeanwhile = playerUntil(*sequence, [](const PlayerState &state) { return state.ended; });
+			waitForPasses(2);
+			held.emplace();
+		});
+		REQUIRE(sequence->putOnAir(captured.id()));
+	}
+	REQUIRE(endedMeanwhile);
+	REQUIRE(player.state().clip == cued);
+	REQUIRE(player.state().ended);
+	UiTasks::run();
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->state().source() == "a");
+	held.reset();
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	CHECK(player.state().clip == cued);
+	// Told of again, the end before the press still counts for nothing.
+	waitForPasses(2);
+	UiTasks::run();
+	CHECK(sequence->state().source() == "a");
+
+	REQUIRE(runUntil([&] { return sequence->state().source() != "a"; }));
+	CHECK(sequence->state().source() == (sources.size() > 1 ? "b" : ""));
+	CHECK(runUntil([&] { return sequence->state().phase() == AirPhase::Live; }));
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a cue stepped to its last frame plays on air from its first one to its end",
+		 "[obs][sequence][cue]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	ReplayLibrary library;
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	tapeloop::obs::ReplayPlayer &player = *sequence->player();
+	const Captured captured(library, {"a", "b"}, 12);
+	sequence->cueCurrent();
+	REQUIRE(cuedOn(*sequence, captured.id(), "a"));
+	player.step(1000);
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.frame + 1 == state.frames; }));
+	CHECK_FALSE(player.state().ended);
+
+	REQUIRE(sequence->putOnAir(captured.id()));
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.playing; }));
+	CHECK(player.state().frame < 30);
+	CHECK(sequence->state().source() == "a");
+	CHECK(runUntil([&] { return sequence->state().source() == "b"; }));
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a closed sequence unloads the replay cued and cues none until opened",
 		 "[obs][sequence][cue]")
 {

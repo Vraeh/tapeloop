@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 namespace tapeloop::test {
 
@@ -98,6 +99,25 @@ private:
 	size_t remaining_;
 	bool triggered_ = false;
 	AllocationFailure *previous_ = nullptr;
+};
+
+// While alive, calls that before each block the current thread frees, so that a test can
+// act in the middle of a call it makes. What the call itself frees does not call it again.
+// It must not throw.
+class ReleaseHook {
+public:
+	explicit ReleaseHook(std::function<void()> called);
+	~ReleaseHook();
+
+	ReleaseHook(const ReleaseHook &) = delete;
+	ReleaseHook &operator=(const ReleaseHook &) = delete;
+
+private:
+	friend void release(void *memory) noexcept;
+
+	std::function<void()> called_;
+	bool calling_ = false;
+	ReleaseHook *previous_ = nullptr;
 };
 
 } // namespace tapeloop::test

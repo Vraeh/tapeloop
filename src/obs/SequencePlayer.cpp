@@ -506,7 +506,6 @@ void SequencePlayer::cueCurrent()
 	cued_ = id;
 	cuedSource_ = std::move(*first);
 	clip_ = clip;
-	watching_.store(true, std::memory_order_relaxed);
 }
 
 std::span<const ReplaySource> SequencePlayer::replaySources() const noexcept
@@ -527,7 +526,6 @@ void SequencePlayer::unloadCue() noexcept
 	cued_ = 0;
 	cuedSource_.clear();
 	clip_ = 0;
-	watching_.store(false, std::memory_order_relaxed);
 }
 
 void SequencePlayer::uncue() noexcept

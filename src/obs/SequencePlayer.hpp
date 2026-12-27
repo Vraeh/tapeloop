@@ -247,11 +247,13 @@ private:
 	std::string carriedSource_;
 	// Whether a source of the replay on air has had its clip.
 	bool anyLoaded_ = false;
-	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
-	// end only then; an end off air is seen and ignored, so that it is not taken for a new
-	// one once the clip goes on air. Relaxed is enough: the flag only gates a look at the
-	// player's state, which the player's own lock orders. A stale value costs a tick's
-	// delay, or an end that the UI thread checks again and ignores.
+	// Set while a source plays, so that the graphics thread looks for its end only then: the
+	// end of a cue moves nothing on. Set after the clip is told to play, never before: a cue
+	// that came to its end on its way on air is still there for the next tick to see, but
+	// plays again by the pass that hands that end over, so the UI thread ignores it. Relaxed
+	// is enough: the flag only gates a look at the player's state, which the player's own
+	// lock orders. A stale value costs a tick's delay, or an end that the UI thread checks
+	// again and ignores.
 	std::atomic<bool> watching_{false};
 	// The graphics thread only: the clip and end it saw last, and how many reads the store
 	// had done.

@@ -12,6 +12,7 @@
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::LiveBytes;
+using tapeloop::test::ReleaseHook;
 
 // Assertions wait until the hooks are released, since reporting them can allocate.
 TEST_CASE("Allocation hooks count the nothrow operator new")
@@ -93,4 +94,27 @@ TEST_CASE("An injected failure makes the nothrow operator new return null")
 	CHECK(second == nullptr);
 	::operator delete(first);
 	::operator delete[](second);
+}
+
+TEST_CASE("A release hook runs before each block its thread frees, and not for its own")
+{
+	if (!tapeloop::test::kAllocationHooks) {
+		SKIP("operator new cannot be replaced under this sanitizer");
+	}
+
+	void *first = ::operator new(16);
+	void *second = ::operator new[](16);
+	void *after = ::operator new(16);
+	int calls = 0;
+	{
+		const ReleaseHook hook([&calls] {
+			++calls;
+			::operator delete(::operator new(16));
+		});
+		::operator delete(first);
+		::operator delete[](second);
+		::operator delete(nullptr);
+	}
+	::operator delete(after);
+	CHECK(calls == 2);
 }
