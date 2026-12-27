@@ -6,7 +6,13 @@
 #include "core/FileIo.hpp"
 
 #include "AllocationCounter.hpp"
+#ifdef _WIN32
+#include "ClaimHookScope.hpp"
+#endif
 #include "HeldFiles.hpp"
+#ifdef _WIN32
+#include "OpenedHandles.hpp"
+#endif
 #include "StoredReplays.hpp"
 #include "StoreStall.hpp"
 #include "SyntheticEncoder.hpp"
@@ -27,6 +33,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1004,3 +1011,58 @@ TEST_CASE("the store's thread writes at a low I/O priority")
 	CHECK(store.lowPriority() == false);
 #endif
 }
+
+#ifdef _WIN32
+
+TEST_CASE("the store's thread keeps its CPU priority and writes every file at low I/O priority")
+{
+	TempDirectory dir;
+	ReplayStore store;
+	const tapeloop::test::OpenedHandles opened;
+	store.write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "one"));
+	store.writeTags(dir.path() / "one.tplp", {"Goal"});
+	store.scan(dir.path());
+	store.waitUntilIdle();
+	const std::vector<tapeloop::test::OpenedHandle> jobs = tapeloop::test::OpenedHandles::take();
+	// The segment, the manifest, the tags and what the scan reads.
+	CHECK(jobs.size() >= 4);
+	for (const tapeloop::test::OpenedHandle &handle : jobs) {
+		CAPTURE(tapeloop::utf8FromPath(handle.path));
+		CHECK(handle.ioPriority == IoPriorityHintLow);
+		CHECK(handle.cpuPriority == THREAD_PRIORITY_NORMAL);
+	}
+	CHECK(store.lowPriority() == true);
+
+	// The store's other thread reads for whoever is about to put the replay on air.
+	REQUIRE(waitFor(store.readIndex(dir.path() / "one.tplp")));
+	const std::vector<tapeloop::test::OpenedHandle> reads = tapeloop::test::OpenedHandles::take();
+	REQUIRE(reads.size() == 1);
+	CHECK(reads.front().ioPriority == IoPriorityHintNormal);
+	CHECK(reads.front().cpuPriority == THREAD_PRIORITY_NORMAL);
+}
+
+TEST_CASE("a store that is refused the low I/O priority saves the replay and says so from then on")
+{
+	TempDirectory dir;
+	ReplayStore store;
+	store.write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "one"));
+	store.waitUntilIdle();
+	CHECK(store.lowPriority() == true);
+	{
+		const tapeloop::test::ClaimHookScope hook([](std::string_view call, const fs::path &) -> int {
+			return call == "low priority" ? ERROR_INVALID_PARAMETER : 0;
+		});
+		store.write(captureOf(dir.path(), {sourceOf("b", makeGops(2))}, "two"));
+		store.waitUntilIdle();
+	}
+	CHECK(store.lowPriority() == false);
+	store.write(captureOf(dir.path(), {sourceOf("c", makeGops(2))}, "three"));
+	store.waitUntilIdle();
+	CHECK(store.lowPriority() == false);
+	for (const StoreResult &result : store.poll()) {
+		CHECK(result.error.empty());
+	}
+	CHECK(readManifest(dir.path() / "two.tplp"));
+}
+
+#endif

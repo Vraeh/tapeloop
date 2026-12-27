@@ -226,6 +226,10 @@ void ReplayStore::run() noexcept
 		const bool stopping = stopping_;
 		lock.unlock();
 		job.slot.front() = execute(job, stopping);
+		// Before its result is seen, so that whoever takes the result knows.
+		if (lowPriorityRefused()) {
+			lowPriority_ = 2;
+		}
 		// The capture's GOPs go after execute() has set its files, and before its result
 		// is seen. They leave the job under the lock, where dropWaiting() reads them, and
 		// are let go of outside it.

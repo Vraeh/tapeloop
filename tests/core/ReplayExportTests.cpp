@@ -11,6 +11,9 @@
 
 #include "AllocationCounter.hpp"
 #include "ClaimHookScope.hpp"
+#ifdef _WIN32
+#include "OpenedHandles.hpp"
+#endif
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
@@ -636,6 +639,30 @@ TEST_CASE("an export's progress never goes past its end")
 	REQUIRE(files.size() == 1);
 	CHECK(files.front().times.size() == 15);
 }
+
+#ifdef _WIN32
+
+TEST_CASE("the export thread keeps its CPU priority and opens every file at low I/O priority")
+{
+	TempDirectory dir;
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	const tapeloop::test::OpenedHandles opened;
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		REQUIRE(exportOnce(exporter, requestFor(written, format)).error.empty());
+		const std::vector<tapeloop::test::OpenedHandle> handles = tapeloop::test::OpenedHandles::take();
+		// The manifest, the segment and the file it writes.
+		CHECK(handles.size() >= 3);
+		for (const tapeloop::test::OpenedHandle &handle : handles) {
+			CAPTURE(tapeloop::utf8FromPath(handle.path));
+			CHECK(handle.ioPriority == IoPriorityHintLow);
+			CHECK(handle.cpuPriority == THREAD_PRIORITY_NORMAL);
+		}
+	}
+}
+
+#endif
 
 TEST_CASE("an exporter keeps no GOP once its exports are done")
 {

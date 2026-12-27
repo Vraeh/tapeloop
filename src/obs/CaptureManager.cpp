@@ -758,15 +758,10 @@ void CaptureManager::takeStoreResults()
 			break;
 		}
 	}
-	if (!priorityLogged_) {
-		if (const std::optional<bool> low = store_.lowPriority()) {
-			priorityLogged_ = true;
-			if (!*low) {
-				blog(LOG_WARNING,
-				     "[tapeloop] Replays are written at normal I/O priority: the system refused a "
-				     "lower one");
-			}
-		}
+	if (!priorityLogged_ && store_.lowPriority() == false) {
+		priorityLogged_ = true;
+		blog(LOG_WARNING,
+		     "[tapeloop] Replays are written at normal I/O priority: the system refused a lower one");
 	}
 }
 

@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "../core/NalUnitWriter.hpp"
+#ifdef _WIN32
+#include "../core/OpenedHandles.hpp"
+#endif
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
@@ -1702,6 +1705,42 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 export of packets without bytes fails", "[d
 	CHECK(results[0].files.empty());
 	CHECK(std::filesystem::is_empty(tapeloop::exportFolderOf(written.manifest)));
 }
+
+#ifdef _WIN32
+
+TEST_CASE_METHOD(ObsFixture, "an MP4 is written at low I/O priority by a thread of normal CPU priority",
+		 "[decode][export]")
+{
+	const RecordedRun run = loadRecordedRun(kHevcPattern);
+	SourceBuffer buffer = makeBuffer();
+	buffer.setCodecConfig(VideoCodec::Hevc, run.config);
+	std::vector<Expected> expected;
+	pushRecorded(buffer, run, 1s, 0, true, expected);
+	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
+	tapeloop::test::TempDirectory dir;
+	const tapeloop::WrittenReplay written = tapeloop::ReplayWriter().write(
+		tapeloop::test::captureOf(dir.path(), {tapeloop::test::sourceOf("a", {clip.gops().front()})}));
+	tapeloop::ReplayExporter exporter([] { return std::make_unique<Mp4Writer>(); });
+	tapeloop::ExportRequest request;
+	request.manifest = written.manifest;
+	const tapeloop::test::OpenedHandles opened;
+	exporter.exportReplay(request);
+	exporter.waitUntilIdle();
+	const std::vector<tapeloop::ExportResult> results = exporter.poll();
+	REQUIRE(results.size() == 1);
+	CHECK(results[0].error.empty());
+	size_t parts = 0;
+	for (const tapeloop::test::OpenedHandle &handle : tapeloop::test::OpenedHandles::take()) {
+		CAPTURE(tapeloop::utf8FromPath(handle.path));
+		CHECK(handle.ioPriority == IoPriorityHintLow);
+		CHECK(handle.cpuPriority == THREAD_PRIORITY_NORMAL);
+		parts += handle.path.extension() == ".tapeloop-part" ? 1 : 0;
+	}
+	// The one FFmpeg writes through, and the one that flushes it.
+	CHECK(parts == 2);
+}
+
+#endif
 
 TEST_CASE_METHOD(ObsFixture, "an MP4 is written to a new file, never over one already there", "[decode][export]")
 {

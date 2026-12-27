@@ -77,6 +77,7 @@ target_sources(
     core/MediaTimeTests.cpp
     core/MomentCutterTests.cpp
     core/NalUnitWriter.hpp
+    core/OpenedHandles.hpp
     core/ParameterSetsTests.cpp
     core/PlayheadTests.cpp
     core/ReplayExportTests.cpp

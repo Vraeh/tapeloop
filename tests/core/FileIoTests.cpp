@@ -6,6 +6,9 @@
 #include "ClaimHookScope.hpp"
 #include "FifoWatchdog.hpp"
 #include "LeaseHolder.hpp"
+#ifdef _WIN32
+#include "OpenedHandles.hpp"
+#endif
 #include "TempDirectory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -25,6 +28,7 @@
 
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #endif
@@ -37,6 +41,10 @@
 using tapeloop::File;
 using tapeloop::RenameResult;
 using tapeloop::test::ClaimHookScope;
+#ifdef _WIN32
+using tapeloop::test::OpenedHandle;
+using tapeloop::test::OpenedHandles;
+#endif
 using tapeloop::test::TempDirectory;
 
 namespace {
@@ -131,6 +139,28 @@ IoPriorityCall ioPriority()
 {
 	const long result = ::syscall(SYS_ioprio_get, kIoWhoProcess, 0L);
 	return {result, result < 0 ? errno : 0};
+}
+
+struct CpuPriority {
+	int policy = -1;
+	int nice = 0;
+
+	bool operator==(const CpuPriority &) const = default;
+};
+
+// Of the calling thread, which on Linux has a nice value of its own.
+CpuPriority cpuPriority()
+{
+	return {::sched_getscheduler(0), ::getpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)))};
+}
+
+#endif
+
+#ifdef _WIN32
+
+int refuseLowPriority(std::string_view call, const std::filesystem::path &) noexcept
+{
+	return call == "low priority" ? ERROR_INVALID_PARAMETER : 0;
 }
 
 #endif
@@ -611,14 +641,18 @@ TEST_CASE("a writer thread's I/O priority reads back as the lowest best-effort l
 	IoPriorityCall writerSet;
 	IoPriorityCall writerBefore;
 	IoPriorityCall writerAfter;
+	CpuPriority cpuBefore;
+	CpuPriority cpuAfter;
 	bool lowered = false;
 	std::thread([&] {
 		otherSet = setIoPriority(kIoHighest);
 		std::thread([&] {
 			writerSet = setIoPriority(kIoHighest);
 			writerBefore = ioPriority();
+			cpuBefore = cpuPriority();
 			lowered = tapeloop::lowerThreadIoPriority();
 			writerAfter = ioPriority();
+			cpuAfter = cpuPriority();
 		}).join();
 		otherAfter = ioPriority();
 	}).join();
@@ -632,6 +666,82 @@ TEST_CASE("a writer thread's I/O priority reads back as the lowest best-effort l
 	CHECK(writerAfter.result == kIoLowest);
 	CHECK(otherAfter.error == 0);
 	CHECK(otherAfter.result == kIoHighest);
+	CHECK(cpuBefore.policy >= 0);
+	CHECK(cpuAfter == cpuBefore);
+}
+
+#endif
+
+#ifdef _WIN32
+
+TEST_CASE("only the files a lowered thread opens are written at low I/O priority")
+{
+	TempDirectory dir;
+	const auto path = dir.path() / "segment";
+	const OpenedHandles opened;
+	File(path, File::Mode::CreateNew).writeAt(0, pattern(100, 1));
+	std::vector<OpenedHandle> normal = OpenedHandles::take();
+	int background = THREAD_PRIORITY_NORMAL;
+	bool refused = true;
+	std::vector<uint8_t> read(100);
+	std::vector<OpenedHandle> low;
+	std::thread([&] {
+		tapeloop::lowerThreadIoPriority();
+		File(dir.path() / "new", File::Mode::CreateNew).writeAt(0, pattern(100, 2));
+		File(path, File::Mode::ReadWrite).writeAt(0, pattern(100, 3));
+		File file(path, File::Mode::ReadOnly);
+		file.readAt(0, read);
+		low = OpenedHandles::take();
+		refused = tapeloop::lowPriorityRefused();
+		// Another thread's handle on the file this one has open.
+		std::thread([&] { File(path, File::Mode::ReadOnly).size(); }).join();
+	}).join();
+	for (OpenedHandle &handle : OpenedHandles::take()) {
+		normal.push_back(std::move(handle));
+	}
+	// What the CPU priority would read as if the thread ran in the background.
+	std::thread([&] {
+		SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+		background = GetThreadPriority(GetCurrentThread());
+	}).join();
+
+	CHECK_FALSE(refused);
+	CHECK(read == pattern(100, 3));
+	REQUIRE(normal.size() == 2);
+	for (const OpenedHandle &handle : normal) {
+		CHECK(handle.ioPriority == IoPriorityHintNormal);
+	}
+	REQUIRE(low.size() == 3);
+	for (const OpenedHandle &handle : low) {
+		CHECK(handle.ioPriority == IoPriorityHintLow);
+		CHECK(handle.cpuPriority == THREAD_PRIORITY_NORMAL);
+	}
+	CHECK(background != THREAD_PRIORITY_NORMAL);
+}
+
+TEST_CASE("a file that refuses the low I/O priority is written at the normal one")
+{
+	TempDirectory dir;
+	const ClaimHookScope hook(refuseLowPriority);
+	bool refusedReading = true;
+	bool refusedWriting = false;
+	std::vector<uint8_t> written(100);
+	std::thread([&] {
+		tapeloop::lowerThreadIoPriority();
+		const auto path = dir.path() / "segment";
+		std::thread([&] { File(path, File::Mode::CreateNew).writeAt(0, pattern(10, 1)); }).join();
+		File(path, File::Mode::ReadOnly).size();
+		refusedReading = tapeloop::lowPriorityRefused();
+		File file(path, File::Mode::ReadWrite);
+		file.writeAt(0, pattern(100, 2));
+		file.flush();
+		file.readAt(0, written);
+		refusedWriting = tapeloop::lowPriorityRefused();
+	}).join();
+	CHECK_FALSE(refusedReading);
+	CHECK(refusedWriting);
+	CHECK(written == pattern(100, 2));
+	CHECK_FALSE(tapeloop::lowPriorityRefused());
 }
 
 #endif

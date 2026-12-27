@@ -79,6 +79,23 @@ void beforeReading(const std::filesystem::path &path)
 	}
 }
 
+#ifdef _WIN32
+
+std::atomic<HandleHook> &handleHook() noexcept
+{
+	static std::atomic<HandleHook> hook{nullptr};
+	return hook;
+}
+
+void afterOpening(const std::filesystem::path &path, void *handle) noexcept
+{
+	if (const HandleHook hook = handleHook().load()) {
+		hook(path, handle);
+	}
+}
+
+#endif
+
 std::atomic<ClaimHook> &claimHook() noexcept
 {
 	static std::atomic<ClaimHook> hook{nullptr};
@@ -106,6 +123,10 @@ bool failedByHook(std::string_view call, const std::filesystem::path &path)
 
 void beforeReading(const std::filesystem::path &) noexcept {}
 
+#ifdef _WIN32
+void afterOpening(const std::filesystem::path &, void *) noexcept {}
+#endif
+
 bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 {
 	return false;
@@ -114,6 +135,21 @@ bool failedByHook(std::string_view, const std::filesystem::path &) noexcept
 #endif
 
 #ifdef _WIN32
+
+// Of the calling thread: whether the files it opens ask for low I/O priority, and whether
+// one opened to write was refused it.
+thread_local bool opensAtLowPriority = false;
+thread_local bool writesAtNormalPriority = false;
+
+// The priority goes with this handle alone: another one on the same file keeps its own.
+bool lowerIoPriority(HANDLE handle, const std::filesystem::path &path) noexcept
+{
+	// The system takes the structure only on this boundary, which its own type lacks.
+	alignas(LONGLONG) FILE_IO_PRIORITY_HINT_INFO hint{};
+	hint.PriorityHint = IoPriorityHintLow;
+	return !failedByHook("low priority", path) &&
+	       SetFileInformationByHandle(handle, FileIoPriorityHintInfo, &hint, sizeof(hint)) != 0;
+}
 
 // The code is read before the message is built, which can change it.
 [[noreturn]] void throwLastError(std::string_view what, const std::filesystem::path *path = nullptr)
@@ -254,6 +290,13 @@ void setOpenHook(OpenHook hook) noexcept
 {
 	openHook().store(hook);
 }
+
+#ifdef _WIN32
+void setHandleHook(HandleHook hook) noexcept
+{
+	handleHook().store(hook);
+}
+#endif
 #endif
 
 #ifdef _WIN32
@@ -390,6 +433,11 @@ File::File(const std::filesystem::path &path, Mode mode)
 					describe("not a regular file:", path));
 	}
 	handle_ = handle;
+	// A file system that has no such priority still takes the writes.
+	if (opensAtLowPriority && !lowerIoPriority(handle, path) && mode != Mode::ReadOnly) {
+		writesAtNormalPriority = true;
+	}
+	afterOpening(path, handle);
 }
 
 bool File::isOpen() const noexcept
@@ -489,8 +537,16 @@ RenameResult renameIfFree(const std::filesystem::path &from, const std::filesyst
 
 bool lowerThreadIoPriority() noexcept
 {
-	// Lowers the thread's CPU priority as well, which suits a thread that only writes.
-	return SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
+	// Not THREAD_MODE_BACKGROUND_BEGIN: it lowers the CPU priority too, and on a busy
+	// machine the thread would then wait for the CPU, at times holding a lock that the UI
+	// thread or the picture on air needs.
+	opensAtLowPriority = true;
+	return true;
+}
+
+bool lowPriorityRefused() noexcept
+{
+	return writesAtNormalPriority;
 }
 
 #else
@@ -657,6 +713,11 @@ bool lowerThreadIoPriority() noexcept
 #else
 	return false;
 #endif
+}
+
+bool lowPriorityRefused() noexcept
+{
+	return false;
 }
 
 #endif

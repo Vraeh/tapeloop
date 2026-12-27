@@ -136,7 +136,8 @@ public:
 	// buffers while it holds the store's own lock, so nothing holding a buffer's lock may
 	// call the store.
 	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {});
-	// Whether the jobs' thread could lower its I/O priority; nothing until it has tried.
+	// Whether the jobs' thread writes at a low I/O priority: nothing until it has tried, and
+	// false for good once the system refused it, which on Windows can come with any file.
 	std::optional<bool> lowPriority() const noexcept;
 
 private:

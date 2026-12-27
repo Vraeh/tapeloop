@@ -75,6 +75,13 @@ void setFileHook(FileHook hook) noexcept;
 // keep whoever reads it waiting. Null removes it.
 using OpenHook = void (*)(const std::filesystem::path &path);
 void setOpenHook(OpenHook hook) noexcept;
+
+#ifdef _WIN32
+// Test builds only. Called on the thread that opened a file, with its handle, once the file
+// is ready to use. Null removes it.
+using HandleHook = void (*)(const std::filesystem::path &path, void *handle) noexcept;
+void setHandleHook(HandleHook hook) noexcept;
+#endif
 #endif
 
 // Makes a new or renamed entry of the directory durable. Windows has nothing to do here:
@@ -111,20 +118,28 @@ RenameResult renameIfFree(const std::filesystem::path &from, const std::filesyst
 bool nameTaken(const std::filesystem::path &path) noexcept;
 
 // Lowers the I/O priority of the calling thread, so that its writes yield to OBS's own
-// recording on a shared disk. Best effort: false where the platform refuses or has no
-// such setting.
+// recording on a shared disk, and leaves its CPU priority alone. Best effort: false where
+// the platform refuses or has no such setting. Windows lowers a thread's I/O only together
+// with its CPU priority, so there every File the thread opens from then on asks for the
+// lower priority instead, and lowPriorityRefused() tells whether one could not have it.
 bool lowerThreadIoPriority() noexcept;
+
+// Whether a File the calling thread opened to write since it lowered its I/O priority is
+// written at normal priority, because the system refused a lower one for it. Only on
+// Windows; never elsewhere.
+bool lowPriorityRefused() noexcept;
 
 #ifdef TAPELOOP_FILE_HOOK
 // Test builds only. Called right before a file is created by CreateNew ("create"),
 // renamed without replacing ("exclusive rename") or hard linked ("link"), with the path
-// the call makes, before the old name of a linked file is removed ("unlink"), and before
-// a directory is flushed ("directory flush"). It can put something at that path first, as
-// another writer would, and makes the call fail by returning an error code (errno, or a
-// Windows error code) instead of 0. Exclusive renames are tried on Linux and Windows, and
-// links and the removals after them on Linux and macOS. Windows has no directory to flush,
-// but syncDirectory calls the hook there as well, and takes an errno from it, so that
-// tests see the same on every platform.
+// the call makes, before the old name of a linked file is removed ("unlink"), before a
+// directory is flushed ("directory flush"), and on Windows before an open file is given
+// the low priority of its thread ("low priority"). It can put something at that path
+// first, as another writer would, and makes the call fail by returning an error code
+// (errno, or a Windows error code) instead of 0. Exclusive renames are tried on Linux and
+// Windows, and links and the removals after them on Linux and macOS. Windows has no
+// directory to flush, but syncDirectory calls the hook there as well, and takes an errno
+// from it, so that tests see the same on every platform.
 using ClaimHook = int (*)(std::string_view call, const std::filesystem::path &path);
 void setClaimHook(ClaimHook hook) noexcept;
 #endif
