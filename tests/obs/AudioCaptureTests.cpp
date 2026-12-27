@@ -708,7 +708,7 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 	};
 	SECTION("without audio in OBS")
 	{
-		REQUIRE(obs_reset_audio2(nullptr));
+		REQUIRE(removeAudio());
 		CHECK_FALSE(mixFormat().valid());
 		follow(3);
 		obs_audio_info audio = {48000, SPEAKERS_STEREO};
@@ -743,7 +743,7 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 
 	// It is news again in the next run of the buffers.
 	capture.stop();
-	REQUIRE(obs_reset_audio2(nullptr));
+	REQUIRE(removeAudio());
 	follow(2);
 	CHECK(failed.lines == 2);
 	capture.stop();

@@ -261,7 +261,7 @@ TEST_CASE_METHOD(ObsFixture, "each replay audio source has its own time to send"
 TEST_CASE_METHOD(ObsFixture, "replay audio that cannot be captured is noticed until it can", "[obs][manager][audio]")
 {
 	OBSSourceAutoRelease mic = createMic();
-	REQUIRE(obs_reset_audio2(nullptr));
+	REQUIRE(removeAudio());
 	Listener listener(uuidOf(mic));
 	const Nanoseconds start = listener.now();
 	REQUIRE(listener.manager().manualStart());
