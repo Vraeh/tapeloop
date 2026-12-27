@@ -484,6 +484,18 @@ TEST_CASE_METHOD(ObsFixture, "replay audio is offered from the global devices, t
 	CHECK(sources[4].uuid == obs_source_get_uuid(alpha));
 }
 
+TEST_CASE_METHOD(ObsFixture, "replay audio sources whose names start alike are offered by name", "[obs][dock]")
+{
+	std::vector<OBSSourceAutoRelease> sources;
+	for (const char *name : {"Mic 3", "mic 1", "Mic", "MIC 2", "Mic 10"}) {
+		sources.push_back(createAudio(name));
+	}
+	OfflineHost host;
+	CaptureManager manager(host);
+	CHECK(namesOf(ManagerDockBackend(manager).audioSources()) ==
+	      std::vector<std::string>{"Mic", "mic 1", "Mic 10", "MIC 2", "Mic 3"});
+}
+
 TEST_CASE_METHOD(ObsFixture, "only public inputs with audio are offered for replay audio", "[obs][dock]")
 {
 	registerAudioScene();
