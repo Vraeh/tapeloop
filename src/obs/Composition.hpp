@@ -38,7 +38,7 @@ public:
 	// Shown from the next apply().
 	void setOverlays(const OverlaySettings &overlays);
 	// Adds, removes and reorders scene items when the overlays, the canvas or which of
-	// their sources OBS has changed since it last did, and otherwise only places the
+	// their sources can be shown changed since it last did, and otherwise only places the
 	// overlays again. An overlay that stays keeps its item, so an edit of another one does
 	// not hide and show its source.
 	void apply();

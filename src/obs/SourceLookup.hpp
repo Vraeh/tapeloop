@@ -5,6 +5,9 @@
 
 #include <obs.hpp>
 
+#include <span>
+#include <vector>
+
 namespace tapeloop::obs {
 
 // The source with this UUID, removed and private ones included. libobs reads a whole
@@ -18,5 +21,13 @@ OBSSourceAutoRelease sourceByUuid(const char *uuid);
 // holds a view is not: this is asked with OBS's list of scenes locked, and looking inside
 // a scene takes the scene's own locks.
 bool showable(obs_source_t *source);
+
+// Whether each of these, which the caller holds, is in one of the user's scenes. "Remove"
+// in OBS takes a source out of a scene and nothing more: one that something still holds
+// lives on, with nothing else to tell that the user is rid of it. A hidden item counts,
+// and so does one in a group or in a nested scene; a scene of the user's needs no other
+// scene. Null and private sources are in none. Takes the locks of OBS's canvases and
+// scenes one after another, so none of them may be held.
+std::vector<bool> inUserScenes(std::span<obs_source_t *const> sources);
 
 } // namespace tapeloop::obs

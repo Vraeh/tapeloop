@@ -19,6 +19,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -36,6 +37,8 @@ constexpr int kMaxBoxPosition = 2 * kMaxOverlayExtent;
 
 // The preset combo's first entry stands for a layout no preset gives.
 constexpr int kCustomPreset = -1;
+
+constexpr int kSourcesIntervalMs = 1000;
 
 QSpinBox *pixelBox(QWidget *parent, const char *name, int minimum, int maximum, const TextLookup &text)
 {
@@ -349,6 +352,12 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 			reject();
 		}
 	});
+
+	// OBS's own windows stay in use beside this one, and nothing tells when the last scene
+	// with a source is without it. The dock's timer stops while the dock is hidden.
+	auto *timer = new QTimer(this);
+	connect(timer, &QTimer::timeout, this, [this] { guarded([this] { readSources(backend_.overlaySources()); }); });
+	timer->start(kSourcesIntervalMs);
 
 	buildScenes();
 	if (!layout_.items().empty()) {

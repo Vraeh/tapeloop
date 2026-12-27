@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "ObsFixture.hpp"
 #include "ShowingWatch.hpp"
 #include "TestPattern.hpp"
@@ -27,6 +28,7 @@ using tapeloop::obs::PreviewFrame;
 using tapeloop::obs::PreviewRenderer;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ShowingWatch;
@@ -140,6 +142,7 @@ TEST_CASE_METHOD(ObsFixture, "the overlay preview draws the canvas, an overlay a
 	TestWindow window(400, 300);
 	REQUIRE(window.id() != 0);
 	OBSSourceAutoRelease overlay = createTestPattern(160, 90, "Overlay");
+	const HoldingScene user{overlay};
 	PreviewRenderer preview;
 	preview.setOverlays(overlaysOf(overlay), 0);
 	// The canvas at half its size, centered: 320x180 from (40, 60). The overlay's box is
@@ -177,6 +180,7 @@ TEST_CASE_METHOD(ObsFixture, "the overlay preview shows its overlays only while 
 	TestWindow window(200, 150);
 	REQUIRE(window.id() != 0);
 	OBSSourceAutoRelease overlay = createTestPattern(160, 90, "Overlay");
+	const HoldingScene user{overlay};
 	PreviewRenderer preview;
 	preview.setOverlays(overlaysOf(overlay), std::nullopt);
 	preview.setFrame({0.0f, 0.0f, 200.0f, 112.5f, 8.0f, 1.0f});
@@ -209,6 +213,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay preview without its display lets go of 
 	TestWindow window(200, 150);
 	REQUIRE(window.id() != 0);
 	OBSSourceAutoRelease overlay = createTestPattern(160, 90, "Overlay");
+	const HoldingScene user{overlay};
 	OBSWeakSourceAutoRelease weakComposition;
 	{
 		PreviewRenderer preview;
@@ -230,6 +235,7 @@ TEST_CASE_METHOD(ObsFixture, "an edit in the overlay preview does not hide the o
 	REQUIRE(window.id() != 0);
 	const OBSSourceAutoRelease other = createTestPattern(160, 90, "Other");
 	const OBSSourceAutoRelease edited = createTestPattern(160, 90, "Edited");
+	const HoldingScene user{other, edited};
 	OverlaySettings overlays = overlaysOf(other);
 	overlays.items.push_back(overlaysOf(edited).items[0]);
 	PreviewRenderer preview;
@@ -251,6 +257,46 @@ TEST_CASE_METHOD(ObsFixture, "an edit in the overlay preview does not hide the o
 	CHECK(obs_source_showing(edited));
 	CHECK(watch.gaps() == 0);
 	CHECK(obs_source_showing(other));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the overlay preview lets go of an overlay the user deletes and shows it when undone",
+		 "[obs][preview]")
+{
+	TestWindow window(200, 150);
+	REQUIRE(window.id() != 0);
+	OBSSourceAutoRelease logo = createTestPattern(160, 90, "Logo");
+	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	HoldingScene user{logo};
+	const OverlaySettings overlays = overlaysOf(logo);
+	PreviewRenderer preview;
+	preview.setOverlays(overlays, 0);
+	preview.setFrame({0.0f, 0.0f, 200.0f, 112.5f, 8.0f, 1.0f});
+	preview.setEnabled(true);
+	REQUIRE(preview.createDisplay(displayOf(window, 200, 150)));
+	REQUIRE(obs_source_showing(logo));
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	// The preview alone keeps it, so that OBS undoes the deletion with this same source.
+	logo = obs_get_source_by_name("Logo");
+	REQUIRE(logo);
+	user.add(logo);
+	preview.setOverlays(overlays, 0);
+	CHECK(obs_source_showing(logo));
+
+	user.remove(logo);
+	logo = nullptr;
+	preview.setOverlays(overlays, 0);
+	obs_wait_for_destroy_queue();
+	CHECK(obs_weak_source_expired(weakLogo));
+
+	logo = obs_load_source(saved);
+	REQUIRE(logo);
+	user.add(logo);
+	preview.setOverlays(overlays, 0);
+	CHECK(obs_source_showing(logo));
 }
 
 TEST_CASE_METHOD(ObsFixture, "the overlay preview shows and hides an overlay while it is drawn", "[obs][preview]")

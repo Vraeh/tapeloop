@@ -3,6 +3,7 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestEncoders.hpp"
@@ -54,6 +55,7 @@ using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
@@ -343,6 +345,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees the video memory of the overlays on 
 	const ManagerDockBackend dock(manager);
 	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	tapeloop::OverlayItem item;
 	item.uuid = obs_source_get_uuid(logo);
 	item.width = 64;
@@ -1011,6 +1014,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 	const OBSSourceAutoRelease hidden =
 		obs_source_create_private(tapeloop::test::kTestPatternId, "Private", nullptr);
 	const OBSSceneAutoRelease scene = obs_scene_create("Graphics");
+	for (obs_source_t *source : {logo.Get(), board.Get(), audio.Get(), hidden.Get()}) {
+		REQUIRE(obs_scene_add(scene, source));
+	}
+	const HoldingScene withView{view};
 	const OBSSceneAutoRelease grouping = obs_scene_create("Grouping");
 	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
 
@@ -1044,6 +1051,44 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 	obs_source_remove(obs_sceneitem_get_source(group));
 	obs_source_remove(obs_scene_get_source(grouping));
 	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock is not offered a source the user deleted while a buffer holds it", "[obs][dock]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease logo = createTestPattern(320, 180, "Logo");
+	const std::string uuid = obs_source_get_uuid(logo);
+	HoldingScene user{logo};
+	const auto offered = [&backend] {
+		std::vector<std::string> names;
+		for (const tapeloop::ui::OverlaySource &source : backend.overlaySources()) {
+			names.push_back(source.name);
+		}
+		return names;
+	};
+	BufferSettings settings = capturing({uuid});
+	settings.startWithOutputs = false;
+	backend.setSettings(settings);
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(offered() == std::vector<std::string>{"Holding", "Logo"});
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	// The buffer keeps it, and OBS knows it by its name and UUID as before.
+	const OBSSourceAutoRelease held = obs_get_source_by_uuid(uuid.c_str());
+	REQUIRE(held);
+	CHECK_FALSE(obs_source_removed(held));
+	CHECK(offered() == std::vector<std::string>{"Holding"});
+
+	// OBS undoes the deletion with the source it still finds.
+	const OBSSourceAutoRelease back = obs_get_source_by_name("Logo");
+	REQUIRE(back.Get() == held.Get());
+	user.add(back);
+	CHECK(offered() == std::vector<std::string>{"Holding", "Logo"});
+	REQUIRE(backend.toggleRunning());
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock is not offered a scene with a replay view as an overlay", "[obs][dock][air]")

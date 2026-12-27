@@ -416,15 +416,18 @@ std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const
 	std::vector<OBSSource> found;
 	obs_enum_sources(keepSource, &found);
 	obs_enum_scenes(keepSource, &found);
+	const std::vector<obs_source_t *> candidates(found.begin(), found.end());
+	const std::vector<bool> kept = inUserScenes(candidates);
 	std::vector<ui::OverlaySource> sources;
-	for (obs_source_t *source : found) {
+	for (size_t index = 0; index < candidates.size(); ++index) {
+		obs_source_t *source = candidates[index];
 		const obs_source_type type = obs_source_get_type(source);
 		const char *uuid = obs_source_get_uuid(source);
 		const char *name = obs_source_get_name(source);
 		if ((type != OBS_SOURCE_TYPE_INPUT && type != OBS_SOURCE_TYPE_SCENE) || obs_source_is_group(source) ||
 		    obs_obj_is_private(source) || obs_source_removed(source) ||
 		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 ||
-		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name ||
+		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name || !kept[index] ||
 		    holdsReplayView(source)) {
 			continue;
 		}

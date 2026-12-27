@@ -25,11 +25,13 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTest>
 #include <QWheelEvent>
 
 #include <chrono>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace std::chrono_literals;
 using tapeloop::CanvasSize;
@@ -773,6 +775,32 @@ TEST_CASE("the overlay dialog finds a source deleted while it is open")
 	CHECK(rows(*list) == QStringList{"Clock", "Logo (not found)", "Score"});
 	CHECK(list->currentRow() == 1);
 	CHECK_FALSE(properties->isEnabled());
+}
+
+TEST_CASE("the overlay dialog follows a source deleted and brought back while it is open")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *list = child<QListWidget>(dialog, "overlays");
+	auto *properties = child<QPushButton>(dialog, "overlayProperties");
+	list->setCurrentRow(1);
+	REQUIRE(backend.overlayView);
+	const int changes = backend.overlayView->changes;
+	const std::vector<OverlaySource> all = backend.overlayList;
+
+	backend.overlayList.erase(backend.overlayList.begin() + 1);
+	CHECK(QTest::qWaitFor([list] { return rows(*list) == QStringList{"Clock", "Logo (not found)", "Score"}; }));
+	CHECK_FALSE(properties->isEnabled());
+	CHECK(list->currentRow() == 1);
+	// The picture is built again, so that it lets go of the source.
+	CHECK(backend.overlayView->changes > changes);
+
+	backend.overlayList = all;
+	CHECK(QTest::qWaitFor([list] { return rows(*list) == QStringList{"Clock", "Logo", "Score"}; }));
+	CHECK(properties->isEnabled());
+	CHECK(backend.settingsChanges == 0);
 }
 
 TEST_CASE("without the advanced settings the overlay dialog says a scene of the user's goes on air")

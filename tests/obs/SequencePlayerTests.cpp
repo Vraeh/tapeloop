@@ -9,6 +9,7 @@
 #include "../core/StoreStall.hpp"
 #include "../core/TempDirectory.hpp"
 #include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #ifdef __linux__
@@ -107,6 +108,7 @@ using tapeloop::test::FakeDecoder;
 using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
 using tapeloop::test::HeldWrites;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::kMediaStandInId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
@@ -4716,6 +4718,7 @@ TEST_CASE_METHOD(ObsFixture, "overlays set while a replay is on air show from th
 {
 	AirSetup setup;
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	const std::vector<obs_source_t *> replayOnly{setup.sequence->source()};
 	const std::vector<obs_source_t *> withLogo{setup.sequence->source(), logo.Get()};
 	const auto lists = listsOfObs();
@@ -4734,6 +4737,49 @@ TEST_CASE_METHOD(ObsFixture, "overlays set while a replay is on air show from th
 	CHECK(listsOfObs() == lists);
 	setup.sequence->takeOffAir();
 	CHECK_FALSE(obs_source_showing(logo));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay deleted while a replay is on air is left out from the next one",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
+	HoldingScene user{logo};
+	const std::vector<obs_source_t *> replayOnly{setup.sequence->source()};
+	const std::vector<obs_source_t *> withLogo{setup.sequence->source(), logo.Get()};
+	setup.sequence->setOverlays(overlaysOf(logo));
+	setup.putOnAir();
+	REQUIRE(layersOf(*setup.sequence) == withLogo);
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	CHECK(layersOf(*setup.sequence) == withLogo);
+	{
+		const OBSSourceAutoRelease shown = obs_weak_source_get_source(weakLogo);
+		REQUIRE(shown);
+		CHECK(obs_source_showing(shown));
+	}
+	setup.sequence->takeOffAir();
+
+	setup.putOnAir();
+	CHECK(shownName() == "Tapeloop composition");
+	CHECK(layersOf(*setup.sequence) == replayOnly);
+	obs_wait_for_destroy_queue();
+	CHECK(obs_weak_source_expired(weakLogo));
+
+	// Undone while that one is on air, it is back with the one after.
+	logo = obs_load_source(saved);
+	REQUIRE(logo);
+	user.add(logo);
+	CHECK(layersOf(*setup.sequence) == replayOnly);
+	setup.sequence->takeOffAir();
+	setup.putOnAir();
+	CHECK(layersOf(*setup.sequence) == std::vector<obs_source_t *>{setup.sequence->source(), logo.Get()});
+	CHECK(obs_source_showing(logo));
+	setup.sequence->takeOffAir();
 }
 
 TEST_CASE_METHOD(ObsFixture, "a sequence lets go of what it made for air before OBS shuts down", "[obs][sequence][air]")
@@ -5648,6 +5694,7 @@ TEST_CASE_METHOD(ObsFixture, "a collection's cleanup takes the overlays off the 
 {
 	AirSetup setup;
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	EventHost host;
 	CaptureManager manager{host};
 	tapeloop::BufferSettings settings;

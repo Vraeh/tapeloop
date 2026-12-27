@@ -239,7 +239,8 @@ public:
 	// when there is none.
 	virtual std::string missingScene() const = 0;
 	// The inputs and scenes with video an overlay can show, by name regardless of case.
-	// Groups, private sources and Tapeloop's replay views are left out.
+	// Groups, private sources, Tapeloop's replay views and inputs in none of the user's
+	// scenes are left out.
 	virtual std::vector<OverlaySource> overlaySources() const = 0;
 	// The size of OBS's canvas, which overlays are placed on.
 	virtual CanvasSize canvas() const = 0;

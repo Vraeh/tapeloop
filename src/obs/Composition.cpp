@@ -412,23 +412,33 @@ void Composition::apply()
 	}
 	rescaleOverlays(placed, canvas);
 
+	std::vector<const OverlayItem *> visible;
+	// Each visible overlay's source, null for one that is left out, and later the ones that
+	// draw them below full opacity.
 	std::vector<OBSSourceAutoRelease> held;
-	std::vector<Layer> layers;
-	std::vector<bool> found;
-	// Each overlay's source, and the one that draws it below full opacity.
+	std::vector<obs_source_t *> sources;
 	held.reserve(placed.items.size() * 2);
-	layers.reserve(placed.items.size());
 	for (const OverlayItem &item : placed.items) {
 		if (!item.visible) {
 			continue;
 		}
 		OBSSourceAutoRelease source = sourceByUuid(item.uuid.c_str());
 		// A view in a scene would draw the replay a second time, inside the overlay's box.
-		const bool shown = showable(source) && !holdsReplayView(source);
-		found.push_back(shown);
-		if (shown) {
-			layers.push_back({&item, source.Get()});
-			held.push_back(std::move(source));
+		if (!showable(source) || holdsReplayView(source)) {
+			source = nullptr;
+		}
+		visible.push_back(&item);
+		sources.push_back(source);
+		held.push_back(std::move(source));
+	}
+	// This scene keeps a source the user deleted alive, and OBS marks nothing on it: only
+	// the user's own scenes tell.
+	std::vector<bool> found = inUserScenes(sources);
+	std::vector<Layer> layers;
+	layers.reserve(visible.size());
+	for (size_t index = 0; index < visible.size(); ++index) {
+		if (found[index]) {
+			layers.push_back({visible[index], sources[index]});
 		}
 	}
 	if (!stale_ && canvas == placedAt_ && found == found_) {
@@ -486,8 +496,8 @@ void Composition::logMissing(const std::vector<OverlayItem> &items, const std::v
 			continue;
 		}
 		blog(LOG_INFO,
-		     "[tapeloop] The overlay '%s' is not in this scene collection or has a replay view in "
-		     "it, so it is left out",
+		     "[tapeloop] The overlay '%s' is not in the scenes of this scene collection or has a "
+		     "replay view in it, so it is left out",
 		     item.name.empty() ? item.uuid.c_str() : item.name.c_str());
 		missing_.push_back(key);
 	}

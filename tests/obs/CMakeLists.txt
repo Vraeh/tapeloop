@@ -139,6 +139,7 @@ target_sources(
     GraphicsRace.hpp
     HeldStops.cpp
     HeldStops.hpp
+    HoldingScene.hpp
     HotkeyTests.cpp
     LogCounter.hpp
     ManagerTests.cpp

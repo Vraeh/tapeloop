@@ -3,6 +3,7 @@
 
 #include "AllocationCounter.hpp"
 #include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -41,6 +42,7 @@ using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -290,6 +292,8 @@ constexpr int kNearlyOpaque = 5;
 // same overlay at full opacity, which OBS draws itself.
 void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
 {
+	const OBSSourceAutoRelease shown = obs_get_source_by_uuid(item.uuid.c_str());
+	const HoldingScene user{shown};
 	Composition composition(replay);
 	composition.setOverlays(overlaysOf(item));
 	composition.apply();
@@ -345,6 +349,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay is drawn at its new opacity by the sour
 	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
 	const OBSSourceAutoRelease tone = obs_source_create(tapeloop::test::kToneId, "White", nullptr, nullptr);
 	REQUIRE(tone);
+	const HoldingScene user{tone};
 	OverlayItem item = centered(tone, 640, 360, OverlayFit::Stretch);
 	item.opacity = 50;
 	Composition composition(obs_scene_get_source(nothing));
@@ -610,6 +615,7 @@ TEST_CASE_METHOD(ObsFixture,
 	SECTION("without sRGB")
 	{
 		const OBSSourceAutoRelease plain = obs_source_create(kNoiseWithoutSrgbId, "Plain", nullptr, nullptr);
+		const HoldingScene user{plain};
 		Composition composition(obs_scene_get_source(nothing));
 		item = centered(plain, 80, 80, OverlayFit::Inner);
 		item.opacity = 50;
@@ -627,6 +633,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity follows its box whil
 	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
 	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
 	REQUIRE(noise);
+	const HoldingScene user{noise};
 	Readback canvas(kCanvasWidth, kCanvasHeight);
 	Composition faded(obs_scene_get_source(nothing));
 	Composition opaque(obs_scene_get_source(nothing));
@@ -681,6 +688,7 @@ TEST_CASE_METHOD(ObsFixture, "the video memory of the overlays below full opacit
 	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
 	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
 	REQUIRE(noise);
+	const HoldingScene user{noise};
 	Readback canvas(kCanvasWidth, kCanvasHeight);
 	const auto show = [&](Composition &composition, const OverlayItem &item) {
 		composition.setOverlays(overlaysOf(item));
