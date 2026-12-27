@@ -3793,6 +3793,13 @@ TEST_CASE("the dock says that no audio comes from the replay audio source")
 		const QLayout *layout = dock.layout();
 		CHECK(layout->indexOf(note) == layout->indexOf(noSource) + 1);
 	}
+	SECTION("beside its icon, across the dock")
+	{
+		QApplication::processEvents();
+		CHECK(icon->geometry().left() == 0);
+		CHECK(text->geometry().left() > icon->geometry().right());
+		CHECK(text->geometry().right() == note->rect().right());
+	}
 	SECTION("until some comes")
 	{
 		backend.noAudioReceived = false;
