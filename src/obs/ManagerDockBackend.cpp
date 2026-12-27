@@ -20,7 +20,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -425,8 +424,8 @@ std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const
 		const char *name = obs_source_get_name(source);
 		if ((type != OBS_SOURCE_TYPE_INPUT && type != OBS_SOURCE_TYPE_SCENE) || obs_source_is_group(source) ||
 		    obs_obj_is_private(source) || obs_source_removed(source) ||
-		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 ||
-		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name || !kept[index]) {
+		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 || isReplayView(source) || !uuid ||
+		    !name || !kept[index]) {
 			continue;
 		}
 		sources.push_back({uuid, name, type == OBS_SOURCE_TYPE_SCENE, obs_source_get_width(source),
