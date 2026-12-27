@@ -71,6 +71,10 @@ struct Source {
 	std::optional<bool> wanted;
 	// Whether they were the last to set it.
 	bool setByUser = false;
+	// What a private copy was made from, back to the first when that was a copy too.
+	std::vector<std::string> copyOf;
+	// The names a walk of this airing saw it with, while the airing keeps it.
+	std::set<std::string> seenAs;
 };
 
 // A change by the user whose notice is still on its way.
@@ -93,7 +97,7 @@ struct Meeting {
 	// Of the mute it was met with.
 	MuteOrigin origin;
 	// Whether the airing kept it by then.
-	bool kept = false;
+	Answer kept = Answer::No;
 };
 
 // A call into the policy that has not returned.
@@ -204,7 +208,7 @@ public:
 			require(!calls_.empty());
 			const Meeting *met = metAs(uuid, false);
 			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
-			require(met && sounds(met->first) && !keeps(met->first));
+			require(met && sounds(met->first) && keeps(met->first) != Answer::Yes);
 			source->origin = {.airing = airings_, .uuid = uuid};
 			source->everHeld = Answer::Yes;
 			source->names.insert(source->facts.name);
@@ -212,7 +216,7 @@ public:
 			require(!calls_.empty() && source->held != Answer::No);
 			// During an airing only what it keeps, held since the one before.
 			const Meeting *met = metAs(uuid, true);
-			require(!airing_ || (met && keeps(met->first)));
+			require(!airing_ || (met && keeps(met->first) != Answer::No));
 			// The user's own only if they set it too late for the policy to know.
 			require(source->origin.airing != 0 || source->held == Answer::Maybe || untold(*source));
 		}
@@ -392,6 +396,8 @@ private:
 		copy.facts.uuid = newUuid(order);
 		copy.facts.isPrivate = true;
 		copy.origin = original->origin;
+		copy.copyOf = original->copyOf;
+		copy.copyOf.push_back(original->facts.uuid);
 		copy.since = ++clock_;
 		sources_.push_back(copy);
 	}
@@ -619,19 +625,41 @@ private:
 		}
 	}
 
-	// Whether the airing keeps a source met like this: one it was told to keep, or a private
-	// one with a name that one of those has had, which can only be taken for its copy.
-	bool keeps(const WalkedSource &source) const
+	// Whether the airing keeps a source met like this: one it was told to keep, or a copy of
+	// one of those. Only its name tells a copy, so either will do where that cannot: a copy
+	// without a name, one whose source was renamed or removed after it was made and before a
+	// walk of this airing looked, and a private source that is no copy of those but has a
+	// name that one of them was seen with.
+	Answer keeps(const WalkedSource &met)
 	{
-		return keptUuids_.contains(source.uuid) ||
-		       (source.isPrivate && !source.name.empty() && keptNames_.contains(source.name));
+		if (keptUuids_.contains(met.uuid)) {
+			return Answer::Yes;
+		}
+		const Source *source = find(met.uuid);
+		if (!source || !met.isPrivate) {
+			return Answer::No;
+		}
+		bool copyOfKept = false;
+		for (const std::string &uuid : source->copyOf) {
+			const Source *original = keptUuids_.contains(uuid) ? find(uuid) : nullptr;
+			if (original && original->seenAs.contains(met.name)) {
+				return Answer::Yes;
+			}
+			copyOfKept = copyOfKept || original;
+		}
+		const bool looksKept = std::any_of(sources_.begin(), sources_.end(), [&](const Source &other) {
+			return other.seenAs.contains(met.name);
+		});
+		return copyOfKept || looksKept ? Answer::Maybe : Answer::No;
 	}
 
 	// The list as it is now, which the airing goes on with whatever becomes of it.
 	void beginKeeping()
 	{
 		keptUuids_.clear();
-		keptNames_.clear();
+		for (Source &source : sources_) {
+			source.seenAs.clear();
+		}
 		for (const KeptSource &entry : list_) {
 			if (!entry.uuid.empty()) {
 				keptUuids_.insert(entry.uuid);
@@ -649,11 +677,11 @@ private:
 		}
 	}
 
-	void noteKeptNames()
+	void lookAtKept()
 	{
-		for (const Source &source : sources_) {
-			if (source.there && keptUuids_.contains(source.facts.uuid)) {
-				keptNames_.insert(source.facts.name);
+		for (Source &source : sources_) {
+			if (source.there && !source.facts.name.empty() && keptUuids_.contains(source.facts.uuid)) {
+				source.seenAs.insert(source.facts.name);
 			}
 		}
 	}
@@ -697,7 +725,7 @@ private:
 			  .met = summarize(walk),
 			  .judged = {}};
 		judgeMuted(call);
-		noteKeptNames();
+		lookAtKept();
 		for (Meeting &meeting : call.met) {
 			meeting.kept = keeps(meeting.first);
 		}
@@ -738,13 +766,14 @@ private:
 			    untold(*source)) {
 				continue;
 			}
-			if (meeting.kept) {
+			if (meeting.kept == Answer::Yes) {
 				// Nor is it left as the airing before had it.
 				require(source->held != Answer::Yes);
 				continue;
 			}
 			// One can have come to be kept from inside this call, with a name.
-			if (meeting.everMuted || !sounds(meeting.first) || keeps(meeting.first)) {
+			if (meeting.everMuted || !sounds(meeting.first) || meeting.kept != Answer::No ||
+			    keeps(meeting.first) != Answer::No) {
 				continue;
 			}
 			if (source->facts.muted && source->origin.airing == 0) {
@@ -924,6 +953,8 @@ private:
 			source.since = ++clock_;
 			source.wanted.reset();
 			source.setByUser = false;
+			// Of a source of the collection before.
+			source.copyOf.clear();
 		}
 		notices_.clear();
 		const Journal expected = expectedDecode(journal);
@@ -969,9 +1000,8 @@ private:
 	std::vector<Source> sources_;
 	// What the user chose to keep, for the airings to come.
 	std::vector<KeptSource> list_;
-	// What this airing keeps, and the names those sources have had since it began.
+	// What the list stands for in this airing.
 	std::set<std::string> keptUuids_;
-	std::set<std::string> keptNames_;
 	SavedCollection saved_;
 	std::optional<ProgramMute> mute_;
 	std::vector<Call> calls_;
