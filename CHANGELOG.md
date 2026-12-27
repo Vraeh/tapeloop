@@ -65,6 +65,8 @@ can still change from one version to the next.
   changes.
 - Putting a replay on air over the program with a hotkey, without touching your scenes.
   It goes back to live when the replay ends, or earlier with another hotkey.
+- An advanced setting for the output channel replays go on air through, 7 to 63 and 32
+  by default, to put them above or below what other plugins draw over the program.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live. The dock says when the file of one is
   missing, or when a video could not be played.
@@ -103,8 +105,9 @@ can still change from one version to the next.
 - Going on air, coming off air and skipping to the next source have no button in the
   dock, only hotkeys.
 - A replay on air also ends when the buffers stop, on Fade to Black, when the scene
-  collection changes or when another source takes output channel 32. It does not go on
-  air while another source is there.
+  collection changes, when another source takes the replay's output channel or when the
+  scene it is on air in is removed. It does not go on air while another source is on
+  that channel.
 - Replays cannot be deleted from the dock, and Tapeloop never deletes old ones. To free
   the space, close OBS and delete the folder of a whole broadcast, with any exports in
   it. Its replays share the files in `data`: deleting the `.tplp` of one frees almost no

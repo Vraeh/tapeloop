@@ -259,10 +259,11 @@ player buttons work on the replay cued or on air, as the hotkeys do.
 ## Putting a replay on air
 
 Press the hotkey "Tapeloop: Put replay on air". The current replay (see "The replay
-list") goes over the program: your scenes are not touched. It goes out on output
-channel 32, which draws above the program and above output channels 1 to 31, where the
-frontend keeps its audio devices and the Downstream Keyer plugin puts its sources by
-default. A source on a higher channel, such as a keyer moved above 32, draws over the
+list") goes over the program: your scenes are not touched. It goes out on an output
+channel, 32 unless you change "Replay channel" in the advanced settings. It draws above
+the program and above the lower channels, where the frontend keeps its audio devices and
+the Downstream Keyer plugin puts its sources by default. A source on a higher channel,
+such as a keyer moved above the replay's, draws over the
 replay. What you stream and record shows it. The replay is scaled to the canvas and
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
@@ -292,7 +293,8 @@ The replay is taken off air at once, without an outro or a way back, in these ca
 
 - The program goes to black with Fade to Black, so the whole output is black.
 - The scene collection changes.
-- Another source takes channel 32.
+- Another source takes the replay's channel.
+- The scene it is on air in is removed (see "A scene of your own for replays").
 - OBS closes.
 
 ## Intro and outro
@@ -474,6 +476,7 @@ replays are listed when the buffers next start.
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 | Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
+| Replay channel | The output channel replays go on air through, 7 to 63, 32 by default. A channel draws over the ones below it: raise it to put replays above another plugin's sources, or lower it to keep those above the replay. A change counts the next time a replay is put on air, once the last one is back to live. |
 
 "Stats" has a row for each source you ticked. "Memory" is what its buffer holds now.
 "Skipped frames" counts the frames lost since the buffer started because its encoder had
