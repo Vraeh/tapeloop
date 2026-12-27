@@ -465,6 +465,9 @@ TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]"
 
 	int64_t live = 0;
 	size_t counted = 0;
+	// macOS can hold the last chunk in a block of nearly twice its size. Where audio is kept,
+	// that room would hide audio left out of the count.
+	size_t slack = 0;
 	{
 		const LiveBytes bytes;
 		GopReader reader;
@@ -473,13 +476,18 @@ TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]"
 		CHECK((reader.stats().audioCached == 1) == kept);
 		live = bytes.bytes() - static_cast<int64_t>(reader.scratchBytes());
 		counted = reader.cachedAudioBytes();
+#ifdef __APPLE__
+		if (!kept) {
+			slack = reader.scratchBytes();
+		}
+#endif
 		CHECK(counted + reader.scratchBytes() <= playbackBytes(std::span(source.gops).subspan(1), {}));
 	}
 	CHECK((counted > 0) == kept);
-	CAPTURE(live, counted);
+	CAPTURE(live, counted, slack);
 	if (tapeloop::test::kAllocationHooks) {
 		// With room for the runtime's own rounding.
-		CHECK(live <= static_cast<int64_t>(counted + counted / 4 + 1024));
+		CHECK(live <= static_cast<int64_t>(counted + counted / 4 + slack + 1024));
 	}
 }
 
