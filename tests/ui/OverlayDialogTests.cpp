@@ -13,6 +13,7 @@
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QBoxLayout>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -32,6 +33,7 @@
 #include <chrono>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -97,6 +99,30 @@ QPushButton *dialogButton(const QWidget &dialog, QDialogButtonBox::StandardButto
 	QPushButton *button = child<QDialogButtonBox>(dialog, "overlayButtons")->button(which);
 	REQUIRE(button);
 	return button;
+}
+
+bool holds(QLayout &layout, const QWidget *widget)
+{
+	for (int index = 0; index < layout.count(); ++index) {
+		QLayoutItem *item = layout.itemAt(index);
+		if (item->widget() == widget || (item->layout() && holds(*item->layout(), widget))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The widgets right inside `parent` that its layout does not place, which show over the others.
+QStringList loose(const QWidget &parent)
+{
+	REQUIRE(parent.layout());
+	QStringList names;
+	for (const QWidget *widget : parent.findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+		if (!widget->isWindow() && !holds(*parent.layout(), widget)) {
+			names.append(widget->metaObject()->className() + QString(" ") + widget->objectName());
+		}
+	}
+	return names;
 }
 
 OverlayDialog *openOverlays(TapeloopDock &dock)
@@ -1037,4 +1063,283 @@ TEST_CASE("every string the overlay dialog asks for is in the locale file")
 	backend.overlayList.clear();
 	delete openPicker(*dialog);
 	CHECK(missing.empty());
+}
+
+TEST_CASE("every widget of the overlay dialog and its picker has a place in the layout")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	TapeloopDock dock(backend, localeText());
+	const OverlayDialog *dialog = openOverlays(dock);
+	CHECK(loose(dock) == QStringList{});
+	CHECK(loose(*child<QWidget>(dock, "advancedSettings")) == QStringList{});
+	CHECK(loose(*dialog) == QStringList{});
+	for (const char *part : {"overlayFields", "advancedFields", "sceneBox"}) {
+		CAPTURE(part);
+		CHECK(loose(*child<QWidget>(*dialog, part)) == QStringList{});
+	}
+	CHECK(loose(*openPicker(*dialog)) == QStringList{});
+}
+
+TEST_CASE("the overlay dialog explains its settings and gives their units")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	const auto text = localeText();
+	CHECK(dialog.windowTitle() == text("Overlays.Title"));
+	CHECK(openPicker(dialog)->windowTitle() == text("Overlays.Picker.Title"));
+
+	const std::pair<const char *, const char *> tooltips[] = {
+		{"overlays", "Overlays.List.Tooltip"},      {"overlayProperties", "Overlays.Properties.Tooltip"},
+		{"overlayX", "Overlays.Position.Tooltip"},  {"overlayY", "Overlays.Position.Tooltip"},
+		{"anchor", "Overlays.Anchor.Tooltip"},      {"distanceX", "Overlays.Distance.Tooltip"},
+		{"distanceY", "Overlays.Distance.Tooltip"}, {"cropLeft", "Overlays.Crop.Tooltip"},
+		{"cropTop", "Overlays.Crop.Tooltip"},       {"cropRight", "Overlays.Crop.Tooltip"},
+		{"cropBottom", "Overlays.Crop.Tooltip"},    {"replayScene", "Overlays.ReplayScene.Tooltip"},
+	};
+	for (const auto &[name, key] : tooltips) {
+		CAPTURE(name);
+		CHECK(child<QWidget>(dialog, name)->toolTip() == text(key));
+	}
+
+	const QList<QSpinBox *> numbers = dialog.findChildren<QSpinBox *>();
+	CHECK(numbers.size() == 11);
+	for (const QSpinBox *number : numbers) {
+		CAPTURE(number->objectName().toStdString());
+		CHECK(number->suffix() ==
+		      text(number->objectName() == "opacity" ? "Overlays.PercentSuffix" : "Overlays.PixelSuffix"));
+		// A number half typed is not an edit.
+		CHECK_FALSE(number->keyboardTracking());
+	}
+}
+
+TEST_CASE("the overlay dialog takes nothing in a scene's name for markup")
+{
+	FakeBackend backend;
+	const OverlayDialog dialog(backend, localeText());
+	for (const char *name : {"sceneNote", "sceneWarning"}) {
+		CAPTURE(name);
+		const auto *label = child<QLabel>(dialog, name);
+		CHECK(label->textFormat() == Qt::PlainText);
+		CHECK(label->wordWrap());
+	}
+}
+
+TEST_CASE("the overlay dialog offers every preset, anchor, fit and blend")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	const auto &items = dialog.editing().items();
+
+	auto *preset = child<QComboBox>(dialog, "preset");
+	CHECK(preset->count() == 7);
+	for (const OverlayPreset each :
+	     {OverlayPreset::TopLeft, OverlayPreset::TopRight, OverlayPreset::BottomLeft, OverlayPreset::BottomRight,
+	      OverlayPreset::LowerThird, OverlayPreset::FullScreen}) {
+		CAPTURE(static_cast<int>(each));
+		preset->setCurrentIndex(preset->findData(static_cast<int>(each)));
+		CHECK(tapeloop::matchingPreset(items.back(), backend.canvasSize) == each);
+	}
+
+	auto *anchor = child<QComboBox>(dialog, "anchor");
+	CHECK(anchor->count() == 9);
+	auto *fit = child<QComboBox>(dialog, "fit");
+	CHECK(fit->count() == 3);
+	fit->setCurrentIndex(2);
+	CHECK(items.back().fit == tapeloop::OverlayFit::Fill);
+	auto *blend = child<QComboBox>(dialog, "blend");
+	CHECK(blend->count() == 7);
+	blend->setCurrentIndex(6);
+	CHECK(items.back().blend == tapeloop::OverlayBlend::Darken);
+}
+
+TEST_CASE("the overlay dialog shows and sets full opacity")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	auto *slider = child<QSlider>(dialog, "opacitySlider");
+	auto *opacity = child<QSpinBox>(dialog, "opacity");
+	CHECK(slider->value() == 100);
+	CHECK(opacity->value() == 100);
+
+	slider->setValue(40);
+	opacity->setValue(100);
+	CHECK(dialog.editing().items().back().opacity == 100);
+	opacity->setValue(40);
+	slider->setValue(100);
+	CHECK(dialog.editing().items().back().opacity == 100);
+}
+
+TEST_CASE("the advanced fields show the overlay that is selected")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	tapeloop::OverlayItem &logo = backend.current.overlays.items[1];
+	logo.anchor = tapeloop::OverlayAnchor::BottomRight;
+	logo.x = 11;
+	logo.y = 12;
+	logo.fit = tapeloop::OverlayFit::Fill;
+	logo.crop = {1, 2, 3, 4};
+	logo.blend = tapeloop::OverlayBlend::Screen;
+	OverlayDialog dialog(backend, localeText());
+	auto *list = child<QListWidget>(dialog, "overlays");
+	const auto number = [&](const char *name) {
+		return child<QSpinBox>(dialog, name)->value();
+	};
+	const auto choice = [&](const char *name) {
+		return child<QComboBox>(dialog, name)->currentData().toInt();
+	};
+
+	list->setCurrentRow(1);
+	CHECK(choice("anchor") == static_cast<int>(logo.anchor));
+	CHECK(number("distanceX") == 11);
+	CHECK(number("distanceY") == 12);
+	CHECK(choice("fit") == static_cast<int>(logo.fit));
+	CHECK(number("cropLeft") == 1);
+	CHECK(number("cropTop") == 2);
+	CHECK(number("cropRight") == 3);
+	CHECK(number("cropBottom") == 4);
+	CHECK(choice("blend") == static_cast<int>(logo.blend));
+	CHECK(dialog.editing().items()[1] == logo);
+}
+
+TEST_CASE("hiding an overlay in the list is a change to write and shows in the preview")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	REQUIRE(backend.overlayView);
+	CHECK_FALSE(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
+	child<QListWidget>(dialog, "overlays")->item(0)->setCheckState(Qt::Unchecked);
+	CHECK(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
+	CHECK_FALSE(backend.overlayView->overlays.items[2].visible);
+}
+
+TEST_CASE("only Alt with the arrows moves an overlay in the list, and never past an end")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	auto *list = child<QListWidget>(dialog, "overlays");
+
+	press(list, Qt::Key_Down);
+	CHECK(list->currentRow() == 1);
+	CHECK(rows(*list) == QStringList{"Clock", "Logo", "Score"});
+
+	press(list, Qt::Key_Up, Qt::AltModifier);
+	CHECK(rows(*list) == QStringList{"Logo", "Clock", "Score"});
+	CHECK(list->currentRow() == 0);
+	CHECK(dialog.editing().selected() == 2U);
+	press(list, Qt::Key_Up, Qt::AltModifier);
+	CHECK(rows(*list) == QStringList{"Logo", "Clock", "Score"});
+	CHECK(list->currentRow() == 0);
+}
+
+TEST_CASE("with no overlay selected in the list its keys change nothing")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	auto *list = child<QListWidget>(dialog, "overlays");
+	list->setCurrentRow(1);
+	list->setCurrentRow(-1);
+	CHECK_FALSE(dialog.editing().selected());
+	CHECK_FALSE(child<QWidget>(dialog, "overlayFields")->isEnabled());
+
+	press(list, Qt::Key_Delete);
+	press(list, Qt::Key_Up, Qt::AltModifier);
+	press(list, Qt::Key_Down, Qt::AltModifier);
+	CHECK(rows(*list) == QStringList{"Clock", "Logo", "Score"});
+}
+
+TEST_CASE("the overlay picker opens on the first source, and adds it on OK or on Enter")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	auto *list = child<QListWidget>(dialog, "overlays");
+	child<QSpinBox>(dialog, "overlayX")->setFocus();
+
+	QPointer<QDialog> picker = openPicker(dialog);
+	CHECK(picker->isVisible());
+	CHECK(picker->isModal());
+	auto *buttons = picker->findChild<QDialogButtonBox *>();
+	SECTION("on OK")
+	{
+		buttons->button(QDialogButtonBox::Ok)->click();
+		CHECK(rows(*list) == QStringList{"Clock", "Clock", "Logo", "Score"});
+		// The next key acts on the overlay just added.
+		CHECK(dialog.focusWidget() == list);
+	}
+	SECTION("on Enter or a double click")
+	{
+		auto *choices = child<QListWidget>(*picker, "overlayChoices");
+		emit choices->itemActivated(choices->item(0));
+		CHECK(rows(*list) == QStringList{"Clock", "Clock", "Logo", "Score"});
+	}
+	SECTION("and not on Cancel")
+	{
+		buttons->button(QDialogButtonBox::Cancel)->click();
+		CHECK(rows(*list) == QStringList{"Clock", "Logo", "Score"});
+	}
+	// Closed any of the three ways, it does not stay with the dialog.
+	REQUIRE(picker);
+	CHECK_FALSE(picker->isVisible());
+	QApplication::sendPostedEvents(picker, QEvent::DeferredDelete);
+	CHECK_FALSE(picker);
+}
+
+TEST_CASE("a replay scene not found can be picked again after the list of scenes is reached")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}};
+	backend.current.overlays.mode = OverlayMode::Scene;
+	backend.current.overlays.scene = {"uuid-gone", "Old replays"};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *scene = child<QComboBox>(dialog, "replayScene");
+	scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
+	QFocusEvent focus(QEvent::FocusIn, Qt::TabFocusReason);
+	QApplication::sendEvent(scene, &focus);
+
+	const int missing = scene->findData(QString("uuid-gone"));
+	REQUIRE(missing > 0);
+	scene->setCurrentIndex(missing);
+	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-gone", "Old replays"});
+}
+
+TEST_CASE("the dock's button brings the overlay dialog that is open to the front")
+{
+	FakeBackend backend;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const OverlayDialog *dialog = openOverlays(dock);
+	QApplication::processEvents();
+	REQUIRE(dialog->isActiveWindow());
+	dock.activateWindow();
+	QApplication::processEvents();
+	REQUIRE_FALSE(dialog->isActiveWindow());
+	child<QPushButton>(dock, "overlaySettings")->click();
+	QApplication::processEvents();
+	CHECK(dialog->isActiveWindow());
+}
+
+TEST_CASE("a scene kept from before does not show as the replay scene until it is chosen")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}};
+	backend.current.overlays.mode = OverlayMode::Simple;
+	backend.current.overlays.scene = {"uuid-replays", "Replays"};
+	OverlayDialog dialog(backend, localeText());
+	auto *scene = child<QComboBox>(dialog, "replayScene");
+	CHECK(scene->currentIndex() == 0);
+
+	scene->setCurrentIndex(1);
+	CHECK(dialog.editing().settings().mode == OverlayMode::Scene);
+	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-replays", "Replays"});
 }

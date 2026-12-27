@@ -30,6 +30,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFocusEvent>
+#include <QHeaderView>
 #include <QPointer>
 #include <QProxyStyle>
 #include <QPushButton>
@@ -4398,4 +4399,52 @@ TEST_CASE("every control of the mini player can be reached with the keyboard in 
 		CHECK(widget->objectName() == name);
 		CHECK(!widget->accessibleName().isEmpty());
 	}
+}
+
+TEST_CASE("the dock's stats are only read, and Tab goes past them")
+{
+	FakeBackend backend;
+	const TapeloopDock dock(backend, localeText());
+	const auto *stats = child<QTableWidget>(dock, "stats");
+	CHECK(stats->editTriggers() == QAbstractItemView::NoEditTriggers);
+	CHECK(stats->selectionMode() == QAbstractItemView::NoSelection);
+	CHECK_FALSE(stats->tabKeyNavigation());
+	CHECK(stats->verticalHeader()->isHidden());
+	CHECK(stats->sizeAdjustPolicy() == QAbstractScrollArea::AdjustToContents);
+
+	const auto text = localeText();
+	CHECK(stats->horizontalHeaderItem(1)->toolTip() == text("Dock.Stats.Memory.Tooltip"));
+	CHECK(stats->horizontalHeaderItem(2)->toolTip() == text("Dock.Stats.Load.Tooltip"));
+	CHECK(stats->horizontalHeaderItem(3)->toolTip() == text("Dock.Stats.Skipped.Tooltip"));
+}
+
+TEST_CASE("a channel for replays half typed is not set")
+{
+	FakeBackend backend;
+	const TapeloopDock dock(backend, localeText());
+	CHECK_FALSE(child<QSpinBox>(dock, "airChannel")->keyboardTracking());
+}
+
+TEST_CASE("the dock's stats give skipped frames only for a buffer that runs and has had one")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.showAdvanced = true;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	backend.shown[0].state = SourceState::Running;
+	TapeloopDock dock(backend, localeText());
+	const auto *stats = child<QTableWidget>(dock, "stats");
+	REQUIRE(stats->rowCount() == 1);
+	CHECK(stats->item(0, 3)->text() == localeText()("Dock.Stats.None"));
+
+	backend.shown[0].totalFrames = 200;
+	dock.refresh();
+	CHECK(stats->item(0, 3)->text() == "0 of 200 (0.0%)");
+	backend.shown[0].state = SourceState::Stopped;
+	dock.refresh();
+	CHECK(stats->item(0, 3)->text() == localeText()("Dock.Stats.None"));
+
+	const QList<QLabel *> labels = child<QWidget>(dock, "advancedSettings")->findChildren<QLabel *>();
+	CHECK(std::any_of(labels.begin(), labels.end(),
+			  [](const QLabel *label) { return label->text() == localeText()("Dock.Stats"); }));
 }
