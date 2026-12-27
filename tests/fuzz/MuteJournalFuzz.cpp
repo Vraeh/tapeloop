@@ -18,6 +18,8 @@
 #include <vector>
 
 using tapeloop::decodeMuteJournal;
+using tapeloop::KeptSource;
+using tapeloop::matchKeptSources;
 using tapeloop::MuteJournalEntry;
 using tapeloop::ProgramMute;
 using tapeloop::ProgramSources;
@@ -91,6 +93,8 @@ struct Meeting {
 	bool everMuted = false;
 	// Of the mute it was met with.
 	MuteOrigin origin;
+	// Whether the airing kept it by then.
+	bool kept = false;
 };
 
 // A call into the policy that has not returned.
@@ -199,14 +203,17 @@ public:
 			source->origin = {.airing = 0, .uuid = uuid};
 		} else if (muted) {
 			require(!calls_.empty());
-			const Meeting *met = metUnmuted(uuid);
+			const Meeting *met = metAs(uuid, false);
 			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
-			require(met && sounds(met->first));
+			require(met && sounds(met->first) && !keeps(met->first));
 			source->origin = {.airing = airings_, .uuid = uuid};
 			source->everHeld = Answer::Yes;
 			source->names.insert(source->facts.name);
 		} else {
-			require(!calls_.empty() && !airing_ && source->held != Answer::No);
+			require(!calls_.empty() && source->held != Answer::No);
+			// During an airing only what it keeps, held since the one before.
+			const Meeting *met = metAs(uuid, true);
+			require(!airing_ || (met && keeps(met->first)));
 			// The user's own only if they set it too late for the policy to know.
 			require(source->origin.airing != 0 || source->held == Answer::Maybe || untold(*source));
 		}
@@ -230,7 +237,7 @@ private:
 			return;
 		}
 		--events_;
-		switch (input_.byte() % 17) {
+		switch (input_.byte() % 18) {
 		case 1:
 			walk(true);
 			break;
@@ -296,6 +303,12 @@ private:
 		case 16:
 			racing_ = !racing_;
 			break;
+		case 17:
+			list_.clear();
+			for (const MuteJournalEntry &entry : readJournal()) {
+				list_.push_back({.uuid = entry.uuid, .name = entry.name});
+			}
+			break;
 		default:
 			break;
 		}
@@ -309,15 +322,16 @@ private:
 		return found == sources_.end() ? nullptr : &*found;
 	}
 
-	// How the walk that is muting now met a source it found unmuted, or null.
-	const Meeting *metUnmuted(const std::string &uuid) const
+	// How the walk that is muting now met a source it found muted, or unmuted; null when it
+	// did not.
+	const Meeting *metAs(const std::string &uuid, bool muted) const
 	{
 		if (calls_.empty()) {
 			return nullptr;
 		}
 		const std::vector<Meeting> &met = calls_.back().met;
 		const auto found = std::find_if(met.begin(), met.end(), [&](const Meeting &meeting) {
-			return meeting.first.uuid == uuid && !meeting.everMuted;
+			return meeting.first.uuid == uuid && meeting.everMuted == muted;
 		});
 		return found == met.end() ? nullptr : &*found;
 	}
@@ -542,7 +556,9 @@ private:
 					before->origin = source.origin;
 				}
 			} else if (!source.facts.uuid.empty()) {
-				met.push_back({source.facts, source.facts.muted, source.origin});
+				met.push_back({.first = source.facts,
+					       .everMuted = source.facts.muted,
+					       .origin = source.origin});
 			}
 		}
 		return met;
@@ -604,6 +620,45 @@ private:
 		}
 	}
 
+	// Whether the airing keeps a source met like this: one it was told to keep, or a private
+	// one with a name that one of those has had, which can only be taken for its copy.
+	bool keeps(const WalkedSource &source) const
+	{
+		return keptUuids_.contains(source.uuid) ||
+		       (source.isPrivate && !source.name.empty() && keptNames_.contains(source.name));
+	}
+
+	// The list as it is now, which the airing goes on with whatever becomes of it.
+	void beginKeeping()
+	{
+		keptUuids_.clear();
+		keptNames_.clear();
+		for (const KeptSource &entry : list_) {
+			if (!entry.uuid.empty()) {
+				keptUuids_.insert(entry.uuid);
+			}
+			const Source *same = entry.uuid.empty() ? nullptr : find(entry.uuid);
+			if (same && same->there) {
+				continue;
+			}
+			for (const Source &source : sources_) {
+				if (source.there && isPublicInput(source.facts) && source.facts.name == entry.name &&
+				    hasOwnName(source.facts)) {
+					keptUuids_.insert(source.facts.uuid);
+				}
+			}
+		}
+	}
+
+	void noteKeptNames()
+	{
+		for (const Source &source : sources_) {
+			if (source.there && keptUuids_.contains(source.facts.uuid)) {
+				keptNames_.insert(source.facts.name);
+			}
+		}
+	}
+
 	void endAiring()
 	{
 		airing_ = false;
@@ -613,6 +668,7 @@ private:
 	void beginAiring()
 	{
 		airing_ = true;
+		beginKeeping();
 		const auto isHeld = [](Answer least) {
 			return [least](const Source &source) {
 				return source.held >= least;
@@ -642,6 +698,10 @@ private:
 			  .met = summarize(walk),
 			  .judged = {}};
 		judgeMuted(call);
+		noteKeptNames();
+		for (Meeting &meeting : call.met) {
+			meeting.kept = keeps(meeting.first);
+		}
 		calls_.push_back(std::move(call));
 		std::vector<WalkedSource> facts;
 		for (const Met &source : walk) {
@@ -659,7 +719,7 @@ private:
 		}
 		const std::vector<WalkedSource> walk = beginCall(met);
 		if (start) {
-			mute_->start(walk);
+			mute_->start(walk, matchKeptSources(list_, present()));
 		} else {
 			mute_->walkAgain(walk);
 		}
@@ -675,8 +735,17 @@ private:
 		}
 		for (const Meeting &meeting : call.met) {
 			const Source *source = find(meeting.first.uuid);
-			if (meeting.everMuted || !sounds(meeting.first) || !source || !source->there ||
-			    source->since > call.begun || source->theirs != Answer::No || untold(*source)) {
+			if (!source || !source->there || source->since > call.begun || source->theirs != Answer::No ||
+			    untold(*source)) {
+				continue;
+			}
+			if (meeting.kept) {
+				// Nor is it left as the airing before had it.
+				require(source->held != Answer::Yes);
+				continue;
+			}
+			// One can have come to be kept from inside this call, with a name.
+			if (meeting.everMuted || !sounds(meeting.first) || keeps(meeting.first)) {
 				continue;
 			}
 			if (source->facts.muted && source->origin.airing == 0) {
@@ -760,12 +829,28 @@ private:
 		return journal;
 	}
 
+	static bool isPublicInput(const WalkedSource &source)
+	{
+		return !source.uuid.empty() && !source.isPrivate && source.input;
+	}
+
+	// The sources there are, as they are now.
+	std::vector<WalkedSource> present() const
+	{
+		std::vector<WalkedSource> facts;
+		for (const Source &source : sources_) {
+			if (source.there) {
+				facts.push_back(source.facts);
+			}
+		}
+		return facts;
+	}
+
 	// Whether no other public input has its name.
 	bool hasOwnName(const WalkedSource &source) const
 	{
 		const auto sharesName = [&](const Source &other) {
-			return !other.facts.uuid.empty() && !other.facts.isPrivate && other.facts.input &&
-			       other.facts.name == source.name;
+			return other.there && isPublicInput(other.facts) && other.facts.name == source.name;
 		};
 		return !source.name.empty() && std::count_if(sources_.begin(), sources_.end(), sharesName) == 1;
 	}
@@ -774,7 +859,7 @@ private:
 	// entry whose UUID nothing has, by a name that no other public input has.
 	bool named(const WalkedSource &source, const Journal &journal) const
 	{
-		if (source.uuid.empty() || source.isPrivate || !source.input) {
+		if (!isPublicInput(source)) {
 			return false;
 		}
 		const bool onlyOne = hasOwnName(source);
@@ -883,6 +968,11 @@ private:
 	FuzzInput &input_;
 	int events_ = kMaxEvents;
 	std::vector<Source> sources_;
+	// What the user chose to keep, for the airings to come.
+	std::vector<KeptSource> list_;
+	// What this airing keeps, and the names those sources have had since it began.
+	std::set<std::string> keptUuids_;
+	std::set<std::string> keptNames_;
 	SavedCollection saved_;
 	std::optional<ProgramMute> mute_;
 	std::vector<Call> calls_;

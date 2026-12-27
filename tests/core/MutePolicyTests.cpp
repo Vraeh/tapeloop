@@ -14,12 +14,16 @@
 #include <map>
 #include <new>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 using tapeloop::AirMoment;
 using tapeloop::decodeMuteJournal;
+using tapeloop::KeptSource;
+using tapeloop::KeptSources;
+using tapeloop::matchKeptSources;
 using tapeloop::MuteJournalEntry;
 using tapeloop::MuteSelection;
 using tapeloop::ProgramMute;
@@ -172,6 +176,16 @@ struct Program {
 	{
 		sources.set(uuid, muted);
 		mute.changedOutside(uuid, muted);
+	}
+
+	// A replay that keeps these sources, as a list saved with their UUIDs says.
+	void startKeeping(const std::vector<std::string> &walked, const std::vector<std::string> &kept)
+	{
+		std::vector<KeptSource> list;
+		for (const std::string &uuid : kept) {
+			list.push_back({.uuid = uuid, .name = "name of " + uuid});
+		}
+		mute.start(sources.walk(walked), matchKeptSources(list, sources.all()));
 	}
 
 	FakeSources sources;
@@ -344,6 +358,96 @@ TEST_CASE("a source without a UUID is left out")
 	const MuteSelection selection = selectMutes(walk);
 	CHECK(selection.toMute == std::vector<WalkedSource>{mic});
 	CHECK(selection.alreadyMuted.empty());
+}
+
+TEST_CASE("a kept source is not selected to be muted")
+{
+	const WalkedSource mic = audibleInput("mic");
+	const WalkedSource camera = audibleInput("camera");
+	const KeptSources kept{.uuids = {"mic"}, .names = {"name of mic", ""}};
+	std::vector<WalkedSource> walk{mic, camera};
+
+	SECTION("alone")
+	{
+		CHECK(selectMutes(walk, kept).toMute == std::vector<WalkedSource>{camera});
+	}
+	SECTION("nor its private copies")
+	{
+		walk.push_back(privateInput("copy", "name of mic"));
+		CHECK(selectMutes(walk, kept).toMute == std::vector<WalkedSource>{camera});
+	}
+	SECTION("but another public one with its name is")
+	{
+		walk.push_back(audibleInput("other"));
+		walk.back().name = "name of mic";
+		CHECK(selectMutes(walk, kept).toMute == std::vector<WalkedSource>{camera, walk.back()});
+	}
+	SECTION("but a private one without a name is")
+	{
+		walk.push_back(privateInput("nameless", ""));
+		CHECK(selectMutes(walk, kept).toMute == std::vector<WalkedSource>{camera, walk.back()});
+	}
+	SECTION("and is told apart when it was muted")
+	{
+		walk.front().muted = true;
+		const MuteSelection selection = selectMutes(walk, kept);
+		CHECK(selection.toMute == std::vector<WalkedSource>{camera});
+		CHECK(selection.alreadyMuted == std::vector<WalkedSource>{walk.front()});
+	}
+}
+
+TEST_CASE("a kept source is found again by its UUID or by its name")
+{
+	WalkedSource scene = audibleInput("scene");
+	scene.input = false;
+	const std::vector<WalkedSource> sources{audibleInput("mic"), audibleInput("camera"), scene,
+						privateInput("copy", "name of mic")};
+	const auto match = [&](const KeptSource &entry) {
+		return matchKeptSources(std::vector<KeptSource>{entry}, sources);
+	};
+
+	SECTION("by its UUID, with the name it has now")
+	{
+		const KeptSources kept = match({"mic", "name of camera"});
+		CHECK(kept.uuids == std::set<std::string>{"mic"});
+		CHECK(kept.names == std::set<std::string>{"name of mic"});
+	}
+	SECTION("by its name when nothing has the UUID, which stays")
+	{
+		const KeptSources kept = match({"old", "name of mic"});
+		CHECK(kept.uuids == std::set<std::string>{"mic", "old"});
+		CHECK(kept.names == std::set<std::string>{"name of mic"});
+	}
+	SECTION("by its name when it was saved without a UUID")
+	{
+		CHECK(match({"", "name of mic"}).uuids == std::set<std::string>{"mic"});
+	}
+	SECTION("not by the name of a scene or of nothing")
+	{
+		CHECK(match({"old", "name of scene"}).uuids == std::set<std::string>{"old"});
+		CHECK(match({"old", "name of old"}).uuids == std::set<std::string>{"old"});
+	}
+	SECTION("not by a name when a source of another kind has the UUID")
+	{
+		CHECK(match({"scene", "name of mic"}).uuids == std::set<std::string>{"scene"});
+		CHECK(match({"copy", "name of camera"}).uuids == std::set<std::string>{"copy"});
+	}
+	SECTION("not by a name that two have")
+	{
+		std::vector<WalkedSource> shared = sources;
+		shared[1].name = "name of mic";
+		const std::vector<KeptSource> list{{"old", "name of mic"}};
+		const KeptSources kept = matchKeptSources(list, shared);
+		CHECK(kept.uuids == std::set<std::string>{"old"});
+		CHECK(kept.names.empty());
+	}
+	SECTION("each entry of the list on its own")
+	{
+		const std::vector<KeptSource> list{{"camera", ""}, {"", ""}, {"old", "name of mic"}, {"camera", ""}};
+		const KeptSources kept = matchKeptSources(list, sources);
+		CHECK(kept.uuids == std::set<std::string>{"camera", "mic", "old"});
+		CHECK(kept.names == std::set<std::string>{"name of camera", "name of mic"});
+	}
 }
 
 TEST_CASE("an airing mutes the program and gives it back")
@@ -1400,6 +1504,182 @@ TEST_CASE("a replay that starts while the program is given back finds it muted")
 	CHECK(program.sources.calls == Calls{"-a", "-b"});
 }
 
+TEST_CASE("a replay leaves what is kept as it is")
+{
+	Program program;
+	program.sources.add(privateInput("copy of a", "name of a"));
+	program.sources.add(privateInput("copy of b", "name of b"));
+
+	SECTION("a source and the copies studio mode shows of it")
+	{
+		program.startKeeping({"a", "b"}, {"a"});
+		CHECK(program.mute.journal() == Journal{entryOf("b")});
+		program.mute.walkAgain(program.sources.walk({"copy of a", "copy of b"}));
+		program.mute.restore({});
+		CHECK(program.sources.calls == Calls{"+b", "+copy of b", "-b", "-copy of b"});
+	}
+	SECTION("a copy, when its source is not in the program")
+	{
+		program.startKeeping({"copy of a", "copy of b"}, {"a"});
+		CHECK(program.sources.calls == Calls{"+copy of b"});
+	}
+	SECTION("a source that goes live later")
+	{
+		program.startKeeping({"b"}, {"a"});
+		program.mute.walkAgain(program.sources.walk({"a", "b", "c"}));
+		CHECK(program.sources.calls == Calls{"+b", "+c"});
+	}
+	SECTION("a source the user mutes and opens")
+	{
+		program.sources.set("a", true);
+		program.startKeeping({"a", "b"}, {"a", "c"});
+		program.changeOutside("a", false);
+		program.changeOutside("c", true);
+		program.mute.walkAgain(program.sources.walk({"a", "b", "c"}));
+		program.mute.restore(program.sources.walk({"a", "b", "c"}));
+		CHECK(program.sources.calls == Calls{"+b", "-b"});
+		CHECK_FALSE(program.sources.isMuted("a"));
+		CHECK(program.sources.isMuted("c"));
+	}
+}
+
+TEST_CASE("a copy of a kept source renamed during the replay is kept")
+{
+	Program program;
+	program.startKeeping({"a", "b"}, {"a"});
+	program.sources.rename("a", "commentary");
+	program.sources.add(privateInput("old copy", "name of a"));
+	program.sources.add(privateInput("new copy", "commentary"));
+	program.mute.walkAgain(program.sources.walk({"old copy", "new copy", "b"}));
+	CHECK(program.sources.calls == Calls{"+b"});
+}
+
+TEST_CASE("the replay on air goes on keeping what it began with")
+{
+	Program program;
+	program.startKeeping({"a", "b"}, {"a"});
+	program.startKeeping({"a", "b"}, {"b"});
+	program.mute.walkAgain(program.sources.walk({"a", "b"}));
+	program.mute.start(program.sources.walk({"a", "b"}));
+	CHECK(program.sources.takeCalls() == Calls{"+b"});
+	program.mute.restore({});
+	CHECK(program.sources.takeCalls() == Calls{"-b"});
+
+	program.startKeeping({"a", "b"}, {"b"});
+	program.mute.restore({});
+	CHECK(program.sources.takeCalls() == Calls{"+a", "-a"});
+
+	program.mute.start(program.sources.walk({"a", "b"}));
+	CHECK(program.sources.calls == Calls{"+a", "+b"});
+}
+
+TEST_CASE("a source that comes during the replay is only kept by its UUID")
+{
+	Program program;
+	program.sources.remove("a");
+	program.startKeeping({"b"}, {"a"});
+
+	WalkedSource added = audibleInput("new");
+	added.name = "name of a";
+	program.sources.add(added);
+	// As OBS recreates it when its removal is undone.
+	program.sources.add(audibleInput("a"));
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.walkAgain(program.sources.walk({"new", "a", "copy"}));
+	CHECK(program.sources.calls == Calls{"+b", "+new"});
+}
+
+TEST_CASE("a replay that cuts in while the program is given back opens what it keeps")
+{
+	Program program;
+	program.sources.add(mutedCopy("copy", "name of b"));
+	program.mute.start(program.sources.walk({"a", "b", "c", "d"}));
+	program.sources.takeCalls();
+	std::vector<std::string> walked{"a", "b", "c"};
+	Calls expected;
+
+	SECTION("the source")
+	{
+		expected = {"-a", "-b", "+a"};
+	}
+	SECTION("a copy made while it was muted")
+	{
+		walked = {"b", "copy"};
+		expected = {"-a", "-b", "-copy"};
+	}
+	SECTION("a copy, with the source out of the program")
+	{
+		walked = {"copy"};
+		expected = {"-a", "-copy"};
+	}
+
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.startKeeping(walked, {"b"});
+	};
+	program.mute.restore({});
+	CHECK(program.sources.calls == expected);
+}
+
+TEST_CASE("a replay that ends while it opens what it keeps gives back all the rest")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b", "c", "d"}));
+	program.sources.takeCalls();
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			program.startKeeping({"b", "c"}, {"b", "c"});
+		} else if (uuid == "b") {
+			program.sources.onSignal = nullptr;
+			program.mute.restore({});
+			program.sources.set("c", true);
+		}
+	};
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"-a", "-b", "-c", "-d"});
+}
+
+TEST_CASE("a kept source gone while it was to be opened is opened when it comes back")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "a") {
+			program.startKeeping({"b", "c"}, {"b", "c"});
+		} else if (uuid == "b") {
+			program.sources.onSignal = nullptr;
+			program.sources.remove("c");
+		}
+	};
+	program.mute.restore({});
+	program.sources.add(mutedInput("c", "name of c"));
+	program.sources.takeCalls();
+	program.mute.walkAgain(program.sources.walk({"b", "c"}));
+	CHECK(program.sources.calls == Calls{"-c"});
+}
+
+TEST_CASE("a replay that cuts in while another mutes the program mutes nothing it keeps")
+{
+	Program program;
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.mute.restore({});
+		program.startKeeping({"d"}, {"b"});
+	};
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	CHECK(program.sources.calls == Calls{"+a", "-a", "+d", "+c"});
+}
+
+TEST_CASE("a load gives back what the journal names, kept or not")
+{
+	Program program;
+	program.startKeeping({"a"}, {"b"});
+	program.sources.takeCalls();
+	program.sources.set("b", true);
+	program.mute.load(Journal{entryOf("a"), entryOf("b")}, program.sources.all());
+	CHECK(program.sources.calls == Calls{"-a", "-b"});
+}
+
 TEST_CASE("a journal read from a file loses what names nothing and what repeats")
 {
 	SECTION("nothing")
@@ -1904,6 +2184,43 @@ TEST_CASE("a replay that runs out of memory leaves nothing muted behind")
 	CHECK(failures > 10);
 }
 
+TEST_CASE("a replay that runs out of memory mutes nothing it keeps")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const std::string mic = "a source whose UUID does not fit in a small string";
+	const std::string copy = "b copy whose UUID does not fit in a small string";
+	const std::string game = "c source whose UUID does not fit in a small string";
+	size_t failures = 0;
+	bool triggered = true;
+	for (size_t skip = 0; triggered; ++skip) {
+		REQUIRE(skip < 1000);
+		Program program;
+		program.sources.add(audibleInput(mic));
+		program.sources.add(privateInput(copy, "name of " + mic));
+		program.sources.add(audibleInput(game));
+		const std::vector<WalkedSource> walk = program.sources.walk({mic, copy, game});
+		const std::vector<KeptSource> list{{.uuid = mic, .name = {}}};
+		KeptSources kept = matchKeptSources(list, program.sources.all());
+		program.sources.notesCalls = false;
+		{
+			const AllocationFailure failure(skip);
+			try {
+				program.mute.start(walk, std::move(kept));
+			} catch (const std::bad_alloc &) {
+				++failures;
+			}
+			triggered = failure.triggered();
+		}
+		program.mute.walkAgain(walk);
+		CHECK_FALSE(program.sources.isMuted(mic));
+		CHECK_FALSE(program.sources.isMuted(copy));
+		CHECK(program.sources.isMuted(game));
+	}
+	CHECK(failures > 5);
+}
+
 TEST_CASE("a late walk that runs out of memory gives back the copies it got to")
 {
 	if (!kAllocationFailures) {
@@ -1988,6 +2305,23 @@ TEST_CASE("a hundred thousand sources do not hang a load or a walk")
 		mute.walkAgain(copies);
 		mute.restore({});
 		CHECK(collection.calls.size() == 3 * kCount);
+	}
+	SECTION("a replay that keeps every source, by its name, and a private copy of each")
+	{
+		std::vector<KeptSource> list;
+		std::vector<WalkedSource> copies;
+		for (const WalkedSource &source : sources) {
+			collection.add(source);
+			list.push_back({"old " + source.uuid, source.name});
+			copies.push_back(source);
+			copies.back().uuid = "copy of " + source.uuid;
+			copies.back().isPrivate = true;
+			collection.add(copies.back());
+		}
+		start = std::clock();
+		mute.start(sources, matchKeptSources(list, sources));
+		mute.walkAgain(copies);
+		CHECK(collection.calls.empty());
 	}
 	CHECK((std::clock() - start) / CLOCKS_PER_SEC < 20);
 }

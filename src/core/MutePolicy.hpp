@@ -55,19 +55,43 @@ struct WalkedSource {
 // transitions only pass on the sound of others.
 bool soundsUnlessMuted(const WalkedSource &source) noexcept;
 
+// A source that the user wants to go on hearing over a replay with sound, as saved with the
+// settings. The name finds it when its UUID is gone.
+struct KeptSource {
+	std::string uuid;
+	std::string name;
+
+	bool operator==(const KeptSource &) const = default;
+};
+
+// The sources that go on sounding over a replay with sound.
+struct KeptSources {
+	std::set<std::string> uuids;
+	// Every name they were seen with. The private copies that studio mode and transitions
+	// show have the name of their source, but a UUID of their own.
+	std::set<std::string> names;
+
+	bool has(const WalkedSource &source) const noexcept;
+};
+
+// What a saved list stands for among the sources of the collection, each given once: the
+// source with the UUID or, when no source has it, the only public input with the name. The
+// UUID of a source that is gone stays, since undoing its removal brings it back with it.
+KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const WalkedSource> sources);
+
 // What one walk found, each source once and in the order it was first met.
 struct MuteSelection {
 	// Private ones are among them: they are muted and given back like the rest, but have
-	// no place in a journal that is saved.
+	// no place in a journal that is saved. The kept ones are not.
 	std::vector<WalkedSource> toMute;
-	// Every source found muted, whether or not it would sound.
+	// Every source found muted, whether or not it would sound or is kept.
 	std::vector<WalkedSource> alreadyMuted;
 };
 
 // A source can be met more than once, and its mute can change on another thread between
 // two meetings: found muted in any of them, it counts as already muted. A source without a
 // UUID could not be found again to give it back, so it is left out.
-MuteSelection selectMutes(std::span<const WalkedSource> walk);
+MuteSelection selectMutes(std::span<const WalkedSource> walk, const KeptSources &kept = {});
 
 // A source in OBS as it is now.
 struct SourceState {
@@ -137,9 +161,11 @@ public:
 	ProgramMute(ProgramMute &&) = delete;
 	ProgramMute &operator=(ProgramMute &&) = delete;
 
-	// A replay goes on air over the program of this walk. If one is on air already, this is
-	// another walk of the same airing.
-	void start(std::span<const WalkedSource> walk);
+	// A replay goes on air over the program of this walk, which mutes all of it but what is
+	// kept. If one is on air already, this is another walk of the same airing, and that goes
+	// on keeping what it began with: a list changed meanwhile neither mutes nor opens
+	// anything in the middle of a replay.
+	void start(std::span<const WalkedSource> walk, KeptSources &&kept = {});
 	// Something went live during the airing. Coming late, off air, it mutes nothing, and
 	// gives back the copies of what the airing had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
@@ -185,13 +211,18 @@ private:
 	};
 
 	void mute(std::span<const WalkedSource> walk);
+	void noteKeptNames();
 	void adoptCopies(std::span<const WalkedSource> alreadyMuted);
+	void giveBackKept(std::span<const WalkedSource> alreadyMuted);
 	void hold(const std::string &uuid, const std::string &name, bool isPrivate);
 	void handToUser(const std::string &uuid);
 	void giveBack();
+	void giveBack(std::set<std::string>::node_type held);
 
 	ProgramSources &sources_;
 	bool airing_ = false;
+	// What the airing keeps, or the last one kept.
+	KeptSources kept_;
 	// What Tapeloop muted since the airing started, by UUID, also when it is no longer held.
 	std::map<std::string, MutedSource> muted_;
 	// The ones of muted_ that are still to be given back.

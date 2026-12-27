@@ -25,6 +25,44 @@ bool isPublicInput(const WalkedSource &source) noexcept
 	return !source.isPrivate && source.input;
 }
 
+// The public inputs of a collection, to find again what was saved with a UUID and a name.
+class SavedInputs {
+public:
+	explicit SavedInputs(std::span<const WalkedSource> sources)
+	{
+		for (const WalkedSource &source : sources) {
+			if (source.uuid.empty()) {
+				continue;
+			}
+			byUuid_.emplace(source.uuid, &source);
+			if (!isPublicInput(source)) {
+				continue;
+			}
+			const auto [place, first] = byName_.emplace(source.name, &source);
+			if (!first) {
+				place->second = nullptr;
+			}
+		}
+	}
+
+	// The one with the UUID or, when no source has it, the only one with the name. Null when
+	// there is none.
+	const WalkedSource *find(const std::string &uuid, const std::string &name) const
+	{
+		if (const auto found = byUuid_.find(uuid); found != byUuid_.end()) {
+			return isPublicInput(*found->second) ? found->second : nullptr;
+		}
+		const auto named = byName_.find(name);
+		return !name.empty() && named != byName_.end() ? named->second : nullptr;
+	}
+
+private:
+	// Every source, of any kind.
+	std::map<std::string_view, const WalkedSource *> byUuid_;
+	// Null for a name that several have.
+	std::map<std::string_view, const WalkedSource *> byName_;
+};
+
 } // namespace
 
 bool soundsUnlessMuted(const WalkedSource &source) noexcept
@@ -33,7 +71,28 @@ bool soundsUnlessMuted(const WalkedSource &source) noexcept
 	       !source.monitorOnly;
 }
 
-MuteSelection selectMutes(std::span<const WalkedSource> walk)
+bool KeptSources::has(const WalkedSource &source) const noexcept
+{
+	return uuids.contains(source.uuid) || (source.isPrivate && !source.name.empty() && names.contains(source.name));
+}
+
+KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const WalkedSource> sources)
+{
+	const SavedInputs inputs(sources);
+	KeptSources kept;
+	for (const KeptSource &entry : list) {
+		if (!entry.uuid.empty()) {
+			kept.uuids.insert(entry.uuid);
+		}
+		if (const WalkedSource *source = inputs.find(entry.uuid, entry.name)) {
+			kept.uuids.insert(source->uuid);
+			kept.names.insert(source->name);
+		}
+	}
+	return kept;
+}
+
+MuteSelection selectMutes(std::span<const WalkedSource> walk, const KeptSources &kept)
 {
 	std::vector<WalkedSource> met;
 	std::map<std::string_view, size_t> places;
@@ -53,7 +112,7 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk)
 	for (WalkedSource &source : met) {
 		if (source.muted) {
 			selection.alreadyMuted.push_back(std::move(source));
-		} else if (soundsUnlessMuted(source)) {
+		} else if (soundsUnlessMuted(source) && !kept.has(source)) {
 			selection.toMute.push_back(std::move(source));
 		}
 	}
@@ -82,10 +141,12 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 	return journal;
 }
 
-void ProgramMute::start(std::span<const WalkedSource> walk)
+void ProgramMute::start(std::span<const WalkedSource> walk, KeptSources &&kept)
 {
 	if (!airing_) {
 		airing_ = true;
+		// Takes no memory, so the airing always has it.
+		kept_ = std::move(kept);
 		// An airing that starts while the one before is given back goes on with what is
 		// held, and so with what the user did to it.
 		if (held_.empty()) {
@@ -109,16 +170,19 @@ void ProgramMute::walkAgain(std::span<const WalkedSource> walk)
 
 void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
-	const MuteSelection selection = selectMutes(walk);
+	noteKeptNames();
+	const MuteSelection selection = selectMutes(walk, kept_);
 	adoptCopies(selection.alreadyMuted);
+	giveBackKept(selection.alreadyMuted);
 
 	for (const WalkedSource &source : selection.toMute) {
 		// A walk can come late, off air. Setting a mute can also call back into any of the
-		// public functions, so what is held and the airing are looked up for each source.
+		// public functions, so what is held, the airing and what it keeps are looked up for
+		// each source.
 		if (!airing_) {
 			return;
 		}
-		if (users_.contains(source.uuid)) {
+		if (users_.contains(source.uuid) || kept_.has(source)) {
 			continue;
 		}
 		const std::optional<SourceState> state = sources_.state(source.uuid);
@@ -131,6 +195,16 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 		} else if (!state->muted) {
 			hold(source.uuid, state->name, source.isPrivate);
 			sources_.setMuted(source.uuid, true);
+		}
+	}
+}
+
+// A copy of a source that was renamed during the airing has its new name.
+void ProgramMute::noteKeptNames()
+{
+	for (const std::string &uuid : kept_.uuids) {
+		if (std::optional<SourceState> state = sources_.state(uuid)) {
+			kept_.names.insert(std::move(state->name));
 		}
 	}
 }
@@ -164,6 +238,18 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 			hold(source.uuid, source.name, true);
 		} else {
 			users_.insert(source.uuid);
+		}
+	}
+}
+
+// An airing that starts while the one before is given back can find muted what it keeps, and
+// so can a walk that meets a copy made back then.
+void ProgramMute::giveBackKept(std::span<const WalkedSource> alreadyMuted)
+{
+	for (const WalkedSource &source : alreadyMuted) {
+		// One that is gone stays held, for when it comes back.
+		if (kept_.has(source) && held_.contains(source.uuid) && sources_.state(source.uuid)) {
+			giveBack(held_.extract(source.uuid));
 		}
 	}
 }
@@ -248,12 +334,17 @@ void ProgramMute::giveBack()
 	// Giving a source back can also call back in: hand back another, restore the rest, or
 	// start the next airing, which keeps what is still held.
 	while (!airing_ && !held_.empty()) {
-		const auto uuid = held_.extract(held_.begin());
-		const std::optional<SourceState> state = sources_.state(uuid.value());
-		if (state && state->muted) {
-			muted_.at(uuid.value()).setSince = false;
-			sources_.setMuted(uuid.value(), false);
-		}
+		giveBack(held_.extract(held_.begin()));
+	}
+}
+
+void ProgramMute::giveBack(std::set<std::string>::node_type held)
+{
+	const std::string &uuid = held.value();
+	const std::optional<SourceState> state = sources_.state(uuid);
+	if (state && state->muted) {
+		muted_.at(uuid).setSince = false;
+		sources_.setMuted(uuid, false);
 	}
 }
 
@@ -262,34 +353,13 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 	// What follows can run out of memory, and until it is done nothing else changes.
 	mutesInFile_ = mutesInFile_ || !saved.empty();
 
-	std::map<std::string_view, const WalkedSource *> byUuid;
-	// Null for a name that several have.
-	std::map<std::string_view, const WalkedSource *> byName;
-	for (const WalkedSource &source : sources) {
-		if (source.uuid.empty()) {
-			continue;
-		}
-		byUuid.emplace(source.uuid, &source);
-		if (!isPublicInput(source)) {
-			continue;
-		}
-		const auto [place, first] = byName.emplace(source.name, &source);
-		if (!first) {
-			place->second = nullptr;
-		}
-	}
-
+	const SavedInputs inputs(sources);
 	std::map<std::string, MutedSource> muted;
 	std::set<std::string> held;
 	const std::vector<MuteJournalEntry> journal = decodeMuteJournal(saved);
 	for (const MuteJournalEntry &entry : journal) {
-		const WalkedSource *source = nullptr;
-		if (const auto found = byUuid.find(entry.uuid); found != byUuid.end()) {
-			source = found->second;
-		} else if (const auto named = byName.find(entry.name); !entry.name.empty() && named != byName.end()) {
-			source = named->second;
-		}
-		if (source && isPublicInput(*source) && source->muted) {
+		const WalkedSource *source = inputs.find(entry.uuid, entry.name);
+		if (source && source->muted) {
 			std::set<std::string> &names = muted[source->uuid].names;
 			if (!source->name.empty()) {
 				names.insert(source->name);
