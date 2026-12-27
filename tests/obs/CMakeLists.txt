@@ -128,6 +128,8 @@ target_sources(
     ../core/AllocationCounter.hpp
     ../core/FakeAudioEncoder.hpp
     ../core/HeldFiles.hpp
+    AacAudio.hpp
+    AacDecoderTests.cpp
     AacEncoderTests.cpp
     AudioCaptureTests.cpp
     AudioFeed.hpp

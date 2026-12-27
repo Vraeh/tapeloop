@@ -8,6 +8,8 @@ add_library(tapeloop-decode STATIC)
 target_sources(
   tapeloop-decode
   PRIVATE
+    AacDecoder.cpp
+    AacDecoder.hpp
     AacEncoder.cpp
     AacEncoder.hpp
     FFmpegDecoder.cpp

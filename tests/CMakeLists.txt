@@ -53,6 +53,7 @@ add_executable(tapeloop-core-tests)
 target_sources(
   tapeloop-core-tests
   PRIVATE
+    core/AacConfigTests.cpp
     core/AllocationCounter.cpp
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp

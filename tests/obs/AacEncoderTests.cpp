@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AacAudio.hpp"
 #include "AllocationCounter.hpp"
 #include "FakeAudioEncoder.hpp"
 
@@ -14,8 +15,6 @@
 #include <catch2/generators/catch_generators.hpp>
 
 extern "C" {
-#include <libavcodec/avcodec.h>
-#include <libavutil/channel_layout.h>
 #include <libavutil/mem.h>
 }
 
@@ -26,13 +25,10 @@ extern "C" {
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
 #include <memory>
 #include <numbers>
 #include <span>
-#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -48,114 +44,27 @@ using tapeloop::decode::AacEncoder;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::CollectedAudio;
+using tapeloop::test::DecodedPart;
+using tapeloop::test::DecodedSamples;
+using tapeloop::test::decodeSlice;
+using tapeloop::test::Encoded;
+using tapeloop::test::encodePart;
+using tapeloop::test::encodeRun;
 using tapeloop::test::encodeSilence;
 using tapeloop::test::kAllocationFailures;
 using tapeloop::test::kAllocationHooks;
+using tapeloop::test::kStart;
+using tapeloop::test::Planes;
+using tapeloop::test::program;
+using tapeloop::test::silence;
+using tapeloop::test::sliceOf;
+using tapeloop::test::tone;
 
 namespace {
 
 constexpr AudioFormat kStereo{48000, 2, 2};
-// Two weeks into the OBS clock, and no whole number of samples or milliseconds.
-constexpr Nanoseconds kStart{1'209'600'123'456'789};
 constexpr int64_t kPacket = 1024;
 constexpr size_t kLfe = 3;
-
-// A plane for each channel.
-using Planes = std::vector<std::vector<float>>;
-
-struct Encoded {
-	std::shared_ptr<const AudioRun> run;
-	std::vector<CollectedAudio::Packet> packets;
-};
-
-AudioEncodeStatus encodePart(AacEncoder &encoder, const Planes &audio, size_t first, size_t frames,
-			     AudioPacketSink &sink)
-{
-	std::vector<const float *> planes;
-	for (const std::vector<float> &plane : audio) {
-		planes.push_back(plane.data() + first);
-	}
-	return encoder.encode(planes, static_cast<uint32_t>(frames), sink);
-}
-
-// A whole run, given to the encoder in calls of 10 ms, as OBS mixes.
-Encoded encodeRun(AacEncoder &encoder, const AudioFormat &format, const Planes &audio, Nanoseconds start = kStart)
-{
-	CollectedAudio collected;
-	REQUIRE(encoder.start(format, start) == AudioEncodeStatus::Ok);
-	Encoded encoded{encoder.run(), {}};
-	const size_t frames = audio.front().size();
-	const size_t call = format.sampleRate / 100;
-	for (size_t at = 0; at < frames; at += call) {
-		REQUIRE(encodePart(encoder, audio, at, std::min(call, frames - at), collected) ==
-			AudioEncodeStatus::Ok);
-	}
-	REQUIRE(encoder.finish(collected) == AudioEncodeStatus::Ok);
-	encoded.packets = std::move(collected.packets);
-	return encoded;
-}
-
-struct ContextDeleter {
-	void operator()(AVCodecContext *context) const noexcept { avcodec_free_context(&context); }
-};
-struct PacketDeleter {
-	void operator()(AVPacket *packet) const noexcept { av_packet_free(&packet); }
-};
-struct FrameDeleter {
-	void operator()(AVFrame *frame) const noexcept { av_frame_free(&frame); }
-};
-
-struct Decoded {
-	// All that the packets decode to, the priming too, which is the first packet.
-	Planes planes;
-	// How the decoder names the layout, 0 for one without a name.
-	uint64_t mask = 0;
-};
-
-Decoded decodeRun(const Encoded &encoded)
-{
-	const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_AAC);
-	REQUIRE(codec != nullptr);
-	const std::unique_ptr<AVCodecContext, ContextDeleter> context(avcodec_alloc_context3(codec));
-	const std::unique_ptr<AVPacket, PacketDeleter> packet(av_packet_alloc());
-	const std::unique_ptr<AVFrame, FrameDeleter> frame(av_frame_alloc());
-	const std::vector<uint8_t> &config = encoded.run->config;
-	context->extradata = static_cast<uint8_t *>(av_mallocz(config.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-	REQUIRE(context->extradata != nullptr);
-	std::memcpy(context->extradata, config.data(), config.size());
-	context->extradata_size = static_cast<int>(config.size());
-	REQUIRE(avcodec_open2(context.get(), codec, nullptr) == 0);
-
-	Decoded decoded;
-	decoded.planes.resize(encoded.run->format.channels);
-	for (const CollectedAudio::Packet &from : encoded.packets) {
-		REQUIRE(av_new_packet(packet.get(), static_cast<int>(from.data.size())) == 0);
-		std::memcpy(packet->data, from.data.data(), from.data.size());
-		REQUIRE(avcodec_send_packet(context.get(), packet.get()) == 0);
-		av_packet_unref(packet.get());
-		REQUIRE(avcodec_receive_frame(context.get(), frame.get()) == 0);
-		REQUIRE(frame->format == AV_SAMPLE_FMT_FLTP);
-		REQUIRE(frame->nb_samples == kPacket);
-		REQUIRE(frame->sample_rate == static_cast<int>(encoded.run->format.sampleRate));
-		REQUIRE(frame->ch_layout.nb_channels == static_cast<int>(decoded.planes.size()));
-		decoded.mask = frame->ch_layout.order == AV_CHANNEL_ORDER_NATIVE ? frame->ch_layout.u.mask : 0;
-		for (size_t i = 0; i < decoded.planes.size(); ++i) {
-			const auto *samples = reinterpret_cast<const float *>(frame->data[i]);
-			decoded.planes[i].insert(decoded.planes[i].end(), samples, samples + kPacket);
-		}
-	}
-	return decoded;
-}
-
-std::vector<float> tone(double frequency, double amplitude, uint32_t sampleRate, size_t frames)
-{
-	std::vector<float> samples(frames);
-	for (size_t i = 0; i < frames; ++i) {
-		samples[i] = static_cast<float>(
-			amplitude * std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(i) / sampleRate));
-	}
-	return samples;
-}
 
 // The amplitude of one frequency in these samples.
 double amplitudeOf(double frequency, std::span<const float> samples, uint32_t sampleRate)
@@ -173,45 +82,19 @@ double amplitudeOf(double frequency, std::span<const float> samples, uint32_t sa
 	return 2.0 * std::hypot(real, imaginary) / static_cast<double>(samples.size());
 }
 
-Planes silence(uint32_t channels, size_t frames)
-{
-	return Planes(channels, std::vector<float>(frames));
-}
-
-// Tones and noise, another for each channel, that keep the encoder busy.
-Planes program(uint32_t channels, uint32_t sampleRate, size_t frames)
-{
-	Planes planes;
-	uint32_t state = 1;
-	for (uint32_t i = 0; i < channels; ++i) {
-		std::vector<float> plane = tone(200.0 + 170.0 * i, 0.3, sampleRate, frames);
-		for (float &sample : plane) {
-			state = state * 1'664'525 + 1'013'904'223;
-			sample += 0.1f * (static_cast<float>(state >> 16) / 32768.0f - 1.0f);
-		}
-		planes.push_back(std::move(plane));
-	}
-	return planes;
-}
-
 } // namespace
 
 TEST_CASE("Every channel of OBS's layouts comes back as itself")
 {
 	struct Case {
 		uint32_t layout;
-		// The channelConfiguration of the AudioSpecificConfig, and what FFmpeg decodes
-		// it as.
+		// The channelConfiguration of the AudioSpecificConfig.
 		int number;
-		uint64_t mask;
 		// Whether the channel after the first three goes as an LFE.
 		bool lfe;
 	};
-	const Case expected =
-		GENERATE(Case{1, 1, AV_CH_LAYOUT_MONO, false}, Case{2, 2, AV_CH_LAYOUT_STEREO, false},
-			 Case{3, 3, AV_CH_LAYOUT_SURROUND, false}, Case{4, 4, AV_CH_LAYOUT_4POINT0, false},
-			 Case{5, 5, AV_CH_LAYOUT_5POINT0_BACK, false}, Case{6, 6, AV_CH_LAYOUT_5POINT1_BACK, true},
-			 Case{8, 7, AV_CH_LAYOUT_7POINT1, true});
+	const Case expected = GENERATE(Case{1, 1, false}, Case{2, 2, false}, Case{3, 3, false}, Case{4, 4, false},
+				       Case{5, 5, false}, Case{6, 6, true}, Case{8, 7, true});
 	const uint32_t sampleRate = GENERATE(44100u, 48000u);
 	CAPTURE(expected.layout, sampleRate);
 	const AudioFormat format{sampleRate, expected.layout, expected.layout};
@@ -234,8 +117,8 @@ TEST_CASE("Every channel of OBS's layouts comes back as itself")
 	CHECK(config[0] >> 3 == 2);
 	CHECK((config[1] >> 3 & 0xf) == expected.number);
 
-	const Decoded decoded = decodeRun(encoded);
-	CHECK(decoded.mask == expected.mask);
+	const DecodedSamples decoded = decodeSlice(sliceOf(encoded));
+	REQUIRE(decoded.planes.size() == format.channels);
 	for (size_t plane = 0; plane < format.channels; ++plane) {
 		// Half a second, away from where the tones start and end.
 		const std::span<const float> samples =
@@ -261,17 +144,17 @@ TEST_CASE("A click comes back at its time within a sample")
 
 	AacEncoder encoder;
 	const Encoded encoded = encodeRun(encoder, {sampleRate, 2, 2}, audio);
-	const Decoded decoded = decodeRun(encoded);
+	const DecodedSamples decoded = decodeSlice(sliceOf(encoded));
 	const Nanoseconds sample{1'000'000'000 / sampleRate};
+	REQUIRE(decoded.planes.size() == 2);
 	for (const std::vector<float> &plane : decoded.planes) {
 		const auto loudest = std::max_element(plane.begin(), plane.end(),
 						      [](float a, float b) { return std::abs(a) < std::abs(b); });
 		CHECK(std::abs(*loudest) > 0.5f);
 		const auto index = static_cast<size_t>(loudest - plane.begin());
-		const CollectedAudio::Packet &packet = encoded.packets[index / 1024];
-		CHECK_FALSE(packet.preroll);
-		CHECK(index % 1024 < packet.samples);
-		const Nanoseconds heard = packet.time + static_cast<int64_t>(index % 1024) * sample;
+		// All parts but the last are whole packets.
+		const DecodedPart &part = decoded.parts[index / 1024];
+		const Nanoseconds heard = part.time + static_cast<int64_t>(index % 1024) * sample;
 		const Nanoseconds clicked = kStart + Nanoseconds{static_cast<int64_t>(at) * 1'000'000'000 / sampleRate};
 		CHECK(std::chrono::abs(heard - clicked) <= sample);
 	}
