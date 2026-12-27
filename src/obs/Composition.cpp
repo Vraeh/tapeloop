@@ -14,6 +14,7 @@
 #include <array>
 #include <memory>
 #include <new>
+#include <string>
 #include <utility>
 
 namespace tapeloop::obs {
@@ -259,6 +260,12 @@ bool sameLayers(const OverlaySettings &a, const OverlaySettings &b)
 			  });
 }
 
+// Tells the overlays of missing sources apart. One can have only a name.
+const std::string &keyOf(const OverlayItem &item)
+{
+	return item.uuid.empty() ? item.name : item.uuid;
+}
+
 struct Reuse {
 	std::vector<Layer> *layers = nullptr;
 	std::vector<OBSSourceAutoRelease> *held = nullptr;
@@ -435,18 +442,7 @@ void Composition::apply()
 		}
 	}
 
-	for (size_t i = 0, layer = 0; i < placed.items.size(); ++i) {
-		const OverlayItem &item = placed.items[i];
-		if (!item.visible) {
-			continue;
-		}
-		if (!found[layer++]) {
-			blog(LOG_INFO,
-			     "[tapeloop] The overlay '%s' is not in this scene collection or has a replay view in "
-			     "it, so it is left out",
-			     item.name.empty() ? item.uuid.c_str() : item.name.c_str());
-		}
-	}
+	logMissing(placed.items, found);
 	// Below full opacity an overlay is drawn through a source of its own, made here for
 	// this scene only and held by it alone. Should one fail, the overlay shows opaque.
 	Reuse reuse{&layers, &held};
@@ -469,6 +465,34 @@ void Composition::apply()
 	found_ = std::move(found);
 }
 
+void Composition::logMissing(const std::vector<OverlayItem> &items, const std::vector<bool> &found)
+{
+	std::erase_if(missing_, [&items](const std::string &key) {
+		return std::none_of(items.begin(), items.end(),
+				    [&key](const OverlayItem &item) { return keyOf(item) == key; });
+	});
+	size_t layer = 0;
+	for (const OverlayItem &item : items) {
+		// A hidden one is not looked for, so what was last known of it stays.
+		if (!item.visible) {
+			continue;
+		}
+		const std::string &key = keyOf(item);
+		if (found[layer++]) {
+			std::erase(missing_, key);
+			continue;
+		}
+		if (std::find(missing_.begin(), missing_.end(), key) != missing_.end()) {
+			continue;
+		}
+		blog(LOG_INFO,
+		     "[tapeloop] The overlay '%s' is not in this scene collection or has a replay view in "
+		     "it, so it is left out",
+		     item.name.empty() ? item.uuid.c_str() : item.name.c_str());
+		missing_.push_back(key);
+	}
+}
+
 void Composition::destroy()
 {
 	if (scene_) {
@@ -483,6 +507,7 @@ void Composition::destroy()
 		replayItem_ = nullptr;
 	}
 	found_.clear();
+	missing_.clear();
 	stale_ = true;
 }
 

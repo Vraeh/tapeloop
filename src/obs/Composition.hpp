@@ -8,6 +8,7 @@
 #include <obs.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -46,6 +47,9 @@ public:
 
 private:
 	static void handleSourceRemove(void *data, calldata_t *call) noexcept;
+	// Logs each overlay that is left out once, until its source is found again or it is in
+	// the overlays no more. `found` has a value for each visible one.
+	void logMissing(const std::vector<OverlayItem> &items, const std::vector<bool> &found);
 
 	obs_scene_t *scene_ = nullptr;
 	// Owned by the scene.
@@ -55,6 +59,8 @@ private:
 	CanvasSize placedAt_{0, 0};
 	// Whether each visible overlay's source could be shown when the scene was last built.
 	std::vector<bool> found_;
+	// The UUIDs, or names without one, of the overlays logged as left out.
+	std::vector<std::string> missing_;
 };
 
 } // namespace tapeloop::obs

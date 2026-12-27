@@ -517,6 +517,128 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	CHECK(said.lines == 6);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a missing overlay is logged once while it stays missing", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	OBSSourceAutoRelease score = createTestPattern(64, 64, "Score");
+	const OBSDataAutoRelease saved = obs_save_source(score);
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("is not in this scene collection");
+
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(score), overlayOf(logo)};
+	const auto apply = [&composition, &overlays] {
+		composition.setOverlays(overlays);
+		composition.apply();
+	};
+	apply();
+	CHECK(said.lines == 0);
+
+	obs_source_remove(score);
+	score = nullptr;
+	obs_wait_for_destroy_queue();
+	apply();
+	CHECK(said.lines == 1);
+	CHECK(said.lastHolds("'Score'"));
+
+	SECTION("whatever changes in the overlays")
+	{
+		for (OverlayItem &item : overlays.items) {
+			for (const int32_t opacity : {99, 40, 100}) {
+				item.opacity = opacity;
+				apply();
+			}
+			item.x += 10;
+			apply();
+		}
+		CHECK(said.lines == 1);
+		overlays.items[1].visible = false;
+		apply();
+		overlays.items[1].visible = true;
+		apply();
+		CHECK(said.lines == 1);
+		std::swap(overlays.items[0], overlays.items[1]);
+		apply();
+		CHECK(said.lines == 1);
+		REQUIRE(ObsFixture::resetCanvas({.width = 1280, .height = 720}) == OBS_VIDEO_SUCCESS);
+		apply();
+		CHECK(said.lines == 1);
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	}
+	SECTION("hidden and shown again itself")
+	{
+		overlays.items[0].visible = false;
+		apply();
+		overlays.items[0].visible = true;
+		apply();
+		CHECK(said.lines == 1);
+	}
+	SECTION("in more than one overlay")
+	{
+		overlays.items.push_back(overlays.items[0]);
+		apply();
+		CHECK(said.lines == 1);
+	}
+	SECTION("and again once it came back, with another overlay of it hidden")
+	{
+		overlays.items.push_back(overlays.items[0]);
+		overlays.items[2].visible = false;
+		apply();
+		score = obs_load_source(saved);
+		apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, score, logo});
+		CHECK(said.lines == 1);
+
+		obs_source_remove(score);
+		score = nullptr;
+		obs_wait_for_destroy_queue();
+		apply();
+		CHECK(said.lines == 2);
+	}
+	SECTION("and again once the overlays were without it")
+	{
+		const OverlayItem missing = overlays.items[0];
+		overlays.items.erase(overlays.items.begin());
+		apply();
+		overlays.items.push_back(missing);
+		apply();
+		CHECK(said.lines == 2);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "missing overlays with only a name are logged once each", "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("is not in this scene collection");
+
+	OverlaySettings overlays;
+	OverlayItem clock;
+	clock.name = "Clock";
+	OverlayItem score;
+	score.name = "Score";
+	overlays.items = {clock, overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 1);
+	CHECK(said.lastHolds("'Clock'"));
+
+	overlays.items.push_back(score);
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 2);
+	CHECK(said.lastHolds("'Score'"));
+
+	overlays.items[1].visible = false;
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 2);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a scene with a replay view is left out of the overlays while it holds one",
 		 "[obs][composition]")
 {
