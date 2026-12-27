@@ -446,6 +446,15 @@ TEST_CASE("a kept source is found again by its UUID or by its name")
 		CHECK(kept.uuids == std::set<std::string>{"old"});
 		CHECK(kept.names.empty());
 	}
+	SECTION("and its copies by the name it was saved with, when no other has it")
+	{
+		const std::set<std::string> both{"commentary", "name of mic"};
+		CHECK(match({"mic", "commentary"}).names == both);
+		CHECK(match({"old", "commentary"}).names == std::set<std::string>{"commentary"});
+		CHECK(match({"", "commentary"}).names == std::set<std::string>{"commentary"});
+		CHECK(match({"old", "name of scene"}).names == std::set<std::string>{"name of scene"});
+		CHECK(match({"old", ""}).names.empty());
+	}
 	SECTION("each entry of the list on its own")
 	{
 		const std::vector<KeptSource> list{{"camera", ""}, {"", ""}, {"old", "name of mic"}, {"camera", ""}};
@@ -1527,6 +1536,25 @@ TEST_CASE("a replay leaves what is kept as it is")
 	{
 		program.startKeeping({"copy of a", "copy of b"}, {"a"});
 		CHECK(program.sources.calls == Calls{"+copy of b"});
+	}
+	SECTION("a copy from before its source was renamed")
+	{
+		program.sources.rename("a", "commentary");
+		program.startKeeping({"copy of a", "a", "b"}, {"a"});
+		CHECK(program.sources.calls == Calls{"+b"});
+	}
+	SECTION("a copy from before its source was removed")
+	{
+		program.sources.remove("a");
+		program.startKeeping({"copy of a", "b"}, {"a"});
+		CHECK(program.sources.calls == Calls{"+b"});
+	}
+	SECTION("but not a copy whose name another source has taken since")
+	{
+		program.sources.rename("a", "commentary");
+		program.sources.rename("c", "name of a");
+		program.startKeeping({"copy of a", "a", "b"}, {"a"});
+		CHECK(program.sources.calls == Calls{"+copy of a", "+b"});
 	}
 	SECTION("a source that goes live later")
 	{

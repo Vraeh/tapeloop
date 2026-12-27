@@ -67,8 +67,8 @@ struct KeptSource {
 // The sources that go on sounding over a replay with sound.
 struct KeptSources {
 	std::set<std::string> uuids;
-	// Every name they were seen with. The private copies that studio mode and transitions
-	// show have the name of their source, but a UUID of their own.
+	// Old ones too: a private copy that studio mode or a transition shows has a UUID of its
+	// own and the name its source had when it was made.
 	std::set<std::string> names;
 
 	bool has(const WalkedSource &source) const noexcept;

@@ -56,6 +56,8 @@ public:
 		return !name.empty() && named != byName_.end() ? named->second : nullptr;
 	}
 
+	bool hasName(const std::string &name) const { return byName_.contains(name); }
+
 private:
 	// Every source, of any kind.
 	std::map<std::string_view, const WalkedSource *> byUuid_;
@@ -87,6 +89,11 @@ KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const W
 		if (const WalkedSource *source = inputs.find(entry.uuid, entry.name)) {
 			kept.uuids.insert(source->uuid);
 			kept.names.insert(source->name);
+		}
+		// The source was renamed or removed since the list was saved, and a copy from before
+		// that has this name.
+		if (!entry.name.empty() && !inputs.hasName(entry.name)) {
+			kept.names.insert(entry.name);
 		}
 	}
 	return kept;
