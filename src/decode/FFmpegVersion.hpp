@@ -5,11 +5,11 @@
 
 namespace tapeloop::decode {
 
-// The version of the FFmpeg linked into the plugin, as FFmpeg reports it.
+// Of the FFmpeg linked into the plugin.
 const char *ffmpegVersion() noexcept;
 
-// Silences FFmpeg's own messages, which go to stderr. For the fuzzers, which feed it
-// broken bitstreams on purpose and include no FFmpeg header of their own.
+// For the fuzzers, which feed FFmpeg broken bitstreams on purpose and include none of its
+// headers.
 void quietFFmpegLog() noexcept;
 
 } // namespace tapeloop::decode

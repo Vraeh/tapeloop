@@ -25,28 +25,21 @@ struct AVPacket;
 namespace tapeloop::decode {
 
 struct FFmpegDecoderConfig {
-	// Windows: decode on a D3D11 device of the adapter with this LUID, and keep the
-	// pictures on the GPU. Without it, elsewhere, or for a stream that adapter cannot
-	// decode, FFmpeg decodes on the CPU. The LUID's HighPart goes in the upper 32 bits
-	// and its LowPart in the lower ones.
+	// Windows only: decode on this adapter and keep the pictures on the GPU. Without
+	// it, or for a stream the adapter cannot decode, FFmpeg decodes on the CPU. The
+	// LUID's HighPart goes in the upper 32 bits.
 	std::optional<uint64_t> adapterLuid;
-	// Frame threads for decoding without a device, at least one. Encoders write H.264
-	// pictures as one slice, so only decoding several pictures at once uses a second
-	// core. Each thread past the first delays output by a frame and holds pictures of its
-	// own, and every replay has a decoder of its own, hence no more than two. With a
-	// device one thread decodes without delay, also a stream the adapter cannot decode.
+	// Frame threads for decoding without a device, at least one, as zero lets FFmpeg
+	// choose. Encoders write H.264 pictures as one slice, so only decoding several
+	// pictures at once uses a second core. Each thread past the first delays output
+	// by a frame and holds pictures of its own, and every replay has a decoder of its
+	// own, hence no more than two.
 	int threads = 2;
 };
 
-// The FrameDecoder of FFmpeg, for H.264 and HEVC. The configuration given to open() and
-// parameter sets inside the packets are both accepted; the parameter sets a packet
-// repeats from the configuration are not passed on, until the stream brings others.
-//
 // Pictures on the CPU stay in FFmpeg's buffers until released. Pictures decoded on the
 // GPU are copied out of FFmpeg's fixed pool of surfaces into textures of the decoder's
-// own. A released frame leaves its texture for a later picture, and only close() frees
-// them, so there are as many as the most frames held at once since the last close(),
-// which the planner's budget bounds.
+// own, which later pictures of the same size reuse and close() frees.
 class FFmpegDecoder final : public PictureDecoder {
 public:
 	explicit FFmpegDecoder(FFmpegDecoderConfig config = {});
@@ -57,50 +50,41 @@ public:
 	FFmpegDecoder(FFmpegDecoder &&) = delete;
 	FFmpegDecoder &operator=(FFmpegDecoder &&) = delete;
 
-	// Unsupported when FFmpeg has no decoder for the codec or cannot open it, and
-	// InvalidData for a configuration it rejects. Not every damaged configuration is
-	// rejected: H.264's, and HEVC's in Annex B form as OBS writes it, open, and the
-	// frames that need them never come out.
+	// Not every damaged configuration is rejected here: some open, and the frames
+	// that need them never come out.
 	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override;
-	// A packet of no bytes is Ok and gives no frame. So is one of H.264 in Annex B without
-	// a slice, unless it has a parameter set the configuration lacks, or has any after the
-	// stream brought such a set: FFmpeg takes the sets, and the packet is InvalidData.
-	// Without a slice in the form of MP4 it is InvalidData too.
-	// InvalidData also when FFmpeg holds frames not yet received and takes no more
-	// packets until they are: receive every frame before the next send. Unsupported for
-	// pictures of more pixels than 8192x4320, refused before a hardware decoder makes
-	// its surfaces for them; receive and flush can return that too. With frame threads
-	// what is wrong with a packet is told by a later call, after the frames before it.
+	// Receive every frame before the next send: FFmpeg takes no more packets while it
+	// holds frames, and this then gives InvalidData. Unsupported for pictures of more
+	// pixels than 8192x4320, refused before a hardware decoder makes its surfaces for
+	// them; receive and flush can return that too. With frame threads what is wrong
+	// with a packet is told by a later call, after the frames before it.
 	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override;
-	// Unsupported for a picture in a format other than 8-bit 4:2:0. A picture decoded on
-	// the GPU is cropped at the right and the bottom only, which is all the encoders of
-	// a capture crop.
+	// Unsupported for a picture in a format other than 8-bit 4:2:0. A picture decoded
+	// on the GPU is cropped at the right and the bottom only, which is all the
+	// encoders of a capture crop.
 	DecodeStatus receive(DecodedFrame &frame) noexcept override;
 	DecodeStatus flush() noexcept override;
-	// After a picture refused for its size, whether a call has told of it or not, opens the
-	// run again with the configuration given to open(), and so does every later reset until
-	// a frame comes out. When that fails, send, receive and flush return why, as open()
-	// would have, until a reset or an open succeeds.
+	// After a picture refused for its size, opens the run again, since FFmpeg may not
+	// hold the parameter sets of its configuration. When that fails, send, receive
+	// and flush return why.
 	void reset() noexcept override;
 	void release(const DecodedFrame &frame) noexcept override;
 	void close() noexcept override;
 
 	std::optional<Picture> picture(const DecodedFrame &frame) const noexcept override;
-	// Whether a D3D11 device was created for the adapter of the configuration.
 	bool hasDevice() const noexcept;
-	// How many frame threads decode the run that is open; zero without them.
+	// Zero without frame threads or an open run.
 	int frameThreads() const noexcept;
 	size_t heldFrames() const noexcept;
-	// The bytes of parameter sets left out of the packets sent so far, those the
-	// configuration had already given.
+	// Parameter sets left out of the packets, as the configuration had already given
+	// them.
 	uint64_t skippedBytes() const noexcept { return skippedBytes_; }
 
 private:
-	// Whether the next reset opens the run again, because FFmpeg may not hold the parameter
-	// sets of its configuration.
+	// Whether the next reset opens the run again.
 	enum class Reopen {
 		No,
-		// A picture was refused; a frame that comes out before the reset changes nothing.
+		// A picture was refused.
 		Yes,
 		// The last reset did, and no frame has come out yet to show it worked.
 		UntilFrame,
@@ -121,21 +105,19 @@ private:
 		void operator()(AVBufferPool *pool) const noexcept;
 	};
 
-	// Windows only: a D3D11 device of that adapter, handed to FFmpeg; null on failure.
+	// Windows only. Null on failure.
 	static std::unique_ptr<Device> createDevice(uint64_t luid) noexcept;
-	// Puts a new context for this configuration, on the device there is, in place of the
-	// one in use. That one stays when this fails, and the configuration may be its own.
+	// The context in use stays when this fails, and the configuration may be its own.
 	DecodeStatus openContext(const AVCodec &decoder, std::span<const uint8_t> config) noexcept;
-	// Whether chooseFormat refused the size of the pictures in the call to FFmpeg just
-	// made, or with frame threads that of the picture whose error it returned; clears that
-	// for the next call, and has the next reset open the run again.
+	// Whether chooseFormat refused the size of the pictures, in the call just made
+	// or, with frame threads, in the earlier one whose error it returned. Clears that
+	// for the next call.
 	bool refusedSize(int result) noexcept;
 	DecodeStatus statusOf(int result) const noexcept;
-	// Where the slot of frame is, while the frame is held.
 	std::optional<size_t> heldSlot(const DecodedFrame &frame) const noexcept;
 	Slot *slotOf(const DecodedFrame &frame) noexcept;
 	const Slot *slotOf(const DecodedFrame &frame) const noexcept;
-	// A free slot, or a new one; null when memory runs out.
+	// Null when memory runs out.
 	Slot *takeSlot(uint32_t &index) noexcept;
 	DecodeStatus keepPicture(Slot &slot) noexcept;
 	void dropSlot(Slot &slot, uint32_t index) noexcept;
