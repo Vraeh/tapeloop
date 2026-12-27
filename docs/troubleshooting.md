@@ -78,12 +78,12 @@ Dock texts:
   gone from OBS and one other with audio has its name, Tapeloop takes that one within
   about a second, whether the buffers run or not. So there is nothing to do when you
   disable an audio device in OBS's audio settings and enable it again: OBS makes a new
-  source with the same name, and the list has it the next time you open the settings. If
-  you had renamed the device, OBS gives the new source its usual name and Tapeloop does
-  not find it. Nor does it choose when more than one source with audio has the name. Then
-  pick the source yourself, or "None". Replays have no sound yet, so nothing else is
-  affected. While the buffers run, the dock also says that no audio is received from the
-  source; see "On air".
+  source with the same name, and the list has it the next time you open the settings.
+  Tapeloop does not find the new source if you had renamed the device, because OBS gives
+  it the usual name, or if another source or a scene has that name by then, because OBS
+  adds a number to it, as in "Mic/Aux (2)". Then pick it yourself, or "None". Replays have
+  no sound yet, so nothing else is affected. While the buffers run, the dock also says
+  that no audio is received from the source; see "On air".
 - "This is more than half of this computer's memory: OBS and the other programs may
   run short of it." appears under "Memory for buffers" when the value is too high.
   Lower it. See "Settings and the RAM budget" in the
