@@ -125,8 +125,8 @@ bool nameTaken(const std::filesystem::path &path) noexcept;
 bool lowerThreadIoPriority() noexcept;
 
 // Whether a File the calling thread opened to write since it lowered its I/O priority is
-// written at normal priority, because the system refused a lower one for it. Only on
-// Windows; never elsewhere.
+// written at normal priority, because the system refused a lower one for it. Always false
+// outside Windows.
 bool lowPriorityRefused() noexcept;
 
 #ifdef TAPELOOP_FILE_HOOK

@@ -1017,10 +1017,12 @@ TEST_CASE("the store's thread writes at a low I/O priority")
 TEST_CASE("the store's thread keeps its CPU priority and writes every file at low I/O priority")
 {
 	TempDirectory dir;
+	// A scan reads the replays of the folders in the one it is given.
+	const fs::path broadcast = dir.path() / "Liga";
 	ReplayStore store;
 	const tapeloop::test::OpenedHandles opened;
-	store.write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}, "one"));
-	store.writeTags(dir.path() / "one.tplp", {"Goal"});
+	store.write(captureOf(broadcast, {sourceOf("a", makeGops(2))}, "one"));
+	store.writeTags(broadcast / "one.tplp", {"Goal"});
 	store.scan(dir.path());
 	store.waitUntilIdle();
 	const std::vector<tapeloop::test::OpenedHandle> jobs = tapeloop::test::OpenedHandles::take();
@@ -1034,7 +1036,7 @@ TEST_CASE("the store's thread keeps its CPU priority and writes every file at lo
 	CHECK(store.lowPriority() == true);
 
 	// The store's other thread reads for whoever is about to put the replay on air.
-	REQUIRE(waitFor(store.readIndex(dir.path() / "one.tplp")));
+	REQUIRE(waitFor(store.readIndex(broadcast / "one.tplp")));
 	const std::vector<tapeloop::test::OpenedHandle> reads = tapeloop::test::OpenedHandles::take();
 	REQUIRE(reads.size() == 1);
 	CHECK(reads.front().ioPriority == IoPriorityHintNormal);

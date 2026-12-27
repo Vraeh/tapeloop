@@ -144,8 +144,6 @@ IoPriorityCall ioPriority()
 struct CpuPriority {
 	int policy = -1;
 	int nice = 0;
-
-	bool operator==(const CpuPriority &) const = default;
 };
 
 // Of the calling thread, which on Linux has a nice value of its own.
@@ -667,7 +665,8 @@ TEST_CASE("a writer thread's I/O priority reads back as the lowest best-effort l
 	CHECK(otherAfter.error == 0);
 	CHECK(otherAfter.result == kIoHighest);
 	CHECK(cpuBefore.policy >= 0);
-	CHECK(cpuAfter == cpuBefore);
+	CHECK(cpuAfter.policy == cpuBefore.policy);
+	CHECK(cpuAfter.nice == cpuBefore.nice);
 }
 
 #endif
