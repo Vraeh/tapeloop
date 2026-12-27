@@ -9,9 +9,8 @@
 
 namespace tapeloop::test {
 
-// A scene of the user's with the sources it is given, as every source of a collection is in
-// one. It is not on the program. The main canvas keeps it until it is removed, which it is
-// when it goes, if the test has not removed it before.
+// A scene of the user's, as every source of a collection is in one, and not on the program.
+// The main canvas keeps a scene until it is removed.
 class HoldingScene {
 public:
 	explicit HoldingScene(std::initializer_list<obs_source_t *> sources, const char *name = "Holding")
@@ -33,8 +32,7 @@ public:
 
 	// The scene owns the item.
 	obs_sceneitem_t *add(obs_source_t *source) { return obs_scene_add(scene_, source); }
-	// As OBS deletes a source from the scene: only its item goes, and the source with the
-	// last of those.
+	// As "Remove" in OBS: only the item goes, and the source with the last of those.
 	void remove(obs_source_t *source)
 	{
 		obs_sceneitem_remove(obs_scene_find_source(scene_, obs_source_get_name(source)));

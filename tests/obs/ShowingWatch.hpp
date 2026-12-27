@@ -11,9 +11,8 @@
 namespace tapeloop::test {
 
 // Counts how often one of these sources is not shown as an item is added to or taken out of
-// a scene. libobs tells a source that it is hidden, and then shown, only if a frame starts
-// between the two, so its own signals miss most of the times it could happen. Takes sources
-// that are shown and outlive it, as the scene does.
+// a scene. libobs signals that a source is hidden and shown again only if a frame starts
+// between the two. Takes sources that are shown and outlive it, as the scene does.
 class ShowingWatch {
 public:
 	ShowingWatch(obs_source_t *scene, std::vector<obs_source_t *> sources)

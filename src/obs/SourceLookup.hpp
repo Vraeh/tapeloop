@@ -16,8 +16,8 @@ namespace tapeloop::obs {
 // another length, or null, is a source not found.
 OBSSourceAutoRelease sourceByUuid(const char *uuid);
 
-// An input with video other than a replay view, which draws nothing until a replay is on
-// air: its buffer would hold empty pictures, and then the replay itself.
+// An input with video other than a replay view, whose buffer would hold empty pictures and
+// then the replay itself.
 bool capturable(obs_source_t *source);
 
 // One of the user's inputs or scenes with video. Private sources are left out, the
@@ -26,12 +26,11 @@ bool capturable(obs_source_t *source);
 // a scene takes the scene's own locks.
 bool showable(obs_source_t *source);
 
-// Whether each of these, which the caller holds, is in one of the user's scenes. "Remove"
-// in OBS takes a source out of a scene and nothing more: one that something still holds
-// lives on, with nothing else to tell that the user is rid of it. A hidden item counts,
-// and so does one in a group or in a nested scene; a scene of the user's needs no other
-// scene. Null and private sources are in none. Takes the locks of OBS's canvases and
-// scenes one after another, so none of them may be held.
+// Whether each of these, which the caller holds, is in one of the user's scenes, hidden or
+// nested ones too. "Remove" in OBS only takes a source out of a scene, so nothing else tells
+// that the user is rid of one that something still holds. A scene of the user's needs no
+// other scene; null and private sources are in none. Takes the locks of OBS's canvases and
+// scenes, so none of them may be held.
 std::vector<bool> inUserScenes(std::span<obs_source_t *const> sources);
 
 } // namespace tapeloop::obs
