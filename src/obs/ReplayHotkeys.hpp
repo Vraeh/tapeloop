@@ -23,6 +23,7 @@ enum class HotkeyAction {
 	StartStopBuffers,
 	CaptureReplay,
 	PutOnAir,
+	PutOnAirWithAudio,
 	TakeOffAir,
 	PlayPause,
 	Reverse,
@@ -38,7 +39,7 @@ enum class HotkeyAction {
 	OlderReplay
 };
 
-inline constexpr size_t kHotkeyActions = 16;
+inline constexpr size_t kHotkeyActions = 17;
 
 // Tapeloop's hotkeys, registered as the frontend's own, so that OBS's settings list them
 // and write their bindings into the profile. Every press, and the release of a scrub,

@@ -5,6 +5,7 @@
 #include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
 #include "ObsFixture.hpp"
+#include "ProgramScenes.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
 
@@ -12,14 +13,17 @@
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayWriter.hpp"
+#include "obs/AirComposition.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 #include <util/config-file.h>
 
@@ -38,17 +42,23 @@
 #include <utility>
 #include <vector>
 
+using tapeloop::AirAudioMode;
 using tapeloop::AirPhase;
 using tapeloop::AirRefusal;
+using tapeloop::AirSilence;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::HotkeyAction;
+using tapeloop::obs::kAirChannel;
 using tapeloop::obs::kHotkeyActions;
+using tapeloop::obs::kReplayAudioSupported;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
+using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::ReplayHotkeys;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::OnChannel;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
 
@@ -59,6 +69,7 @@ constexpr std::array<const char *, kHotkeyActions> kDescriptions{
 	"Tapeloop: Start or stop buffers",
 	"Tapeloop: Capture replay",
 	"Tapeloop: Put replay on air",
+	"Tapeloop: Put replay on air with audio",
 	"Tapeloop: Take replay off air",
 	"Tapeloop: Play or pause",
 	"Tapeloop: Reverse direction",
@@ -186,6 +197,7 @@ TEST_CASE_METHOD(ObsFixture, "every control has a frontend hotkey under the name
 		CHECK(hotkey.name == ReplayHotkeys::name(action));
 		CHECK(hotkey.description == kDescriptions[i]);
 	}
+	CHECK(std::string(ReplayHotkeys::name(HotkeyAction::PutOnAirWithAudio)) == "tapeloop.put_on_air_audio");
 	// The one a profile may already bind keeps its name.
 	CHECK(std::string(ReplayHotkeys::name(HotkeyAction::CaptureReplay)) == "tapeloop.capture_replay");
 
@@ -450,6 +462,70 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	press(HotkeyAction::StartStopBuffers);
 	CHECK_FALSE(manager.running());
 	manager.finishWrites();
+	hotkeys.reset();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay without audio goes on air the same from both of its hotkeys",
+		 "[obs][hotkey][replay][mute]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const UiTasks ui;
+	const Keys keys;
+	OfflineHost host;
+	const std::filesystem::path broadcast = host.dir.path() / "Tapeloop" / "Liga 2026-10-09 21-00";
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(120);
+	tapeloop::ReplayWriter().write(
+		tapeloop::test::captureOf(broadcast, {tapeloop::test::sourceOf("a", gops)}, "goal"));
+	const OBSSourceAutoRelease desktop = tapeloop::test::silence("Desktop");
+	const OnChannel channel(3, desktop);
+	ProgramMuter muter(kAirChannel, [] {});
+	CaptureManager manager(host);
+	manager.loadLibrary();
+	manager.finishWrites();
+	REQUIRE(manager.settings().airAudioMode == AirAudioMode::MuteProgram);
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
+	sequence->setMuter(&muter);
+	std::optional<ReplayHotkeys> hotkeys(
+		std::in_place,
+		[&](HotkeyAction action, bool pressed) { runHotkey(action, pressed, manager, *sequence); }, localeText);
+	const auto press = [&](HotkeyAction action) {
+		Keys::press(*hotkeys, action);
+		handOver();
+		UiTasks::run();
+	};
+	const uint64_t replay = manager.library().current();
+	REQUIRE(replay != 0);
+	sequence->cueCurrent();
+	REQUIRE(waitFor(
+		[&] {
+			UiTasks::run();
+			return sequence->cuedReplay() == replay;
+		},
+		std::chrono::seconds(10)));
+
+	const auto [action, silence] = GENERATE(table<HotkeyAction, AirSilence>({
+		{HotkeyAction::PutOnAir, AirSilence::None},
+		{HotkeyAction::PutOnAirWithAudio,
+		 kReplayAudioSupported ? AirSilence::NoAudioSource : AirSilence::Unsupported},
+	}));
+	press(action);
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->replayPlaying() == replay);
+	CHECK(sequence->airRefusal() == AirRefusal::None);
+	CHECK(sequence->airSilence() == silence);
+	muter.poll();
+	CHECK_FALSE(obs_source_muted(desktop));
+
+	// On air already, it is refused and goes on.
+	press(action);
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airRefusal() == AirRefusal::AlreadyOnAir);
+	CHECK_FALSE(obs_source_muted(desktop));
+
+	press(HotkeyAction::TakeOffAir);
+	CHECK(sequence->state().phase() == AirPhase::Live);
 	hotkeys.reset();
 	sequence.reset();
 	obs_wait_for_destroy_queue();

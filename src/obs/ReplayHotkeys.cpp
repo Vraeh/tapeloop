@@ -5,6 +5,7 @@
 
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayPlayerState.hpp"
+#include "obs/AirAudio.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ProfileHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
@@ -31,6 +32,7 @@ constexpr std::array<HotkeyInfo, kHotkeyActions> kHotkeys{{
 	{"tapeloop.start_stop_buffers", "Hotkey.StartStopBuffers"},
 	{"tapeloop.capture_replay", "Hotkey.CaptureReplay"},
 	{"tapeloop.put_on_air", "Hotkey.PutOnAir"},
+	{"tapeloop.put_on_air_audio", "Hotkey.PutOnAirWithAudio"},
 	{"tapeloop.take_off_air", "Hotkey.TakeOffAir"},
 	{"tapeloop.play_pause", "Hotkey.PlayPause"},
 	{"tapeloop.reverse", "Hotkey.Reverse"},
@@ -241,6 +243,9 @@ void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, Seque
 		return;
 	case HotkeyAction::PutOnAir:
 		sequence.putOnAir(manager.library().current());
+		return;
+	case HotkeyAction::PutOnAirWithAudio:
+		putOnAirWithAudio(manager, sequence);
 		return;
 	case HotkeyAction::TakeOffAir:
 		sequence.takeOffAir();

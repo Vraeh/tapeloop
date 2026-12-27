@@ -547,8 +547,8 @@ audio yet, so today this mutes nothing.
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases
 with `MIX_AUDIO`, whose sound goes there too. OBS does not list private canvases, so one
-of those that mixes audio is still heard. Nothing in the dock or the hotkeys asks for
-such a replay yet. Until it is over the muter looks at the program again when a
+of those that mixes audio is still heard. Nothing in the dock asks for such a replay
+yet, only a hotkey. Until it is over the muter looks at the program again when a
 transition of the main canvas starts or stops, when the scene, studio mode or another
 channel of those canvases changes, when a canvas is made, when a public source goes live,
 and once a second for what none of these tells, like a source given a track. It mutes
