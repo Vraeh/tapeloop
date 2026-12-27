@@ -198,6 +198,21 @@ StoredSource sourceIndexOf(const CaptureSource &source)
 	return stored;
 }
 
+// Whether a segment of the writer is no longer in its folder. One whose name cannot be
+// looked at for another reason, as when a network drive answers with an error, counts as
+// there: it may well be, and its GOPs would be stored twice. Refused access counts as gone,
+// since that is what Windows can answer for a deleted file while someone still has it open.
+bool segmentGone(const std::filesystem::path &path)
+{
+	countLookup();
+	std::error_code error;
+	const std::filesystem::file_status status = std::filesystem::status(path, error);
+	if (!std::filesystem::status_known(status)) {
+		return error == std::errc::permission_denied;
+	}
+	return !std::filesystem::is_regular_file(status);
+}
+
 bool hasRun(const std::vector<std::pair<uint32_t, Nanoseconds>> &runs, const std::pair<uint32_t, Nanoseconds> &run)
 {
 	return std::find(runs.begin(), runs.end(), run) != runs.end();
@@ -394,9 +409,28 @@ ReplayWriter::SourceState &ReplayWriter::stateOf(const std::string &key)
 	return sources_.emplace(key, std::move(state)).first->second;
 }
 
+void ReplayWriter::forgetGoneSegments(SourceState &state, const std::string &key)
+{
+	// Looked up once each: hundreds of GOPs can be in one segment.
+	std::map<uint32_t, bool> looked;
+	const auto isGone = [&](uint32_t sequence) {
+		const auto [entry, added] = looked.try_emplace(sequence, false);
+		if (added) {
+			entry->second = segmentGone(folder_ / pathFromUtf8(kDataFolder) /
+						    pathFromUtf8(segmentFileName(key, sequence)));
+		}
+		return entry->second;
+	};
+	if (state.open && isGone(state.open->sequence)) {
+		state.open.reset();
+	}
+	std::erase_if(state.written, [&isGone](const auto &gop) { return isGone(gop.second.segment); });
+}
+
 void ReplayWriter::writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written)
 {
 	SourceState &state = stateOf(source.key);
+	forgetGoneSegments(state, source.key);
 	const std::span<const std::shared_ptr<const Gop>> gops = source.clip.gops();
 	for (size_t i = 0; i < gops.size(); ++i) {
 		const GopKey key = gopKeyOf(*gops[i]);
@@ -469,8 +503,8 @@ ReplayWriter::Segment &ReplayWriter::openSegment(SourceState &state, const Captu
 	// A name can be taken without being counted: since the folder was listed, with a number
 	// from the upper half, or in another letter case where the file system ignores it, as
 	// NTFS and APFS do by default. It is passed over. Numbers never go back down to a free
-	// one: it can be the name of a segment of this writer, deleted since, that the places of
-	// the GOPs it wrote still refer to.
+	// one: it can be the name of a segment of this writer, deleted since, that the manifests
+	// of earlier replays still refer to.
 	while (!segment.file.isOpen()) {
 		if (state.nextSequence == kOwnFile) {
 			throw std::runtime_error("no free segment number for a source in " + utf8FromPath(folder_));

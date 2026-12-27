@@ -580,6 +580,161 @@ TEST_CASE("a writer appends only to segments it created")
 
 namespace {
 
+// Segments that end after two GOPs of the synthetic encoder.
+ReplayWriterConfig twoGopsPerSegment(const Gops &gops)
+{
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment + tapeloop::runChunkSize(*gops.front()) +
+			      2 * tapeloop::gopChunkSize(*gops.front());
+	return config;
+}
+
+void requireOnDisk(const WrittenReplay &replay, const Gops &gops)
+{
+	CHECK(tapeloop::segmentsExist(replay.manifest, replay.index));
+	const std::optional<ReplayIndex> index = readManifest(replay.manifest);
+	REQUIRE(index);
+	requireReadsBack(replay.manifest, index->sources[0], gops);
+}
+
+} // namespace
+
+TEST_CASE("replays captured after the files of their broadcast were deleted have their footage")
+{
+	TempDirectory dir;
+	const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
+	const Gops gops = makeGops(12);
+	ReplayWriter writer;
+	writer.write(captureOf(folder, {sourceOf("a", slice(gops, 0, 4))}, "one"));
+	fs::remove_all(GENERATE(false, true) ? folder : folder / "data");
+
+	// Two of its GOPs were in the deleted segment.
+	const WrittenReplay two = writer.write(captureOf(folder, {sourceOf("a", slice(gops, 2, 6))}, "two"));
+	CHECK(two.gopsAppended == 4);
+	const WrittenReplay three = writer.write(captureOf(folder, {sourceOf("a", slice(gops, 8, 12))}, "three"));
+	CHECK(three.gopsAppended == 4);
+	requireOnDisk(two, slice(gops, 2, 6));
+	requireOnDisk(three, slice(gops, 8, 12));
+
+	// What was written since is shared as before.
+	const WrittenReplay four = writer.write(captureOf(folder, {sourceOf("a", slice(gops, 4, 12))}, "four"));
+	CHECK(four.gopsShared == 6);
+	requireOnDisk(four, slice(gops, 4, 12));
+}
+
+TEST_CASE("a capture that shares nothing with a deleted segment does not go on in it")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(8);
+	ReplayWriter writer;
+	writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "one"));
+	fs::remove(dir.path() / "data" / "a-000001.tpls");
+	requireOnDisk(writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 4, 8))}, "two")),
+		      slice(gops, 4, 8));
+}
+
+TEST_CASE("a replay whose segments were deleted never finds the footage of another under their names")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(12);
+	ReplayWriter writer(twoGopsPerSegment(gops));
+	const fs::path data = dir.path() / "data";
+	// The second segment has room for another GOP.
+	const WrittenReplay one = writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 3))}, "one"));
+	REQUIRE(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls"});
+
+	uint32_t lastDeleted = 2;
+	SECTION("all of them")
+	{
+		fs::remove_all(data);
+	}
+	SECTION("the first")
+	{
+		fs::remove(data / "a-000001.tpls");
+		lastDeleted = 1;
+	}
+	SECTION("the open one")
+	{
+		fs::remove(data / "a-000002.tpls");
+	}
+
+	// Enough segments to take every number that is free again.
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 3, 12))}, "two"));
+	requireOnDisk(two, slice(gops, 3, 12));
+	CHECK_FALSE(tapeloop::segmentsExist(one.manifest, one.index));
+	for (const tapeloop::StoredGop &gop : two.index.sources[0].gops) {
+		CHECK(gop.segment > lastDeleted);
+	}
+}
+
+TEST_CASE("only the GOPs of a deleted segment are written again")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(6);
+	ReplayWriter writer(twoGopsPerSegment(gops));
+	const WrittenReplay one = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	REQUIRE(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "a-000003.tpls"});
+	// The last one is open.
+	const uint32_t deleted = GENERATE(1U, 2U, 3U);
+	CAPTURE(deleted);
+	fs::remove(tapeloop::segmentPath(one.manifest, one.index.sources[0], deleted));
+
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	CHECK(two.gopsShared == 4);
+	CHECK(two.gopsAppended == 2);
+	for (size_t i = 0; i < gops.size(); ++i) {
+		const uint32_t before = one.index.sources[0].gops[i].segment;
+		CHECK(two.index.sources[0].gops[i].segment == (before == deleted ? 4 : before));
+	}
+	requireOnDisk(two, gops);
+}
+
+TEST_CASE("a capture looks up each segment of its sources once")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(200);
+	ReplayWriterConfig config;
+	// The header, a RUN chunk and fifty GOP chunks.
+	config.segmentBytes = tapeloop::kReplayAlignment + tapeloop::runChunkSize(*gops.front()) +
+			      50 * tapeloop::gopChunkSize(*gops.front());
+	ReplayWriter writer(config);
+	const size_t start = tapeloop::segmentLookups();
+	writer.write(captureOf(dir.path(), {sourceOf("a", gops), sourceOf("b", gops)}, "one"));
+	// The writer had no segment yet.
+	CHECK(tapeloop::segmentLookups() == start);
+	REQUIRE(segmentsOf(dir.path()).size() == 8);
+
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two"));
+	CHECK(two.gopsShared == 200);
+	CHECK(tapeloop::segmentLookups() - start == 4);
+}
+
+TEST_CASE("a segment that cannot be looked at counts as there")
+{
+	TempDirectory dir;
+	requireLinks(dir.path());
+	const Gops gops = makeGops(6);
+	ReplayWriter writer(twoGopsPerSegment(gops));
+	writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 3))}, "one"));
+	// A link that leads to itself fails the lookup, as a drive that answers with an error
+	// does. The first segment is full and the second is open.
+	for (const char *name : {"a-000001.tpls", "a-000002.tpls"}) {
+		fs::rename(dir.path() / "data" / name, dir.path() / name);
+		fs::create_symlink(name, dir.path() / "data" / name);
+	}
+	const WrittenReplay two = writer.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "two"));
+	CHECK(two.gopsShared == 3);
+	CHECK(two.gopsAppended == 1);
+	for (const char *name : {"a-000001.tpls", "a-000002.tpls"}) {
+		fs::remove(dir.path() / "data" / name);
+		fs::rename(dir.path() / name, dir.path() / "data" / name);
+	}
+	CHECK(segmentsOf(dir.path()) == std::vector<std::string>{"a-000001.tpls", "a-000002.tpls"});
+	requireOnDisk(two, slice(gops, 0, 4));
+}
+
+namespace {
+
 std::vector<fs::path> flushedFolders;
 
 // Records the folders flushed, those whose flush planHook makes fail included.
@@ -682,6 +837,23 @@ TEST_CASE("a recording folder that cannot be read still takes a new base folder"
 	CHECK(names(writer.write(captureOf(folder, {sourceOf("a", gops)}, "two")).warning, recordings));
 	fs::permissions(recordings, fs::perms::owner_all);
 	CHECK(writer.write(captureOf(folder, {sourceOf("a", gops)}, "three")).warning.empty());
+}
+
+TEST_CASE("a capture fails when access to the folder of its segments is refused")
+{
+	if (::geteuid() == 0) {
+		SKIP("root reads every folder");
+	}
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	ReplayWriter writer;
+	const WrittenReplay one = writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	{
+		const FolderPermissions permissions(dir.path() / "data", fs::perms::none);
+		CHECK_THROWS_AS(writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "two")), std::system_error);
+	}
+	requireOnDisk(one, gops);
+	requireOnDisk(writer.write(captureOf(dir.path(), {sourceOf("a", gops)}, "three")), gops);
 }
 #endif
 
