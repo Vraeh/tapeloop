@@ -308,12 +308,15 @@ A source that restarts when it becomes active:
   play." It cannot be repaired from the dock. Check that the whole broadcast folder
   is still there.
 - "Files of some saved replays were deleted. Those replays go on air only while the
-  buffers still hold them whole." in the dock, and `[tapeloop] Footage of %zu saved
-  replays was deleted from '%s'` in the log: files in the `data` folder of that broadcast
-  are gone since the list was read or the replays were saved. The list shows such a replay
-  as damaged once the buffers hold none of it, but not while it is on air or cued. If the
+  buffers still hold them whole." in the dock, and `[tapeloop] Footage of %zu saved %s
+  was deleted from '%s'` in the log: files in the `data` folder of that broadcast are gone
+  since the list was read or the replays were saved. The list shows such a replay as
+  damaged once the buffers hold none of it, but not while it is on air or cued. If the
   files were deleted by mistake, put them back in their place and restart OBS. The message
   stays until OBS restarts. New replays are saved as usual.
+- `[tapeloop] The footage of the saved replays could not be looked for: %s`: until that
+  works again, Tapeloop does not notice files deleted while OBS runs. It tries again at
+  each capture and each time a replay is selected, and says so once.
 - `[tapeloop] Deleted '%s', which a crash left half written` is informational.
 - `[tapeloop] The tags of '%s' could not be saved: %s`: the tag edit did not reach
   the disk. Check the reason that follows.

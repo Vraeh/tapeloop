@@ -2997,7 +2997,7 @@ TEST_CASE_METHOD(ObsFixture, "a capture finds the replays of its broadcast whose
 	fs::remove_all(manager.broadcastFolder());
 	const uint64_t kept = capture();
 	CHECK(told.lines == 1);
-	CHECK(told.lastHolds("Footage of 1 saved replays"));
+	CHECK(told.lastHolds("Footage of 1 saved replay was"));
 	CHECK(manager.footageDeleted());
 	// The buffers still have what it needs.
 	CHECK(state(lost) == ReplayState::Stored);

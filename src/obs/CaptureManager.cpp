@@ -743,16 +743,26 @@ void CaptureManager::takeStoreResults()
 			break;
 		case StoreResult::Kind::Segments: {
 			const auto look = looks_.extract(result.ticket);
+			if (!result.error.empty()) {
+				if (!lookFailureLogged_) {
+					blog(LOG_WARNING,
+					     "[tapeloop] The footage of the saved replays could not be looked for: %s",
+					     result.error.c_str());
+				}
+				lookFailureLogged_ = true;
+				break;
+			}
+			lookFailureLogged_ = false;
 			size_t deleted = 0;
 			for (const uint64_t id : result.missingSegments) {
-				if (library_.missesSegment(id)) {
+				if (library_.markMissing(id)) {
 					++deleted;
 				}
 			}
 			if (deleted != 0 && look) {
 				footageDeleted_ = true;
-				blog(LOG_WARNING, "[tapeloop] Footage of %zu saved replays was deleted from '%s'",
-				     deleted, utf8FromPath(look.mapped()).c_str());
+				blog(LOG_WARNING, "[tapeloop] Footage of %zu saved %s was deleted from '%s'", deleted,
+				     deleted == 1 ? "replay" : "replays", utf8FromPath(look.mapped()).c_str());
 			}
 			break;
 		}

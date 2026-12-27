@@ -1967,7 +1967,7 @@ struct DeletedFootage {
 		id = library.addCaptured(capture, "Broadcast");
 		library.stored(id, tapeloop::ReplayWriter().write(capture).manifest, tapeloop::indexOf(capture));
 		std::filesystem::remove_all(folder.path());
-		REQUIRE(library.missesSegment(id));
+		REQUIRE(library.markMissing(id));
 	}
 
 	~DeletedFootage()

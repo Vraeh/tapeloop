@@ -822,12 +822,12 @@ TEST_CASE("ReplayLibrary damages a replay that misses a segment once it can no l
 	const uint64_t found = library.addFound(foundAt(5));
 	const uint64_t id = library.addCaptured(capture, "Copa");
 	// Being written, it has no files to miss.
-	CHECK_FALSE(library.missesSegment(id));
-	CHECK_FALSE(library.missesSegment(99));
+	CHECK_FALSE(library.markMissing(id));
+	CHECK_FALSE(library.markMissing(99));
 	REQUIRE(library.stored(id, "Copa/10.tplp", tapeloop::indexOf(capture)));
-	CHECK(library.missesSegment(id));
+	CHECK(library.markMissing(id));
 	// Told once.
-	CHECK_FALSE(library.missesSegment(id));
+	CHECK_FALSE(library.markMissing(id));
 	CHECK(library.find(id)->state == ReplayState::Stored);
 
 	SECTION("While the buffers hold it")
@@ -847,7 +847,7 @@ TEST_CASE("ReplayLibrary damages a replay that misses a segment once it can no l
 	CHECK(library.find(id)->capturedAt == wallClock(10));
 	CHECK(library.find(found)->state == ReplayState::Stored);
 	CHECK(library.damageMissing(0) == 0);
-	CHECK_FALSE(library.missesSegment(id));
+	CHECK_FALSE(library.markMissing(id));
 	// The one to show next does not become another on its own.
 	CHECK(library.current() == id);
 	CHECK_FALSE(library.pick(id));
@@ -863,7 +863,7 @@ TEST_CASE("ReplayLibrary damages a replay that misses a segment once it can no l
 	CHECK(library.find(id)->state == ReplayState::Stored);
 	CHECK(library.pick(id));
 	// Deleted again, that is found again.
-	CHECK(library.missesSegment(id));
+	CHECK(library.markMissing(id));
 	CHECK(library.damageMissing(0) == 1);
 	CHECK(library.addFound(back) == id);
 	REQUIRE(library.remove(id));
@@ -969,7 +969,7 @@ TEST_CASE("ReplayLibrary gives the segments of the stored replays of a folder")
 	tapeloop::ReplayIndex written = tapeloop::indexOf(capture);
 	written.sources[0].gops[0].segment = 3;
 	REQUIRE(library.stored(captured, "Copa/50.tplp", std::move(written)));
-	REQUIRE(library.missesSegment(first));
+	REQUIRE(library.markMissing(first));
 	segments = library.segmentsIn("Copa");
 	REQUIRE(segments.size() == 2);
 	CHECK(segments[0].replay == second);

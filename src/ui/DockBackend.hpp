@@ -166,7 +166,7 @@ public:
 	// Whether replays waiting to be written were dropped since OBS started, as the disk
 	// fell behind.
 	virtual bool writesDropped() const = 0;
-	// Whether footage of saved replays was found deleted since OBS started.
+	// Since OBS started.
 	virtual bool footageDeleted() const = 0;
 	// Whether the current replay leaves the buffers less than the memory set for them.
 	virtual bool replayTakesMemory() const = 0;

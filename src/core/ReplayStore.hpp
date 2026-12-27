@@ -39,7 +39,6 @@ struct StoreResult {
 	std::filesystem::path manifest;
 	// A scan that ran.
 	std::optional<ReplayScan> scan;
-	// The replays that a look for their segments found without one of them.
 	std::vector<uint64_t> missingSegments;
 };
 
@@ -107,8 +106,6 @@ public:
 	uint64_t write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files = nullptr);
 	uint64_t writeTags(std::filesystem::path manifest, std::vector<std::string> tags);
 	uint64_t scan(std::filesystem::path base);
-	// Looks for the segments of replays of a broadcast folder, as replaysMissingSegments()
-	// does.
 	uint64_t lookForSegments(std::filesystem::path folder, std::vector<ReplaySegments> replays);
 
 	// Reads a replay's index, or looks whether there is a file at the path. Neither is a

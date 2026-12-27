@@ -199,7 +199,7 @@ public:
 	// of the replay that plays are neither dropped nor counted, so together they can keep
 	// far more than that while a write stalls.
 	bool writesDropped() const noexcept { return writesDropped_; }
-	// Whether footage of saved replays was found deleted since OBS started.
+	// Since OBS started.
 	bool footageDeleted() const noexcept { return footageDeleted_; }
 	const ReplayLibrary &library() const noexcept { return library_; }
 	// Reads the library's replays for whoever plays them.
@@ -221,9 +221,7 @@ public:
 	bool tagReplay(uint64_t id, std::string_view tag);
 	bool untagReplay(uint64_t id, std::string_view tag);
 	bool deleteReplayTag(std::string_view tag);
-	// Makes a replay the one to show next, and has the store look for the footage of its
-	// broadcast, as after a capture. A replay whose footage was deleted is listed as damaged
-	// from the first poll that finds it neither in the buffers nor in the player.
+	// Also has the store look for the footage of its broadcast.
 	bool pickReplay(uint64_t id);
 	// Exports a stored replay into the Export folder of its broadcast folder, in the
 	// background. False for a replay that is not stored, a format not available here, or
@@ -350,8 +348,7 @@ private:
 	// recording folder.
 	void placeBroadcast();
 	void takeStoreResults();
-	// Has the store look for the segments of the replays of a broadcast folder, unless it is
-	// about to.
+	// Skips a folder whose last look has not been taken in yet.
 	void lookForSegments(const std::filesystem::path &folder) noexcept;
 	void takeExportResults();
 	// Has the store write the replay's tags when it is stored on disk.
@@ -390,7 +387,7 @@ private:
 	std::filesystem::path scannedFolder_;
 	// The replay each capture the store is writing belongs to, by ticket.
 	std::map<uint64_t, uint64_t> writing_;
-	// The broadcast folder of each look for segments the store was asked for, by ticket.
+	// By ticket.
 	std::map<uint64_t, std::filesystem::path> looks_;
 	// The HEVC encoders that failed while capturing a source, by source, in the order
 	// they failed.
@@ -398,6 +395,8 @@ private:
 	bool priorityLogged_ = false;
 	// Whether the log says the store falls behind, until a capture finds it caught up.
 	bool backlogLogged_ = false;
+	// Whether the log says a look for segments failed, until one works.
+	bool lookFailureLogged_ = false;
 	bool writesDropped_ = false;
 	bool footageDeleted_ = false;
 	ReplayStore store_;

@@ -344,7 +344,7 @@ std::vector<ReplaySegments> ReplayLibrary::segmentsIn(const std::filesystem::pat
 	return segments;
 }
 
-bool ReplayLibrary::missesSegment(uint64_t id) noexcept
+bool ReplayLibrary::markMissing(uint64_t id) noexcept
 {
 	const auto found = replays_.find(id);
 	if (found == replays_.end() || found->second.state != ReplayState::Stored) {
