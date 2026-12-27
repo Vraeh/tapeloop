@@ -190,7 +190,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				require(player.token() == token);
 				break;
 			}
+			const std::string upcoming(player.afterIntro());
 			player.ended(token);
+			require(phase != AirPhase::Intro || player.source() == upcoming);
 			if (phase == AirPhase::Live) {
 				require(player.token() == token);
 			} else if (phase == AirPhase::Outro) {
@@ -260,6 +262,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		} else {
 			require(player.source().empty());
 		}
+		const std::optional<size_t> upcoming = player.phase() == AirPhase::Intro ? nextShown(player, 0, sources)
+											 : std::nullopt;
+		require(player.afterIntro() == (upcoming ? player.sequence().entries()[*upcoming].sourceKey : ""));
 		require(player.rate() > 0);
 	}
 

@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,19 +31,20 @@ namespace tapeloop::obs {
 // Plays the shown sources of one replay after another through a replay source of its
 // own, as a ReplayPlayerState decides: each source from the first frame of its clip at
 // the speed the last one had, the next one once the clip played forward to its end, and
-// back to live after the last. An AirComposition shows each part on air: the intro and
-// outro when there are any, the replay source in between, and the way back. With nothing
-// on air, the library's current replay is cued: the replay source holds the clip of the
-// first source it would show, paused on its first frame at real time, for a look at it
-// off air and for the controls, and nothing of it goes on the channel. Once the way back
-// is over the current replay is cued again, and with none nothing is loaded. What it needs
-// from disk, the index of a replay whose footage is not in the buffers any more, the store
-// reads ahead once the replay is the library's current one, on air or not. Everything here
-// runs on the UI thread, which never waits for a read, except the player's controls, which
-// may come from anywhere.
-// A clip's end is seen on the graphics thread and handed to the UI thread, which ignores
-// it once the source it was for is no longer on air or someone moved the playhead off
-// the end.
+// back to live after the last. The last picture of a source stays on air until the next
+// one has a picture to show, and the first source waits through the intro paused on its
+// first frame, so that the intro gives way to a picture as well. An AirComposition shows
+// each part on air: the intro and outro when there are any, the replay source in between,
+// and the way back. With nothing on air, the library's current replay is cued: the replay
+// source holds the clip of the first source it would show, paused on its first frame at
+// real time, for a look at it off air and for the controls, and nothing of it goes on the
+// channel. Once the way back is over the current replay is cued again, and with none
+// nothing is loaded. What it needs from disk, the index of a replay whose footage is not in
+// the buffers any more, the store reads ahead once the replay is the library's current one,
+// on air or not. Everything here runs on the UI thread, which never waits for a read,
+// except the player's controls, which may come from anywhere. A clip's end is seen on the
+// graphics thread and handed to the UI thread, which ignores it once the source it was for
+// is no longer on air or someone moved the playhead off the end.
 class SequencePlayer : private AirListener {
 public:
 	// Plays the library's replays, read by the store, and both outlive it. Creates the
@@ -86,9 +88,9 @@ public:
 	// is left out. False while closed or a replay is on air, while another source holds
 	// the channel the replay goes on air through or takes it during this call, for an
 	// unknown or damaged replay or one whose index is not read yet or cannot be, and when
-	// none of its shown sources has a clip or none can be loaded. After an intro its sources
-	// load only once that ends: when none can, the replay goes back to live without its
-	// outro. Only the library's current replay is read ahead: another one plays while its
+	// none of its shown sources has a clip or none can be loaded. An intro plays before that
+	// last is known: when none can be loaded by its end, the replay goes back to live without
+	// its outro. Only the library's current replay is read ahead: another one plays while its
 	// index is in memory. One that could not be read is read again for the next time it is
 	// asked for. The replay cued goes on from where the playhead of its first source stands,
 	// forward at the speed it has.
@@ -129,6 +131,14 @@ public:
 	// Zero and empty while nothing is cued.
 	uint64_t cuedReplay() const noexcept { return cued_; }
 	std::string_view cuedSource() const noexcept { return cuedSource_; }
+	// The sources with a clip to play of the replay on air, its way back included, or else
+	// of the library's current one, by the name they had when it was captured. OBS may not
+	// have them any more. Empty until the current one is read, and while there is nothing of
+	// it to play. Names and keys are as the replay's file has them, which can be any bytes,
+	// with the names cut to kMaxSourceNameBytes. Valid until the next call that may change
+	// the replay.
+	std::span<const ReplaySource> replaySources() const noexcept;
+
 	// The replay whose footage the player may still read: the one on air, or the one the
 	// way back fades out, or else the one cued. Zero when there is none.
 	uint64_t replayPlaying() const noexcept { return replay_ != 0 ? replay_ : loaded_.replay; }
@@ -173,27 +183,35 @@ private:
 	// Has the store read the library's current replay, and takes what it read.
 	void lookAhead();
 	void refuseChannel(uint64_t replay);
-	// What follows the state's part on air, if it changed: the clip of a source, or else
-	// nothing loaded, and the cue once the replay is live.
+	// What follows the state's part on air, if it changed: the clip of a source, during
+	// the intro the one that comes after it, or else nothing loaded, and the cue once the
+	// replay is live.
 	void follow();
+	// Loads the clip of the source the intro leads to, unless it is the one carried.
+	void carryFirst() noexcept;
 	// Unloads the cue; uncue() also forgets the replay it looked at.
 	void unloadCue() noexcept;
 	void uncue() noexcept;
-	// The source of the replay in index_ that putOnAir() would show first.
+	// The source of playable_ that putOnAir() would show first.
 	std::optional<std::string> firstShown() const;
 	// Zero when it cannot be loaded.
-	uint64_t load(std::string_view sourceKey);
+	uint64_t load(std::string_view sourceKey, UntilReady untilReady = UntilReady::DrawNothing);
 	void unloadClip() noexcept;
 	// Loads the source's clip and plays it; zero when it cannot be loaded.
 	uint64_t play(std::string_view sourceKey);
 	// Keeps the speed of the source on air for the next one, before anything that may
 	// change sources.
 	void keepRate() noexcept;
+	// Gives the UI thread the end the tick saw once the pass that follows the tick is drawn,
+	// for the reason AirComposition's handOver() has: the part after it can be an outro or
+	// the way back.
+	void handOver() noexcept;
 	void onEnded(uint64_t clip);
 	void onRead();
 	void partEnded() override;
 	void wentOffAir() override;
 	static void handleTick(void *data, float seconds) noexcept;
+	static void handleRendered(void *data) noexcept;
 	// Hands the clip that ended, or zero, to the UI thread. False when there is no memory.
 	bool queue(obs_task_t run, uint64_t clip) noexcept;
 	static void runEnded(void *param) noexcept;
@@ -218,11 +236,13 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	// What replaySources() gives. Outlives index_ during the way back.
+	std::vector<ReplaySource> playable_;
 	LoadedClip loaded_;
 	uint64_t cued_ = 0;
 	std::string cuedSource_;
-	// The cued clip, which the replay put on air keeps for its first source through the
-	// intro.
+	// The clip kept for the first source through the intro: the cued one, when the replay
+	// put on air was cued and shows that source first, or one loaded for it.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
 	// Whether a source of the replay on air has had its clip.
@@ -237,6 +257,8 @@ private:
 	// had done.
 	uint64_t seenClip_ = 0;
 	bool seenEnded_ = false;
+	// The clip whose end handOver() gives next; zero for none.
+	uint64_t endedClip_ = 0;
 	uint64_t seenReads_ = 0;
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

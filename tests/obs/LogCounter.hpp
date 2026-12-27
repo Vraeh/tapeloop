@@ -5,6 +5,7 @@
 
 #include <util/base.h>
 
+#include <array>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -19,10 +20,11 @@ namespace tapeloop::test {
 struct LogCounter {
 	const char *text;
 	int lines = 0;
+	mutable std::mutex lastMutex;
+	// Not a string: a line may be logged where a test allows no allocation.
+	std::array<char, 1024> last{};
 	log_handler_t previous = nullptr;
 	void *previousParam = nullptr;
-	std::mutex lastMutex;
-	std::string last;
 	std::chrono::steady_clock::time_point firstAt;
 	std::chrono::steady_clock::time_point lastAt;
 
@@ -35,10 +37,15 @@ struct LogCounter {
 	LogCounter(const LogCounter &) = delete;
 	LogCounter &operator=(const LogCounter &) = delete;
 
-	std::string lastLine()
+	bool lastHolds(const char *part) const noexcept
 	{
 		const std::lock_guard lock(lastMutex);
-		return last;
+		return std::strstr(last.data(), part) != nullptr;
+	}
+	std::string lastLine() const
+	{
+		const std::lock_guard lock(lastMutex);
+		return last.data();
 	}
 
 	// From the first of them to the last.
@@ -54,13 +61,11 @@ struct LogCounter {
 		if (std::strstr(format, counter->text)) {
 			const auto now = std::chrono::steady_clock::now();
 			const bool first = ++counter->lines == 1;
-			char line[1024];
+			const std::lock_guard lock(counter->lastMutex);
 			va_list copy;
 			va_copy(copy, args);
-			std::vsnprintf(line, sizeof(line), format, copy);
+			std::vsnprintf(counter->last.data(), counter->last.size(), format, copy);
 			va_end(copy);
-			const std::lock_guard lock(counter->lastMutex);
-			counter->last = line;
 			counter->lastAt = now;
 			if (first) {
 				counter->firstAt = now;

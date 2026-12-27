@@ -5,7 +5,6 @@
 
 #include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
-
 #include "obs/ObsEncoders.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
@@ -16,10 +15,15 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_set>
 #include <utility>
 
 namespace tapeloop::obs {
 namespace {
+
+// A damaged or crafted file can name any number of sources, and the dock lists them all
+// again every second. The rest still play, after the ones listed.
+constexpr size_t kMaxMissingSources = 64;
 
 bool addVideoInput(void *param, obs_source_t *source) noexcept
 {
@@ -36,6 +40,30 @@ bool addVideoInput(void *param, obs_source_t *source) noexcept
 		return false;
 	}
 	return true;
+}
+
+// Adds the sources of the replay that are not among the ones OBS has.
+void addMissing(std::vector<ui::DockSource> &sources, std::span<const ReplaySource> replay)
+{
+	std::unordered_set<std::string> known;
+	for (const ui::DockSource &source : sources) {
+		known.insert(source.uuid);
+	}
+	size_t missing = 0;
+	for (const ReplaySource &source : replay) {
+		if (known.contains(source.key)) {
+			continue;
+		}
+		if (missing == kMaxMissingSources) {
+			break;
+		}
+		ui::DockSource entry;
+		entry.uuid = source.key;
+		entry.name = source.name;
+		entry.missing = true;
+		sources.push_back(std::move(entry));
+		++missing;
+	}
 }
 
 ui::SourceState stateOf(const SourceStatus &status)
@@ -81,6 +109,9 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 		source.hevcFailed = status.hevcFailed;
 		source.budgetLimited = status.budgetLimited;
 		source.lowVideoMemory = status.viewTrouble == ViewTrouble::LowMemory;
+	}
+	if (sequence_) {
+		addMissing(sources, sequence_->replaySources());
 	}
 	std::sort(sources.begin(), sources.end(), [](const ui::DockSource &a, const ui::DockSource &b) {
 		return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),

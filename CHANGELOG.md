@@ -59,10 +59,15 @@ can still change from one version to the next.
 - A sequence: the sources of a replay play one after another, in an order you set by
   dragging them, without the ones you leave out. The order and the ones left out are
   saved with the scene collection.
+- Rows marked "Missing" in the dock for the sources that only the current replay has, as
+  they were deleted or belong to another scene collection, to leave them out or change
+  their place too. What you set on them lasts until OBS closes or the scene collection
+  changes.
 - Putting a replay on air over the program with a hotkey, without touching your scenes.
   It goes back to live when the replay ends, or earlier with another hotkey.
 - An optional intro and outro, each a video or an image, and a transition of your choice
-  for going on air and for going back to live.
+  for going on air and for going back to live. The dock says when the file of one is
+  missing, or when a video could not be played.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,

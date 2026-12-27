@@ -63,6 +63,21 @@ char32_t utf8CodePoint(std::string_view sequence) noexcept
 	return code;
 }
 
+std::string_view utf8Prefix(std::string_view text, size_t maxBytes) noexcept
+{
+	if (text.size() <= maxBytes) {
+		return text;
+	}
+	// At most three bytes follow the one that starts a character. After more of them the
+	// text is not UTF-8, and no place to cut it is better than another.
+	for (size_t back = 0; back < 4 && back <= maxBytes; ++back) {
+		if (!isContinuation(static_cast<unsigned char>(text[maxBytes - back]))) {
+			return text.substr(0, maxBytes - back);
+		}
+	}
+	return text.substr(0, maxBytes);
+}
+
 bool isLayoutControl(char32_t code) noexcept
 {
 	return code == 0x200E || code == 0x200F || code == 0x2028 || code == 0x2029 ||

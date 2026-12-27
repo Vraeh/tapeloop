@@ -24,8 +24,11 @@ namespace tapeloop::ui {
 // and now needs the user. TooLarge starts once the source is smaller.
 enum class SourceState { Stopped, Waiting, WaitingForVideoMemory, NoVideoMemory, TooLarge, Running, Failed };
 
-// A video source of the current scene collection as the dock lists it.
+// A video source of the current scene collection, or one that only the current replay
+// has, as the dock lists it.
 struct DockSource {
+	// For a missing source, the key and name in the replay's file: both can be any bytes,
+	// and the name is empty when it has none.
 	std::string uuid;
 	std::string name;
 	bool selected = false;
@@ -54,6 +57,9 @@ struct DockSource {
 	bool lowVideoMemory = false;
 	// It plays in the replay, in list order.
 	bool shown = true;
+	// The current replay has it and OBS does not: only its place and Shown can change, and
+	// what is said above of capturing it does not apply.
+	bool missing = false;
 };
 
 // A replay as the dock lists it.
@@ -196,6 +202,10 @@ public:
 	// empty when there is none.
 	virtual std::string missingIntro() const = 0;
 	virtual std::string missingOutro() const = 0;
+	// The file of an intro or outro that showed nothing the last time it had its time on
+	// air, empty when there is none.
+	virtual std::string unplayableIntro() const = 0;
+	virtual std::string unplayableOutro() const = 0;
 
 	virtual bool canExport(ExportFormat format) const = 0;
 	// Exports a stored replay in the background. False when refused.

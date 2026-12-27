@@ -24,8 +24,14 @@ inline constexpr const char *kTestPatternId = "tapeloop_test_pattern";
 // with its "restart_on_activate" setting, on by default as there, after which it says it
 // started each time it goes on air, and when restarted. Its "duration_ms" setting is the
 // length it gives, and "open_after_ms" how long that stays unknown, as OBS's opens its file
-// on a thread of its own.
+// on a thread of its own. From then on it has a time past zero, as OBS's has once it decoded
+// anything. Made with a "local_file", it has no size before that, and none at all when the
+// file holds kSoundOnlyFile, as OBS's has none without a picture. When the file is not there
+// or holds kUnplayableFile it has no time either and is made ended, as OBS's ends when it
+// cannot open its file. Like OBS's, it does not look at the file again.
 inline constexpr const char *kMediaStandInId = "ffmpeg_source";
+inline constexpr const char *kUnplayableFile = "unplayable";
+inline constexpr const char *kSoundOnlyFile = "sound only";
 // The same under the ids of OBS's VLC source, image slideshow and image source, with
 // the defaults of the VLC source's and the slideshow's playback behavior.
 inline constexpr const char *kVlcStandInId = "vlc_source";

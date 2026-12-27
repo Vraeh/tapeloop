@@ -44,8 +44,9 @@ clip per source, so you can show the same moment from every angle.
 
 ## Choosing the sources to buffer
 
-The dock lists the video sources of the current scene collection. Each row has
-three columns, Source, Shown and Buffer.
+The dock lists the video sources of the current scene collection, and those that only
+the current replay has (see "The sequence"). Each row has three columns, Source, Shown
+and Buffer.
 
 - Tick a source's name to give it a buffer.
 - Shown decides whether the source plays when the replay goes on air (see "The
@@ -58,6 +59,7 @@ three columns, Source, Shown and Buffer.
   holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
   cannot start or is not on the best path, for instance when it is encoded by x264
   or video memory is short. The same note shows below the list for the selected row.
+  "Missing" marks a source that only the replay has: it has no buffer and no settings.
 
 Below the list are the settings every buffer shares:
 
@@ -211,15 +213,21 @@ to live. Changing the order or the Shown boxes while a replay plays affects what
 not played yet.
 
 When you drag a row or change a Shown box, the whole list is saved with the scene
-collection as it then stands. Sources that are not in the saved list, which is all of
-them until your first change, come after it, shown and in order of name (without regard
-to case for the letters A to Z; accented letters sort after Z). When a replay goes on
-air, those it plays join the end of the list, above the others. Unless you then change
-the list, they lose that place when OBS restarts or the scene collection changes.
+collection as it then stands, without the missing sources. Sources that are not in the
+saved list, which is all of them until your first change, come after it, shown and in
+order of name (without regard to case for the letters A to Z; accented letters sort
+after Z). When a replay goes on air, those it plays join the end of the list, above the
+others. Unless you then change the list, they lose that place when OBS restarts or the
+scene collection changes.
 
 A source you delete from the collection stays in the replays that hold it. Once OBS
 restarts or the scene collection changes, it counts as one that is not in the list, so
 those replays play it even if its Shown box was off.
+
+While such a replay is the current one, the dock lists that source as "Missing". It does
+the same with the sources of a replay captured in another scene collection. Untick Shown
+to leave one out, or drag it to change its place. Neither is saved: both last until OBS
+closes or the scene collection changes.
 
 ## Hotkeys
 
@@ -305,14 +313,21 @@ with a length of 50 to 20000 ms, 300 by default. Steps in between are cuts. A pi
 transition that is no longer in OBS shows as "(not found)" in the list.
 
 When an intro or outro file is missing, replays go on air without it and the dock says
-so. A file that is there but cannot be played is not detected: a video leaves the
-program showing for up to 5 seconds, before the replay or before going back to live,
-and an image does the same for its time. Check a new file by putting a replay on air
-before the match. These settings are saved with the scene collection.
+so. A video that is there but cannot be played leaves the program showing for up to 5
+seconds, or for its whole length when OBS can read that, before the replay or before
+going back to live. The dock says so once that has happened. An image that cannot be
+shown does the same for its time, and nothing tells you. Check a new file by putting a
+replay on air before the match. These settings are saved with the scene collection.
 
 Once a missing file is back, save the on-air settings again to use it from the next
 replay. Without that, Tapeloop looks for it each time a replay goes on air or off it, so
 the first replay after the file is back may still go without it.
+
+A video that could not be played is opened again for the next replay, so a file you fixed
+needs nothing else. A replay put on air while the last one is still going back to live
+does not open it again; the one after does. A file that was only slow to open is kept,
+and plays once it is ready. The dock stops naming a video once it plays, or when you pick
+another.
 
 ## Export
 

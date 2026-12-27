@@ -95,7 +95,8 @@ SharedPictures::SharedPictures() noexcept : opened_(new(std::nothrow) Opened)
 SharedPictures::~SharedPictures()
 {
 	gs_unregister_loss_callbacks(this);
-	destroyTextures();
+	destroyTextures(false);
+	destroySetAside();
 }
 
 bool SharedPictures::prepare(uint32_t width, uint32_t height) noexcept
@@ -131,7 +132,7 @@ bool SharedPictures::prepare(uint32_t width, uint32_t height) noexcept
 		refusal_ = DecodeFallback::None;
 		return true;
 	}
-	destroyTextures();
+	destroyTextures(true);
 
 	std::array<uint32_t, 2> handles{};
 	for (size_t i = 0; i < luma_.size(); ++i) {
@@ -140,7 +141,7 @@ bool SharedPictures::prepare(uint32_t width, uint32_t height) noexcept
 		if (!gs_texture_create_nv12(&luma_[i], &chroma_[i], width, height, GS_SHARED_KM_TEX) ||
 		    gs_texture_get_obj(luma_[i]) != gs_texture_get_obj(chroma_[i]) ||
 		    (handles[i] = gs_texture_get_shared_handle(luma_[i])) == GS_INVALID_HANDLE) {
-			destroyTextures();
+			destroyTextures(false);
 			if (std::exchange(refusal_, DecodeFallback::TexturesFailed) != DecodeFallback::TexturesFailed) {
 				blog(LOG_WARNING,
 				     "[tapeloop] Shared NV12 textures for replay pictures could not be made, so "
@@ -187,8 +188,10 @@ bool SharedPictures::publish(const decode::Picture &picture, Tag tag) noexcept
 		if (handles_[0] == 0 || picture.width != width_ || picture.height != height_) {
 			return false;
 		}
-		target = drawing_ == 0 ? 1 : 0;
-		// A picture published but not shown yet is replaced by this one.
+		// The one not on screen. With neither there, the picture published last stays where
+		// latch() finds it until this one is copied.
+		target = drawing_ == 0 || (drawing_ < 0 && ready_ == 0) ? 1 : 0;
+		// Otherwise a picture published but not shown yet is replaced by this one.
 		if (ready_ == target) {
 			ready_ = -1;
 		}
@@ -283,6 +286,11 @@ std::optional<GpuPictures::Tag> SharedPictures::latch() noexcept
 	if (released != 0) {
 		sayFailure(giveFailures_, "giving a drawn texture back to the decoder", obsWords(released));
 	}
+	if (shown) {
+		destroySetAside();
+	} else if (setAside_.luma) {
+		shown = setAside_.tag;
+	}
 	return shown;
 }
 
@@ -298,7 +306,8 @@ bool SharedPictures::draw(PictureRenderer &renderer, uint32_t width, uint32_t he
 		}
 	}
 	if (shown < 0) {
-		return false;
+		return setAside_.luma &&
+		       renderer.drawNv12(setAside_.luma, setAside_.chroma, setAside_.colors, width, height);
 	}
 	const auto slot = static_cast<size_t>(shown);
 	return renderer.drawNv12(luma_[slot], chroma_[slot], colors, width, height);
@@ -312,7 +321,9 @@ uint64_t SharedPictures::generation() const noexcept
 
 void SharedPictures::releaseDevice(void *data) noexcept
 {
+	// libobs calls this before it goes through its textures, so one can be destroyed here.
 	auto &self = *static_cast<SharedPictures *>(data);
+	self.destroySetAside();
 	std::lock_guard lock(self.mutex_);
 	self.handles_ = {};
 	self.ready_ = -1;
@@ -348,16 +359,26 @@ void SharedPictures::rebuildDevice(void *, void *data) noexcept
 	}
 }
 
-void SharedPictures::destroyTextures() noexcept
+void SharedPictures::destroyTextures(bool keepDrawing) noexcept
 {
+	int kept = -1;
 	{
 		std::lock_guard lock(mutex_);
+		if (keepDrawing && drawing_ >= 0) {
+			kept = drawing_;
+			setAside_.colors = colors_[static_cast<size_t>(kept)];
+			setAside_.tag = tags_[static_cast<size_t>(kept)];
+		}
 		handles_ = {};
 		width_ = 0;
 		height_ = 0;
 		ready_ = -1;
 		drawing_ = -1;
 		++generation_;
+	}
+	if (kept >= 0) {
+		setAside_.luma = std::exchange(luma_[static_cast<size_t>(kept)], nullptr);
+		setAside_.chroma = std::exchange(chroma_[static_cast<size_t>(kept)], nullptr);
 	}
 	for (size_t i = 0; i < luma_.size(); ++i) {
 		if (luma_[i]) {
@@ -369,6 +390,16 @@ void SharedPictures::destroyTextures() noexcept
 		luma_[i] = nullptr;
 		chroma_[i] = nullptr;
 	}
+}
+
+void SharedPictures::destroySetAside() noexcept
+{
+	if (!setAside_.luma) {
+		return;
+	}
+	gs_texture_destroy(setAside_.luma);
+	gs_texture_destroy(setAside_.chroma);
+	setAside_ = {};
 }
 
 } // namespace tapeloop::obs

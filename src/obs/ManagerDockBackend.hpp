@@ -10,10 +10,12 @@
 namespace tapeloop::obs {
 
 // The dock's view of the capture manager and the sequence player: the video inputs of the
-// scene collection with their selection and capture state, in the order of the sequence
-// and then, for those it does not list yet, by name regardless of case. Every edit of the
-// list is saved with the settings. Without a sequence player every source is shown, they
-// stay sorted by name and neither changes.
+// scene collection with their selection and capture state, and the sources of the current
+// replay that OBS does not have, in the order of the sequence and then, for those it does
+// not list yet, by name regardless of case. Every edit of the list is saved with the
+// settings, which leave out what OBS does not have: a missing source's place and Shown last
+// until OBS closes or the scene collection changes. Without a sequence player every source
+// is shown, they stay sorted by name and neither changes, and no missing source is listed.
 class ManagerDockBackend : public ui::DockBackend {
 public:
 	explicit ManagerDockBackend(CaptureManager &manager, SequencePlayer *sequence = nullptr)
@@ -58,6 +60,14 @@ public:
 	std::string missingOutro() const override
 	{
 		return sequence_ ? sequence_->air().missingOutro() : std::string();
+	}
+	std::string unplayableIntro() const override
+	{
+		return sequence_ ? sequence_->air().unplayableIntro() : std::string();
+	}
+	std::string unplayableOutro() const override
+	{
+		return sequence_ ? sequence_->air().unplayableOutro() : std::string();
 	}
 	bool canExport(ExportFormat format) const override { return manager_.canExport(format); }
 	bool exportReplay(uint64_t id, ExportFormat format) override { return manager_.exportReplay(id, format); }

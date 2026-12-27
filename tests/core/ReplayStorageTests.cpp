@@ -109,7 +109,7 @@ bool readsBackWhole(const fs::path &manifest)
 	GopReader reader(0);
 	for (const StoredSource &source : index->sources) {
 		for (size_t gop = 0; gop < source.gops.size(); ++gop) {
-			const auto read = reader.read(manifest, source, gop);
+			const auto read = reader.read(manifest, source, gop).gop;
 			if (!read || !tapeloop::test::hasExpectedBytes(*read)) {
 				return false;
 			}
@@ -312,7 +312,7 @@ TEST_CASE("a segment cut short loses only the GOPs past the cut")
 					const bool lost = tapeloop::segmentPath(manifest, source, stored.segment) ==
 								  cut &&
 							  stored.offset + stored.size > at;
-					const auto read = reader.read(manifest, source, gop);
+					const auto read = reader.read(manifest, source, gop).gop;
 					CHECK(static_cast<bool>(read) != lost);
 					if (read) {
 						CHECK(tapeloop::test::hasExpectedBytes(*read));
@@ -724,7 +724,7 @@ TEST_CASE("replay storage costs", "[.measure]")
 #endif
 			GopReader fresh(0);
 			start = std::chrono::steady_clock::now();
-			const auto read = fresh.read(again.manifest, source, gop);
+			const auto read = fresh.read(again.manifest, source, gop).gop;
 			took = std::chrono::steady_clock::now() - start;
 			REQUIRE(read);
 			total += took.count();
