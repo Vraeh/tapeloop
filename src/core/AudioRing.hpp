@@ -112,8 +112,8 @@ public:
 
 	// Drops every packet and the counters. A run that is open stays open and goes on: its
 	// next packet has the index it would have had. After a packet that was refused or lost
-	// the ring still waits for another run. If it throws, nothing has changed.
-	void clear();
+	// the ring still waits for another run. It allocates nothing.
+	void clear() noexcept;
 
 private:
 	void sealLocked();
