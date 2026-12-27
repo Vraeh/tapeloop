@@ -661,7 +661,12 @@ TEST_CASE_METHOD(ObsFixture, "what goes live as the program is looked at is mute
 {
 	const UiThread ui;
 	const Match match;
-	const OBSSourceAutoRelease microphone = silence("Microphone");
+	// OBS does not say when a private source goes live, only that the channel changed.
+	const bool isPrivate = GENERATE(false, true);
+	CAPTURE(isPrivate);
+	const OBSSourceAutoRelease microphone = isPrivate ? OBSSourceAutoRelease(obs_source_create_private(
+								    tapeloop::test::kSilenceId, "Microphone", nullptr))
+							  : silence("Microphone");
 	const OBSSourceAutoRelease other = silence("Other");
 	ProgramMuter muter(kAirChannel, [] {});
 	muter.start();
@@ -801,6 +806,24 @@ TEST_CASE_METHOD(ObsFixture, "a copy made during the replay is given back too", 
 	}
 	CHECK_FALSE(obs_source_muted(copy));
 	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a copy of a source the user muted before removing it stays muted", "[obs][mute]")
+{
+	const UiThread ui;
+	Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	obs_source_set_muted(match.camera, false);
+	obs_source_set_muted(match.camera, true);
+	muter.poll();
+	const OBSSourceAutoRelease copy = obs_source_duplicate(match.camera, "Camera", true);
+	REQUIRE(obs_source_muted(copy));
+	removeSource(match.camera);
+	match.scene.add(copy);
+	muter.poll();
+	muter.restore();
+	CHECK(obs_source_muted(copy));
 }
 
 TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs", "[obs][mute]")
@@ -963,6 +986,50 @@ TEST_CASE_METHOD(ObsFixture, "the muter never blocks a thread whose signal it wa
 		script.join();
 		CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "looking at the program again waits for no signal it hears", "[obs][mute]")
+{
+	const bool ofTransition = GENERATE(false, true);
+	CAPTURE(ofTransition);
+	const UiThread ui;
+	const Match match;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease users = plainTransition("User's");
+	showThrough(users, match.scene);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	// As a script does that has the UI thread do something and waits for it.
+	struct Script {
+		std::atomic<bool> signaling{false};
+		std::atomic<bool> looked{false};
+		std::atomic<bool> gaveUp{false};
+	} script;
+	const OBSSignal waits(
+		obs_source_get_signal_handler(ofTransition ? users : match.camera),
+		ofTransition ? "transition_start" : "mute",
+		[](void *param, calldata_t *) noexcept {
+			auto &waiting = *static_cast<Script *>(param);
+			waiting.signaling = true;
+			waiting.gaveUp = !waitFor([&] { return waiting.looked.load(); }, 10s);
+		},
+		&script);
+	std::thread thread([&] {
+		if (ofTransition) {
+			goTo(interval, users);
+		} else {
+			obs_source_set_muted(match.camera, false);
+		}
+	});
+	CHECK(waitFor([&] { return script.signaling.load(); }, 10s));
+	muter.poll();
+	script.looked = true;
+	thread.join();
+	CHECK_FALSE(script.gaveUp);
+	muter.restore();
+	CHECK(muted() == Names{});
 }
 
 // The same of what OBS signals of the program, for which it can hold the lock of the
@@ -1612,6 +1679,19 @@ TEST_CASE_METHOD(ObsFixture, "a save is asked for once the file's mutes are give
 		muter.poll();
 		CHECK(saves == 1);
 	}
+	SECTION("only once for what a load found")
+	{
+		file.save(muter);
+		muter.restore();
+		muter.load(file.data());
+		muter.poll();
+		CHECK(saves == 1);
+		file.save(muter);
+		muter.start();
+		muter.restore();
+		muter.poll();
+		CHECK(saves == 1);
+	}
 	SECTION("not for a collection that is gone")
 	{
 		file.save(muter);
@@ -1861,6 +1941,23 @@ TEST_CASE_METHOD(ObsFixture, "the last save of a collection has the program give
 	CHECK(journalIn(match.data()) == Names{});
 	const std::vector<OBSSourceAutoRelease> sources = match.open();
 	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the settings are saved with the collection", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	const tapeloop::BufferSettings before = plugin.manager.settings();
+	tapeloop::BufferSettings changed = before;
+	changed.startWithOutputs = !before.startWithOutputs;
+	plugin.manager.setSettings(changed);
+	CollectionFile file;
+	plugin.save(file);
+
+	plugin.manager.setSettings(before);
+	plugin.load(file.data());
+	CHECK(plugin.manager.settings().startWithOutputs == changed.startWithOutputs);
 }
 
 TEST_CASE_METHOD(ObsFixture, "nothing is left on the sources of a collection that ends", "[obs][mute]")
@@ -2128,7 +2225,8 @@ TEST_CASE_METHOD(ObsFixture, "a load keeps no source from being destroyed", "[ob
 	}
 	sources.clear();
 	for (const OBSWeakSourceAutoRelease &source : weak) {
-		CHECK(obs_weak_source_expired(source));
+		// libobs holds every source while it ticks them.
+		CHECK(waitFor([&] { return obs_weak_source_expired(source); }, 5s));
 	}
 	muter.poll();
 	CHECK(muted() == Names{});
