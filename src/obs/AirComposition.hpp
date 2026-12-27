@@ -301,6 +301,9 @@ private:
 	// tick's delay, or a look that finds nothing to do.
 	std::atomic<bool> armed_{false};
 	std::atomic<uint64_t> ticks_{0};
+	// A scene was removed since the last tick that made a task of it. Not relaxed, as the UI
+	// thread then reads what libobs wrote in the scene before it told.
+	std::atomic<bool> sceneRemoved_{false};
 	// The graphics thread only: what handOver() gives next.
 	std::unique_ptr<Task> seen_;
 
