@@ -350,6 +350,11 @@ int32_t savedNumber(double value, double fallback, int64_t low, int64_t high) no
 		std::llround(std::clamp(value, static_cast<double>(low), static_cast<double>(high))));
 }
 
+std::string_view savedText(std::string_view text, size_t maxBytes) noexcept
+{
+	return text.size() <= maxBytes ? text : std::string_view();
+}
+
 template<typename Enum, size_t Count>
 std::optional<Enum> enumFrom(const std::array<std::string_view, Count> &names, std::string_view name) noexcept
 {
@@ -836,7 +841,8 @@ OverlaySettings loadOverlays(const SavedOverlays &saved, CanvasSize canvas)
 {
 	OverlaySettings settings;
 	settings.mode = saved.mode == "scene" ? OverlayMode::Scene : OverlayMode::Simple;
-	settings.scene = {saved.sceneUuid, saved.sceneName};
+	settings.scene.uuid = savedText(saved.sceneUuid, kOverlayUuidLength);
+	settings.scene.name = savedText(saved.sceneName, kMaxOverlayNameBytes);
 	settings.canvas = clampCanvas(canvas);
 	const auto validSide = [](double side) {
 		return side >= 1 && side <= kMaxCanvasSize;
@@ -849,12 +855,14 @@ OverlaySettings loadOverlays(const SavedOverlays &saved, CanvasSize canvas)
 		if (settings.items.size() == kMaxOverlays) {
 			break;
 		}
-		if (in.uuid.empty() && in.name.empty()) {
+		const std::string_view uuid = savedText(in.uuid, kOverlayUuidLength);
+		const std::string_view name = savedText(in.name, kMaxOverlayNameBytes);
+		if (uuid.empty() && name.empty()) {
 			continue;
 		}
 		OverlayItem &item = settings.items.emplace_back();
-		item.uuid = in.uuid;
-		item.name = in.name;
+		item.uuid = uuid;
+		item.name = name;
 		item.visible = in.visible;
 		item.anchor = overlayAnchorFrom(in.anchor).value_or(OverlayAnchor::TopLeft);
 		item.x = savedNumber(in.x, 0, -kMaxOverlayExtent, kMaxOverlayExtent);

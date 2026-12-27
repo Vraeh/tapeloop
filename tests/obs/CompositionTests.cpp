@@ -1002,11 +1002,10 @@ TEST_CASE_METHOD(ObsFixture, "the replay scene is found again by its name, and k
 	collection = saved(settings);
 	CHECK(loaded(collection) == tapeloop::OverlayScene{obs_source_get_uuid(source), "Replay scene"});
 
-	// A key that only begins with its UUID, which libobs alone would take for it, is kept
-	// as it is.
-	const tapeloop::OverlayScene longer{std::string(obs_source_get_uuid(source)) + "0", "Before"};
-	settings.overlays.scene = longer;
-	CHECK(loaded(saved(settings)) == longer);
+	// A key that only begins with its UUID, which libobs alone would take for it, is left
+	// out, and the name stays.
+	settings.overlays.scene = {std::string(obs_source_get_uuid(source)) + "0", "Before"};
+	CHECK(loaded(saved(settings)) == tapeloop::OverlayScene{"", "Before"});
 
 	// Not found by the name of a source that is not a scene.
 	const tapeloop::OverlayScene logo{"9f1c0a7e-0000-4000-8000-000000000004", "Logo"};

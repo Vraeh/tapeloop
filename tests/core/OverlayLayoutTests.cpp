@@ -18,7 +18,9 @@ using tapeloop::CanvasPoint;
 using tapeloop::CanvasSize;
 using tapeloop::DragOptions;
 using tapeloop::kMaxOverlayExtent;
+using tapeloop::kMaxOverlayNameBytes;
 using tapeloop::kMaxOverlays;
+using tapeloop::kOverlayUuidLength;
 using tapeloop::loadOverlays;
 using tapeloop::matchingPreset;
 using tapeloop::newOverlay;
@@ -781,6 +783,85 @@ TEST_CASE("loading keeps the first kMaxOverlays items")
 	}
 	const OverlaySettings loaded = loadOverlays(saved, kHd);
 	REQUIRE(loaded.items.size() == kMaxOverlays);
+	CHECK(loaded.items.back().uuid == std::to_string(kMaxOverlays - 1));
+}
+
+TEST_CASE("a saved UUID longer than a UUID is left out")
+{
+	const std::string whole = "0f8fad5b-d9cb-469f-a165-70867728950e";
+	REQUIRE(whole.size() == kOverlayUuidLength);
+	SavedOverlays saved;
+	saved.mode = "scene";
+	saved.sceneUuid = whole;
+	saved.sceneName = "Scene";
+	saved.items.resize(2);
+	saved.items[0].uuid = whole;
+	saved.items[0].name = "Logo";
+	saved.items[1].uuid = whole + "0";
+	saved.items[1].name = "Score";
+
+	const OverlaySettings loaded = loadOverlays(saved, kHd);
+	CHECK(loaded.scene == OverlayScene{whole, "Scene"});
+	REQUIRE(loaded.items.size() == 2);
+	CHECK(loaded.items[0].uuid == whole);
+	CHECK(loaded.items[1].uuid.empty());
+	CHECK(loaded.items[1].name == "Score");
+
+	saved.sceneUuid += "0";
+	CHECK(loadOverlays(saved, kHd).scene == OverlayScene{"", "Scene"});
+}
+
+TEST_CASE("a saved name longer than can be typed in OBS is left out")
+{
+	// The most a line edit holds: 32767 characters of three bytes each.
+	std::string longest;
+	for (int index = 0; index < 32767; ++index) {
+		longest += "\xe3\x81\x82";
+	}
+	REQUIRE(longest.size() == kMaxOverlayNameBytes);
+	// Not UTF-8, as a damaged file can hold.
+	const std::string malformed(kMaxOverlayNameBytes, '\x80');
+
+	for (const std::string &name : {longest, malformed}) {
+		SavedOverlays saved;
+		saved.sceneUuid = "s";
+		saved.sceneName = name;
+		saved.items.resize(2);
+		saved.items[0].uuid = "a";
+		saved.items[0].name = name;
+		saved.items[1].uuid = "b";
+		saved.items[1].name = name + "2";
+
+		// Compared outside CHECK, which would print the names.
+		const OverlaySettings loaded = loadOverlays(saved, kHd);
+		const bool sceneWhole = loaded.scene.name == name;
+		CHECK(sceneWhole);
+		REQUIRE(loaded.items.size() == 2);
+		const bool itemWhole = loaded.items[0].name == name;
+		CHECK(itemWhole);
+		CHECK(loaded.items[1].uuid == "b");
+		CHECK(loaded.items[1].name.size() == 0);
+
+		saved.sceneName += "2";
+		const OverlaySettings longer = loadOverlays(saved, kHd);
+		CHECK(longer.scene.uuid == "s");
+		CHECK(longer.scene.name.size() == 0);
+	}
+}
+
+TEST_CASE("an overlay left with neither a UUID nor a name takes no place")
+{
+	SavedOverlays saved;
+	SavedOverlay nobody;
+	nobody.uuid = std::string(kOverlayUuidLength + 1, 'u');
+	nobody.name = std::string(kMaxOverlayNameBytes + 1, 'n');
+	saved.items.assign(3, nobody);
+	for (size_t index = 0; index < kMaxOverlays; ++index) {
+		saved.items.emplace_back().uuid = std::to_string(index);
+	}
+	const OverlaySettings loaded = loadOverlays(saved, kHd);
+	REQUIRE(loaded.items.size() == kMaxOverlays);
+	CHECK(loaded.items.front().uuid.size() == 1);
 	CHECK(loaded.items.back().uuid == std::to_string(kMaxOverlays - 1));
 }
 

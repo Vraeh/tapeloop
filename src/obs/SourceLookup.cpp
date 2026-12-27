@@ -3,6 +3,7 @@
 
 #include "obs/SourceLookup.hpp"
 
+#include "core/OverlayLayout.hpp"
 #include "obs/ReplayView.hpp"
 
 #include <util/platform.h>
@@ -10,6 +11,8 @@
 #include <cstring>
 
 namespace tapeloop::obs {
+
+static_assert(kOverlayUuidLength == UUID_STR_LENGTH);
 
 OBSSourceAutoRelease sourceByUuid(const char *uuid)
 {
