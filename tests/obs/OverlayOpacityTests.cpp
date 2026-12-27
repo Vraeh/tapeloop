@@ -42,6 +42,7 @@ using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
@@ -288,6 +289,19 @@ int difference(const std::vector<Rgba> &a, const std::vector<Rgba> &b)
 // At 99%, the darkest an overlay just below full opacity gets, and two roundings more.
 constexpr int kNearlyOpaque = 5;
 
+// How far a picture just below full opacity can be from the opaque one. Direct3D filters with
+// weights of 8 bits, and a sample on the edge between two of them can take either. OBS blends
+// scenes in linear light, where such a step beside a white pixel is up to 13 levels of a black
+// one. Overlays drawn 1/64 of a pixel away still fail.
+int nearlyOpaque()
+{
+	constexpr int kFilterStep = 13;
+	obs_enter_graphics();
+	const bool direct3D11 = gs_get_device_type() == GS_DEVICE_DIRECT3D_11;
+	obs_leave_graphics();
+	return direct3D11 ? kNearlyOpaque + kFilterStep : kNearlyOpaque;
+}
+
 // Draws a composition with this overlay just below full opacity and compares it with the
 // same overlay at full opacity, which OBS draws itself.
 void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
@@ -303,7 +317,7 @@ void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
 	item.opacity = 99;
 	composition.setOverlays(overlaysOf(item));
 	composition.apply();
-	CHECK(difference(canvas.picture(composition.source()), opaque) <= kNearlyOpaque);
+	CHECK(difference(canvas.picture(composition.source()), opaque) <= nearlyOpaque());
 }
 
 void waitForNextFrame()
@@ -407,7 +421,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity shows its target and
 	CHECK_FALSE(obs_weak_source_expired(weakLogo));
 	translucent = nullptr;
 	obs_wait_for_destroy_queue();
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakLogo));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made for a key that is no UUID",
@@ -560,7 +574,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity ends on the pixel th
 		const std::vector<Rgba> opaque = draw(noise);
 		REQUIRE(difference(opaque, std::vector<Rgba>(opaque.size())) == 255);
 		waitForNextFrame();
-		CHECK(difference(draw(faded), opaque) <= kNearlyOpaque);
+		CHECK(difference(draw(faded), opaque) <= nearlyOpaque());
 		const uint32_t past = edge > 0.502f ? 1 : 0;
 		CHECK(drawnInto(noise) == Size{90 + past, 50 + past});
 	}

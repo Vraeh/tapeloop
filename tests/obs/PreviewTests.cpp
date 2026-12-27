@@ -28,6 +28,7 @@ using tapeloop::obs::PreviewFrame;
 using tapeloop::obs::PreviewRenderer;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
@@ -225,7 +226,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay preview without its display lets go of 
 		CHECK(obs_source_showing(overlay));
 	}
 	CHECK_FALSE(obs_source_showing(overlay));
-	CHECK(obs_weak_source_expired(weakComposition));
+	CHECK(expires(weakComposition));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an edit in the overlay preview does not hide the other overlays", "[obs][preview]")

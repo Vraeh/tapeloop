@@ -102,6 +102,11 @@ bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds t
 	return true;
 }
 
+bool expires(obs_weak_source *source)
+{
+	return waitFor([&] { return obs_weak_source_expired(source); }, std::chrono::seconds(5));
+}
+
 int ObsFixture::resetCanvas(CanvasFormat format)
 {
 	obs_video_info video = {};
