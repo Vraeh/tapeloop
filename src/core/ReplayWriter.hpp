@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioSlice.hpp"
 #include "core/Clip.hpp"
 #include "core/FileIo.hpp"
 #include "core/MediaTime.hpp"
@@ -57,8 +58,8 @@ struct ReplayCapture {
 	std::vector<std::string> tags;
 };
 
-// The index of a capture before it is written: everything but where its GOPs are, which
-// only writing tells. Sources with an empty clip are left out.
+// The index of a capture before it is written: everything but where its GOPs and their audio
+// are, which only writing tells. Sources with an empty clip are left out.
 ReplayIndex indexOf(const ReplayCapture &capture);
 
 struct WrittenReplay {
@@ -95,21 +96,21 @@ private:
 };
 
 struct ReplayWriterConfig {
-	// A segment rolls over before a chunk would take it past this size; a larger chunk
-	// gets a segment of its own.
+	// A segment rolls over before a GOP and its audio would take it past this size; larger
+	// ones get a segment of their own.
 	uint64_t segmentBytes = uint64_t{1} << 30;
 	// Chunks are gathered into writes of about this size.
 	size_t writeBytes = size_t{8} << 20;
 };
 
 // Writes captured replays into their broadcast folder: per source, the GOPs no segment of
-// the folder holds yet are appended to the source's open segment, every segment written
-// to is flushed, and only then is the manifest written as `<stem>.tplp.part`, flushed and
-// renamed. A crash loses at most the capture being written. GOPs are known by their key,
-// so one shared by several replays is stored once; one too old for any buffer to hold is
-// forgotten. A writer appends only to segments it created: one from before OBS restarted
-// cannot hold a GOP of the buffers, which start empty. Not thread-safe; one thread does
-// all the writing.
+// the folder holds yet are appended to the source's open segment, each with the audio its
+// clip has for it, every segment written to is flushed, and only then is the manifest
+// written as `<stem>.tplp.part`, flushed and renamed. A crash loses at most the capture being
+// written. GOPs are known by their key, so one shared by several replays is stored once, with
+// the audio it had the first time; one too old for any buffer to hold is forgotten. A writer
+// appends only to segments it created: one from before OBS restarted cannot hold a GOP of the
+// buffers, which start empty. Not thread-safe; one thread does all the writing.
 class ReplayWriter {
 public:
 	explicit ReplayWriter(ReplayWriterConfig config = {});
@@ -139,6 +140,9 @@ private:
 		uint64_t offset = 0;
 		uint64_t size = 0;
 		uint32_t headerCrc = 0;
+		// Of the chunk with its audio, as in StoredGop.
+		uint32_t audioSize = 0;
+		uint32_t audioHeaderCrc = 0;
 	};
 
 	struct GopKeyHash {
@@ -165,9 +169,10 @@ private:
 	// WrittenReplay.
 	std::string prepareFolder();
 	SourceState &stateOf(const std::string &key);
-	// Fills in where the GOPs of the source landed.
+	// Fills in where the GOPs of the source and their audio landed.
 	void writeSource(const CaptureSource &source, StoredSource &stored, WrittenReplay &written);
-	Place append(SourceState &state, const CaptureSource &source, const Gop &gop, const GopKey &key);
+	Place append(SourceState &state, const CaptureSource &source, const Gop &gop, const GopKey &key,
+		     const AudioSlice &audio);
 	void writeBatch(SourceState &state);
 	Segment &openSegment(SourceState &state, const CaptureSource &source);
 	void retire(SourceState &state);

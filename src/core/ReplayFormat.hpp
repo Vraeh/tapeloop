@@ -21,13 +21,13 @@
 namespace tapeloop {
 
 // The bytes of stored replays. A broadcast folder holds, per captured source, append-only
-// segments `data/<source key>-<sequence>.tpls` of GOP chunks, and per replay a small
-// manifest `<name>.tplp` that lists the GOPs it uses with their frame times, and its
-// tags. An exported replay is self-contained: one `.tplp` with the manifest's layout and
-// its GOP chunks between the tag slots and the index. Everything is little-endian,
-// chunks start at multiples of kReplayAlignment, and every chunk header and payload
-// carries a CRC-32C. These functions only encode and decode bytes; ReplayWriter and
-// GopReader read and write the files.
+// segments `data/<source key>-<sequence>.tpls` of GOP chunks, each followed by one with its
+// audio if it has any, and per replay a small manifest `<name>.tplp` that lists the GOPs it
+// uses with their frame times, and its tags. An exported replay is self-contained: one
+// `.tplp` with the manifest's layout and its GOP chunks between the tag slots and the index.
+// Everything is little-endian, chunks start at multiples of kReplayAlignment, and every chunk
+// header and payload carries a CRC-32C. These functions only encode and decode bytes;
+// ReplayWriter and GopReader read and write the files.
 
 inline constexpr size_t kReplayAlignment = 4096;
 inline constexpr uint16_t kReplayFormatMajor = 1;

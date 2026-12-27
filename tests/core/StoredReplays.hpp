@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "core/AudioRun.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/Clip.hpp"
 #include "core/FileIo.hpp"
 #include "core/Gop.hpp"
+#include "core/MediaTime.hpp"
 #include "core/ReplayFormat.hpp"
 #include "core/ReplayWriter.hpp"
 
@@ -142,6 +145,37 @@ inline void requireReadsBack(const std::filesystem::path &manifest, const Stored
 		REQUIRE(read);
 		CHECK(sameGop(*read, *gops[i]));
 	}
+}
+
+// The audio written with a GOP, whole, as its chunk gives it back. Empty for a GOP without.
+inline AudioSlice readAudioBack(const std::filesystem::path &manifest, const StoredSource &source, size_t index,
+				const Gop &gop)
+{
+	const tapeloop::StoredGop &stored = source.gops.at(index);
+	if (stored.audioSize == 0) {
+		return {};
+	}
+	File file(tapeloop::segmentPath(manifest, source, stored.segment), File::Mode::ReadOnly);
+	std::vector<uint8_t> chunk(stored.audioSize);
+	REQUIRE(file.readAt(tapeloop::audioOffsetOf(stored), chunk) == chunk.size());
+	const auto blocks = tapeloop::decodeAudioChunk(chunk, stored.audioHeaderCrc, tapeloop::gopKeyOf(gop));
+	REQUIRE_FALSE(blocks.empty());
+	return tapeloop::sliceAudio(blocks, gop.startTime(), Nanoseconds::max());
+}
+
+// Whether two slices are the same for a decoder: every packet, and what it is started with.
+inline bool sameAudio(const AudioSlice &a, const AudioSlice &b)
+{
+	const auto samePacket = [](const EncodedAudioPacket &x, const EncodedAudioPacket &y) {
+		return x.time == y.time && x.samples == y.samples && x.preroll == y.preroll &&
+		       std::equal(x.data.begin(), x.data.end(), y.data.begin(), y.data.end());
+	};
+	if (!a.run() || !b.run()) {
+		return a.run() == b.run();
+	}
+	return std::equal(a.packets.begin(), a.packets.end(), b.packets.begin(), b.packets.end(), samePacket) &&
+	       a.endTime == b.endTime && a.byteSize == b.byteSize && a.run()->codec == b.run()->codec &&
+	       a.run()->format == b.run()->format && a.run()->config == b.run()->config;
 }
 
 inline std::vector<std::string> segmentsOf(const std::filesystem::path &folder)

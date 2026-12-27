@@ -7,6 +7,7 @@
 #include "core/ReplayFormat.hpp"
 
 #include "FakeAudioEncoder.hpp"
+#include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -41,6 +42,7 @@ using tapeloop::sliceAudio;
 using tapeloop::test::encodeSilence;
 using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::RingSink;
+using tapeloop::test::sameAudio;
 using tapeloop::test::SyntheticEncoder;
 
 using namespace std::chrono_literals;
@@ -107,20 +109,6 @@ Chunk write(const AudioSlice &slice, const GopKey &gop)
 	Chunk chunk;
 	chunk.place = tapeloop::appendAudioChunk(chunk.bytes, 0, gop, slice);
 	return chunk;
-}
-
-bool same(const AudioSlice &a, const AudioSlice &b)
-{
-	const auto samePacket = [](const EncodedAudioPacket &x, const EncodedAudioPacket &y) {
-		return x.time == y.time && x.samples == y.samples && x.preroll == y.preroll &&
-		       std::equal(x.data.begin(), x.data.end(), y.data.begin(), y.data.end());
-	};
-	if (!a.run() || !b.run()) {
-		return a.run() == b.run();
-	}
-	return std::equal(a.packets.begin(), a.packets.end(), b.packets.begin(), b.packets.end(), samePacket) &&
-	       a.endTime == b.endTime && a.byteSize == b.byteSize && a.run()->codec == b.run()->codec &&
-	       a.run()->format == b.run()->format && a.run()->config == b.run()->config;
 }
 
 uint64_t getLe(std::span<const uint8_t> bytes, size_t at, size_t size)
@@ -237,9 +225,9 @@ TEST_CASE("a chunk of audio gives back the audio of its GOP", "[audio]")
 		heard += written.packets.size();
 		const auto chunk = std::span<const uint8_t>(segment).subspan(place.offset, place.size);
 		const Blocks read = tapeloop::decodeAudioChunk(chunk, place.headerCrc, key);
-		CHECK(same(sliceAudio(read, *gop), written));
+		CHECK(sameAudio(sliceAudio(read, *gop), written));
 		// Later times add nothing, since the chunk has no more than was heard there.
-		CHECK(same(sliceAudio(read, gop->startTime(), Nanoseconds::max()), written));
+		CHECK(sameAudio(sliceAudio(read, gop->startTime(), Nanoseconds::max()), written));
 	}
 	CHECK(heard > 300);
 }
@@ -362,7 +350,7 @@ TEST_CASE("a chunk of audio gives back any slice", "[audio]")
 			}
 			CAPTURE(moments[from].count(), moments[to].count());
 			const Blocks read = tapeloop::decodeAudioChunk(chunk.bytes, chunk.place.headerCrc, key);
-			REQUIRE(same(sliceAudio(read, moments[from], moments[to]), written));
+			REQUIRE(sameAudio(sliceAudio(read, moments[from], moments[to]), written));
 			++slices;
 		}
 	}

@@ -1,10 +1,10 @@
 # Replay file format
 
 Tapeloop stores replays in two kinds of files: segments (`.tpls`), which hold the
-encoded video of one source, and manifests (`.tplp`), which describe one replay and
-point into the segments. An exported replay is a self-contained `.tplp` that holds its
-own video. This page describes these files as the code in this repository reads and
-writes them.
+encoded video of one source and the audio that goes with it, and manifests (`.tplp`),
+which describe one replay and point into the segments. An exported replay is a
+self-contained `.tplp` that holds its own video. This page describes these files as the
+code in this repository reads and writes them.
 
 Tapeloop is not released. The format can change before the first stable release, and
 nothing here promises that a later version reads files written by this one. Every file
@@ -75,18 +75,19 @@ inside `Tapeloop`.
 ### How a capture is written
 
 For each source, the GOPs that no segment of the broadcast folder holds yet are
-appended to the source's open segment. A GOP is known by its run key, its first `pts`,
+appended to the source's open segment, each followed by its audio when the capture has
+any for it (see [AUD chunk](#aud-chunk)). A GOP is known by its run key, its first `pts`,
 its first time and its packet count (see [GOP chunk](#gop-chunk)), so a GOP that
-several replays use is stored once. The packet count is part of it because a GOP still
-being encoded can be captured before it is complete. Every segment written to is
-flushed, and only then is the manifest written. A crash while a capture is written
-loses that capture; bytes appended to a segment that no manifest refers to are never
-read.
+several replays use is stored once, with the audio it had in the first of them. The
+packet count is part of it because a GOP still being encoded can be captured before it
+is complete. Every segment written to is flushed, and only then is the manifest written.
+A crash while a capture is written loses that capture; bytes appended to a segment that
+no manifest refers to are never read.
 
 A segment is only appended to by the OBS session that created it. A segment rolls over
-before a chunk would take it past 1 GiB; a chunk larger than that gets a segment of
-its own. When a write fails, the later captures of the same sources start new
-segments.
+before a GOP and its audio would take it past 1 GiB, so the two are always in the same
+segment; a GOP that is larger than that with its audio gets a segment of its own. When a
+write fails, the later captures of the same sources start new segments.
 
 ## Common rules
 
@@ -235,12 +236,15 @@ Each packet entry:
 The payload size is `44 + configuration size` rounded up to a multiple of 8, plus
 `16 * count + data size`.
 
-The packets are those heard from the first frame of the GOP on, whole and in the order
-they were encoded. The first can start before the GOP and the last can end after its
-audio does, so a packet across the boundary between two GOPs is in the chunks of both.
-Pre-roll is decoded and not heard. A packet of AAC decodes right only after the one
-before it, so the chunk also has the packet before the first one heard, and all the
-priming of an encoder run that starts in the GOP.
+The packets are those heard from the first frame of the GOP to the end of its last one,
+or of the last frame of the clip when the clip ends inside the GOP. When the next GOP of
+the clip starts later than that, they go on until it does, so the audio of a gap in the
+video is with the GOP before it. The packets are whole and in the order they were
+encoded. The first can start before the GOP and the last can end after its audio does,
+so a packet across the boundary between two GOPs is in the chunks of both. Pre-roll is
+decoded and not heard. A packet of AAC decodes right only after the one before it, so
+the chunk also has the packet before the first one heard, and all the priming of an
+encoder run that starts in the GOP.
 
 A chunk has one codec, format and configuration, but its packets can come from several
 runs of the encoder, and a decoder starts over where another run does. That is at
