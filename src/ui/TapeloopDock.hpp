@@ -30,13 +30,10 @@ namespace tapeloop::ui {
 
 class MiniPlayer;
 
-// The Tapeloop dock: the video sources of the scene collection with a checkbox each and
-// the state of the selected ones, the global buffer settings, and the manual start and
-// stop. While shown it reads the backend again every second. Everything follows the OBS
-// theme. In the source list, Space toggles the current source and Enter opens its
-// settings. The replay player is in the dock or in a tool window of mainWindow, as the
-// settings choose; that window opens with mainWindow and with each scene collection that
-// has the player there, also while the dock is closed.
+// While shown it reads the backend again every second. The replay player is in the dock
+// or in a tool window of mainWindow, as the settings choose; that window opens with
+// mainWindow and with each scene collection that has the player there, also while the
+// dock is closed.
 class TapeloopDock : public QWidget {
 public:
 	TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainWindow = nullptr, QWidget *parent = nullptr);
@@ -47,10 +44,8 @@ public:
 	TapeloopDock(TapeloopDock &&) = delete;
 	TapeloopDock &operator=(TapeloopDock &&) = delete;
 
-	// Reads the backend again.
 	void refresh();
-	// The player's own window, null until the settings of the scene collection put the
-	// player there.
+	// Null until the player is first in a window in the current scene collection.
 	QWidget *playerWindow() const { return playerWindow_; }
 
 protected:
@@ -58,8 +53,8 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-	// What refresh() updates on its own, so that one part that fails leaves the others
-	// following the backend.
+	// Updated on their own, so that one part that fails leaves the others following
+	// the backend.
 	enum class Part {
 		StartStop,
 		AirStatus,
@@ -82,7 +77,7 @@ private:
 	void updateStartStop();
 	void rebuildSources(const std::vector<DockSource> &sources);
 	void updateSources(const std::vector<DockSource> &sources);
-	// Shows the note of the current source under the list, where the keyboard reaches it too.
+	// Under the list, where the keyboard reaches it too.
 	void updateSourceNote();
 	void updateReplays();
 	void updateExports();
@@ -94,7 +89,6 @@ private:
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
-	// The source of the row, as the backend named it.
 	std::string uuidAt(int row) const;
 	// False for a missing source, which has no settings to change.
 	bool hasSettings(int row) const;
@@ -102,20 +96,20 @@ private:
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
 	void openAirSettings();
 	void applyAirSettings(const AirSettings &opened, const AirSettings &chosen);
-	// Builds the player again where the settings put it and with what they show, when
-	// either changed, and moves its window where they keep it.
+	// Builds the player again when its place or what it shows changed, and moves its
+	// window where the settings keep it.
 	void updatePlayer(const BufferSettings &settings);
 	void showPlayerWindow();
 	void deletePlayerWindow();
 	bool restorePlayerGeometry(const std::string &geometry);
-	// Keeps where the player's window is, when it moved since it was last kept, in the
-	// settings it was placed from.
+	// In the settings the window was placed from, when it moved since it was last
+	// kept.
 	void savePlayerGeometry();
 
 	DockBackend &backend_;
 	TextLookup text_;
 	std::vector<std::string> shownUuids_;
-	// What the encoder list holds, as id and name pairs.
+	// Id and name pairs.
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
 	std::vector<bool> shownMissing_;
@@ -163,19 +157,18 @@ private:
 	QPointer<QWidget> playerWindow_;
 	// The backend's collectionsOpened() that the player's window belongs to.
 	uint64_t collectionsSeen_ = 0;
-	// The place of the window as last taken from the settings or kept in them. Another
-	// one in the settings came with a scene collection that is still loading, which
-	// collectionsOpened() does not count yet.
+	// As last taken from the settings or kept in them. Another one in the settings
+	// came with a scene collection that is still loading, which collectionsOpened()
+	// does not count yet.
 	std::string playerGeometry_;
 	// Waits for the window to stop moving before its place is kept.
 	QTimer *playerMoved_;
-	// The ids the replay list shows, newest first, zero for the rows naming a broadcast,
-	// and the text and tooltip of each.
+	// Newest first, zero for the rows naming a broadcast.
 	std::vector<uint64_t> shownReplays_;
 	std::vector<QString> shownReplayTexts_;
 	std::vector<QString> shownReplayTips_;
 	std::vector<std::string> shownTags_;
-	// The last capture the list has seen, to tell a new capture from a pick.
+	// To tell a new capture from a pick.
 	uint64_t lastCaptureSeen_ = 0;
 	// By part, whether its last failure is in the log already.
 	std::array<bool, kPartCount> reported_{};

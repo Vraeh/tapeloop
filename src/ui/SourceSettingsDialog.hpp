@@ -14,15 +14,12 @@ class QSpinBox;
 
 namespace tapeloop::ui {
 
-// Lets one source have its own buffer length, resolution or activation off air instead
-// of the global ones.
 class SourceSettingsDialog : public QDialog {
 public:
 	SourceSettingsDialog(const QString &sourceName, const SourceSettings &current, const BufferSettings &global,
 			     const TextLookup &text, QWidget *parent = nullptr);
 
-	// The source's own length, resolution and activation as the dialog leaves them; the
-	// selection is not the dialog's and stays unset.
+	// The selection is not the dialog's and stays unset.
 	SourceSettings chosen() const;
 
 private:

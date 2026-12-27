@@ -7,10 +7,8 @@
 
 namespace tapeloop::ui {
 
-// Draws the replay player's picture into a native window, scaled to fit with black bars,
-// and nothing while the player has no clip. The plugin implements it on libobs; tests
-// replace it, so the widget that shows it runs without OBS. Every call comes from the UI
-// thread.
+// Implemented on libobs; tests replace it, so the widget that shows it runs without OBS.
+// UI thread only.
 class PictureSurface {
 public:
 	PictureSurface() = default;
@@ -21,16 +19,15 @@ public:
 	PictureSurface(PictureSurface &&) = delete;
 	PictureSurface &operator=(PictureSurface &&) = delete;
 
-	// Starts drawing into the window, a native window id as Qt's winId() gives it, whose
-	// size is in device pixels. False when it cannot.
+	// The window is a native id as Qt's winId() gives it, and the size is in device
+	// pixels.
 	virtual bool attach(uintptr_t window, uint32_t width, uint32_t height) = 0;
 	virtual void resize(uint32_t width, uint32_t height) = 0;
-	// The window may be on another screen, or its screen may have changed between SDR and
-	// HDR: takes the color space of the one it is on now.
+	// For a window now on another screen, or on one that changed between SDR and HDR.
 	virtual void updateColorSpace() = 0;
 	// Disabled, it draws nothing and costs nothing.
 	virtual void setEnabled(bool enabled) = 0;
-	// Stops drawing into the window, which may then go.
+	// The window may go after this.
 	virtual void detach() noexcept = 0;
 };
 

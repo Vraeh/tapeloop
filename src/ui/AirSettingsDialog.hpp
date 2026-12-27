@@ -22,9 +22,8 @@ class QSpinBox;
 
 namespace tapeloop::ui {
 
-// Lets the user set how a replay goes on air and back to live. The transitions on offer
-// are the ones the user has in OBS, in any order; one that was picked and is not among
-// them any more stays on offer, marked, for it may come back.
+// A transition that was picked and is not in OBS any more stays on offer, marked, for it
+// may come back.
 class AirSettingsDialog : public QDialog {
 public:
 	AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,

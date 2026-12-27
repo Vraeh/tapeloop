@@ -21,11 +21,8 @@ namespace tapeloop::ui {
 
 class PlayerPicture;
 
-// The replay player as the dock offers it: its picture, its controls, or both. The
-// controls act through the backend as the player's hotkeys do, the scrub buttons for as
-// long as they are held, and are disabled while the player holds no replay. While the
-// controls are shown they read the player ten times a second, for the position to move
-// smoothly.
+// The controls act through the backend as the player's hotkeys do. While they are shown
+// they read the player ten times a second, for the position to move smoothly.
 class MiniPlayer : public QWidget {
 public:
 	MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows shows, QWidget *parent = nullptr);
@@ -37,7 +34,6 @@ public:
 	MiniPlayer &operator=(MiniPlayer &&) = delete;
 
 	PlayerShows shows() const noexcept { return shows_; }
-	// Reads the player again.
 	void refresh();
 
 protected:
@@ -52,7 +48,7 @@ private:
 	void control(PlayerControl control, bool pressed) noexcept;
 	// Lets go of the dock's scrub still held, as when its button lets go.
 	void releaseScrub() noexcept;
-	// Sends the seek still waiting, for the clip the slider shows.
+	// For the clip the slider shows.
 	void sendSeek() noexcept;
 
 	DockBackend &backend_;
@@ -66,11 +62,9 @@ private:
 	QLabel *state_ = nullptr;
 	QTimer *timer_ = nullptr;
 	std::optional<PlayerControl> scrubbing_;
-	// The place in milliseconds the slider was last moved to, until the player is asked
-	// for it.
+	// In milliseconds, until the player is asked for it.
 	std::optional<int> pendingSeek_;
 	QTimer *seekTimer_ = nullptr;
-	// The clip the slider shows.
 	uint64_t shownClip_ = 0;
 	// The clip the slider showed when the mouse button now down on it was pressed.
 	std::optional<uint64_t> heldClip_;
