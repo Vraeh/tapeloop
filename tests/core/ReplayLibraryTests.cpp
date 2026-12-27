@@ -814,6 +814,93 @@ TEST_CASE("ReplayLibrary lists a damaged replay but never plays it")
 	CHECK(library.current() == good);
 }
 
+TEST_CASE("ReplayLibrary damages a replay that misses a segment once it can no longer play")
+{
+	ReplayLibrary library;
+	Gops gops = makeGops(2);
+	ReplayCapture capture = captureAt(10, gops);
+	const uint64_t found = library.addFound(foundAt(5));
+	const uint64_t id = library.addCaptured(capture, "Copa");
+	// Being written, it has no files to miss.
+	CHECK_FALSE(library.missesSegment(id));
+	CHECK_FALSE(library.missesSegment(99));
+	REQUIRE(library.stored(id, "Copa/10.tplp", tapeloop::indexOf(capture)));
+	CHECK(library.missesSegment(id));
+	// Told once.
+	CHECK_FALSE(library.missesSegment(id));
+	CHECK(library.find(id)->state == ReplayState::Stored);
+
+	SECTION("While the buffers hold it")
+	{
+		library.releaseExpired();
+		CHECK(library.damageMissing(0) == 0);
+		CHECK(library.find(id)->state == ReplayState::Stored);
+	}
+	capture.sources.clear();
+	gops.clear();
+	REQUIRE(library.releaseExpired() == 1);
+	// While it plays.
+	CHECK(library.damageMissing(id) == 0);
+	CHECK(library.find(id)->state == ReplayState::Stored);
+	CHECK(library.damageMissing(0) == 1);
+	CHECK(library.find(id)->state == ReplayState::Damaged);
+	CHECK(library.find(id)->capturedAt == wallClock(10));
+	CHECK(library.find(found)->state == ReplayState::Stored);
+	CHECK(library.damageMissing(0) == 0);
+	CHECK_FALSE(library.missesSegment(id));
+	// The one to show next does not become another on its own.
+	CHECK(library.current() == id);
+	CHECK_FALSE(library.pick(id));
+	CHECK(library.pick(found));
+
+	// Its files put back, a scan finds it again, and it can be played.
+	CHECK(library.addFound(damaged("10.tplp")) == 0);
+	FoundReplay back = foundAt(10);
+	back.id = capture.id;
+	CHECK(library.addFound(back) != 0);
+	CHECK(library.addFound(back) == 0);
+	REQUIRE(library.remove(id));
+}
+
+TEST_CASE("ReplayLibrary gives the segments of the stored replays of a folder")
+{
+	ReplayLibrary library;
+	FoundReplay one = foundAt(10);
+	one.segments = {"wide-000001.tpls"};
+	FoundReplay two = foundAt(20);
+	two.segments = {"wide-000001.tpls", "close-000001.tpls"};
+	FoundReplay elsewhere = foundAt(30);
+	elsewhere.manifest = fs::path("Liga") / "30.tplp";
+	elsewhere.segments = {"wide-000001.tpls"};
+	const uint64_t first = library.addFound(one);
+	const uint64_t second = library.addFound(two);
+	REQUIRE(library.addFound(elsewhere) != 0);
+	// Without segments of its own, and damaged.
+	REQUIRE(library.addFound(foundAt(40)) != 0);
+	REQUIRE(library.addFound(damaged("broken.tplp")) != 0);
+	// Being written, and not saved.
+	const ReplayCapture capture = captureAt(50);
+	const uint64_t captured = library.addCaptured(capture, "Copa");
+	REQUIRE(library.notSaved(library.addCaptured(captureAt(60), "Copa"), "disk full"));
+
+	std::vector<tapeloop::ReplaySegments> segments = library.segmentsIn("Copa");
+	REQUIRE(segments.size() == 2);
+	CHECK(segments[0].replay == first);
+	CHECK(segments[0].names == one.segments);
+	CHECK(segments[1].replay == second);
+	CHECK(segments[1].names == two.segments);
+
+	tapeloop::ReplayIndex written = tapeloop::indexOf(capture);
+	written.sources[0].gops[0].segment = 3;
+	REQUIRE(library.stored(captured, "Copa/50.tplp", std::move(written)));
+	REQUIRE(library.missesSegment(first));
+	segments = library.segmentsIn("Copa");
+	REQUIRE(segments.size() == 2);
+	CHECK(segments[0].replay == second);
+	CHECK(segments[1].replay == captured);
+	CHECK(segments[1].names == std::vector<std::string>{"camera-000003.tpls"});
+}
+
 TEST_CASE("ReplayLibrary does not take a replay twice")
 {
 	ReplayLibrary library;

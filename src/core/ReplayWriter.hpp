@@ -217,6 +217,8 @@ struct FoundReplay {
 	int64_t capturedAtUtc = 0;
 	std::vector<ReplaySource> sources;
 	std::vector<std::string> tags;
+	// As segmentNamesOf() gives them.
+	std::vector<std::string> segments;
 };
 
 struct ReplayScan {
@@ -258,6 +260,23 @@ std::vector<SegmentFile> segmentFilesOf(const ReplayIndex &index);
 
 // Whether every file that holds GOPs of the replay is there.
 bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &index);
+
+// The names of the segments that hold GOPs of the replay, each once. None for a
+// self-contained replay, whose GOPs are in its own file.
+std::vector<std::string> segmentNamesOf(const ReplayIndex &index);
+
+// The segments of a stored replay, to look for them without its index.
+struct ReplaySegments {
+	uint64_t replay = 0;
+	std::vector<std::string> names;
+};
+
+// Which of these replays of a broadcast folder have a segment that is no longer in it. A
+// segment that cannot be looked at for another reason, refused access included, counts as
+// there, and so does every one while the folder that holds the broadcasts is not there
+// either, as when its drive is gone: a replay is not called lost on a doubt.
+std::vector<uint64_t> replaysMissingSegments(const std::filesystem::path &folder,
+					     std::span<const ReplaySegments> replays);
 
 #ifdef TAPELOOP_COUNT_LOOKUPS
 // The segment files scans and writers have looked up so far, so that a test can bound what

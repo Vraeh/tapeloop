@@ -280,6 +280,7 @@ void CaptureManager::poll()
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
+	library_.damageMissing(host_.replayPlaying());
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		if (it->second->removed) {
@@ -510,7 +511,9 @@ uint64_t CaptureManager::captureReplay()
 		library_.notSaved(id, std::string(kNotHandedOver));
 		throw;
 	}
-	const size_t backlog = store_.pending();
+	// A look for segments keeps nothing in memory.
+	const size_t pending = store_.pending();
+	const size_t backlog = pending - std::min(pending, looks_.size());
 	if (backlog < kStoreBacklogWarning) {
 		backlogLogged_ = false;
 	} else if (!backlogLogged_) {
@@ -557,6 +560,18 @@ bool CaptureManager::untagReplay(uint64_t id, std::string_view tag)
 		return false;
 	}
 	saveTags(id);
+	return true;
+}
+
+bool CaptureManager::pickReplay(uint64_t id)
+{
+	if (!library_.pick(id)) {
+		return false;
+	}
+	const Replay *replay = library_.find(id);
+	if (replay->state == ReplayState::Stored) {
+		lookForSegments(replay->manifest.parent_path());
+	}
 	return true;
 }
 
@@ -712,10 +727,12 @@ void CaptureManager::takeStoreResults()
 			}
 			// Tags given while it was being written were not in the capture.
 			const bool tagged = !library_.tagsOf(id).empty();
+			const std::filesystem::path broadcast = result.written->manifest.parent_path();
 			library_.stored(id, result.written->manifest, std::move(result.written->index));
 			if (tagged) {
 				saveTags(id);
 			}
+			lookForSegments(broadcast);
 			break;
 		}
 		case StoreResult::Kind::Tags:
@@ -724,6 +741,20 @@ void CaptureManager::takeStoreResults()
 				     utf8FromPath(result.manifest).c_str(), result.error.c_str());
 			}
 			break;
+		case StoreResult::Kind::Segments: {
+			const auto look = looks_.extract(result.ticket);
+			size_t deleted = 0;
+			for (const uint64_t id : result.missingSegments) {
+				if (library_.missesSegment(id)) {
+					++deleted;
+				}
+			}
+			if (deleted != 0 && look) {
+				blog(LOG_WARNING, "[tapeloop] Footage of %zu saved replays was deleted from '%s'",
+				     deleted, utf8FromPath(look.mapped()).c_str());
+			}
+			break;
+		}
 		case StoreResult::Kind::Scan:
 			if (!result.scan) {
 				blog(LOG_WARNING, "[tapeloop] The replays on disk could not be read: %s",
@@ -767,6 +798,28 @@ void CaptureManager::takeStoreResults()
 				     "lower one");
 			}
 		}
+	}
+}
+
+void CaptureManager::lookForSegments(const std::filesystem::path &folder) noexcept
+{
+	const auto same = [&folder](const auto &look) {
+		return look.second == folder;
+	};
+	if (exiting_ || std::any_of(looks_.begin(), looks_.end(), same)) {
+		return;
+	}
+	try {
+		std::vector<ReplaySegments> segments = library_.segmentsIn(folder);
+		if (segments.empty()) {
+			return;
+		}
+		// As for a capture, the entry for the ticket is made first.
+		auto entry = looks_.extract(looks_.try_emplace(0, folder).first);
+		entry.key() = store_.lookForSegments(folder, std::move(segments));
+		looks_.insert(std::move(entry));
+		// NOLINTNEXTLINE(bugprone-empty-catch): the next capture or pick looks again.
+	} catch (...) {
 	}
 }
 

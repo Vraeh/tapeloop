@@ -219,7 +219,10 @@ public:
 	bool tagReplay(uint64_t id, std::string_view tag);
 	bool untagReplay(uint64_t id, std::string_view tag);
 	bool deleteReplayTag(std::string_view tag);
-	bool pickReplay(uint64_t id) { return library_.pick(id); }
+	// Makes a replay the one to show next, and has the store look for the footage of its
+	// broadcast, as after a capture. A replay whose footage was deleted is listed as damaged
+	// from the first poll that finds it neither in the buffers nor in the player.
+	bool pickReplay(uint64_t id);
 	// Exports a stored replay into the Export folder of its broadcast folder, in the
 	// background. False for a replay that is not stored, a format not available here, or
 	// once OBS is closing.
@@ -345,6 +348,9 @@ private:
 	// recording folder.
 	void placeBroadcast();
 	void takeStoreResults();
+	// Has the store look for the segments of the replays of a broadcast folder, unless it is
+	// about to.
+	void lookForSegments(const std::filesystem::path &folder) noexcept;
 	void takeExportResults();
 	// Has the store write the replay's tags when it is stored on disk.
 	void saveTags(uint64_t id);
@@ -382,6 +388,8 @@ private:
 	std::filesystem::path scannedFolder_;
 	// The replay each capture the store is writing belongs to, by ticket.
 	std::map<uint64_t, uint64_t> writing_;
+	// The broadcast folder of each look for segments the store was asked for, by ticket.
+	std::map<uint64_t, std::filesystem::path> looks_;
 	// The HEVC encoders that failed while capturing a source, by source, in the order
 	// they failed.
 	std::map<std::string, std::vector<std::string>> failedHevc_;

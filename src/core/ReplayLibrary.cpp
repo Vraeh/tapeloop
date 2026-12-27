@@ -230,6 +230,7 @@ uint64_t ReplayLibrary::addFound(const FoundReplay &found, LeftOutTags &leftOut)
 	replay.broadcast = found.broadcast;
 	replay.manifest = found.manifest;
 	replay.sources = found.sources;
+	replay.segments = found.segments;
 	// The names new to the library, ordered as tagIndex_.
 	std::vector<std::string> added;
 	LeftOutTags past;
@@ -297,6 +298,7 @@ bool ReplayLibrary::stored(uint64_t id, std::filesystem::path manifest, ReplayIn
 	// Whatever can throw comes before the replay and the index change.
 	KeyCounts<std::filesystem::path> counted;
 	counted.emplace(manifest, 1);
+	std::vector<std::string> segments = segmentNamesOf(index);
 	const std::shared_ptr<const ReplayFiles::Files> files = replay.files ? replay.files->get() : nullptr;
 	std::shared_ptr<const ReplayIndex> shared;
 	if (files) {
@@ -313,6 +315,7 @@ bool ReplayLibrary::stored(uint64_t id, std::filesystem::path manifest, ReplayIn
 	addCounts(manifests_, counted);
 	replay.index = std::move(shared);
 	replay.manifest = std::move(manifest);
+	replay.segments = std::move(segments);
 	replay.state = ReplayState::Stored;
 	return true;
 }
@@ -326,6 +329,43 @@ bool ReplayLibrary::notSaved(uint64_t id, std::string error)
 	found->second.error = std::move(error);
 	found->second.state = ReplayState::NotSaved;
 	return true;
+}
+
+std::vector<ReplaySegments> ReplayLibrary::segmentsIn(const std::filesystem::path &folder) const
+{
+	std::vector<ReplaySegments> segments;
+	for (const auto &[id, replay] : replays_) {
+		if (replay.state == ReplayState::Stored && !replay.missesSegment && !replay.segments.empty() &&
+		    replay.manifest.parent_path() == folder) {
+			segments.push_back({id, replay.segments});
+		}
+	}
+	return segments;
+}
+
+bool ReplayLibrary::missesSegment(uint64_t id) noexcept
+{
+	const auto found = replays_.find(id);
+	if (found == replays_.end() || found->second.state != ReplayState::Stored) {
+		return false;
+	}
+	return !std::exchange(found->second.missesSegment, true);
+}
+
+size_t ReplayLibrary::damageMissing(uint64_t playing) noexcept
+{
+	size_t damaged = 0;
+	for (auto &[id, replay] : replays_) {
+		if (!replay.missesSegment || replay.state != ReplayState::Stored || !replay.live.empty() ||
+		    id == playing) {
+			continue;
+		}
+		// Its files may be put back, and a scan then finds it intact.
+		dropCount(uuids_, replay.uuid);
+		replay.state = ReplayState::Damaged;
+		++damaged;
+	}
+	return damaged;
 }
 
 bool ReplayLibrary::remove(uint64_t id)

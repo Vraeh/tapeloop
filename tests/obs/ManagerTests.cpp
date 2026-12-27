@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/HeldFiles.hpp"
 #include "../core/LeaseHolder.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
@@ -28,6 +29,7 @@
 #include "obs/SettingsData.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 #include <util/platform.h>
 
@@ -2725,6 +2727,257 @@ TEST_CASE_METHOD(ObsFixture, "tags edited while a replay is written reach its fi
 	CHECK(manager.library().size() == 2);
 }
 
+namespace {
+
+// Replays of an earlier session on disk: "one" and "two" share the footage of the source
+// "a", "two" has "b" too, and "three" has only "c".
+struct SavedReplays {
+	SavedReplays()
+	{
+		const tapeloop::test::Gops gops = tapeloop::test::makeGops(200);
+		tapeloop::ReplayWriter writer;
+		const auto write = [&](const char *stem, std::vector<tapeloop::CaptureSource> sources) {
+			writer.write(tapeloop::test::captureOf(folder, std::move(sources), stem));
+		};
+		write("one", {tapeloop::test::sourceOf("a", gops)});
+		write("two", {tapeloop::test::sourceOf("a", gops), tapeloop::test::sourceOf("b", gops)});
+		write("three", {tapeloop::test::sourceOf("c", gops)});
+		manager.loadLibrary();
+		manager.finishWrites();
+		REQUIRE(manager.library().size() == 3);
+	}
+
+	uint64_t id(const char *stem) const
+	{
+		for (const uint64_t replay : manager.library().list()) {
+			if (manager.library().find(replay)->manifest == folder / (std::string(stem) + ".tplp")) {
+				return replay;
+			}
+		}
+		FAIL("no replay " << stem);
+		return 0;
+	}
+	ReplayState state(const char *stem) const { return manager.library().find(id(stem))->state; }
+
+	// Has the store finish what it was asked for, and the manager take it in.
+	void settle()
+	{
+		manager.finishWrites();
+		manager.poll();
+	}
+	void pick(const char *stem)
+	{
+		REQUIRE(manager.pickReplay(id(stem)));
+		settle();
+	}
+
+	FakeHost host;
+	const fs::path folder = host.dir.path() / "Tapeloop" / "Copa 2026-10-01 10-00";
+	const fs::path data = folder / "data";
+	CaptureManager manager{host, [] {
+				       return std::make_unique<tapeloop::decode::Mp4Writer>();
+			       }};
+	LogCounter told{"was deleted from"};
+};
+
+} // namespace
+
+TEST_CASE_METHOD(ObsFixture, "picking a replay finds the ones of its broadcast whose footage was deleted",
+		 "[obs][manager][replay][deleted]")
+{
+	SavedReplays saved;
+	CaptureManager &manager = saved.manager;
+	saved.pick("three");
+	CHECK(saved.told.lines == 0);
+
+	REQUIRE(fs::remove(saved.data / "a-000001.tpls"));
+	saved.pick("three");
+	CHECK(saved.state("one") == ReplayState::Damaged);
+	CHECK(saved.state("two") == ReplayState::Damaged);
+	CHECK(saved.state("three") == ReplayState::Stored);
+	CHECK(saved.told.lines == 1);
+	CHECK(saved.told.lastHolds("Footage of 2 saved replays"));
+	CHECK(saved.told.lastHolds("Copa 2026-10-01 10-00"));
+
+	// The same deletion is not told again.
+	saved.pick("three");
+	CHECK(saved.told.lines == 1);
+	// Another one is.
+	REQUIRE(fs::remove(saved.data / "c-000001.tpls"));
+	saved.pick("three");
+	CHECK(saved.told.lines == 2);
+	CHECK(saved.state("three") == ReplayState::Damaged);
+	CHECK(manager.library().current() == saved.id("three"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a deleted manifest or a drive that is gone damages no replay",
+		 "[obs][manager][replay][deleted]")
+{
+	SavedReplays saved;
+	const uint64_t one = saved.id("one");
+	REQUIRE(fs::remove(saved.folder / "one.tplp"));
+	saved.pick("three");
+	CHECK(saved.manager.library().find(one)->state == ReplayState::Stored);
+
+	const fs::path base = saved.folder.parent_path();
+	const fs::path away = saved.host.dir.path() / "away";
+	fs::rename(base, away);
+	saved.pick("two");
+	CHECK(saved.state("two") == ReplayState::Stored);
+	CHECK(saved.told.lines == 0);
+
+	// The drive is back without the broadcast, and the replay whose manifest went counts too.
+	fs::rename(away, base);
+	fs::remove_all(saved.folder);
+	saved.pick("three");
+	CHECK(saved.told.lines == 1);
+	CHECK(saved.told.lastHolds("Footage of 3 saved replays"));
+	CHECK(saved.manager.library().find(one)->state == ReplayState::Damaged);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay cued or on air stays while its footage is found deleted",
+		 "[obs][manager][replay][air][deleted]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	SavedReplays saved;
+	CaptureManager &manager = saved.manager;
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
+	REQUIRE(sequence->player());
+	const uint64_t one = saved.id("one");
+	const auto cue = [&](const char *stem) {
+		saved.pick(stem);
+		sequence->cueCurrent();
+		return waitFor(
+			[&] {
+				tapeloop::test::UiTasks::run();
+				return sequence->cuedReplay() == saved.id(stem);
+			},
+			10s);
+	};
+	REQUIRE(cue("one"));
+	const bool onAir = GENERATE(false, true);
+	if (onAir) {
+		REQUIRE(sequence->putOnAir(one));
+	}
+	REQUIRE(fs::remove(saved.data / "a-000001.tpls"));
+	saved.host.playing = sequence->replayPlaying();
+	REQUIRE(saved.host.playing == one);
+	saved.pick("one");
+	sequence->cueCurrent();
+	CHECK(saved.told.lines == 1);
+	CHECK(saved.state("one") == ReplayState::Stored);
+	CHECK(saved.state("two") == ReplayState::Damaged);
+	if (onAir) {
+		CHECK(sequence->air().onAir());
+		CHECK(sequence->state().phase() == AirPhase::Source);
+		sequence->takeOffAir();
+	}
+	CHECK(sequence->cuedReplay() == one);
+
+	// The player goes on to another.
+	REQUIRE(cue("three"));
+	saved.host.playing = sequence->replayPlaying();
+	manager.poll();
+	CHECK(saved.state("one") == ReplayState::Damaged);
+	CHECK(saved.told.lines == 1);
+
+	manager.finishWrites();
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a picked replay whose footage was deleted is refused as damaged",
+		 "[obs][manager][replay][air][deleted]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	SavedReplays saved;
+	std::optional<SequencePlayer> sequence(std::in_place, saved.manager.library(), saved.manager.store());
+	REQUIRE(fs::remove(saved.data / "a-000001.tpls"));
+	const uint64_t one = saved.id("one");
+	REQUIRE(saved.manager.pickReplay(one));
+	sequence->cueCurrent();
+	saved.host.playing = sequence->replayPlaying();
+	saved.settle();
+	CHECK(saved.state("one") == ReplayState::Damaged);
+	// Not another one in its place.
+	CHECK(saved.manager.library().current() == one);
+	CHECK_FALSE(sequence->putOnAir(saved.manager.library().current()));
+	CHECK(sequence->airRefusal() == tapeloop::AirRefusal::Damaged);
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "an export goes on when its replay is found without footage",
+		 "[obs][manager][replay][export][deleted]")
+{
+	SavedReplays saved;
+	CaptureManager &manager = saved.manager;
+	// It has read the first source by the time it comes for the second.
+	const tapeloop::test::HeldRead slow(saved.data / "b-000001.tpls");
+	REQUIRE(manager.exportReplay(saved.id("two"), ExportFormat::Replay));
+	REQUIRE(tapeloop::test::HeldRead::waitAsked());
+	REQUIRE(fs::remove(saved.data / "a-000001.tpls"));
+	saved.pick("three");
+	CHECK(saved.state("two") == ReplayState::Damaged);
+	CHECK_FALSE(manager.exportReplay(saved.id("two"), ExportFormat::Replay));
+	tapeloop::test::HeldRead::letGo();
+	manager.finishExports();
+	const std::vector<ExportStatus> exports = manager.exports();
+	REQUIRE(exports.size() == 1);
+	CHECK(exports[0].state == ExportStatus::State::Done);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture finds the replays of its broadcast whose footage was deleted",
+		 "[obs][manager][replay][deleted]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuid);
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+	const LogCounter told("was deleted from");
+	const auto capture = [&] {
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(id != 0);
+		// The first takes in the capture, which asks for the look, and the second the look.
+		manager.finishWrites();
+		manager.finishWrites();
+		manager.poll();
+		return id;
+	};
+	const auto state = [&](uint64_t id) {
+		return manager.library().find(id)->state;
+	};
+	const uint64_t lost = capture();
+	CHECK(told.lines == 0);
+
+	// The whole broadcast, which the next capture makes again.
+	fs::remove_all(manager.broadcastFolder());
+	const uint64_t kept = capture();
+	CHECK(told.lines == 1);
+	CHECK(told.lastHolds("Footage of 1 saved replays"));
+	// The buffers still have what it needs.
+	CHECK(state(lost) == ReplayState::Stored);
+	CHECK(manager.library().find(lost)->index != nullptr);
+	CHECK(state(kept) == ReplayState::Stored);
+
+	const uint64_t next = capture();
+	CHECK(told.lines == 1);
+	settings.sources[uuid].selected = false;
+	manager.setSettings(settings);
+	manager.poll();
+	CHECK(state(lost) == ReplayState::Damaged);
+	CHECK(state(kept) == ReplayState::Stored);
+	CHECK(state(next) == ReplayState::Stored);
+	manager.manualStop();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a tag that cannot be written says so in the log", "[obs][manager][replay]")
 {
 	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
@@ -2906,6 +3159,42 @@ struct SlowDisk {
 };
 
 } // namespace
+
+TEST_CASE_METHOD(ObsFixture, "a slow disk is asked once at a time for the segments of a broadcast",
+		 "[obs][manager][replay][deleted]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings = selecting(uuid);
+	settings.startWithOutputs = false;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+	const uint64_t stored = manager.captureReplay();
+	manager.finishWrites();
+	manager.finishWrites();
+	REQUIRE(manager.store().pending() == 0);
+	tapeloop::test::LeaseHolder lease(manager.library().find(stored)->manifest,
+					  tapeloop::test::LeaseHolder::Kind::Write, 30s);
+	if (!lease.held()) {
+		SKIP("no lease can be taken here");
+	}
+	LogCounter behind("The disk falls behind");
+	CHECK(manager.tagReplay(stored, "Goal"));
+	for (int pick = 0; pick < 3; ++pick) {
+		CHECK(manager.pickReplay(stored));
+	}
+	CHECK(manager.store().pending() == 2);
+	// The look keeps no footage in memory, so it is not one of the jobs that pile up.
+	CHECK(manager.captureReplay() != 0);
+	CHECK(manager.store().pending() == 3);
+	CHECK(behind.lines == 0);
+	lease.letGo();
+	manager.finishWrites();
+	manager.manualStop();
+}
 
 TEST_CASE_METHOD(ObsFixture, "captures waiting on a slow disk drop the oldest past a quarter of the budget",
 		 "[obs][manager][replay]")

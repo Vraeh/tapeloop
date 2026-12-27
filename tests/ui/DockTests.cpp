@@ -392,6 +392,44 @@ TEST_CASE("the dock says when replays waiting to be written were dropped")
 	CHECK(dropped->geometry().top() > share->geometry().bottom());
 }
 
+TEST_CASE("the dock selects no row for a current replay that became damaged")
+{
+	using tapeloop::ReplayState;
+	FakeBackend backend;
+	addSources(backend);
+	const auto at = std::chrono::system_clock::now();
+	backend.captured = {
+		{2, at, 1, {}, "Liga 2026-10-09 21-00", ReplayState::Stored, "2026-10-09 21-03-11"},
+		{1, at, 1, {}, "Liga 2026-10-09 21-00", ReplayState::Stored, "2026-10-09 21-01-40"},
+	};
+	backend.picked = 1;
+	TapeloopDock dock(backend, localeText());
+	dock.refresh();
+	const auto *list = child<QListWidget>(dock, "replays");
+	const auto *exportReplay = child<QPushButton>(dock, "exportReplay");
+	const auto *addTag = child<QPushButton>(dock, "addTag");
+	REQUIRE(list->currentRow() == 2);
+	CHECK(exportReplay->isEnabled());
+	CHECK(addTag->isEnabled());
+
+	backend.captured[1].state = ReplayState::Damaged;
+	dock.refresh();
+	CHECK(list->item(2)->text() == "2026-10-09 21-01-40, damaged");
+	CHECK(list->item(2)->toolTip() == localeText()("Dock.Replay.Damaged.Tooltip"));
+	CHECK(list->currentRow() == -1);
+	CHECK_FALSE(exportReplay->isEnabled());
+	CHECK_FALSE(addTag->isEnabled());
+	CHECK(backend.picks == 0);
+
+	// Nor the row that was selected, once the damaged one is to show next again.
+	backend.picked = 2;
+	dock.refresh();
+	REQUIRE(list->currentRow() == 1);
+	backend.picked = 1;
+	dock.refresh();
+	CHECK(list->currentRow() == -1);
+}
+
 TEST_CASE("the memory for buffers steps in large amounts and never to almost nothing")
 {
 	FakeBackend backend;

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -159,6 +160,36 @@ TEST_CASE("jobs run in the order they were asked for")
 	REQUIRE(results[3].scan->replays.size() == 2);
 	CHECK(results[3].scan->replays[0].tags == std::vector<std::string>{"Goal"});
 	CHECK(results[3].scan->replays[1].intact);
+}
+
+TEST_CASE("the store looks for the segments of replays after the jobs before")
+{
+	TempDirectory dir;
+	const fs::path folder = dir.path() / "Liga";
+	const Gops gops = makeGops(2);
+	ReplayStore store;
+	store.write(captureOf(folder, {sourceOf("a", gops)}, "one"));
+	const uint64_t there = store.lookForSegments(folder, {{7, {"a-000001.tpls"}}});
+	const uint64_t gone = store.lookForSegments(folder, {{7, {"a-000001.tpls"}}, {8, {"b-000001.tpls"}}});
+	store.waitUntilIdle();
+
+	const std::vector<StoreResult> results = store.poll();
+	REQUIRE(results.size() == 3);
+	CHECK(results[1].ticket == there);
+	CHECK(results[1].kind == StoreResult::Kind::Segments);
+	CHECK(results[1].error.empty());
+	CHECK(results[1].missingSegments.empty());
+	CHECK(results[2].ticket == gone);
+	CHECK(results[2].missingSegments == std::vector<uint64_t>{8});
+
+	// A scan finds the same names.
+	store.scan(dir.path());
+	store.waitUntilIdle();
+	const std::vector<StoreResult> scanned = store.poll();
+	REQUIRE(scanned.size() == 1);
+	REQUIRE(scanned[0].scan);
+	REQUIRE(scanned[0].scan->replays.size() == 1);
+	CHECK(scanned[0].scan->replays[0].segments == std::vector<std::string>{"a-000001.tpls"});
 }
 
 TEST_CASE("a failed job says why and the store goes on")
@@ -910,6 +941,33 @@ TEST_CASE("a read nobody waits for any more is not made")
 	REQUIRE(waitFor(last));
 	REQUIRE(waitUntil([&store] { return store.readsDone() >= 2; }));
 	CHECK(store.readsDone() == 2);
+}
+
+TEST_CASE("closing the store writes the captures asked for and drops the looks for segments")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	tapeloop::ReplaySegments many{1, {}};
+	for (int i = 0; i < 100; ++i) {
+		many.names.push_back("b-" + std::to_string(i) + ".tpls");
+		fs::create_directories(dir.path() / "data");
+		std::ofstream(dir.path() / "data" / many.names.back()) << "there";
+	}
+	const StoreStall stall;
+	auto store = std::make_unique<ReplayStore>();
+	stallStore(*store, stall, dir.path());
+	store->write(captureOf(dir.path(), {sourceOf("a", gops)}, "one"));
+	store->lookForSegments(dir.path(), {many});
+	const size_t before = tapeloop::segmentLookups();
+	std::thread later([&stall] {
+		// Long enough for the store to have begun to close, which nothing tells.
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		stall.release();
+	});
+	store.reset();
+	later.join();
+	CHECK(fs::exists(dir.path() / "one.tplp"));
+	CHECK(tapeloop::segmentLookups() - before < many.names.size());
 }
 
 TEST_CASE("closing the store writes the capture asked for and drops the reads not started")

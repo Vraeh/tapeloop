@@ -159,6 +159,7 @@ FoundReplay readReplay(const std::filesystem::path &manifest, const std::string 
 			found.sources.push_back({source.key, source.name});
 		}
 		found.tags = decodeTags(bytes.head);
+		found.segments = segmentNamesOf(*index);
 		found.id = index->id;
 		found.capturedAtUtc = index->capturedAtUtc;
 		found.intact = true;
@@ -166,6 +167,7 @@ FoundReplay readReplay(const std::filesystem::path &manifest, const std::string 
 		errors.emplace_back(e.what());
 		found.sources.clear();
 		found.tags.clear();
+		found.segments.clear();
 	}
 	return found;
 }
@@ -729,6 +731,53 @@ bool segmentsExist(const std::filesystem::path &manifest, const ReplayIndex &ind
 		}
 	}
 	return true;
+}
+
+std::vector<std::string> segmentNamesOf(const ReplayIndex &index)
+{
+	std::vector<std::string> names;
+	for (const SegmentFile &file : segmentFilesOf(index)) {
+		if (file.segment != kOwnFile) {
+			names.push_back(segmentFileName(index.sources[file.source].key, file.segment));
+		}
+	}
+	return names;
+}
+
+std::vector<uint64_t> replaysMissingSegments(const std::filesystem::path &folder,
+					     std::span<const ReplaySegments> replays)
+{
+	std::error_code error;
+	const std::filesystem::path base = folder.parent_path();
+	// Looked at before too: a network drive can come back for the first look at it.
+	if (!std::filesystem::is_directory(base, error)) {
+		return {};
+	}
+	// The replays of a broadcast share most of their segments.
+	std::map<std::string_view, bool> looked;
+	const auto isMissing = [&](const std::string &name) {
+		const auto [entry, added] = looked.try_emplace(name, false);
+		if (added) {
+			countLookup();
+			const std::filesystem::file_type type =
+				std::filesystem::status(folder / pathFromUtf8(kDataFolder) / pathFromUtf8(name), error)
+					.type();
+			entry->second = type != std::filesystem::file_type::regular &&
+					type != std::filesystem::file_type::none &&
+					type != std::filesystem::file_type::unknown;
+		}
+		return entry->second;
+	};
+	std::vector<uint64_t> missing;
+	for (const ReplaySegments &replay : replays) {
+		if (std::any_of(replay.names.begin(), replay.names.end(), isMissing)) {
+			missing.push_back(replay.replay);
+		}
+	}
+	if (!missing.empty() && !std::filesystem::is_directory(base, error)) {
+		return {};
+	}
+	return missing;
 }
 
 #ifdef TAPELOOP_COUNT_LOOKUPS

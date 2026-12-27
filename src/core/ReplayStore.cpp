@@ -91,6 +91,15 @@ uint64_t ReplayStore::scan(std::filesystem::path base)
 	return enqueue(std::move(job));
 }
 
+uint64_t ReplayStore::lookForSegments(std::filesystem::path folder, std::vector<ReplaySegments> replays)
+{
+	Job job;
+	job.kind = StoreResult::Kind::Segments;
+	job.path = std::move(folder);
+	job.segments = std::move(replays);
+	return enqueue(std::move(job));
+}
+
 std::shared_ptr<const StoreRead> ReplayStore::readIndex(std::filesystem::path manifest)
 {
 	return ask(StoreRead::Kind::Index, std::move(manifest));
@@ -365,6 +374,11 @@ StoreResult ReplayStore::execute(const Job &job, bool stopping) noexcept
 				result.error = "not scanned, the store is closing";
 			} else {
 				result.scan = scanReplays(job.path);
+			}
+			break;
+		case StoreResult::Kind::Segments:
+			if (!stopping) {
+				result.missingSegments = replaysMissingSegments(job.path, job.segments);
 			}
 			break;
 		}

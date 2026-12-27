@@ -11,7 +11,8 @@ enum class ReplayState {
 	Stored,
 	// Writing it failed: it plays only while the buffers still hold its GOPs.
 	NotSaved,
-	// Found on disk with a damaged manifest or a segment gone: it cannot play.
+	// Found on disk with a damaged manifest or a segment gone, or stored and a segment gone
+	// since: it cannot play.
 	Damaged,
 };
 

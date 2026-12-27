@@ -27,7 +27,7 @@ namespace tapeloop {
 
 // What one job of the store came to.
 struct StoreResult {
-	enum class Kind { Capture, Tags, Scan };
+	enum class Kind { Capture, Tags, Scan, Segments };
 
 	uint64_t ticket = 0;
 	Kind kind = Kind::Capture;
@@ -39,6 +39,8 @@ struct StoreResult {
 	std::filesystem::path manifest;
 	// A scan that ran.
 	std::optional<ReplayScan> scan;
+	// The replays that a look for their segments found without one of them.
+	std::vector<uint64_t> missingSegments;
 };
 
 // Something the store reads on a thread of its own for whoever asked, who looks in now and
@@ -90,7 +92,7 @@ public:
 
 	explicit ReplayStore(ReplayWriterConfig config = {});
 	// Waits for the captures and tag edits still asked for, so that none is lost when OBS
-	// exits; scans and reads not started yet are dropped.
+	// exits; scans, looks and reads not started yet are dropped.
 	~ReplayStore();
 
 	ReplayStore(const ReplayStore &) = delete;
@@ -105,6 +107,9 @@ public:
 	uint64_t write(ReplayCapture capture, std::shared_ptr<ReplayFiles> files = nullptr);
 	uint64_t writeTags(std::filesystem::path manifest, std::vector<std::string> tags);
 	uint64_t scan(std::filesystem::path base);
+	// Looks for the segments of replays of a broadcast folder, as replaysMissingSegments()
+	// does.
+	uint64_t lookForSegments(std::filesystem::path folder, std::vector<ReplaySegments> replays);
 
 	// Reads a replay's index, or looks whether there is a file at the path. Neither is a
 	// job: they have no result to poll, and pending() and waitUntilIdle() leave them out.
@@ -147,6 +152,7 @@ private:
 		std::shared_ptr<ReplayFiles> files;
 		std::filesystem::path path;
 		std::vector<std::string> tags;
+		std::vector<ReplaySegments> segments;
 		// Its result, made by the thread that asks, so that finishing it never allocates.
 		std::list<StoreResult> slot;
 		// Dropped while it waited: its result is out and its GOPs are gone, and the

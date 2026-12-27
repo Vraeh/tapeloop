@@ -876,6 +876,123 @@ TEST_CASE("a capture fails when access to the folder of its segments is refused"
 }
 #endif
 
+namespace {
+
+// A folder with every broadcast, and in one of them two replays that share the segments of
+// "a" and a third that has one of "b" too.
+struct Broadcast {
+	Broadcast()
+	{
+		const Gops gops = makeGops(4);
+		ReplayWriter writer(twoGopsPerSegment(gops));
+		add(writer.write(captureOf(folder, {sourceOf("a", slice(gops, 0, 2))}, "one")), 1);
+		add(writer.write(captureOf(folder, {sourceOf("a", gops)}, "two")), 2);
+		add(writer.write(captureOf(folder, {sourceOf("a", gops), sourceOf("b", slice(gops, 0, 2))}, "three")),
+		    3);
+	}
+
+	void add(const WrittenReplay &written, uint64_t id)
+	{
+		replays.push_back({id, tapeloop::segmentNamesOf(written.index)});
+	}
+	std::vector<uint64_t> missing() const { return tapeloop::replaysMissingSegments(folder, replays); }
+
+	TempDirectory dir;
+	const fs::path base = dir.path() / "Tapeloop";
+	const fs::path folder = base / "Liga 2026-10-09 21-00";
+	const fs::path data = folder / "data";
+	std::vector<tapeloop::ReplaySegments> replays;
+};
+
+} // namespace
+
+TEST_CASE("the replays of a deleted segment are told from the others")
+{
+	const Broadcast broadcast;
+	REQUIRE(broadcast.replays[0].names == std::vector<std::string>{"a-000001.tpls"});
+	REQUIRE(broadcast.replays[2].names ==
+		std::vector<std::string>{"a-000001.tpls", "a-000002.tpls", "b-000001.tpls"});
+	const size_t start = tapeloop::segmentLookups();
+	CHECK(broadcast.missing().empty());
+	// Each segment once, however many replays share it.
+	CHECK(tapeloop::segmentLookups() - start == 3);
+
+	SECTION("a segment one of them has")
+	{
+		REQUIRE(fs::remove(broadcast.data / "b-000001.tpls"));
+		CHECK(broadcast.missing() == std::vector<uint64_t>{3});
+	}
+	SECTION("a segment two of them have")
+	{
+		REQUIRE(fs::remove(broadcast.data / "a-000002.tpls"));
+		CHECK(broadcast.missing() == std::vector<uint64_t>{2, 3});
+	}
+	SECTION("a folder in place of a segment")
+	{
+		REQUIRE(fs::remove(broadcast.data / "a-000002.tpls"));
+		fs::create_directory(broadcast.data / "a-000002.tpls");
+		CHECK(broadcast.missing() == std::vector<uint64_t>{2, 3});
+	}
+	SECTION("the whole broadcast")
+	{
+		fs::remove_all(broadcast.folder);
+		CHECK(broadcast.missing() == std::vector<uint64_t>{1, 2, 3});
+	}
+	SECTION("a manifest alone")
+	{
+		REQUIRE(fs::remove(broadcast.folder / "one.tplp"));
+		CHECK(broadcast.missing().empty());
+	}
+}
+
+TEST_CASE("no replay is called lost while the folder of every broadcast is gone")
+{
+	const Broadcast broadcast;
+	// As when its drive is unplugged.
+	const fs::path away = broadcast.dir.path() / "away";
+	fs::rename(broadcast.base, away);
+	CHECK(broadcast.missing().empty());
+	fs::rename(away, broadcast.base);
+	CHECK(broadcast.missing().empty());
+	fs::remove_all(broadcast.folder);
+	CHECK(broadcast.missing().size() == 3);
+}
+
+TEST_CASE("a replay is not called lost for a segment that cannot be looked at")
+{
+	const Broadcast broadcast;
+	SECTION("the lookup fails")
+	{
+		requireLinks(broadcast.dir.path());
+		const fs::path segment = broadcast.data / "a-000001.tpls";
+		REQUIRE(fs::remove(segment));
+		fs::create_symlink(segment.filename(), segment);
+		CHECK(broadcast.missing().empty());
+	}
+#ifndef _WIN32
+	SECTION("access is refused")
+	{
+		if (::geteuid() == 0) {
+			SKIP("root reads every folder");
+		}
+		const FolderPermissions permissions(broadcast.data, fs::perms::none);
+		CHECK(broadcast.missing().empty());
+	}
+#endif
+}
+
+TEST_CASE("a self-contained replay has no segments to look for")
+{
+	tapeloop::ReplayIndex index;
+	index.sources.emplace_back();
+	index.sources.back().key = "a";
+	index.sources.back().gops.push_back({});
+	index.sources.back().gops.back().segment = tapeloop::kOwnFile;
+	CHECK(tapeloop::segmentNamesOf(index).empty());
+	index.sources.back().gops.back().segment = 7;
+	CHECK(tapeloop::segmentNamesOf(index) == std::vector<std::string>{"a-000007.tpls"});
+}
+
 TEST_CASE("only the refusal to open the recording folder leaves it unflushed")
 {
 	TempDirectory dir;

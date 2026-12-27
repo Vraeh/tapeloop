@@ -279,6 +279,14 @@ and it plays only what the buffers still hold of it. The capture being written, 
 newest one and the one of the replay that plays are never dropped, and while the disk
 stalls each can keep as much as the buffers do.
 
+Footage can be deleted while OBS runs. Once a capture is written, and when a replay is
+picked, the store looks for the segments of the stored replays of that broadcast folder,
+on the thread that writes. The library keeps their names, so no manifest is read for it.
+A replay that misses one becomes damaged, as a scan would find it, once the buffers hold
+none of it and the player has let go of it. A segment counts as there while the folder of
+every broadcast is not, as when its drive is gone, and when the lookup fails for any
+reason but the file not being there.
+
 ### Reading back
 
 The player sees a replay's source as a GopSource: the frames' times are known without

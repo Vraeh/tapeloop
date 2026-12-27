@@ -42,6 +42,10 @@ struct Replay {
 	// Known once it is stored.
 	std::filesystem::path manifest;
 	std::vector<ReplaySource> sources;
+	// Once it is stored, as segmentNamesOf() gives them, and whether one was found missing
+	// since.
+	std::vector<std::string> segments;
+	bool missesSegment = false;
 	// For a replay captured since OBS started, its frames, and once stored where its GOPs
 	// are, until the buffers let go of it. Null then and for one found on disk: the store
 	// reads it to play it.
@@ -100,6 +104,16 @@ public:
 	// Its files take the manifest and index unless the store has set them already.
 	bool stored(uint64_t id, std::filesystem::path manifest, ReplayIndex index);
 	bool notSaved(uint64_t id, std::string error);
+	// The segments of the stored replays of a broadcast folder, but for the replays known to
+	// miss one and those that have none.
+	std::vector<ReplaySegments> segmentsIn(const std::filesystem::path &folder) const;
+	// Notes that a segment of a stored replay is gone. False when the replay is not stored
+	// or that was known. The replay stays as it is until damageMissing().
+	bool missesSegment(uint64_t id) noexcept;
+	// Has the replays that miss a segment become damaged, as a scan would find them, but for
+	// the one playing and those the buffers still hold, which can play. After
+	// releaseExpired(), which tells the latter. Returns how many it damaged.
+	size_t damageMissing(uint64_t playing) noexcept;
 	bool remove(uint64_t id);
 	void clear();
 	// Lets go of what a stored or unsaved replay keeps for playing from the buffers once

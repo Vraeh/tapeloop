@@ -1348,10 +1348,12 @@ void TapeloopDock::updateReplays()
 		shownReplayTips_ = std::move(tips);
 	}
 	// The replay that goes on air next is the one selected, and the one a tag goes on,
-	// which has to be in sight.
+	// which has to be in sight. One that became damaged since it was picked is still the one
+	// to show next, but the view would leave whatever row it had selected.
 	const auto shown = current == 0 ? shownReplays_.end()
 					: std::find(shownReplays_.begin(), shownReplays_.end(), current);
-	const bool listed = shown != shownReplays_.end();
+	const bool listed = shown != shownReplays_.end() &&
+			    replays_->item(static_cast<int>(shown - shownReplays_.begin()))->flags() != Qt::NoItemFlags;
 	const QSignalBlocker block(replays_);
 	// Cleared through the view rather than with setCurrentRow(-1), so that the view keeps
 	// no current row when it gains focus instead of making its first row current, which
