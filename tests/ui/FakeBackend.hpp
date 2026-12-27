@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -62,6 +63,7 @@ public:
 	std::string introUnplayable;
 	std::string outroUnplayable;
 	std::vector<std::string> logged;
+	std::function<void()> onSettings;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
 	{
@@ -119,6 +121,9 @@ public:
 	{
 		current = settings;
 		++settingsChanges;
+		if (onSettings) {
+			onSettings();
+		}
 	}
 
 	uint64_t collectionsOpened() const override { return collections; }

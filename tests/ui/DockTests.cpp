@@ -25,6 +25,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFocusEvent>
@@ -34,6 +35,7 @@
 #include <QListWidget>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
@@ -168,6 +170,35 @@ private:
 		}
 	}
 };
+
+bool currentInView(const QTableWidget &table)
+{
+	const QRect row = table.visualRect(table.currentIndex());
+	return row.isValid() && row.top() >= 0 && row.bottom() < table.viewport()->height();
+}
+
+// A machine that stalls between two clicks must not make them two single ones.
+[[nodiscard]] auto slowDoubleClicks()
+{
+	const int interval = QApplication::doubleClickInterval();
+	QApplication::setDoubleClickInterval(2000);
+	return qScopeGuard([interval] { QApplication::setDoubleClickInterval(interval); });
+}
+
+// Makes the dock taller until the end of the list cuts a row in half. The note of the row before
+// it then hides that one.
+void cutLastRow(TapeloopDock &dock, const QTableWidget &table)
+{
+	const int rowHeight = table.rowHeight(0);
+	const auto isCut = [&] {
+		return table.viewport()->height() % rowHeight == rowHeight / 2;
+	};
+	for (int i = 0; i < 2 * rowHeight && !isCut(); ++i) {
+		dock.resize(dock.width(), dock.height() + 1);
+		QApplication::processEvents();
+	}
+	REQUIRE(isCut());
+}
 
 template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 {
@@ -861,6 +892,7 @@ TEST_CASE("the source list stays where the user scrolled it")
 		REQUIRE(table->currentRow() == 0);
 		dock.resize(380, 1290);
 		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, box);
+		QTest::qWait(QApplication::doubleClickInterval() + 100);
 		CHECK(table->verticalScrollBar()->value() == 5);
 	}
 	SECTION("when the current source goes away")
@@ -878,6 +910,100 @@ TEST_CASE("the source list stays where the user scrolled it")
 		CHECK(table->currentRow() == -1);
 		CHECK(table->verticalScrollBar()->value() == 0);
 	}
+	SECTION("when its height changes with the current source further down")
+	{
+		table->setCurrentCell(29, 0);
+		table->verticalScrollBar()->setValue(0);
+		dock.resize(380, 1290);
+		QApplication::processEvents();
+		CHECK(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+	}
+	SECTION("when another line of the dock appears under the last source in view")
+	{
+		const int last = table->rowAt(height) - 1;
+		REQUIRE(last > 0);
+		table->setCurrentCell(last, 0);
+		REQUIRE(table->verticalScrollBar()->value() == 0);
+		backend.needed = 2 * backend.budget;
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+	}
+	SECTION("when sources come, go or change their name")
+	{
+		// As a click on its status leaves it.
+		table->setCurrentCell(2, 2);
+		REQUIRE(table->currentColumn() == 1);
+		table->verticalScrollBar()->setValue(8);
+		backend.shown[20].name = "Another";
+		dock.refresh();
+		CHECK(table->verticalScrollBar()->value() == 8);
+		CHECK(table->currentColumn() == 1);
+		backend.shown.insert(backend.shown.begin(), {"first", "First", false, SourceState::Stopped, 0s, 0});
+		dock.refresh();
+		CHECK(table->currentRow() == 3);
+		CHECK(table->verticalScrollBar()->value() == 8);
+		backend.shown.erase(backend.shown.begin(), backend.shown.begin() + 2);
+		dock.refresh();
+		CHECK(table->currentRow() == 1);
+		CHECK(table->verticalScrollBar()->value() == 8);
+		// The arrow keys still scroll it.
+		table->setCurrentCell(28, 0);
+		CHECK(currentInView(*table));
+	}
+}
+
+TEST_CASE("the current source stays in view when the dock or its sources change")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const int last = table->rowAt(table->viewport()->height()) - 1;
+	REQUIRE(last > 0);
+	table->setCurrentCell(last, 0);
+	REQUIRE(table->verticalScrollBar()->value() == 0);
+
+	SECTION("a shorter dock")
+	{
+		dock.resize(380, 1300 - 2 * table->rowHeight(0));
+	}
+	SECTION("a dock made shorter by its edge")
+	{
+		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, QPoint(1, 1));
+		dock.resize(380, 1300 - 2 * table->rowHeight(0));
+		QApplication::processEvents();
+		CHECK(table->verticalScrollBar()->value() == 0);
+		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, QPoint(1, 1));
+		QTest::qWait(2 * QApplication::doubleClickInterval() + 100);
+	}
+	SECTION("a longer note")
+	{
+		DockSource &source = backend.shown[static_cast<size_t>(last)];
+		source.encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		QApplication::processEvents();
+		const int height = table->viewport()->height();
+		source.budgetLimited = true;
+		source.lowVideoMemory = true;
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(table->viewport()->height() < height);
+	}
+	SECTION("a source before it")
+	{
+		backend.shown.insert(backend.shown.begin(), {"first", "First", false, SourceState::Stopped, 0s, 0});
+		dock.refresh();
+		CHECK(table->currentRow() == last + 1);
+	}
+	QApplication::processEvents();
+	CHECK(table->verticalScrollBar()->value() > 0);
+	CHECK(currentInView(*table));
 }
 
 TEST_CASE("a source clicked low in the list stays in view beside its note")
@@ -901,6 +1027,7 @@ TEST_CASE("a source clicked low in the list stays in view beside its note")
 	const int height = table->viewport()->height();
 	REQUIRE(height % rowHeight == rowHeight / 2);
 	const int cut = table->rowAt(height - 1);
+	const auto slow = slowDoubleClicks();
 
 	for (const int row : {cut - 1, cut}) {
 		CAPTURE(row);
@@ -918,10 +1045,220 @@ TEST_CASE("a source clicked low in the list stays in view beside its note")
 		CHECK(table->verticalScrollBar()->value() == 0);
 
 		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, at);
-		const QRect after = table->visualItemRect(table->item(row, 2));
-		CHECK(after.top() >= 0);
-		CHECK(after.bottom() < table->viewport()->height());
+		CHECK(table->verticalScrollBar()->value() == 0);
+		CHECK(QTest::qWaitFor([&] { return currentInView(*table); }));
 	}
+}
+
+TEST_CASE("a click in the source list leaves it still for a second one")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const int rowHeight = table->rowHeight(0);
+	const int wait = QApplication::doubleClickInterval() + 100;
+	const auto atStatus = [&](int row) {
+		return table->viewport()->mapTo(&dock,
+						table->visualItemRect(table->item(row, 2)).topLeft() + QPoint(5, 2));
+	};
+
+	cutLastRow(dock, *table);
+	const int height = table->viewport()->height();
+	const int cut = height / rowHeight;
+	const int last = cut - 1;
+
+	SECTION("a double click on a source whose note takes its place")
+	{
+		const auto slow = slowDoubleClicks();
+		backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		const QPoint at = atStatus(last);
+
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, at);
+		REQUIRE(table->viewport()->height() < height);
+		REQUIRE_FALSE(currentInView(*table));
+		QTest::keyClick(dock.windowHandle(), Qt::Key_F13);
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, at);
+		CHECK(table->currentRow() == last);
+		CHECK(table->verticalScrollBar()->value() == 0);
+		CHECK(QTest::qWaitFor([&] { return currentInView(*table); }));
+		CHECK(table->currentRow() == last);
+	}
+	SECTION("a double click on a checkbox that brings the note")
+	{
+		const auto slow = slowDoubleClicks();
+		backend.current.sources[backend.shown[static_cast<size_t>(last)].uuid].selected = false;
+		dock.refresh();
+		table->setCurrentCell(last, 0);
+		QStyleOptionViewItem option;
+		option.initFrom(table);
+		option.rect = table->visualItemRect(table->item(last, 0));
+		option.features = QStyleOptionViewItem::HasCheckIndicator;
+		const QRect box = table->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator, &option, table);
+		const QPoint at = table->viewport()->mapTo(&dock, QPoint(box.center().x(), box.top() + 1));
+		backend.onSettings = [&] {
+			backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+		};
+
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, at);
+		REQUIRE(backend.settingsChanges == 1);
+		REQUIRE(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, at);
+		CHECK(table->currentRow() == last);
+		for (int row = 0; row < table->rowCount(); ++row) {
+			CAPTURE(row);
+			const std::string &uuid = backend.shown[static_cast<size_t>(row)].uuid;
+			CHECK((row == last || backend.current.sources[uuid].selected));
+		}
+		CHECK(QTest::qWaitFor([&] { return currentInView(*table); }));
+	}
+	SECTION("a note that comes with a refresh between the clicks")
+	{
+		const auto slow = slowDoubleClicks();
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, atStatus(last));
+		backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		REQUIRE(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+		CHECK(QTest::qWaitFor([&] { return currentInView(*table); }));
+	}
+	SECTION("a key that moves to a source with a note")
+	{
+		const auto slow = slowDoubleClicks();
+		backend.shown[static_cast<size_t>(cut)].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, atStatus(last));
+		REQUIRE(table->viewport()->height() == height);
+		QTest::keyClick(dock.windowHandle(), Qt::Key_Down);
+		REQUIRE(table->currentRow() == cut);
+		REQUIRE(table->viewport()->height() < height);
+		CHECK(currentInView(*table));
+	}
+	SECTION("a long press")
+	{
+		backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		const int interval = QApplication::doubleClickInterval();
+		QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, atStatus(last));
+		QTest::qWait(interval * 3 / 2);
+		CHECK(table->verticalScrollBar()->value() == 0);
+		QElapsedTimer released;
+		released.start();
+		QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, atStatus(last));
+		CHECK(QTest::qWaitFor([&] { return currentInView(*table); }));
+		// A timer of Qt may be early by a twentieth.
+		CHECK(released.elapsed() >= interval * 9 / 10);
+	}
+	SECTION("a click on a source that is cut and has no note")
+	{
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, atStatus(cut));
+		QTest::qWait(wait);
+		CHECK(table->currentRow() == cut);
+		CHECK(table->verticalScrollBar()->value() == 0);
+	}
+	SECTION("a user who scrolls right after the click")
+	{
+		backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+		dock.refresh();
+		QTest::mouseClick(dock.windowHandle(), Qt::LeftButton, {}, atStatus(last));
+		REQUIRE(child<QLabel>(dock, "sourceNote")->isVisible());
+		table->verticalScrollBar()->setValue(last + 2);
+		QTest::qWait(wait);
+		CHECK(table->verticalScrollBar()->value() == last + 2);
+	}
+}
+
+TEST_CASE("a line of the dock leaves the list still at any height of the dock")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+
+	// The list and the replays share the pixels of the dock between them.
+	for (int i = 0; i < 2 * table->rowHeight(0); ++i) {
+		CAPTURE(i);
+		dock.resize(380, dock.height() + 1);
+		QApplication::processEvents();
+		const int height = table->viewport()->height();
+		table->setCurrentCell(height / table->rowHeight(0) - 1, 0);
+		table->verticalScrollBar()->setValue(0);
+		REQUIRE(currentInView(*table));
+		backend.needed = 2 * backend.budget;
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(table->viewport()->height() < height);
+		CHECK(table->verticalScrollBar()->value() == 0);
+		backend.needed = 0;
+		dock.refresh();
+		QApplication::processEvents();
+	}
+}
+
+TEST_CASE("a source dropped after the list scrolled is in view")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const int from = GENERATE(0, 29);
+	CAPTURE(from);
+	table->setCurrentCell(from, 0);
+	table->verticalScrollBar()->setValue(8);
+	REQUIRE_FALSE(currentInView(*table));
+	const int last = table->rowAt(table->viewport()->height()) - 1;
+	REQUIRE(last > 8);
+
+	const std::unique_ptr<QMimeData> data(table->model()->mimeData({table->model()->index(from, 0)}));
+	QDropEvent event(QPointF(5, table->rowViewportPosition(last) + table->rowHeight(last) - 2), Qt::MoveAction,
+			 data.get(), Qt::LeftButton, Qt::NoModifier);
+	(table->*TableDrop::handler)(&event);
+	CHECK(backend.moves.size() == 1);
+	CHECK(table->currentRow() == (from < last ? last : last + 1));
+	CHECK(currentInView(*table));
+}
+
+TEST_CASE("a source dragged and put nowhere stays in view beside its note")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 30);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 1300);
+	dock.show();
+	QApplication::processEvents();
+	auto *table = child<QTableWidget>(dock, "sources");
+	cutLastRow(dock, *table);
+	const int last = table->rowAt(table->viewport()->height() - 1) - 1;
+	REQUIRE(last > 0);
+	backend.shown[static_cast<size_t>(last)].encoderPath = tapeloop::EncoderPath::Software;
+	dock.refresh();
+	const QPoint at =
+		table->viewport()->mapTo(&dock, table->visualItemRect(table->item(last, 2)).topLeft() + QPoint(5, 5));
+
+	QTest::mousePress(dock.windowHandle(), Qt::LeftButton, {}, at);
+	REQUIRE(table->currentRow() == last);
+	REQUIRE_FALSE(currentInView(*table));
+	// Offscreen a drag ends as soon as it starts. Escape ends one that runs a loop.
+	QTimer::singleShot(50, &dock, [&dock] { QTest::keyClick(dock.windowHandle(), Qt::Key_Escape); });
+	QTest::mouseMove(dock.windowHandle(), at + QPoint(0, 5));
+	// As a drag that went past the edge of the list and came back.
+	table->verticalScrollBar()->setValue(1);
+	table->verticalScrollBar()->setValue(0);
+	QTest::mouseMove(dock.windowHandle(), at + QPoint(0, 40));
+	CHECK(currentInView(*table));
+	CHECK(backend.moves.empty());
+	QTest::mouseRelease(dock.windowHandle(), Qt::LeftButton, {}, at);
 }
 
 TEST_CASE("the note of a source never widens the dock")

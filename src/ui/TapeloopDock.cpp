@@ -11,6 +11,7 @@
 #include "ui/SourceSettingsDialog.hpp"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
@@ -30,6 +31,8 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
@@ -207,6 +210,12 @@ public:
 	}
 };
 
+bool currentRowInView(const QTableWidget &table, int height)
+{
+	const QRect row = table.visualRect(table.currentIndex());
+	return row.isValid() && row.top() >= 0 && row.bottom() < height;
+}
+
 // A row dragged onto another takes its place. The table only asks for the move: Qt's own
 // would move the items and leave the order of the replay behind, so the rows come back
 // from the backend instead.
@@ -221,9 +230,38 @@ public:
 		setDragDropOverwriteMode(false);
 		setDefaultDropAction(Qt::MoveAction);
 		setDropIndicatorShown(true);
+		stillTimer_.setSingleShot(true);
+		connect(&stillTimer_, &QTimer::timeout, this, [this] {
+			if (inUse()) {
+				holdStill();
+			} else {
+				makeUpForResize();
+			}
+		});
+		parent->installEventFilter(this);
+	}
+
+	// The note under the list makes room for itself out of the list, which would leave the
+	// row it belongs to out of view. The list keeps a row in view that was, for the note and
+	// for a dock of another size only: any other line that comes or goes would move another
+	// source under the pointer. `change` has to resize the list before it returns.
+	void changeNote(const std::function<void()> &change)
+	{
+		const QScopedValueRollback changing(noteChanging_, true);
+		change();
 	}
 
 protected:
+	// The layout has resized the list by now. Its own resizes would not do to keep the size:
+	// it gets none for a pixel that goes to the replays.
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if (watched == parentWidget() && event->type() == QEvent::Resize) {
+			dockSize_ = parentWidget()->size();
+		}
+		return QTableWidget::eventFilter(watched, event);
+	}
+
 	// In InternalMove mode Qt refuses a drag from anywhere else before it can drop.
 	void dropEvent(QDropEvent *event) override
 	{
@@ -244,43 +282,88 @@ protected:
 		if (from >= 0 && from != to) {
 			moved_(from, to);
 		}
+		// The list may have scrolled away from the row during the drag.
+		scrollTo(currentIndex());
 	}
 
-	// The note under the list makes room for itself out of the list, which would leave the
-	// row it belongs to out of view. A row that was out of view already is where the user
-	// scrolled away from it, and stays there. Not during a press, so that a row about to be
-	// dragged stays under the pointer.
 	void resizeEvent(QResizeEvent *event) override
 	{
+		const bool follows = noteChanging_ || parentWidget()->size() != dockSize_;
 		const QRect row = visualRect(currentIndex());
-		const bool inView = row.isValid() && row.top() >= 0 && row.bottom() < event->oldSize().height();
+		const int height = event->oldSize().height();
+		const bool whole = currentRowInView(*this, height);
+		const bool inPart = row.isValid() && row.bottom() >= 0 && row.top() < height;
 		QTableWidget::resizeEvent(event);
-		if (inView && QGuiApplication::mouseButtons() == Qt::NoButton) {
-			scrollTo(currentIndex());
+		if (!follows) {
+			return;
+		}
+		if (!inUse()) {
+			if (whole) {
+				scrollTo(currentIndex());
+			}
+		} else if (inPart) {
+			// The row pressed may have been in view only in part.
+			scrollOwed_ = true;
+			holdStill();
 		}
 	}
 
-	void mousePressEvent(QMouseEvent *event) override
-	{
-		heightAtPress_ = viewport()->height();
-		QTableWidget::mousePressEvent(event);
-	}
-
-	// Makes up for a resize during the press. The row pressed may have been in view only in
-	// part.
+	// The note can come within the release, which toggles the boxes, or with a refresh soon
+	// after it.
 	void mouseReleaseEvent(QMouseEvent *event) override
 	{
+		holdStill();
 		QTableWidget::mouseReleaseEvent(event);
-		const QRect row = visualRect(currentIndex());
-		const bool wasInView = row.isValid() && row.bottom() >= 0 && row.top() < heightAtPress_;
-		if (wasInView && viewport()->height() != heightAtPress_) {
-			scrollTo(currentIndex());
+	}
+
+	// Once a key has moved to another source there is no second click to wait for. Other keys do
+	// not count: one may be held all along, as push to talk is.
+	void keyPressEvent(QKeyEvent *event) override
+	{
+		const int from = currentRow();
+		QTableWidget::keyPressEvent(event);
+		if (currentRow() != from) {
+			makeUpForResize();
 		}
+	}
+
+	// Returns once the drag is over. The list gets no release then.
+	void startDrag(Qt::DropActions actions) override
+	{
+		QTableWidget::startDrag(actions);
+		makeUpForResize();
+	}
+
+	// Whoever scrolls the list before it does so itself has the last word. In a drag it is Qt
+	// that scrolls, at the edges.
+	void scrollContentsBy(int dx, int dy) override
+	{
+		if (state() != DraggingState) {
+			scrollOwed_ = false;
+		}
+		QTableWidget::scrollContentsBy(dx, dy);
 	}
 
 private:
+	// The pointer may be about to drag the row under it, or to click it for the second time of
+	// a double click, so a resize does not scroll the list until later. Qt itself still scrolls
+	// to a cell pressed by its name or its box, a little later than a second click can come.
+	bool inUse() const { return stillTimer_.isActive() || QGuiApplication::mouseButtons() != Qt::NoButton; }
+
+	void holdStill() { stillTimer_.start(QApplication::doubleClickInterval()); }
+
+	void makeUpForResize()
+	{
+		if (std::exchange(scrollOwed_, false)) {
+			scrollTo(currentIndex());
+		}
+	}
+
 	std::function<void(int from, int to)> moved_;
-	int heightAtPress_ = 0;
+	QTimer stillTimer_;
+	QSize dockSize_;
+	bool noteChanging_ = false;
+	bool scrollOwed_ = false;
 };
 
 // A wheel turned over the dock does not change a setting that lacks the focus, nor give it
@@ -1090,6 +1173,11 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 	const std::string current = currentRow >= 0 && static_cast<size_t>(currentRow) < shownUuids_.size()
 					    ? shownUuids_[static_cast<size_t>(currentRow)]
 					    : std::string();
+	const int column = std::max(sources_->currentColumn(), kSourceColumn);
+	// A current row that is out of view is where the user scrolled away from it.
+	const bool inView = currentRowInView(*sources_, sources_->viewport()->height());
+	sources_->setAutoScroll(false);
+	const auto autoScroll = qScopeGuard([this] { sources_->setAutoScroll(true); });
 
 	sources_->setRowCount(static_cast<int>(sources.size()));
 	int restored = -1;
@@ -1121,7 +1209,10 @@ void TapeloopDock::rebuildSources(const std::vector<DockSource> &sources)
 
 	// The current row follows its source, not its position.
 	if (restored >= 0) {
-		sources_->setCurrentCell(restored, kSourceColumn);
+		sources_->setCurrentCell(restored, column);
+		if (inView) {
+			sources_->scrollTo(sources_->currentIndex());
+		}
 	} else {
 		sources_->setCurrentCell(-1, -1);
 	}
@@ -1210,10 +1301,14 @@ void TapeloopDock::updateSourceNote()
 {
 	const QTableWidgetItem *status = sources_->item(sources_->currentRow(), kStatusColumn);
 	const QString note = status ? status->toolTip() : QString();
-	if (sourceNote_->text() != note) {
-		sourceNote_->setText(note);
+	if (sourceNote_->text() == note) {
+		return;
 	}
-	sourceNote_->setVisible(!note.isEmpty());
+	static_cast<SourceTable *>(sources_)->changeNote([this, &note] {
+		sourceNote_->setText(note);
+		sourceNote_->setVisible(!note.isEmpty());
+		layout()->activate();
+	});
 }
 
 QString TapeloopDock::statusText(const DockSource &source) const
