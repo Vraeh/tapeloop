@@ -11,6 +11,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
+#include <libavutil/log.h>
 #include <libavutil/samplefmt.h>
 }
 
@@ -121,6 +122,9 @@ AudioEncodeStatus AacEncoder::open(const AudioFormat &format, Nanoseconds time) 
 	context_->bit_rate = replayAudioBitrateKbps(format.channels) * 1000;
 	// Asks for the AudioSpecificConfig in extradata.
 	context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+	// Keeps a line with the average quantizer at the end of every run off stderr. What FFmpeg
+	// has to say at warning or above still gets there.
+	context_->log_level_offset = AV_LOG_VERBOSE - AV_LOG_INFO;
 	int result = avcodec_open2(context_.get(), codec, nullptr);
 	if (result == AVERROR(EINVAL)) {
 		// The rate is all FFmpeg can have against the format.

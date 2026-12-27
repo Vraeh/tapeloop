@@ -15,6 +15,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 extern "C" {
+#include <libavutil/log.h>
 #include <libavutil/mem.h>
 }
 
@@ -23,6 +24,7 @@ extern "C" {
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -407,6 +409,35 @@ TEST_CASE("A sound over full scale is encoded without cutting its peaks")
 	CAPTURE(loudness, overtone);
 	CHECK(loudness > 0.8);
 	CHECK(overtone < 0.01 * loudness);
+}
+
+TEST_CASE("The AAC encoder prints only what goes wrong")
+{
+	// FFmpeg has one callback for the whole process and gives it no pointer of ours.
+	static int printed;
+	printed = 0;
+	av_log_set_callback([](void *, int level, const char *, va_list) noexcept {
+		// What FFmpeg's own callback goes by.
+		printed += level <= av_log_get_level();
+	});
+	const uint32_t layout = GENERATE(1u, 2u, 6u, 8u);
+	CAPTURE(layout);
+	{
+		AacEncoder encoder;
+		encodeRun(encoder, {48000, layout, layout}, program(layout, 48000, 5000));
+		encodeRun(encoder, {48000, layout, layout}, program(layout, 48000, 5000));
+	}
+	CHECK(printed == 0);
+	{
+		AacEncoder encoder;
+		CollectedAudio audio;
+		REQUIRE(encoder.start({48000, 1, 1}, kStart) == AudioEncodeStatus::Ok);
+		const std::vector<float> plane(5000, std::numeric_limits<float>::quiet_NaN());
+		const std::array<const float *, 1> planes{plane.data()};
+		CHECK(encoder.encode(planes, 5000, audio) == AudioEncodeStatus::Failed);
+	}
+	CHECK(printed > 0);
+	av_log_set_callback(av_log_default_callback);
 }
 
 TEST_CASE("The AAC encoder reports that memory ran out")
