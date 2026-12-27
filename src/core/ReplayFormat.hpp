@@ -31,7 +31,7 @@ namespace tapeloop {
 
 inline constexpr size_t kReplayAlignment = 4096;
 inline constexpr uint16_t kReplayFormatMajor = 1;
-inline constexpr uint16_t kReplayFormatMinor = 0;
+inline constexpr uint16_t kReplayFormatMinor = 1;
 inline constexpr size_t kChunkHeaderSize = 32;
 // Where the tag slots and the index chunk of a manifest start.
 inline constexpr uint64_t kTagSlotA = 4096;
@@ -148,7 +148,15 @@ struct StoredGop {
 	uint32_t headerCrc = 0;
 	// Index into the source's runs.
 	uint32_t run = 0;
+	// The size of the chunk with its audio, without the padding, and the CRC of its header.
+	// Both are zero for a GOP without audio.
+	uint32_t audioSize = 0;
+	uint32_t audioHeaderCrc = 0;
 };
+
+// Where the chunk with the audio of a GOP starts, in the file that holds the GOP: right after
+// the chunk of the GOP and its padding.
+uint64_t audioOffsetOf(const StoredGop &gop) noexcept;
 
 struct StoredSource {
 	std::string key;
@@ -206,7 +214,7 @@ std::optional<IndexPlace> decodeManifestFooter(std::span<const uint8_t> footer, 
 // From the head, the index chunk at the place the footer gives, and the footer, which is
 // all a self-contained replay needs read for its index. Null for a file that is not a
 // complete and intact manifest or self-contained replay of this major version, or that
-// lists a byte of a file in two GOPs.
+// lists a byte of a file in two chunks.
 std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::span<const uint8_t> indexChunk,
 					  std::span<const uint8_t> footer, uint64_t fileSize);
 // The same, from the whole file.

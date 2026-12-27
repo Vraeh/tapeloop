@@ -116,7 +116,7 @@ A segment is a 4096-byte header followed by chunks.
 |---|---|---|
 | 0 | 8 | Magic: `54 50 4C 53 0D 0A 1A 0A` (`TPLS`, CR, LF, `0x1A`, LF) |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Alignment, 4096 |
 | 16 | 4 | Sequence of this segment |
 | 20 | 2 | Source key size in bytes |
@@ -148,7 +148,8 @@ Every chunk, in segments and in manifests, starts with this 32-byte header.
 | 28 | 4 | CRC-32C of bytes 0 to 27 of this header |
 
 The payload follows the header. A manifest records the header CRC of every GOP chunk
-it uses, so that a read can tell that the chunk at an offset is the one it meant.
+and AUD chunk it uses, so that a read can tell that the chunk at an offset is the one it
+meant.
 
 ### RUN chunk
 
@@ -268,7 +269,7 @@ the file.
 |---|---|---|
 | 0 | 8 | Magic: `54 50 4C 50 0D 0A 1A 0A` (`TPLP`, CR, LF, `0x1A`, LF) |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Header size, 64 |
 | 16 | 4 | Flags: bit 0 set when the GOPs are in segments, clear in a self-contained replay |
 | 20 | 4 | Alignment, 4096 |
@@ -332,7 +333,7 @@ Index head:
 | 8 | 4 | GOP count, over all sources |
 | 12 | 4 | Frame count, over all sources |
 | 16 | 4 | Blob size in bytes |
-| 20 | 4 | Zero |
+| 20 | 4 | Flags: bit 0 set when some GOP has audio; not read |
 | 24 | 8 | Start of the range the capture asked for |
 | 32 | 8 | End of that range |
 
@@ -381,7 +382,13 @@ GOP entry, 40 bytes:
 | 16 | 8 | Size of the GOP chunk: header and payload, without padding |
 | 24 | 4 | Header CRC of the GOP chunk, as at its offset 28 |
 | 28 | 4 | Run, an index into this source's runs |
-| 32 | 8 | Zero |
+| 32 | 4 | Size of the AUD chunk with its audio: header and payload, without padding. 0 when it has none |
+| 36 | 4 | Header CRC of that chunk, as at its offset 28 |
+
+The AUD chunk of a GOP starts at the first multiple of 4096 after the end of its GOP
+chunk, in the same file, so the entry does not give its offset. When its size is 0 its
+CRC means nothing. The entries say which GOPs have audio; the flag in the index head is
+only for a program that wants to know whether any has.
 
 The frame times are 8 bytes each: the time of every packet of every GOP of a source,
 in GOP order, then those of the next source. Replays have no B-frames, so decode order
@@ -396,7 +403,7 @@ of each of its runs in order, with nothing between them.
 |---|---|---|
 | 0 | 8 | Magic `TPLPTAIL` |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Zero |
 | 16 | 8 | Offset of the index chunk |
 | 24 | 8 | Size of the index chunk, header included |
@@ -428,8 +435,11 @@ entry may be `0xFFFFFFFF`, and in a self-contained replay every one must be.
 ## Versioning
 
 The major and minor versions are at bytes 8 and 10 of the segment header, the manifest
-header and the footer. This version writes 1.0.
+header and the footer. This version writes 1.1, with audio or without.
 
+- 1.0 had no audio. The bytes that 1.1 uses for it in the index were zero and not read,
+  and everything else is the same, so a replay of 1.0 reads as one without audio, and a
+  program that reads 1.0 plays one of 1.1 without its audio.
 - A manifest header or footer of another major version is refused, and the replay is
   listed as damaged.
 - The minor version is not checked. Tag records of an unknown type, which a newer
@@ -452,9 +462,10 @@ header and the footer. This version writes 1.0.
 | Tag slot payload | The tag records | Slot offset 16 |
 | Footer | Bytes 0 to 59 of the footer | Footer offset 60 |
 
-The GOP entries of the index hold the header CRC of each GOP chunk. Since that header
-holds the payload's CRC, a manifest names the exact chunk it uses, and a segment
-written again with other GOPs at the same offsets does not pass for the old one.
+The GOP entries of the index hold the header CRC of each GOP chunk and of its AUD chunk.
+Since that header holds the payload's CRC, a manifest names the exact chunk it uses, and
+a segment written again with other GOPs at the same offsets does not pass for the old
+one.
 
 Padding, the zero bytes after the segment header's strings and bytes 64 to 4095 of a
 manifest are not covered.
@@ -537,6 +548,9 @@ The header and the index:
   an offset that is a multiple of 4096, and a segment that agrees with the header
   flag; in a self-contained replay, its chunk lies between the tag slots and the
   index;
+- the AUD chunk of a GOP that has one has a size of at least 32 and ends before the
+  index in a self-contained replay, or at an offset that fits 64 bits in a segment;
+- no byte of a file belongs to two of the GOP and AUD chunks listed;
 - the packet counts of a source's GOPs add up to its frame count; its frame times
   strictly increase; `in` is not after `out`, and both lie within the frame times.
 
@@ -582,7 +596,8 @@ particular:
 - Do not trust a count to size an allocation; bound it by the bytes that hold it.
 - Treat each source key as untrusted text when building a segment path: make it a safe
   file name, so that it cannot reach outside `data`.
-- Refuse references that overlap, in the blob and between GOP chunks of one file.
+- Refuse references that overlap, in the blob and between the GOP and AUD chunks of one
+  file.
 - Check that times strictly increase, and do arithmetic on times so that it cannot
   overflow.
 - Refuse anything that is not a regular file, and do not block on a pipe.

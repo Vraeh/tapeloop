@@ -38,6 +38,9 @@ constexpr uint16_t kTagRecord = 1;
 // The manifest refers to segments for its GOPs; an exported replay that holds them
 // itself will clear it.
 constexpr uint32_t kFlagSegments = 1;
+// In the head of the index, for a tool that only wants to know whether there is any audio.
+// It is not read: the entries of the GOPs say which have it.
+constexpr uint32_t kIndexHasAudio = 1;
 // The configuration as the encoder gave it (Annex B for H.264 and HEVC).
 constexpr uint32_t kConfigAsGiven = 1;
 constexpr uint16_t kPacketKeyframe = 1;
@@ -264,14 +267,29 @@ bool startsAudioRun(const AudioPacketRecord &previous, const AudioPacketRecord &
 	return packet.preroll || !goesOn;
 }
 
-// Whether no byte of a file belongs to two of the GOPs the index lists. The writer
-// appends a GOP to its source's segments once and an export writes each GOP once, so
-// only a made-up index lists a chunk twice, which an export would copy each time. A
-// segment is known by the name ReplayWriter gives its file, since different keys can
+// Whether the chunk with the audio of a GOP ends at this offset of its file or before.
+bool audioEndsBy(const StoredGop &gop, uint64_t end)
+{
+	const uint64_t padding = (kReplayAlignment - gop.size % kReplayAlignment) % kReplayAlignment;
+	// Taken away one by one, since adding them up could wrap around.
+	uint64_t left = end;
+	for (const uint64_t size : {gop.offset, gop.size, padding, uint64_t{gop.audioSize}}) {
+		if (size > left) {
+			return false;
+		}
+		left -= size;
+	}
+	return true;
+}
+
+// Whether no byte of a file belongs to two of the chunks the index lists, be they of GOPs or
+// of their audio. The writer appends each chunk to its source's segments once and an export
+// writes each once, so only a made-up index lists one twice, which an export would copy each
+// time. A segment is known by the name ReplayWriter gives its file, since different keys can
 // make one name. That keeps the bytes of one named file from being listed twice. It
 // counts different names that open one file (letter case, Unicode forms, links) as
 // different files.
-bool gopsApart(const ReplayIndex &index)
+bool chunksApart(const ReplayIndex &index)
 {
 	// Sources whose segments have one name get one number.
 	std::vector<std::pair<std::string, uint32_t>> names;
@@ -298,11 +316,15 @@ bool gopsApart(const ReplayIndex &index)
 		uint64_t size = 0;
 	};
 	std::vector<Place> places;
-	places.reserve(gopCount);
+	places.reserve(2 * gopCount);
 	for (size_t s = 0; s < index.sources.size(); ++s) {
 		for (const StoredGop &gop : index.sources[s].gops) {
 			// The GOPs of a self-contained replay are all in its one file.
-			places.push_back({gop.segment == kOwnFile ? 0 : fileOf[s], gop.segment, gop.offset, gop.size});
+			const uint32_t gopFile = gop.segment == kOwnFile ? 0 : fileOf[s];
+			places.push_back({gopFile, gop.segment, gop.offset, gop.size});
+			if (gop.audioSize != 0) {
+				places.push_back({gopFile, gop.segment, audioOffsetOf(gop), gop.audioSize});
+			}
 		}
 	}
 	std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
@@ -627,6 +649,11 @@ std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart)
 	return GopKey{get32(head, 4), static_cast<int64_t>(get64(head, 16)), getTime(head, 24), get32(head, 0)};
 }
 
+uint64_t audioOffsetOf(const StoredGop &gop) noexcept
+{
+	return gop.offset + aligned(gop.size);
+}
+
 size_t firstFrameOf(const StoredSource &source, size_t gop) noexcept
 {
 	size_t frame = 0;
@@ -808,6 +835,7 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 	uint64_t gopCount = 0;
 	uint64_t frameCount = 0;
 	uint64_t blobSize = 0;
+	bool hasAudio = false;
 	for (const StoredSource &source : index.sources) {
 		if (source.key.size() > 0xFFFF || source.name.size() > 0xFFFF) {
 			throw std::length_error("source key or name too long");
@@ -819,6 +847,8 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 		for (const StoredRun &run : source.runs) {
 			blobSize += run.config ? run.config->size() : 0;
 		}
+		hasAudio = hasAudio || std::any_of(source.gops.begin(), source.gops.end(),
+						   [](const StoredGop &gop) { return gop.audioSize != 0; });
 	}
 	constexpr uint64_t kCountLimit = std::numeric_limits<uint32_t>::max();
 	if (index.sources.size() > kCountLimit || runCount > kCountLimit || gopCount > kCountLimit ||
@@ -841,6 +871,7 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 	put32(payload, 8, static_cast<uint32_t>(gopCount));
 	put32(payload, 12, static_cast<uint32_t>(frameCount));
 	put32(payload, 16, static_cast<uint32_t>(blobSize));
+	put32(payload, 20, hasAudio ? kIndexHasAudio : 0);
 	putTime(payload, 24, index.start);
 	putTime(payload, 32, index.end);
 	uint64_t run = 0;
@@ -887,6 +918,8 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 			put64(payload, at + 16, stored.size);
 			put32(payload, at + 24, stored.headerCrc);
 			put32(payload, at + 28, stored.run);
+			put32(payload, at + 32, stored.audioSize);
+			put32(payload, at + 36, stored.audioHeaderCrc);
 		}
 		for (const Nanoseconds time : source.frameTimes) {
 			putTime(payload, framesAt + 8 * frame++, time);
@@ -1070,6 +1103,14 @@ std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::sp
 				    stored.size > place->offset - stored.offset)) {
 				return std::nullopt;
 			}
+			stored.audioSize = get32(payload, at + 32);
+			if (stored.audioSize != 0) {
+				stored.audioHeaderCrc = get32(payload, at + 36);
+				const uint64_t end = own ? place->offset : std::numeric_limits<uint64_t>::max();
+				if (stored.audioSize < kChunkHeaderSize || !audioEndsBy(stored, end)) {
+					return std::nullopt;
+				}
+			}
 			packets += stored.packetCount;
 			source.gops.push_back(stored);
 		}
@@ -1094,7 +1135,8 @@ std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::sp
 		}
 		index.sources.push_back(std::move(source));
 	}
-	if (run != runCount || gop != gopCount || frame != frameCount || blobRead != blob.size() || !gopsApart(index)) {
+	if (run != runCount || gop != gopCount || frame != frameCount || blobRead != blob.size() ||
+	    !chunksApart(index)) {
 		return std::nullopt;
 	}
 	return index;
