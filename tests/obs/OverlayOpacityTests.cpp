@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/TempDirectory.hpp"
 #include "AllocationCounter.hpp"
 #include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
 
+#include "core/FileIo.hpp"
 #include "core/OverlayLayout.hpp"
 #include "obs/Composition.hpp"
 #include "obs/OverlayOpacity.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <graphics/matrix4.h>
 #include <obs.hpp>
 
 #include <algorithm>
@@ -20,6 +25,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <ostream>
@@ -41,6 +49,8 @@ using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -165,6 +175,8 @@ constexpr const char *kNoiseWithoutSrgbId = "tapeloop_test_noise_without_srgb";
 struct Noise {
 	gs_texture_t *texture = nullptr;
 	Size drawnInto;
+	int draws = 0;
+	bool blank = false;
 };
 
 void registerNoise()
@@ -208,10 +220,13 @@ void registerNoise()
 	};
 	info.video_render = [](void *data, gs_effect_t *) noexcept {
 		auto &noise = *static_cast<Noise *>(data);
+		++noise.draws;
 		gs_rect viewport = {};
 		gs_get_viewport(&viewport);
 		noise.drawnInto = {static_cast<uint32_t>(viewport.cx), static_cast<uint32_t>(viewport.cy)};
-		obs_source_draw(noise.texture, 0, 0, 0, 0, false);
+		if (!noise.blank) {
+			obs_source_draw(noise.texture, 0, 0, 0, 0, false);
+		}
 	};
 	obs_register_source(&info);
 	info.id = kNoiseWithoutSrgbId;
@@ -251,6 +266,63 @@ void registerIdleFilter()
 	obs_register_source(&info);
 }
 
+// Draws one source and then, if given, a second, with a blend that adds nothing to what is
+// there. The second shows only if the first leaves another blend behind.
+constexpr const char *kTwoDrawsId = "tapeloop_test_two_draws";
+
+struct TwoDraws {
+	obs_source_t *first = nullptr;
+	obs_source_t *second = nullptr;
+	bool matrixKept = false;
+	bool srgbKept = false;
+};
+
+void registerTwoDraws()
+{
+	obs_source_info info = {};
+	info.id = kTwoDrawsId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
+	info.get_name = [](void *) noexcept {
+		return "Tapeloop test two draws";
+	};
+	info.create = [](obs_data_t *, obs_source_t *) noexcept -> void * {
+		return new (std::nothrow) TwoDraws;
+	};
+	info.destroy = [](void *data) noexcept {
+		const std::unique_ptr<TwoDraws> draws(static_cast<TwoDraws *>(data));
+	};
+	info.get_width = [](void *) noexcept -> uint32_t {
+		return 64;
+	};
+	info.get_height = [](void *) noexcept -> uint32_t {
+		return 64;
+	};
+	info.video_render = [](void *data, gs_effect_t *) noexcept {
+		auto &draws = *static_cast<TwoDraws *>(data);
+		const bool linear = gs_set_linear_srgb(true);
+		const bool srgb = gs_framebuffer_srgb_enabled();
+		gs_matrix_push();
+		gs_matrix_translate3f(3.0f, 5.0f, 0.0f);
+		gs_blend_state_push();
+		gs_blend_function(GS_BLEND_ZERO, GS_BLEND_ONE);
+		matrix4 before = {};
+		matrix4 after = {};
+		gs_matrix_get(&before);
+		obs_source_video_render(draws.first);
+		gs_matrix_get(&after);
+		draws.matrixKept = std::memcmp(&before, &after, sizeof(matrix4)) == 0;
+		draws.srgbKept = gs_framebuffer_srgb_enabled() == srgb;
+		if (draws.second) {
+			obs_source_video_render(draws.second);
+		}
+		gs_blend_state_pop();
+		gs_matrix_pop();
+		gs_set_linear_srgb(linear);
+	};
+	obs_register_source(&info);
+}
+
 OverlaySettings overlaysOf(OverlayItem item)
 {
 	OverlaySettings overlays;
@@ -286,10 +358,25 @@ int difference(const std::vector<Rgba> &a, const std::vector<Rgba> &b)
 // At 99%, the darkest an overlay just below full opacity gets, and two roundings more.
 constexpr int kNearlyOpaque = 5;
 
+// How far a picture just below full opacity can be from the opaque one. Direct3D filters with
+// weights of 8 bits, and a sample on the edge between two of them can take either. OBS blends
+// scenes in linear light, where such a step beside a white pixel is up to 13 levels of a black
+// one. Overlays drawn 1/64 of a pixel away still fail.
+int nearlyOpaque()
+{
+	constexpr int kFilterStep = 13;
+	obs_enter_graphics();
+	const bool direct3D11 = gs_get_device_type() == GS_DEVICE_DIRECT3D_11;
+	obs_leave_graphics();
+	return direct3D11 ? kNearlyOpaque + kFilterStep : kNearlyOpaque;
+}
+
 // Draws a composition with this overlay just below full opacity and compares it with the
 // same overlay at full opacity, which OBS draws itself.
 void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
 {
+	const OBSSourceAutoRelease shown = obs_get_source_by_uuid(item.uuid.c_str());
+	const HoldingScene user{shown};
 	Composition composition(replay);
 	composition.setOverlays(overlaysOf(item));
 	composition.apply();
@@ -299,7 +386,7 @@ void checkPicture(obs_source_t *replay, Readback &canvas, OverlayItem item)
 	item.opacity = 99;
 	composition.setOverlays(overlaysOf(item));
 	composition.apply();
-	CHECK(difference(canvas.picture(composition.source()), opaque) <= kNearlyOpaque);
+	CHECK(difference(canvas.picture(composition.source()), opaque) <= nearlyOpaque());
 }
 
 void waitForNextFrame()
@@ -338,6 +425,48 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity scales its colour an
 	CHECK(allocations == 0);
 }
 
+TEST_CASE_METHOD(ObsFixture, "an overlay is drawn at its new opacity by the source that drew it before",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
+	const OBSSourceAutoRelease tone = obs_source_create(tapeloop::test::kToneId, "White", nullptr, nullptr);
+	REQUIRE(tone);
+	const HoldingScene user{tone};
+	OverlayItem item = centered(tone, 640, 360, OverlayFit::Stretch);
+	item.opacity = 50;
+	Composition composition(obs_scene_get_source(nothing));
+	composition.setOverlays(overlaysOf(item));
+	composition.apply();
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	CHECK(closeTo(canvas.draw(composition.source())[3], 128));
+	const auto drawer = [&] {
+		obs_source_t *source = nullptr;
+		obs_source_enum_active_sources(
+			composition.source(),
+			[](obs_source_t *, obs_source_t *child, void *param) {
+				*static_cast<obs_source_t **>(param) = child;
+			},
+			&source);
+		return source;
+	};
+	const OBSWeakSourceAutoRelease before = obs_source_get_weak_source(drawer());
+
+	// Only alpha: the scene blends its colours in linear light.
+	for (const auto &[opacity, expected] : {std::pair{20, 51}, std::pair{0, 0}, std::pair{80, 204}}) {
+		CAPTURE(opacity);
+		item.opacity = opacity;
+		// The graphics thread cannot start a frame before this one is drawn.
+		obs_enter_graphics();
+		composition.setOverlays(overlaysOf(item));
+		composition.apply();
+		const Rgba drawn = canvas.draw(composition.source());
+		obs_leave_graphics();
+		CHECK(closeTo(drawn[3], static_cast<uint8_t>(expected)));
+		CHECK(obs_weak_source_references_source(before, drawer()));
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity shows its target and lets go of it", "[obs][composition]")
 {
 	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
@@ -361,7 +490,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity shows its target and
 	CHECK_FALSE(obs_weak_source_expired(weakLogo));
 	translucent = nullptr;
 	obs_wait_for_destroy_queue();
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakLogo));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made for a key that is no UUID",
@@ -514,7 +643,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity ends on the pixel th
 		const std::vector<Rgba> opaque = draw(noise);
 		REQUIRE(difference(opaque, std::vector<Rgba>(opaque.size())) == 255);
 		waitForNextFrame();
-		CHECK(difference(draw(faded), opaque) <= kNearlyOpaque);
+		CHECK(difference(draw(faded), opaque) <= nearlyOpaque());
 		const uint32_t past = edge > 0.502f ? 1 : 0;
 		CHECK(drawnInto(noise) == Size{90 + past, 50 + past});
 	}
@@ -569,6 +698,7 @@ TEST_CASE_METHOD(ObsFixture,
 	SECTION("without sRGB")
 	{
 		const OBSSourceAutoRelease plain = obs_source_create(kNoiseWithoutSrgbId, "Plain", nullptr, nullptr);
+		const HoldingScene user{plain};
 		Composition composition(obs_scene_get_source(nothing));
 		item = centered(plain, 80, 80, OverlayFit::Inner);
 		item.opacity = 50;
@@ -586,6 +716,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity follows its box whil
 	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
 	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
 	REQUIRE(noise);
+	const HoldingScene user{noise};
 	Readback canvas(kCanvasWidth, kCanvasHeight);
 	Composition faded(obs_scene_get_source(nothing));
 	Composition opaque(obs_scene_get_source(nothing));
@@ -640,6 +771,7 @@ TEST_CASE_METHOD(ObsFixture, "the video memory of the overlays below full opacit
 	const OBSSceneAutoRelease nothing = obs_scene_create_private("Nothing");
 	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
 	REQUIRE(noise);
+	const HoldingScene user{noise};
 	Readback canvas(kCanvasWidth, kCanvasHeight);
 	const auto show = [&](Composition &composition, const OverlayItem &item) {
 		composition.setOverlays(overlaysOf(item));
@@ -673,4 +805,214 @@ TEST_CASE_METHOD(ObsFixture, "the video memory of the overlays below full opacit
 	onAir.reset();
 	obs_wait_for_destroy_queue();
 	CHECK(overlayTextureBytes() == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity leaves the graphics as it found them for the next one",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerTwoDraws();
+	const OBSSourceAutoRelease tone = obs_source_create(tapeloop::test::kToneId, "White", nullptr, nullptr);
+	const OBSSourceAutoRelease faded = createOverlayOpacity(tone, 50);
+	const OBSSourceAutoRelease both = obs_source_create_private(kTwoDrawsId, "Both", nullptr);
+	REQUIRE(faded);
+	auto *draws = static_cast<TwoDraws *>(obs_obj_get_data(both));
+	REQUIRE(draws);
+	draws->first = faded;
+	Readback screen;
+	const Rgba alone = screen.draw(both);
+	CHECK(alone[3] > 0);
+	CHECK(alone[3] < 255);
+	CHECK(draws->matrixKept);
+	CHECK(draws->srgbKept);
+
+	draws->second = tone;
+	// It is drawn into its texture once a frame.
+	waitForNextFrame();
+	CHECK(screen.draw(both) == alone);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is drawn turned and mirrored as its source is",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	const OBSSourceAutoRelease whole = createOverlayOpacity(noise, 100);
+	REQUIRE(whole);
+	float turn = 0;
+	vec2 scale = {};
+	SECTION("turned")
+	{
+		turn = 30;
+		vec2_set(&scale, 1.0f, 1.0f);
+	}
+	SECTION("mirrored from left to right")
+	{
+		vec2_set(&scale, -0.5f, 0.5f);
+	}
+	SECTION("mirrored from top to bottom")
+	{
+		vec2_set(&scale, 0.5f, -0.5f);
+	}
+	Readback canvas(kCanvasWidth, kCanvasHeight);
+	const auto drawn = [&](obs_source_t *source) {
+		const OBSSceneAutoRelease scene = obs_scene_create_private("Turned");
+		obs_sceneitem_t *item = obs_scene_add(scene, source);
+		vec2 middle = {};
+		vec2_set(&middle, 320.0f, 180.0f);
+		obs_sceneitem_set_pos(item, &middle);
+		obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+		obs_sceneitem_set_scale(item, &scale);
+		obs_sceneitem_set_rot(item, turn);
+		return canvas.picture(obs_scene_get_source(scene));
+	};
+	const std::vector<Rgba> expected = drawn(noise);
+	REQUIRE(difference(expected, std::vector<Rgba>(expected.size())) == 255);
+	CHECK(difference(drawn(whole), expected) <= nearlyOpaque());
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity draws its source once a frame", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	registerTwoDraws();
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	const OBSSourceAutoRelease faded = createOverlayOpacity(noise, 50);
+	REQUIRE(faded);
+	const OBSSourceAutoRelease both = obs_source_create_private(kTwoDrawsId, "Two views", nullptr);
+	auto &views = *static_cast<TwoDraws *>(obs_obj_get_data(both));
+	views.first = faded;
+	views.second = faded;
+	Readback canvas;
+	// On the graphics thread, as a tick between the two draws would make them two frames.
+	auto drawBoth = [&] {
+		canvas.draw(both);
+	};
+	obs_queue_task(
+		OBS_TASK_GRAPHICS, [](void *param) noexcept { (*static_cast<decltype(drawBoth) *>(param))(); },
+		&drawBoth, true);
+	CHECK(static_cast<Noise *>(obs_obj_get_data(noise))->draws == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity keeps nothing of the picture before", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	registerNoise();
+	const OBSSourceAutoRelease noise = obs_source_create(kNoiseId, "Noise", nullptr, nullptr);
+	const OBSSourceAutoRelease faded = createOverlayOpacity(noise, 50);
+	REQUIRE(faded);
+	Readback canvas;
+	REQUIRE(canvas.draw(faded)[3] != 0);
+	obs_enter_graphics();
+	static_cast<Noise *>(obs_obj_get_data(noise))->blank = true;
+	obs_leave_graphics();
+	waitForNextFrame();
+	CHECK(canvas.draw(faded) == Rgba{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is the parent of its source for OBS", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const OBSSourceAutoRelease faded = createOverlayOpacity(logo, 40);
+	REQUIRE(faded);
+	obs_source_t *found = nullptr;
+	obs_source_enum_active_sources(
+		faded,
+		[](obs_source_t *parent, obs_source_t *, void *param) {
+			*static_cast<obs_source_t **>(param) = parent;
+		},
+		&found);
+	CHECK(found == faded.Get());
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source was removed draws nothing",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSourceAutoRelease faded = createOverlayOpacity(logo, 50);
+	REQUIRE(faded);
+	Readback canvas;
+	REQUIRE(canvas.draw(faded)[3] != 0);
+	obs_source_remove(logo);
+	CHECK(canvas.draw(faded) == Rgba{});
+}
+
+TEST_CASE_METHOD(ObsFixture,
+		 "an overlay below full opacity is not made with an effect that does not compile or lacks a parameter",
+		 "[obs][composition]")
+{
+	const char *lacking = GENERATE("image", "opacity", "technique");
+	CAPTURE(lacking);
+	std::ifstream whole(TAPELOOP_OPACITY_EFFECT);
+	std::string text((std::istreambuf_iterator<char>(whole)), std::istreambuf_iterator<char>());
+	REQUIRE_FALSE(text.empty());
+	const std::string name(lacking);
+	for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
+		text.replace(at, name.size(), "other");
+	}
+	const tapeloop::test::TempDirectory folder;
+	const std::filesystem::path damaged = folder.path() / "damaged.effect";
+	std::ofstream(damaged) << text;
+
+	registerOverlayOpacity(tapeloop::utf8FromPath(damaged));
+	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const tapeloop::test::LogCounter said("The overlay opacity effect");
+	CHECK(createOverlayOpacity(logo, 50) == nullptr);
+	CHECK(said.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is drawn in the colour space its target is drawn in",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	// A source of an HDR picture, which it gives in the colour space it is asked for.
+	obs_source_info info = {};
+	info.id = "tapeloop_test_wide";
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
+	info.get_name = [](void *) noexcept {
+		return "Tapeloop test wide colours";
+	};
+	info.create = [](obs_data_t *, obs_source_t *source) noexcept -> void * {
+		return source;
+	};
+	info.destroy = [](void *) noexcept {
+	};
+	info.get_width = [](void *) noexcept -> uint32_t {
+		return 64;
+	};
+	info.get_height = [](void *) noexcept -> uint32_t {
+		return 36;
+	};
+	info.video_render = [](void *, gs_effect_t *) noexcept {
+	};
+	info.video_get_color_space = [](void *, size_t count, const gs_color_space *preferred) noexcept {
+		return count > 0 ? preferred[0] : GS_CS_SRGB;
+	};
+	obs_register_source(&info);
+	const OBSSourceAutoRelease wide = obs_source_create(info.id, "Wide", nullptr, nullptr);
+	const OBSSourceAutoRelease faded = createOverlayOpacity(wide, 50);
+	REQUIRE(faded);
+
+	// The bytes of a pixel of its texture, drawn on a canvas of that kind.
+	const auto drawnOn = [&](gs_color_format format, gs_color_space space) {
+		CHECK(obs_source_get_color_space(faded, 1, &space) == space);
+		// It is drawn into its texture once a frame.
+		waitForNextFrame();
+		obs_enter_graphics();
+		gs_texrender_t *target = gs_texrender_create(format, GS_ZS_NONE);
+		if (gs_texrender_begin_with_color_space(target, 64, 64, space)) {
+			obs_source_video_render(faded);
+			gs_texrender_end(target);
+		}
+		gs_texrender_destroy(target);
+		obs_leave_graphics();
+		return overlayTextureBytes() / (64 * 36);
+	};
+	CHECK(drawnOn(GS_RGBA, GS_CS_SRGB) == 4);
+	CHECK(drawnOn(GS_RGBA16F, GS_CS_709_EXTENDED) == 8);
+	CHECK(drawnOn(GS_RGBA, GS_CS_SRGB) == 4);
 }

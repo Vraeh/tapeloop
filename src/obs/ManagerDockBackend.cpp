@@ -20,7 +20,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -31,10 +30,9 @@ namespace {
 // again every second. The rest still play, after the ones listed.
 constexpr size_t kMaxMissingSources = 64;
 
-bool addVideoInput(void *param, obs_source_t *source) noexcept
+bool addCapturable(void *param, obs_source_t *source) noexcept
 {
-	if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT ||
-	    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0) {
+	if (!capturable(source)) {
 		return true;
 	}
 	try {
@@ -118,7 +116,7 @@ ui::SourceState stateOf(const SourceStatus &status)
 std::vector<ui::DockSource> ManagerDockBackend::sources() const
 {
 	std::vector<ui::DockSource> sources;
-	obs_enum_sources(addVideoInput, &sources);
+	obs_enum_sources(addCapturable, &sources);
 	for (ui::DockSource &source : sources) {
 		const SourceStatus status = manager_.status(source.uuid);
 		source.selected = status.selected;
@@ -401,13 +399,13 @@ std::vector<OverlayScene> ManagerDockBackend::scenes() const
 	return scenes_->scenes();
 }
 
-bool ManagerDockBackend::sceneHoldsReplay(const std::string &uuid) const
+bool ManagerDockBackend::sceneShowsReplay(const std::string &uuid) const
 {
 	const OBSSourceAutoRelease scene = sourceByUuid(uuid.c_str());
 	if (!scene || !obs_scene_from_source(scene) || obs_source_removed(scene)) {
 		return false;
 	}
-	return holdsReplayView(scene);
+	return showsReplayView(scene);
 }
 
 std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const
@@ -416,19 +414,22 @@ std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const
 	std::vector<OBSSource> found;
 	obs_enum_sources(keepSource, &found);
 	obs_enum_scenes(keepSource, &found);
+	const std::vector<obs_source_t *> candidates(found.begin(), found.end());
+	const std::vector<bool> kept = inUserScenes(candidates);
 	std::vector<ui::OverlaySource> sources;
-	for (obs_source_t *source : found) {
+	for (size_t index = 0; index < candidates.size(); ++index) {
+		obs_source_t *source = candidates[index];
 		const obs_source_type type = obs_source_get_type(source);
 		const char *uuid = obs_source_get_uuid(source);
 		const char *name = obs_source_get_name(source);
 		if ((type != OBS_SOURCE_TYPE_INPUT && type != OBS_SOURCE_TYPE_SCENE) || obs_source_is_group(source) ||
 		    obs_obj_is_private(source) || obs_source_removed(source) ||
-		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 ||
-		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name) {
+		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 || isReplayView(source) || !uuid ||
+		    !name || !kept[index]) {
 			continue;
 		}
 		sources.push_back({uuid, name, type == OBS_SOURCE_TYPE_SCENE, obs_source_get_width(source),
-				   obs_source_get_height(source)});
+				   obs_source_get_height(source), holdsReplayView(source)});
 	}
 	std::stable_sort(sources.begin(), sources.end(), [](const ui::OverlaySource &a, const ui::OverlaySource &b) {
 		return lessByName(a.name, b.name);

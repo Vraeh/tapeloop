@@ -23,7 +23,11 @@ namespace {
 constexpr const char *kTargetKey = "target";
 constexpr const char *kOpacityKey = "opacity";
 
-std::atomic<uint64_t> allTextureBytes{0};
+std::atomic<uint64_t> &allTextureBytes() noexcept
+{
+	static std::atomic<uint64_t> bytes{0};
+	return bytes;
+}
 
 // How the target lies in the texture along one side: at this scale, from this many pixels
 // in, which a negative offset puts before its first one.
@@ -37,7 +41,8 @@ struct OverlayOpacity {
 	obs_source_t *self = nullptr;
 	// Held, and set before the source can be drawn.
 	obs_source_t *target = nullptr;
-	float opacity = 1.0f;
+	// Set by the UI thread and read by draws.
+	std::atomic<float> opacity{1.0f};
 	// libobs keeps an effect loaded from a file until its graphics go.
 	gs_effect_t *effect = nullptr;
 	gs_eparam_t *image = nullptr;
@@ -51,6 +56,11 @@ struct OverlayOpacity {
 	uint64_t textureBytes = 0;
 };
 
+float shareOf(long long percent)
+{
+	return static_cast<float>(std::clamp<long long>(percent, 0, 100)) / 100.0f;
+}
+
 const char *name(void *) noexcept
 {
 	return "Tapeloop overlay opacity";
@@ -58,7 +68,7 @@ const char *name(void *) noexcept
 
 void setTextureBytes(OverlayOpacity &wrapper, uint64_t bytes)
 {
-	allTextureBytes += bytes - wrapper.textureBytes;
+	allTextureBytes() += bytes - wrapper.textureBytes;
 	wrapper.textureBytes = bytes;
 }
 
@@ -85,8 +95,7 @@ void *create(obs_data_t *settings, obs_source_t *source) noexcept
 		return nullptr;
 	}
 	wrapper->self = source;
-	wrapper->opacity =
-		static_cast<float>(std::clamp<long long>(obs_data_get_int(settings, kOpacityKey), 0, 100)) / 100.0f;
+	wrapper->opacity = shareOf(obs_data_get_int(settings, kOpacityKey));
 
 	obs_enter_graphics();
 	char *error = nullptr;
@@ -225,12 +234,14 @@ void render(void *data, gs_effect_t *) noexcept
 	// nothing is scaled here.
 	matrix4 transform = {};
 	gs_matrix_get(&transform);
+	// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): the vectors of libobs are unions.
 	const bool upright = transform.x.y == 0.0f && transform.y.x == 0.0f && transform.x.x > 0.0f &&
 			     transform.y.y > 0.0f;
 	if (upright && scalesAsDrawn(wrapper.target)) {
 		across = sideOf(cx, transform.x.x, transform.t.x);
 		down = sideOf(cy, transform.y.y, transform.t.y);
 	}
+	// NOLINTEND(cppcoreguidelines-pro-type-union-access)
 	if (across.pixels == 0 || down.pixels == 0) {
 		return;
 	}
@@ -262,6 +273,16 @@ void render(void *data, gs_effect_t *) noexcept
 	gs_matrix_pop();
 	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(srgb);
+}
+
+// Null for a source of any other type.
+OverlayOpacity *wrapperOf(obs_source_t *source)
+{
+	const char *id = source ? obs_source_get_unversioned_id(source) : nullptr;
+	if (!id || std::strcmp(id, kOverlayOpacityId) != 0) {
+		return nullptr;
+	}
+	return static_cast<OverlayOpacity *>(obs_obj_get_data(source));
 }
 
 void freeEffectPath(void *typeData) noexcept
@@ -310,19 +331,22 @@ obs_source_t *createOverlayOpacity(obs_source_t *target, int32_t opacity)
 	return source;
 }
 
+void setOverlayOpacity(obs_source_t *source, int32_t opacity) noexcept
+{
+	if (OverlayOpacity *wrapper = wrapperOf(source)) {
+		wrapper->opacity = shareOf(opacity);
+	}
+}
+
 obs_source_t *overlayTarget(obs_source_t *source)
 {
-	const char *id = source ? obs_source_get_unversioned_id(source) : nullptr;
-	if (!id || std::strcmp(id, kOverlayOpacityId) != 0) {
-		return source;
-	}
-	auto *wrapper = static_cast<OverlayOpacity *>(obs_obj_get_data(source));
+	const OverlayOpacity *wrapper = wrapperOf(source);
 	return wrapper ? wrapper->target : source;
 }
 
 uint64_t overlayTextureBytes() noexcept
 {
-	return allTextureBytes;
+	return allTextureBytes();
 }
 
 } // namespace tapeloop::obs

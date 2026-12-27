@@ -7,11 +7,15 @@
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 
+#include <obs.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace tapeloop::obs {
 namespace {
@@ -95,13 +99,78 @@ void freeName(void *typeData) noexcept
 
 void noteView(obs_source_t *, obs_source_t *child, void *param) noexcept
 {
-	const char *id = obs_source_get_unversioned_id(child);
-	if (id && std::strcmp(id, kReplayViewId) == 0) {
+	if (isReplayView(child)) {
 		*static_cast<bool *>(param) = true;
 	}
 }
 
+struct ViewSearch {
+	// Whether an item counts whatever shows of it, with its show and hide transitions.
+	bool hiddenToo = false;
+	bool found = false;
+	// Every source met that counts, looked through in turn. Kept until the end, so that none
+	// of them goes inside a scene's lock.
+	std::vector<OBSSource> sources;
+	std::unordered_set<obs_source_t *> met;
+};
+
+void meet(ViewSearch &search, obs_source_t *source)
+{
+	if (!source) {
+		return;
+	}
+	noteView(nullptr, source, &search.found);
+	if (!search.found && search.met.insert(source).second) {
+		search.sources.emplace_back(source);
+	}
+}
+
+bool lookAtItem(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	auto &search = *static_cast<ViewSearch *>(param);
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	try {
+		if (search.hiddenToo) {
+			meet(search, source);
+			meet(search, obs_sceneitem_get_transition(item, true));
+			meet(search, obs_sceneitem_get_transition(item, false));
+		} else if (obs_sceneitem_visible(item) && !obs_source_removed(source)) {
+			// The item of a removed source stays until the scene is next rendered.
+			meet(search, source);
+		}
+	} catch (...) {
+		return false;
+	}
+	return !search.found;
+}
+
+// Looks once in each scene that scenes and groups lead to: obs_source_enum_full_tree goes
+// through it again for each way to it, and to the end though a view was found.
+bool findView(obs_source_t *root, bool hiddenToo)
+{
+	ViewSearch search;
+	search.hiddenToo = hiddenToo;
+	if (root) {
+		search.sources.emplace_back(root);
+	}
+	for (size_t next = 0; next < search.sources.size() && !search.found; ++next) {
+		obs_source_t *source = search.sources[next];
+		if (obs_scene_t *inside = obs_group_or_scene_from_source(source)) {
+			obs_scene_enum_items(inside, lookAtItem, &search);
+		} else {
+			obs_source_enum_full_tree(source, noteView, &search.found);
+		}
+	}
+	return search.found;
+}
+
 } // namespace
+
+bool isReplayView(obs_source_t *source)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	return id && std::strcmp(id, kReplayViewId) == 0;
+}
 
 void registerReplayView(std::string displayName)
 {
@@ -156,11 +225,14 @@ void unsetViewedReplay(obs_source_t *replay)
 
 bool holdsReplayView(obs_source_t *scene)
 {
-	bool held = false;
-	if (scene) {
-		obs_source_enum_full_tree(scene, noteView, &held);
-	}
-	return held;
+	return findView(scene, true);
+}
+
+bool showsReplayView(obs_source_t *scene)
+{
+	// Not obs_source_enum_active_tree: a nested scene or group just hidden stays active until
+	// the audio of the scene it is in is mixed, which it is not while off air.
+	return findView(scene, false);
 }
 
 } // namespace tapeloop::obs

@@ -94,8 +94,7 @@ public:
 	// air.
 	void setSettings(const AirSettings &settings);
 	// Shown with the replay from the next time it goes on air. In the scene mode the scene
-	// the user chose goes on air in place of the replay with its overlays, as long as OBS
-	// has it.
+	// the user chose goes on air instead of both, if OBS has it by then.
 	void setOverlays(const OverlaySettings &overlays);
 	const OverlaySettings &overlays() const noexcept { return composition_.overlays(); }
 	// Brings the transitions, intro, outro and overlays up to date before a replay starts,
@@ -126,6 +125,9 @@ public:
 	// The name of the scene the scene mode asks for and OBS does not have at the time of
 	// the call, or its UUID when the name is not known; empty when there is none.
 	std::string missingScene() const;
+	// The name of that scene when OBS has it and no replay view shows in it, empty otherwise.
+	// Takes the scene's locks.
+	std::string sceneWithoutReplay() const;
 	// Whether the channel is empty or holds the composition.
 	bool channelFree() const;
 
@@ -301,6 +303,8 @@ private:
 	// tick's delay, or a look that finds nothing to do.
 	std::atomic<bool> armed_{false};
 	std::atomic<uint64_t> ticks_{0};
+	// Not relaxed, as the UI thread then reads what libobs wrote in the scene before it told.
+	std::atomic<bool> sceneRemoved_{false};
 	// The graphics thread only: what handOver() gives next.
 	std::unique_ptr<Task> seen_;
 

@@ -18,6 +18,8 @@ inline constexpr const char *kReplayViewId = "tapeloop_replay_view";
 
 void registerReplayView(std::string displayName);
 
+bool isReplayView(obs_source_t *source);
+
 // The replay source, of kReplaySourceId, the views draw while it is on air, which it is not
 // until told; null for none. The source must stay valid until it is replaced or unset. The
 // UI thread.
@@ -28,8 +30,12 @@ void setViewedReplayOnAir(obs_source_t *replay, bool onAir);
 // Unsets it if it is that source.
 void unsetViewedReplay(obs_source_t *replay);
 
-// Whether the scene holds a view anywhere in it, hidden or inside a nested scene or
-// group.
+// Whether the scene holds a view anywhere in it, hidden or nested ones too. Takes the locks
+// of the scenes it looks in, so none of OBS's locks may be held.
 bool holdsReplayView(obs_source_t *scene);
+
+// Whether one shows when the scene does, on air or not. An input counts with any view it
+// shows, since OBS does not tell what it hides. Takes the same locks.
+bool showsReplayView(obs_source_t *scene);
 
 } // namespace tapeloop::obs

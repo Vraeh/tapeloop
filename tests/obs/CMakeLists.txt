@@ -139,6 +139,7 @@ target_sources(
     GraphicsRace.hpp
     HeldStops.cpp
     HeldStops.hpp
+    HoldingScene.hpp
     HotkeyTests.cpp
     LogCounter.hpp
     ManagerTests.cpp
@@ -154,7 +155,9 @@ target_sources(
     PlayerTests.cpp
     ProfileHotkeyTests.cpp
     ReplaySourceTests.cpp
+    ReplayViewTests.cpp
     SequencePlayerTests.cpp
+    ShowingWatch.hpp
     SmokeTests.cpp
     TestEncoders.cpp
     TestEncoders.hpp

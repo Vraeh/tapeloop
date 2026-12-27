@@ -216,7 +216,7 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved, CanvasSiz
 struct SourceIdentity {
 	std::string uuid;
 	std::string name;
-	// Whether it can be captured, as the dock lists it: an input with video.
+	// An input with video other than a Tapeloop Replay View.
 	bool capturable = true;
 };
 

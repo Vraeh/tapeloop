@@ -512,3 +512,96 @@ TEST_CASE("the overlay preview edits the copy without a picture to show")
 	const CanvasPoint moves = shift(dialog, from, to);
 	checkFields(dialog, {1300 + moves.x, 250 + moves.y, 400, 200});
 }
+
+TEST_CASE("only the left button selects and drags in the overlay preview")
+{
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+	const std::optional<size_t> selected = dialog.editing().selected();
+	REQUIRE(selected != kLogo);
+
+	const QPoint over = at(dialog, 1500, 350);
+	QMouseEvent rightPress(QEvent::MouseButtonPress, over, preview->mapToGlobal(over), Qt::RightButton,
+			       Qt::RightButton, Qt::NoModifier);
+	QApplication::sendEvent(preview, &rightPress);
+	CHECK_FALSE(rightPress.isAccepted());
+	CHECK(dialog.editing().selected() == selected);
+	CHECK_FALSE(dialog.editing().dragging());
+
+	// Let go of in the middle of a drag with the left one, it does not end it.
+	mouse(*preview, QEvent::MouseButtonPress, over);
+	REQUIRE(dialog.editing().dragging());
+	QMouseEvent rightRelease(QEvent::MouseButtonRelease, over, preview->mapToGlobal(over), Qt::RightButton,
+				 Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(preview, &rightRelease);
+	CHECK(dialog.editing().dragging());
+	mouse(*preview, QEvent::MouseButtonRelease, over);
+	CHECK_FALSE(dialog.editing().dragging());
+}
+
+TEST_CASE("Shift pressed in the middle of a resize in the overlay preview keeps the proportions")
+{
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+	click(*preview, at(dialog, 1500, 350));
+
+	press(*preview, at(dialog, 1700, 450));
+	mouse(*preview, QEvent::MouseMove, at(dialog, 1600, 440), Qt::ControlModifier);
+	const OverlayBox stretched = boxOf(dialog, kLogo);
+	REQUIRE(stretched.width != 2 * stretched.height);
+	// Another key changes nothing, the arrows included.
+	key(preview, QEvent::KeyPress, Qt::Key_Left, Qt::ControlModifier);
+	QKeyEvent other(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+	QApplication::sendEvent(preview, &other);
+	CHECK_FALSE(other.isAccepted());
+	CHECK(boxOf(dialog, kLogo) == stretched);
+
+	key(preview, QEvent::KeyPress, Qt::Key_Shift, Qt::ControlModifier);
+	const OverlayBox kept = boxOf(dialog, kLogo);
+	CHECK(kept.width == 2 * kept.height);
+
+	// A key held down repeats its release on some systems.
+	QKeyEvent repeated(QEvent::KeyRelease, Qt::Key_Shift, Qt::ControlModifier, QString(), true);
+	QApplication::sendEvent(preview, &repeated);
+	CHECK(boxOf(dialog, kLogo) == kept);
+	key(preview, QEvent::KeyRelease, Qt::Key_A, Qt::ControlModifier);
+	CHECK(boxOf(dialog, kLogo) == kept);
+	key(preview, QEvent::KeyRelease, Qt::Key_Shift, Qt::ControlModifier);
+	CHECK(boxOf(dialog, kLogo) == stretched);
+	release(*preview, at(dialog, 1600, 440));
+}
+
+TEST_CASE("each arrow moves the overlay its own way, by one pixel or by ten with Shift")
+{
+	FakeBackend backend;
+	placeOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	OverlayPreview *preview = shownPreview(dialog);
+	click(*preview, at(dialog, 1500, 350));
+
+	const std::pair<int, CanvasPoint> arrows[] = {{Qt::Key_Left, {-1, 0}},
+						      {Qt::Key_Right, {1, 0}},
+						      {Qt::Key_Up, {0, -1}},
+						      {Qt::Key_Down, {0, 1}}};
+	OverlayBox expected = boxOf(dialog, kLogo);
+	for (const auto &[arrow, step] : arrows) {
+		CAPTURE(arrow);
+		key(preview, QEvent::KeyPress, arrow);
+		expected.left += step.x;
+		expected.top += step.y;
+		CHECK(boxOf(dialog, kLogo) == expected);
+		key(preview, QEvent::KeyPress, arrow, Qt::ShiftModifier);
+		expected.left += 10 * step.x;
+		expected.top += 10 * step.y;
+		CHECK(boxOf(dialog, kLogo) == expected);
+	}
+
+	QKeyEvent other(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier);
+	QApplication::sendEvent(preview, &other);
+	CHECK_FALSE(other.isAccepted());
+	CHECK(boxOf(dialog, kLogo) == expected);
+}

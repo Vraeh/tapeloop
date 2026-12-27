@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using tapeloop::boxOf;
@@ -18,7 +19,9 @@ using tapeloop::CanvasPoint;
 using tapeloop::CanvasSize;
 using tapeloop::DragOptions;
 using tapeloop::kMaxOverlayExtent;
+using tapeloop::kMaxOverlayNameBytes;
 using tapeloop::kMaxOverlays;
+using tapeloop::kOverlayUuidLength;
 using tapeloop::loadOverlays;
 using tapeloop::matchingPreset;
 using tapeloop::newOverlay;
@@ -784,6 +787,85 @@ TEST_CASE("loading keeps the first kMaxOverlays items")
 	CHECK(loaded.items.back().uuid == std::to_string(kMaxOverlays - 1));
 }
 
+TEST_CASE("a saved UUID longer than a UUID is left out")
+{
+	const std::string whole = "0f8fad5b-d9cb-469f-a165-70867728950e";
+	REQUIRE(whole.size() == kOverlayUuidLength);
+	SavedOverlays saved;
+	saved.mode = "scene";
+	saved.sceneUuid = whole;
+	saved.sceneName = "Scene";
+	saved.items.resize(2);
+	saved.items[0].uuid = whole;
+	saved.items[0].name = "Logo";
+	saved.items[1].uuid = whole + "0";
+	saved.items[1].name = "Score";
+
+	const OverlaySettings loaded = loadOverlays(saved, kHd);
+	CHECK(loaded.scene == OverlayScene{whole, "Scene"});
+	REQUIRE(loaded.items.size() == 2);
+	CHECK(loaded.items[0].uuid == whole);
+	CHECK(loaded.items[1].uuid.empty());
+	CHECK(loaded.items[1].name == "Score");
+
+	saved.sceneUuid += "0";
+	CHECK(loadOverlays(saved, kHd).scene == OverlayScene{"", "Scene"});
+}
+
+TEST_CASE("a saved name longer than can be typed in OBS is left out")
+{
+	// The most a line edit holds: 32767 characters of three bytes each.
+	std::string longest;
+	for (int index = 0; index < 32767; ++index) {
+		longest += "\xe3\x81\x82";
+	}
+	REQUIRE(longest.size() == kMaxOverlayNameBytes);
+	// Not UTF-8, as a damaged file can hold.
+	const std::string malformed(kMaxOverlayNameBytes, '\x80');
+
+	for (const std::string &name : {longest, malformed}) {
+		SavedOverlays saved;
+		saved.sceneUuid = "s";
+		saved.sceneName = name;
+		saved.items.resize(2);
+		saved.items[0].uuid = "a";
+		saved.items[0].name = name;
+		saved.items[1].uuid = "b";
+		saved.items[1].name = name + "2";
+
+		// Compared outside CHECK, which would print the names.
+		const OverlaySettings loaded = loadOverlays(saved, kHd);
+		const bool sceneWhole = loaded.scene.name == name;
+		CHECK(sceneWhole);
+		REQUIRE(loaded.items.size() == 2);
+		const bool itemWhole = loaded.items[0].name == name;
+		CHECK(itemWhole);
+		CHECK(loaded.items[1].uuid == "b");
+		CHECK(loaded.items[1].name.size() == 0);
+
+		saved.sceneName += "2";
+		const OverlaySettings longer = loadOverlays(saved, kHd);
+		CHECK(longer.scene.uuid == "s");
+		CHECK(longer.scene.name.size() == 0);
+	}
+}
+
+TEST_CASE("an overlay left with neither a UUID nor a name takes no place")
+{
+	SavedOverlays saved;
+	SavedOverlay nobody;
+	nobody.uuid = std::string(kOverlayUuidLength + 1, 'u');
+	nobody.name = std::string(kMaxOverlayNameBytes + 1, 'n');
+	saved.items.assign(3, nobody);
+	for (size_t index = 0; index < kMaxOverlays; ++index) {
+		saved.items.emplace_back().uuid = std::to_string(index);
+	}
+	const OverlaySettings loaded = loadOverlays(saved, kHd);
+	REQUIRE(loaded.items.size() == kMaxOverlays);
+	CHECK(loaded.items.front().uuid.size() == 1);
+	CHECK(loaded.items.back().uuid == std::to_string(kMaxOverlays - 1));
+}
+
 TEST_CASE("values saved at no valid canvas are taken as made at this one")
 {
 	SavedOverlays saved;
@@ -810,4 +892,270 @@ TEST_CASE("values saved at no valid canvas are taken as made at this one")
 	const OverlaySettings loaded = loadOverlays(saved, {0, 0});
 	CHECK(loaded.canvas == CanvasSize{1, 1});
 	CHECK(loaded.items[0].width == 1);
+}
+
+TEST_CASE("an overlay is hit from its first pixel to its last")
+{
+	const OverlayLayout layout = layoutWith({100, 100, 200, 100});
+	CHECK(layout.itemAt({100, 100}) == 0U);
+	CHECK_FALSE(layout.itemAt({99, 100}));
+	CHECK_FALSE(layout.itemAt({100, 99}));
+	CHECK(layout.itemAt({299, 199}) == 0U);
+	CHECK_FALSE(layout.itemAt({299, 200}));
+	CHECK_FALSE(layout.itemAt({300, 199}));
+}
+
+TEST_CASE("a handle is hit at the point itself with no tolerance")
+{
+	const OverlayLayout layout = layoutWith({100, 100, 200, 100});
+	CHECK(layout.handleAt({100, 100}, 0) == ResizeHandle::TopLeft);
+	CHECK_FALSE(layout.handleAt({101, 100}, 0));
+}
+
+TEST_CASE("a moved box snaps from the snap distance and no farther")
+{
+	OverlayLayout layout = layoutWith({100, 300, 200, 100});
+	REQUIRE(layout.beginMove({100, 300}));
+	layout.dragTo({8, 300}, {8, false});
+	CHECK(selectedBox(layout).left == 0);
+	layout.dragTo({9, 300}, {8, false});
+	CHECK(selectedBox(layout).left == 9);
+
+	// Its center to the center line.
+	layout.dragTo({852, 300}, {8, false});
+	CHECK(selectedBox(layout).left == 860);
+	layout.dragTo({851, 300}, {8, false});
+	CHECK(selectedBox(layout).left == 851);
+}
+
+TEST_CASE("a moved box snaps to the nearest line of all its edges")
+{
+	// The lines of this canvas are 0, 5, 50, 95 and 100.
+	OverlaySettings settings;
+	settings.canvas = {100, 100};
+	settings.items.push_back(item("a", OverlayAnchor::TopLeft, 20, 20, 41, 10));
+	OverlayLayout layout(settings);
+	layout.select(0);
+	REQUIRE(layout.beginMove({20, 20}));
+
+	// The left edge between two lines.
+	layout.dragTo({1, 20}, {8, false});
+	CHECK(selectedBox(layout).left == 0);
+	layout.dragTo({4, 20}, {8, false});
+	CHECK(selectedBox(layout).left == 5);
+
+	// The left edge at 8 is 3 from a line and the right one, at 49, is 1.
+	layout.dragTo({8, 20}, {8, false});
+	CHECK(selectedBox(layout).left == 9);
+	// At 6 and 47 it is the other way around.
+	layout.dragTo({6, 20}, {8, false});
+	CHECK(selectedBox(layout).left == 5);
+}
+
+TEST_CASE("a side that its handle does not move does not snap")
+{
+	// The right edge is 3 from the center line and the bottom 4 from the safe margin.
+	const OverlayBox start{100, 900, 857, 122};
+	OverlayLayout layout = layoutWith(start);
+	REQUIRE(layout.beginResize(ResizeHandle::Right, {957, 960}));
+	layout.dragTo({1007, 960}, {8, false});
+	CHECK(selectedBox(layout) == OverlayBox{100, 900, 907, 122});
+
+	layout.cancelDrag();
+	REQUIRE(layout.beginResize(ResizeHandle::Bottom, {500, 1022}));
+	layout.dragTo({500, 972}, {8, false});
+	CHECK(selectedBox(layout) == OverlayBox{100, 900, 857, 72});
+}
+
+TEST_CASE("a resize with the aspect kept that snaps to nothing has the size asked for")
+{
+	// 104 high gives a width of 10, and a width of 10 would give back a height of 100.
+	SECTION("with snapping off and an edge on a line")
+	{
+		OverlayLayout layout = layoutWith({950, 300, 10, 100});
+		REQUIRE(layout.beginResize(ResizeHandle::BottomRight, {960, 400}));
+		layout.dragTo({960, 404}, {0, true});
+		CHECK(selectedBox(layout) == OverlayBox{950, 300, 10, 104});
+	}
+	SECTION("with no line within the distance")
+	{
+		OverlayLayout layout = layoutWith({700, 300, 10, 100});
+		REQUIRE(layout.beginResize(ResizeHandle::BottomRight, {710, 400}));
+		layout.dragTo({710, 404}, {8, true});
+		CHECK(selectedBox(layout) == OverlayBox{700, 300, 10, 104});
+	}
+}
+
+TEST_CASE("every change but a drag's own ends the drag")
+{
+	const std::vector<std::pair<std::string, void (*)(OverlayLayout &)>> changes = {
+		{"setMode",
+		 [](OverlayLayout &layout) {
+			 layout.setMode(OverlayMode::Scene);
+		 }},
+		{"setScene",
+		 [](OverlayLayout &layout) {
+			 layout.setScene({"s", "Replay scene"});
+		 }},
+		{"setCanvas",
+		 [](OverlayLayout &layout) {
+			 layout.setCanvas({1280, 720});
+		 }},
+		{"select",
+		 [](OverlayLayout &layout) {
+			 layout.select(1);
+		 }},
+		{"add",
+		 [](OverlayLayout &layout) {
+			 layout.add(item("c", OverlayAnchor::TopLeft, 0, 0, 10, 10));
+		 }},
+		{"remove",
+		 [](OverlayLayout &layout) {
+			 layout.remove(0);
+		 }},
+		{"moveItem",
+		 [](OverlayLayout &layout) {
+			 layout.moveItem(0, 1);
+		 }},
+		{"setItem",
+		 [](OverlayLayout &layout) {
+			 layout.setItem(1, layout.items()[0]);
+		 }},
+		{"setVisible",
+		 [](OverlayLayout &layout) {
+			 layout.setVisible(1, false);
+		 }},
+		{"setBox",
+		 [](OverlayLayout &layout) {
+			 layout.setBox(1, {0, 0, 10, 10});
+		 }},
+		{"setAnchor",
+		 [](OverlayLayout &layout) {
+			 layout.setAnchor(1, OverlayAnchor::Top);
+		 }},
+		{"applyPreset",
+		 [](OverlayLayout &layout) {
+			 layout.applyPreset(1, OverlayPreset::TopLeft);
+		 }},
+		{"nudge",
+		 [](OverlayLayout &layout) {
+			 layout.nudge(1, 0);
+		 }},
+	};
+	for (const auto &[name, change] : changes) {
+		CAPTURE(name);
+		OverlayLayout layout = layoutWith({100, 100, 200, 100});
+		REQUIRE(layout.add(item("b", OverlayAnchor::TopLeft, 0, 0, 10, 10)));
+		layout.select(0);
+		REQUIRE(layout.beginMove({0, 0}));
+		layout.dragTo({10, 10}, {});
+		change(layout);
+		CHECK_FALSE(layout.dragging());
+		const std::vector<OverlayItem> after = layout.items();
+		layout.cancelDrag();
+		CHECK(layout.items() == after);
+	}
+}
+
+TEST_CASE("the place just past the last overlay is none")
+{
+	OverlayLayout layout = layoutWith({0, 0, 10, 10});
+	REQUIRE(layout.add(item("b", OverlayAnchor::TopLeft, 0, 0, 10, 10)));
+	layout.select(0);
+	const std::vector<OverlayItem> before = layout.items();
+
+	layout.select(2);
+	CHECK(layout.selected() == 0U);
+	layout.moveItem(2, 0);
+	layout.moveItem(0, 2);
+	layout.remove(2);
+	CHECK(layout.items() == before);
+	CHECK(layout.selected() == 0U);
+}
+
+TEST_CASE("the selection follows the overlay an item is moved onto, and none stays none")
+{
+	OverlayLayout layout = layoutWith({0, 0, 10, 10});
+	REQUIRE(layout.add(item("b", OverlayAnchor::TopLeft, 0, 0, 10, 10)));
+	REQUIRE(layout.add(item("c", OverlayAnchor::TopLeft, 0, 0, 10, 10)));
+
+	layout.select(2);
+	layout.moveItem(0, 2);
+	CHECK(layout.selected() == 1U);
+	layout.select(0);
+	layout.moveItem(2, 0);
+	CHECK(layout.selected() == 1U);
+
+	layout.select(std::nullopt);
+	layout.moveItem(1, 0);
+	CHECK_FALSE(layout.selected());
+}
+
+TEST_CASE("the first value past the last anchor, fit or blend is none of them")
+{
+	OverlayItem wild = item("a", static_cast<OverlayAnchor>(9), 10, 20, 480, 270);
+	wild.fit = static_cast<OverlayFit>(3);
+	OverlaySettings settings;
+	settings.items.push_back(wild);
+	const OverlayLayout layout(settings);
+	CHECK(layout.items()[0].anchor == OverlayAnchor::TopLeft);
+	CHECK(layout.items()[0].fit == OverlayFit::Inner);
+
+	CHECK(tapeloop::overlayAnchorName(static_cast<OverlayAnchor>(9)) == "top_left");
+	CHECK(tapeloop::overlayFitName(static_cast<OverlayFit>(3)) == "inner");
+	CHECK(tapeloop::overlayBlendName(static_cast<OverlayBlend>(7)) == "normal");
+}
+
+TEST_CASE("the right and bottom of a crop are brought within the range")
+{
+	OverlayItem wild = item("a", OverlayAnchor::TopLeft, 0, 0, 10, 10);
+	wild.crop = {0, 0, -7, 99999};
+	OverlaySettings settings;
+	settings.items.push_back(wild);
+	const OverlayLayout layout(settings);
+	CHECK(layout.items()[0].crop == tapeloop::OverlayCrop{0, 0, 0, kMaxOverlayExtent});
+}
+
+TEST_CASE("a canvas out of range counts as the nearest one within it")
+{
+	constexpr CanvasSize kWild{0, 100000};
+	constexpr CanvasSize kNearest{1, 16384};
+	const OverlayItem corner = item("a", OverlayAnchor::BottomRight, 10, 20, 480, 270);
+	CHECK(boxOf(corner, kWild) == boxOf(corner, kNearest));
+
+	OverlayItem placed = corner;
+	placeBox(placed, {5, 6, 70, 80}, kWild);
+	CHECK(boxOf(placed, kNearest) == OverlayBox{5, 6, 70, 80});
+
+	tapeloop::applyPreset(placed, OverlayPreset::FullScreen, kWild);
+	CHECK(placed.width == 1);
+	CHECK(placed.height == 16384);
+
+	CHECK(newOverlay("u", "Unknown", 0, 0, kWild) == newOverlay("u", "Unknown", 0, 0, kNearest));
+}
+
+TEST_CASE("a preset brings the size it keeps within its range")
+{
+	OverlayItem placed = item("a", OverlayAnchor::Center, 0, 0, -5, 99999);
+	tapeloop::applyPreset(placed, OverlayPreset::TopLeft, kHd);
+	CHECK(placed.width == 1);
+	CHECK(placed.height == kMaxOverlayExtent);
+}
+
+TEST_CASE("overlays saved at the smallest and the largest canvas are scaled from it")
+{
+	SavedOverlays saved;
+	SavedOverlay one;
+	one.uuid = "a";
+	one.width = 1;
+	one.height = 1638;
+	saved.items.push_back(one);
+
+	saved.canvasWidth = 1;
+	saved.canvasHeight = 1080;
+	CHECK(loadOverlays(saved, kHd).items.at(0).width == 1920);
+
+	saved.canvasWidth = 1920;
+	saved.canvasHeight = tapeloop::kMaxCanvasSize;
+	CHECK(loadOverlays(saved, kHd).items.at(0).height == 108);
 }

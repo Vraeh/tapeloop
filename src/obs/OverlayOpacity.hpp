@@ -28,6 +28,10 @@ void registerOverlayOpacity(std::string effectPath);
 // and for a target no composition shows.
 obs_source_t *createOverlayOpacity(obs_source_t *target, int32_t opacity);
 
+// From the next draw of a source of kOverlayOpacityId; any other stays as it is. Takes no
+// lock, so a scene's may be held.
+void setOverlayOpacity(obs_source_t *source, int32_t opacity) noexcept;
+
 // The source a source of kOverlayOpacityId shows, valid while that source is; any other
 // source is its own.
 obs_source_t *overlayTarget(obs_source_t *source);

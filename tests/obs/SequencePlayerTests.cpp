@@ -8,6 +8,8 @@
 #include "../core/StoredReplays.hpp"
 #include "../core/StoreStall.hpp"
 #include "../core/TempDirectory.hpp"
+#include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #ifdef __linux__
@@ -29,6 +31,7 @@
 #include "obs/AirEvents.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/OverlayOpacity.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
@@ -92,6 +95,7 @@ using tapeloop::obs::kReplayViewId;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::pollReplays;
+using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::registerReplayView;
 using tapeloop::obs::runScrub;
@@ -100,10 +104,12 @@ using tapeloop::obs::TransitionCatalog;
 using tapeloop::obs::TransitionTemplate;
 using tapeloop::test::captureOf;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::FakeDecoder;
 using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
 using tapeloop::test::HeldWrites;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::kMediaStandInId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
@@ -1463,6 +1469,53 @@ struct LiveViewSetup {
 	std::optional<PassWatch> passes;
 };
 
+// A draw that looks a source up by its name, as a source of another plugin may do, for which
+// libobs takes the lock of the main canvas's list of scenes. Holds once.
+struct LookupDraw {
+	static void draw(void *param, uint32_t, uint32_t) noexcept
+	{
+		auto &self = *static_cast<LookupDraw *>(param);
+		std::unique_lock lock(self.mutex);
+		if (!self.asked) {
+			return;
+		}
+		self.held = true;
+		self.changed.notify_all();
+		self.changed.wait(lock, [&self] { return !self.asked; });
+		lock.unlock();
+		const OBSSourceAutoRelease found = obs_get_source_by_name("No source has this name");
+	}
+
+	// Holds the graphics thread in the next draw until letGo().
+	void hold()
+	{
+		std::unique_lock lock(mutex);
+		asked = true;
+		changed.wait(lock, [this] { return held; });
+	}
+
+	void letGo()
+	{
+		{
+			const std::lock_guard lock(mutex);
+			asked = false;
+		}
+		changed.notify_all();
+	}
+
+	std::mutex mutex;
+	std::condition_variable changed;
+	bool asked = false;
+	bool held = false;
+};
+
+// Returns once libobs ticked and drew after the call, without running the UI thread's tasks.
+void waitForFrames()
+{
+	const uint32_t frames = obs_get_total_frames();
+	REQUIRE(waitFor([&] { return obs_get_total_frames() > frames + 3; }, 10s));
+}
+
 // Removes the scene a replay is on air in, which ends the replay as another source taking
 // its channel does, and leaves the next one with its overlays.
 void checkSceneRemovedOnAir()
@@ -1859,6 +1912,20 @@ TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene shows a replay from 
 	REQUIRE(sequence.cuedSource() == "a");
 	setup.lookThrough();
 	CHECK(setup.drawnInTurn() == "-12-");
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene is still drawn once the sequence on air is gone",
+		 "[obs][sequence][air][view]")
+{
+	LiveViewSetup setup;
+	REQUIRE(setup.sequence->putOnAir(setup.captured.id()));
+	REQUIRE(setup.passes->untilDrawn('1'));
+	setup.passes.reset();
+	// A view that still drew the player would read freed memory, which the address sanitizer sees.
+	setup.sequence.reset();
+	obs_wait_for_destroy_queue();
+	waitForPasses(3);
+	CHECK(obs_source_showing(setup.live.view));
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene is empty however the replay goes off air",
@@ -3873,6 +3940,9 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back stays on a
 	// The dock lists them until the picture is gone.
 	CHECK(sequence->replaySources().size() == 2);
 
+	// A channel chosen now waits until the replay is back to live.
+	air.channel = 40;
+	setAir(*sequence, air);
 	REQUIRE(sequence->putOnAir(captured.id()));
 	CHECK_FALSE(sequence->air().leaving());
 	CHECK(channelName() == "Tapeloop in");
@@ -4662,10 +4732,33 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air on the channel the settings c
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay leaves the channel it is on when another is chosen meanwhile",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back.duration = 100ms;
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	CHECK(playing(*setup.sequence) == "a");
+	REQUIRE_FALSE(channelName().empty());
+
+	air.channel = 50;
+	setup.sequence->setAir(air);
+	setup.sequence->takeOffAir();
+	CHECK(setup.leaving());
+	CHECK(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	CHECK(channelName().empty());
+	const OBSSourceAutoRelease chosen = obs_get_output_source(50);
+	CHECK_FALSE(chosen);
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays set while a replay is on air show from the next one", "[obs][sequence][air]")
 {
 	AirSetup setup;
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	const std::vector<obs_source_t *> replayOnly{setup.sequence->source()};
 	const std::vector<obs_source_t *> withLogo{setup.sequence->source(), logo.Get()};
 	const auto lists = listsOfObs();
@@ -4684,6 +4777,49 @@ TEST_CASE_METHOD(ObsFixture, "overlays set while a replay is on air show from th
 	CHECK(listsOfObs() == lists);
 	setup.sequence->takeOffAir();
 	CHECK_FALSE(obs_source_showing(logo));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay deleted while a replay is on air is left out from the next one",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
+	HoldingScene user{logo};
+	const std::vector<obs_source_t *> replayOnly{setup.sequence->source()};
+	const std::vector<obs_source_t *> withLogo{setup.sequence->source(), logo.Get()};
+	setup.sequence->setOverlays(overlaysOf(logo));
+	setup.putOnAir();
+	REQUIRE(layersOf(*setup.sequence) == withLogo);
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	CHECK(layersOf(*setup.sequence) == withLogo);
+	{
+		const OBSSourceAutoRelease shown = obs_weak_source_get_source(weakLogo);
+		REQUIRE(shown);
+		CHECK(obs_source_showing(shown));
+	}
+	setup.sequence->takeOffAir();
+
+	setup.putOnAir();
+	CHECK(shownName() == "Tapeloop composition");
+	CHECK(layersOf(*setup.sequence) == replayOnly);
+	obs_wait_for_destroy_queue();
+	CHECK(expires(weakLogo));
+
+	// Undone while that one is on air, it is back with the one after.
+	logo = obs_load_source(saved);
+	REQUIRE(logo);
+	user.add(logo);
+	CHECK(layersOf(*setup.sequence) == replayOnly);
+	setup.sequence->takeOffAir();
+	setup.putOnAir();
+	CHECK(layersOf(*setup.sequence) == std::vector<obs_source_t *>{setup.sequence->source(), logo.Get()});
+	CHECK(obs_source_showing(logo));
+	setup.sequence->takeOffAir();
 }
 
 TEST_CASE_METHOD(ObsFixture, "a sequence lets go of what it made for air before OBS shuts down", "[obs][sequence][air]")
@@ -5598,6 +5734,7 @@ TEST_CASE_METHOD(ObsFixture, "a collection's cleanup takes the overlays off the 
 {
 	AirSetup setup;
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	EventHost host;
 	CaptureManager manager{host};
 	tapeloop::BufferSettings settings;
@@ -5855,6 +5992,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay in the scene mode goes on air in the user
 	CHECK(obs_source_showing(user.view));
 	// Another scene going is nothing to the replay.
 	obs_source_remove(obs_scene_get_source(other));
+	waitForFrames();
 	UiTasks::run();
 	CHECK(setup.phase() == AirPhase::Source);
 	CHECK(shownName() == "Replay scene");
@@ -5957,6 +6095,128 @@ TEST_CASE_METHOD(ObsFixture, "a scene removed while a replay is on air in it cut
 	checkSceneRemovedOnAir();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay goes on air with an overlay whose source came after the overlays were set",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const tapeloop::OverlaySettings overlays = overlaysOf(logo);
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	const OBSWeakSourceAutoRelease gone = obs_source_get_weak_source(logo);
+	HoldingScene user{logo};
+	user.remove(logo);
+	logo = nullptr;
+	REQUIRE(expires(gone));
+	obs_wait_for_destroy_queue();
+	setup.sequence->setOverlays(overlays);
+	CHECK(layersOf(*setup.sequence).size() == 1);
+
+	// As undoing its deletion does.
+	logo = obs_load_source(saved);
+	REQUIRE(logo);
+	user.add(logo);
+	setup.putOnAir();
+	CHECK(layersOf(*setup.sequence) == std::vector<obs_source_t *>{setup.sequence->source(), logo});
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene chosen before is not missed while the overlays are on", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	const tapeloop::test::LogCounter said("is not there, so the replay goes on air with its overlays");
+	tapeloop::OverlaySettings overlays;
+	overlays.scene = {"9f1c0a7e-0000-4000-8000-000000000005", "Gone"};
+	setup.sequence->setOverlays(overlays);
+	CHECK(setup.sequence->air().missingScene().empty());
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	CHECK(said.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the replay scene removed with nothing on air is said to be gone at once",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	const tapeloop::test::LogCounter said("is not there, so the replay goes on air with its overlays");
+	obs_source_remove(user.source());
+	CHECK(runUntil([&] { return said.lines == 1; }));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene removed during the intro leaves the replay with its overlays",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	REQUIRE(setup.phase() == AirPhase::Intro);
+	obs_source_remove(user.source());
+	waitForFrames();
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Intro);
+
+	setup.sequence->skip();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().onAir());
+	CHECK(shownName() == "Tapeloop composition");
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene chosen on air waits for the next replay when another scene is removed",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	REQUIRE(setup.phase() == AirPhase::Intro);
+
+	const OBSSceneAutoRelease second = obs_scene_create("Second scene");
+	tapeloop::OverlaySettings overlays = user.overlays();
+	overlays.scene = {obs_source_get_uuid(obs_scene_get_source(second)), "Second scene"};
+	setup.sequence->setOverlays(overlays);
+	const OBSSceneAutoRelease other = obs_scene_create("Other scene");
+	obs_source_remove(obs_scene_get_source(other));
+	waitForFrames();
+	UiTasks::run();
+	setup.sequence->skip();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(shownName() == "Replay scene");
+	setup.sequence->takeOffAir();
+	obs_source_remove(obs_scene_get_source(second));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back of the scene mode is in the scene again",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+
+	setup.putOnAir();
+	CHECK_FALSE(setup.leaving());
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().partSource(AirPhase::Source) == user.source());
+	CHECK(shownName() == "Replay scene");
+	setup.sequence->programWentBlack();
+	CHECK_FALSE(setup.sequence->air().onAir());
+}
+
 TEST_CASE_METHOD(ObsFixture, "a sequence that is gone hears of no other channel change or removed scene",
 		 "[obs][sequence][air]")
 {
@@ -5983,6 +6243,192 @@ TEST_CASE_METHOD(ObsFixture, "a scene removed while a transition holds it cuts t
 {
 	registerFade();
 	checkSceneRemovedOnAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "removing the scene on air with OBS's list of scenes locked waits for no draw",
+		 "[obs][sequence][air]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	LookupDraw lookup;
+	AirSetup setup;
+	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	// Removed first, as OBS goes through its scenes in the order they were made.
+	const tapeloop::test::NestedScene board(logo);
+	const UserScene user;
+	tapeloop::OverlaySettings overlays = user.overlays();
+	std::optional<tapeloop::test::HeldDestroyQueue> kept;
+	const auto putOnAir = [&] {
+		setup.sequence->setOverlays(overlays);
+		setup.putOnAir();
+		REQUIRE(setup.sequence->air().partSource(AirPhase::Source) == user.source());
+	};
+	SECTION("with no other overlays")
+	{
+		putOnAir();
+	}
+	SECTION("with another scene among the overlays, which goes before it")
+	{
+		overlays.items = overlaysOf(board.source()).items;
+		// Drawn through a texture, which goes with its item.
+		overlays.items.front().crop = {1, 2, 3, 4};
+		overlays.mode = tapeloop::OverlayMode::Simple;
+		setup.sequence->setOverlays(overlays);
+		setup.putOnAir();
+		waitForFrames();
+		setup.sequence->takeOffAir();
+		REQUIRE(runUntil([&] { return setup.phase() == AirPhase::Live; }));
+		overlays.mode = tapeloop::OverlayMode::Scene;
+		putOnAir();
+		// The composition's own task would take the item out first now and then.
+		kept.emplace();
+	}
+	SECTION("with an overlay made translucent since it went on air")
+	{
+		overlays.items = overlaysOf(logo).items;
+		putOnAir();
+		overlays.items.front().opacity = 50;
+		setup.sequence->setOverlays(overlays);
+	}
+	const tapeloop::test::LogCounter removed("The scene on air was removed");
+	const tapeloop::test::LogCounter taken("Another source took the replay's channel");
+	tapeloop::test::Watchdog watchdog;
+	obs_add_main_render_callback(LookupDraw::draw, &lookup);
+	watchdog.step("holding a draw");
+	lookup.hold();
+	watchdog.step("removing every scene");
+	obs_set_output_source(kAirChannel, nullptr);
+	obs_enum_scenes(
+		[](void *param, obs_source_t *source) {
+			// Which now waits for the list, and has the graphics until then.
+			static_cast<LookupDraw *>(param)->letGo();
+			obs_source_remove(source);
+			return true;
+		},
+		&lookup);
+	watchdog.step("ending the draws");
+	obs_remove_main_render_callback(LookupDraw::draw, &lookup);
+	CHECK(runUntil([&] { return setup.phase() == AirPhase::Live; }));
+	CHECK_FALSE(setup.sequence->air().onAir());
+	// One tick saw both the empty channel and the scene go, and the replay ended once.
+	CHECK(removed.lines == 1);
+	CHECK(taken.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene removed as an outro ends does not keep the outro on air", "[obs][sequence][air]")
+{
+	LookupDraw lookup;
+	AirSetup setup;
+	const OBSSceneAutoRelease other = obs_scene_create("Other scene");
+	AirSettings air;
+	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 500ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.phase() == AirPhase::Outro);
+
+	// With no tick until the outro's time is over, the next one sees both.
+	obs_add_main_render_callback(LookupDraw::draw, &lookup);
+	lookup.hold();
+	std::this_thread::sleep_for(600ms);
+	obs_source_remove(obs_scene_get_source(other));
+	lookup.letGo();
+	obs_remove_main_render_callback(LookupDraw::draw, &lookup);
+	CHECK(runUntil([&] { return setup.phase() == AirPhase::Live; }));
+	CHECK(runUntil([&] { return !setup.sequence->air().onAir(); }));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air right after its scene was removed stays on air",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	const UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	setup.putOnAir();
+	REQUIRE(setup.sequence->air().partSource(AirPhase::Source) == user.source());
+
+	obs_source_remove(user.source());
+	waitForFrames();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.phase() == AirPhase::Live);
+	setup.putOnAir();
+	CHECK(shownName() == "Tapeloop composition");
+	// What the ticks saw go is told only now.
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(shownName() == "Tapeloop composition");
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air right after its scene was removed in a way back stays on air",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back.duration = 20000ms;
+	setAir(*setup.sequence, air);
+	std::optional<UserScene> user(std::in_place);
+	const OBSWeakSourceAutoRelease scene = obs_source_get_weak_source(user->source());
+	setup.sequence->setOverlays(user->overlays());
+	setup.putOnAir();
+	REQUIRE(setup.sequence->air().partSource(AirPhase::Source) == user->source());
+
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	obs_source_remove(user->source());
+	waitForFrames();
+	REQUIRE(setup.leaving());
+	setup.putOnAir();
+	CHECK_FALSE(setup.leaving());
+	CHECK(shownName() == "Tapeloop composition");
+	// What the ticks saw go is told only now.
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().onAir());
+	CHECK(shownName() == "Tapeloop composition");
+
+	// The way back that held the scene is over.
+	user.reset();
+	obs_wait_for_destroy_queue();
+	CHECK(expires(scene));
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a collection's cleanup lets go of the removed scene a replay was on air in",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	EventHost host;
+	CaptureManager manager{host};
+	std::optional<UserScene> user(std::in_place);
+	setup.sequence->setOverlays(user->overlays());
+	setup.putOnAir();
+	REQUIRE(setup.sequence->air().partSource(AirPhase::Source) == user->source());
+	const OBSWeakSourceAutoRelease scene = obs_source_get_weak_source(user->source());
+
+	// As OBS duplicates or renames a collection, with none of the UI thread's tasks run
+	// before the cleanup.
+	obs_set_output_source(kAirChannel, nullptr);
+	obs_enum_scenes(
+		[](void *, obs_source_t *source) {
+			obs_source_remove(source);
+			return true;
+		},
+		nullptr);
+	if (GENERATE(false, true)) {
+		waitForFrames();
+	}
+	handleAirEvent(AirEvent::CollectionCleanup, *setup.sequence, manager);
+	CHECK(setup.phase() == AirPhase::Live);
+	CHECK_FALSE(setup.sequence->air().onAir());
+	user.reset();
+	obs_wait_for_destroy_queue();
+	CHECK(obs_weak_source_expired(scene));
+
+	waitForFrames();
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Live);
+	CHECK(channelName().empty());
 }
 
 TEST_CASE_METHOD(ObsFixture, "with nothing on air the current replay is cued on the first source it shows",

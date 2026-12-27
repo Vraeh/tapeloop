@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "GraphicsRace.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
+#include "ShowingWatch.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
 
@@ -16,12 +18,15 @@
 #include "obs/SettingsData.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <graphics/matrix4.h>
 #include <obs.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 using tapeloop::BufferSettings;
@@ -41,9 +46,12 @@ using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::obs::registerReplayView;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::DroppingDraw;
+using tapeloop::test::expires;
 using tapeloop::test::HeldDestroyQueue;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::ShowingWatch;
 using tapeloop::test::SlowDraw;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
@@ -142,6 +150,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay is placed above the replay as its model
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(100, 50, "Logo");
+	const HoldingScene user{logo};
 	Composition composition(replay);
 	REQUIRE(composition.source());
 	CHECK(obs_obj_is_private(composition.source()));
@@ -201,12 +210,27 @@ TEST_CASE_METHOD(ObsFixture, "an overlay is placed above the replay as its model
 	CHECK(box.y.y == 90.0f);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a composition fits the replay to the canvas before any overlay is set",
+		 "[obs][composition]")
+{
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const Composition composition(replay);
+	const std::vector<obs_sceneitem_t *> items = itemsOf(composition.source());
+	REQUIRE(items.size() == 1);
+	vec2 bounds = {};
+	obs_sceneitem_get_bounds(items[0], &bounds);
+	CHECK(bounds.x == 640.0f);
+	CHECK(bounds.y == 360.0f);
+	CHECK(obs_sceneitem_get_bounds_type(items[0]) == OBS_BOUNDS_SCALE_INNER);
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays stack in their order and hidden ones are left out", "[obs][composition]")
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease first = createTestPattern(64, 64, "First");
 	OBSSourceAutoRelease second = createTestPattern(64, 64, "Second");
 	OBSSourceAutoRelease third = createTestPattern(64, 64, "Third");
+	const HoldingScene user{first, second, third};
 	Composition composition(replay);
 
 	OverlaySettings overlays;
@@ -233,6 +257,7 @@ TEST_CASE_METHOD(ObsFixture, "only an overlay below full opacity is drawn throug
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease solid = createTestPattern(100, 50, "Solid");
 	OBSSourceAutoRelease faded = createTestPattern(100, 50, "Faded");
+	const HoldingScene user{solid, faded};
 	Composition composition(replay);
 
 	OverlaySettings overlays;
@@ -266,7 +291,7 @@ TEST_CASE_METHOD(ObsFixture, "only an overlay below full opacity is drawn throug
 	composition.setOverlays(overlays);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, solid, faded});
-	CHECK(obs_weak_source_expired(weakTranslucent));
+	CHECK(expires(weakTranslucent));
 }
 
 TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "[obs][composition]")
@@ -275,6 +300,7 @@ TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease solid = createTestPattern(100, 50, "Solid");
 	OBSSourceAutoRelease faded = createTestPattern(100, 50, "Faded");
+	const HoldingScene user{solid, faded};
 	Composition composition(replay);
 
 	OverlaySettings overlays;
@@ -302,15 +328,182 @@ TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "
 	CHECK(bounds.x == 128.0f);
 	CHECK(obs_sceneitem_get_blending_mode(before[2]) == OBS_BLEND_SCREEN);
 
-	overlays.items[1].opacity = 50;
+	for (const int32_t opacity : {50, 0, 99}) {
+		overlays.items[1].opacity = opacity;
+		composition.setOverlays(overlays);
+		composition.apply();
+		CHECK(itemsOf(composition.source()) == before);
+		CHECK_FALSE(obs_weak_source_expired(weakTranslucent));
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an edit of one overlay keeps the scene items of the others", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease solid = createTestPattern(100, 50, "Solid");
+	const OBSSourceAutoRelease faded = createTestPattern(100, 50, "Faded");
+	const OBSSourceAutoRelease content = createTestPattern(64, 64, "Content");
+	// OBS shows and hides a scene as it does a source with audio.
+	const NestedScene board(content);
+	const OBSSourceAutoRelease edited = createTestPattern(100, 50, "Edited");
+	const HoldingScene user{solid, faded, edited};
+	Composition composition(replay);
+
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(solid), overlayOf(edited), overlayOf(faded), overlayOf(board.source())};
+	overlays.items[2].opacity = 60;
+	const auto apply = [&] {
+		composition.setOverlays(overlays);
+		composition.apply();
+		return itemsOf(composition.source());
+	};
+	const std::vector<obs_sceneitem_t *> before = apply();
+	REQUIRE(before.size() == 5);
+	// As the editor's preview does.
+	obs_source_inc_showing(composition.source());
+	const ShowingWatch others(composition.source(), {solid, faded, board.source()});
+	const auto othersKept = [&](const std::vector<obs_sceneitem_t *> &items) {
+		return items.size() == 5 && items[0] == before[0] && items[1] == before[1] && items[3] == before[3] &&
+		       items[4] == before[4];
+	};
+
+	std::vector<obs_sceneitem_t *> items;
+	{
+		// Nor is the edited one hidden for a moment.
+		const ShowingWatch itself(composition.source(), {edited});
+		for (const int32_t opacity : {70, 100}) {
+			overlays.items[1].opacity = opacity;
+			items = apply();
+			CHECK(othersKept(items));
+			obs_source_t *source = obs_sceneitem_get_source(items.at(2));
+			CHECK(overlayTarget(source) == edited.Get());
+			CHECK((source == edited.Get()) == (opacity == 100));
+		}
+		CHECK(itself.gaps() == 0);
+	}
+
+	overlays.items[1].visible = false;
+	CHECK(apply() == std::vector<obs_sceneitem_t *>{before[0], before[1], before[3], before[4]});
+	CHECK_FALSE(obs_source_showing(edited));
+	overlays.items[1].visible = true;
+	items = apply();
+	CHECK(othersKept(items));
+	CHECK(obs_sceneitem_get_source(items[2]) == edited.Get());
+	CHECK(obs_source_showing(edited));
+
+	std::swap(overlays.items[0], overlays.items[3]);
+	CHECK(apply() == std::vector<obs_sceneitem_t *>{before[0], before[4], items[2], before[3], before[1]});
+	std::swap(overlays.items[0], overlays.items[3]);
+	CHECK(apply() == items);
+	overlays.items.erase(overlays.items.begin() + 1);
+	CHECK(apply() == std::vector<obs_sceneitem_t *>{before[0], before[1], before[3], before[4]});
+
+	CHECK(others.gaps() == 0);
+	obs_source_dec_showing(composition.source());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a hidden overlay is neither shown nor active", "[obs][composition]")
+{
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSourceAutoRelease content = createTestPattern(64, 64, "Content");
+	const NestedScene board(content);
+	const OBSSourceAutoRelease tone = obs_source_create(tapeloop::test::kToneId, "Tone", nullptr, nullptr);
+	REQUIRE(tone);
+	const HoldingScene user{logo, tone};
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(logo), overlayOf(board.source()), overlayOf(tone)};
+	Composition composition(replay);
+	composition.setOverlays(overlays);
+	composition.apply();
+	const bool onAir = GENERATE(false, true);
+	CAPTURE(onAir);
+	if (onAir) {
+		obs_set_output_source(0, composition.source());
+	} else {
+		obs_source_inc_showing(composition.source());
+	}
+
+	for (size_t i = 0; i < overlays.items.size(); ++i) {
+		CAPTURE(i);
+		const OBSSourceAutoRelease source = obs_get_source_by_uuid(overlays.items[i].uuid.c_str());
+		CHECK(obs_source_showing(source));
+		CHECK(obs_source_active(source) == onAir);
+		overlays.items[i].visible = false;
+		composition.setOverlays(overlays);
+		composition.apply();
+		CHECK_FALSE(obs_source_showing(source));
+		CHECK_FALSE(obs_source_active(source));
+		overlays.items[i].visible = true;
+		composition.setOverlays(overlays);
+		composition.apply();
+		CHECK(obs_source_showing(source));
+	}
+
+	if (onAir) {
+		obs_set_output_source(0, nullptr);
+	} else {
+		obs_source_dec_showing(composition.source());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "overlays of one source each keep their scene item", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const HoldingScene user{logo};
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(logo), overlayOf(logo), overlayOf(logo), overlayOf(logo)};
+	overlays.items[1].opacity = 30;
+	overlays.items[2].opacity = 60;
+	composition.setOverlays(overlays);
+	composition.apply();
+	const std::vector<obs_sceneitem_t *> before = itemsOf(composition.source());
+	REQUIRE(before.size() == 5);
+	CHECK(obs_sceneitem_get_source(before[2]) != obs_sceneitem_get_source(before[3]));
+
+	overlays.items[3].opacity = 80;
 	composition.setOverlays(overlays);
 	composition.apply();
 	const std::vector<obs_sceneitem_t *> after = itemsOf(composition.source());
-	REQUIRE(after.size() == 3);
-	CHECK(obs_weak_source_expired(weakTranslucent));
-	CHECK(overlayTarget(obs_sceneitem_get_source(after[2])) == faded.Get());
-	obs_sceneitem_get_pos(after[1], &position);
-	CHECK(position.x == 40.0f);
+	REQUIRE(after.size() == 5);
+	CHECK(std::equal(before.begin(), before.end() - 1, after.begin()));
+	CHECK(overlayTarget(obs_sceneitem_get_source(after[4])) == logo.Get());
+	CHECK(obs_sceneitem_get_source(after[4]) != logo.Get());
+}
+
+TEST_CASE_METHOD(ObsFixture, "of two overlays of a source, the one shown is drawn at its own opacity",
+		 "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	const OBSSourceAutoRelease logo = createTestPattern(100, 50, "Logo");
+	const HoldingScene user{logo};
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(logo), overlayOf(logo)};
+	overlays.items[1].opacity = 50;
+	overlays.items[1].visible = false;
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+
+	std::swap(overlays.items[0].visible, overlays.items[1].visible);
+	composition.setOverlays(overlays);
+	composition.apply();
+	const std::vector<obs_source_t *> sources = sourcesOf(composition.source());
+	REQUIRE(sources.size() == 2);
+	CHECK(sources[1] != logo.Get());
+	CHECK(overlayTarget(sources[1]) == logo.Get());
+	const OBSDataAutoRelease settings = obs_source_get_settings(sources[1]);
+	CHECK(obs_data_get_int(settings, "opacity") == 50);
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS removes is let go of",
@@ -319,6 +512,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS rem
 	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease faded = createTestPattern(64, 64, "Faded");
+	HoldingScene user{faded};
 	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(faded);
 	Composition composition(replay);
 
@@ -330,13 +524,14 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS rem
 	composition.apply();
 	REQUIRE(sourcesOf(composition.source()).size() == 2);
 
+	user.remove(faded);
 	obs_source_remove(faded);
 	faded = nullptr;
 	// As OBS waits before it looks for what a collection left behind. The source of its own
 	// lets go of it as libobs destroys that.
 	obs_wait_for_destroy_queue();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
-	CHECK(obs_weak_source_expired(weak));
+	CHECK(expires(weak));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not have is left out", "[obs][composition]")
@@ -348,8 +543,9 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	registerReplayView("Replay view");
 	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
 	REQUIRE(view);
+	const HoldingScene user{logo, silence, view};
 	Composition composition(replay);
-	const tapeloop::test::LogCounter said("is not in this scene collection");
+	const tapeloop::test::LogCounter said("is not in the scenes of this scene collection");
 
 	OverlaySettings overlays;
 	overlays.canvas = {640, 360};
@@ -376,11 +572,201 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not hav
 	CHECK(said.lines == 6);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a missing overlay is logged once while it stays missing", "[obs][composition]")
+{
+	registerOverlayOpacity(TAPELOOP_OPACITY_EFFECT);
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	OBSSourceAutoRelease score = createTestPattern(64, 64, "Score");
+	HoldingScene user{logo, score};
+	const OBSDataAutoRelease saved = obs_save_source(score);
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("is not in the scenes of this scene collection");
+
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(score), overlayOf(logo)};
+	const auto apply = [&composition, &overlays] {
+		composition.setOverlays(overlays);
+		composition.apply();
+	};
+	apply();
+	CHECK(said.lines == 0);
+
+	user.remove(score);
+	obs_source_remove(score);
+	score = nullptr;
+	obs_wait_for_destroy_queue();
+	apply();
+	CHECK(said.lines == 1);
+	CHECK(said.lastHolds("'Score'"));
+
+	SECTION("whatever changes in the overlays")
+	{
+		for (OverlayItem &item : overlays.items) {
+			for (const int32_t opacity : {99, 40, 100}) {
+				item.opacity = opacity;
+				apply();
+			}
+			item.x += 10;
+			apply();
+		}
+		CHECK(said.lines == 1);
+		overlays.items[1].visible = false;
+		apply();
+		overlays.items[1].visible = true;
+		apply();
+		CHECK(said.lines == 1);
+		std::swap(overlays.items[0], overlays.items[1]);
+		apply();
+		CHECK(said.lines == 1);
+		REQUIRE(ObsFixture::resetCanvas({.width = 1280, .height = 720}) == OBS_VIDEO_SUCCESS);
+		apply();
+		CHECK(said.lines == 1);
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	}
+	SECTION("hidden and shown again itself")
+	{
+		overlays.items[0].visible = false;
+		apply();
+		overlays.items[0].visible = true;
+		apply();
+		CHECK(said.lines == 1);
+	}
+	SECTION("in more than one overlay")
+	{
+		overlays.items.push_back(overlays.items[0]);
+		apply();
+		CHECK(said.lines == 1);
+	}
+	SECTION("and again once it came back, with another overlay of it hidden")
+	{
+		overlays.items.push_back(overlays.items[0]);
+		overlays.items[2].visible = false;
+		apply();
+		score = obs_load_source(saved);
+		user.add(score);
+		apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, score, logo});
+		CHECK(said.lines == 1);
+
+		user.remove(score);
+		obs_source_remove(score);
+		score = nullptr;
+		obs_wait_for_destroy_queue();
+		apply();
+		CHECK(said.lines == 2);
+	}
+	SECTION("and again once the overlays were without it")
+	{
+		const OverlayItem missing = overlays.items[0];
+		overlays.items.erase(overlays.items.begin());
+		apply();
+		overlays.items.push_back(missing);
+		apply();
+		CHECK(said.lines == 2);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "missing overlays with only a name are logged once each", "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const HoldingScene user{logo};
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("is not in the scenes of this scene collection");
+
+	OverlaySettings overlays;
+	OverlayItem clock;
+	clock.name = "Clock";
+	OverlayItem score;
+	score.name = "Score";
+	overlays.items = {clock, overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 1);
+	CHECK(said.lastHolds("'Clock'"));
+
+	overlays.items.push_back(score);
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 2);
+	CHECK(said.lastHolds("'Score'"));
+
+	overlays.items[1].visible = false;
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(said.lines == 2);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene with a replay view is left out of the overlays while it holds one",
+		 "[obs][composition]")
+{
+	registerReplayView("Replay view");
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const HoldingScene user{logo};
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+	const OBSSceneAutoRelease board = obs_scene_create("Board");
+	obs_source_t *boardSource = obs_scene_get_source(board);
+	const NestedScene outer(boardSource);
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("has a replay view in it");
+
+	OverlaySettings overlays;
+	overlays.canvas = {640, 360};
+	overlays.items = {overlayOf(boardSource), overlayOf(outer.source()), overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) ==
+	      std::vector<obs_source_t *>{replay, boardSource, outer.source(), logo});
+	CHECK(said.lines == 0);
+
+	obs_sceneitem_t *item = obs_scene_add(board, view);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	CHECK(said.lines == 2);
+	CHECK(composition.overlays() == overlays);
+
+	obs_sceneitem_remove(item);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) ==
+	      std::vector<obs_source_t *>{replay, boardSource, outer.source(), logo});
+	obs_source_remove(boardSource);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene with a replay view keeps its saved overlay", "[obs][composition]")
+{
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+	const OBSSceneAutoRelease board = obs_scene_create("Board");
+	REQUIRE(obs_scene_add(board, view));
+	// The UUID it had before its collection was duplicated.
+	const OBSDataAutoRelease collection = obs_data_create_from_json(R"({"tapeloop": {"version": 1,
+		"overlays": {"items": [{"uuid": "9f1c0a7e-0000-4000-8000-000000000007", "name": "Board"}]}}})");
+	REQUIRE(collection);
+
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	const OBSDataAutoRelease saved = obs_data_create();
+	manager.save(saved);
+	manager.load(saved);
+	const OverlaySettings &got = manager.settings().overlays;
+	REQUIRE(got.items.size() == 1);
+	CHECK(got.items[0].uuid == obs_source_get_uuid(obs_scene_get_source(board)));
+	CHECK(got.items[0].name == "Board");
+	obs_source_remove(obs_scene_get_source(board));
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of", "[obs][composition]")
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease kept = createTestPattern(64, 64, "Kept");
 	OBSSourceAutoRelease removed = createTestPattern(64, 64, "Removed");
+	HoldingScene user{kept, removed};
 	OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(removed);
 	Composition composition(replay);
 
@@ -391,6 +777,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose source OBS removes is let go of",
 	composition.apply();
 	REQUIRE(sourcesOf(composition.source()).size() == 3);
 
+	user.remove(removed);
 	obs_source_remove(removed);
 	removed = nullptr;
 	obs_wait_for_destroy_queue();
@@ -404,6 +791,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose removed source is back shows agai
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	HoldingScene user{logo};
 	const OBSDataAutoRelease saved = obs_save_source(logo);
 	Composition composition(replay);
 	OverlaySettings overlays;
@@ -412,13 +800,198 @@ TEST_CASE_METHOD(ObsFixture, "an overlay whose removed source is back shows agai
 	composition.apply();
 	REQUIRE(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
 
+	user.remove(logo);
 	obs_source_remove(logo);
 	logo = nullptr;
 	obs_wait_for_destroy_queue();
 	// As OBS brings it back when its removal is undone, with the UUID it had.
 	logo = obs_load_source(saved);
+	user.add(logo);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay whose source the user deletes is left out until it is undone",
+		 "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const std::string uuid = obs_source_get_uuid(logo);
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
+	HoldingScene first({logo}, "First");
+	HoldingScene last({logo}, "Last");
+	Composition composition(replay);
+	const tapeloop::test::LogCounter said("is not in the scenes of this scene collection");
+	OverlaySettings overlays;
+	overlays.items = {overlayOf(logo)};
+	composition.setOverlays(overlays);
+	composition.apply();
+	const std::vector<obs_sceneitem_t *> before = itemsOf(composition.source());
+	REQUIRE(before.size() == 2);
+
+	// Another scene still has it.
+	first.remove(logo);
+	composition.apply();
+	CHECK(itemsOf(composition.source()) == before);
+	CHECK(said.lines == 0);
+
+	last.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	// Only the composition holds it now, until it is next applied.
+	REQUIRE_FALSE(obs_weak_source_expired(weakLogo));
+	CHECK(itemsOf(composition.source()) == before);
+
+	SECTION("after the composition let go of it")
+	{
+		composition.apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
+		CHECK(composition.overlays() == overlays);
+		CHECK(said.lines == 1);
+		CHECK(said.lastHolds("'Logo'"));
+		obs_wait_for_destroy_queue();
+		CHECK(expires(weakLogo));
+		CHECK_FALSE(OBSSourceAutoRelease(obs_get_source_by_name("Logo")));
+
+		// OBS makes it again as it was saved.
+		logo = obs_load_source(saved);
+		REQUIRE(logo);
+		CHECK(obs_source_get_uuid(logo) == uuid);
+		last.add(logo);
+		composition.apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	}
+	SECTION("while the composition holds it")
+	{
+		logo = obs_get_source_by_name("Logo");
+		REQUIRE(logo);
+		last.add(logo);
+		composition.apply();
+		CHECK(itemsOf(composition.source()) == before);
+	}
+	SECTION("while something else holds it")
+	{
+		logo = obs_get_source_by_name("Logo");
+		REQUIRE(logo);
+		composition.apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
+		last.add(logo);
+		composition.apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay shows while its source is anywhere in the user's scenes", "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	// Listed before and after the scenes the sections put the logo in.
+	const HoldingScene other({}, "Other");
+	HoldingScene user({}, "User");
+	Composition composition(replay);
+	OverlaySettings overlays;
+	overlays.items = {overlayOf(logo)};
+	const auto shows = [&] {
+		composition.setOverlays(overlays);
+		composition.apply();
+		return sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo};
+	};
+	REQUIRE_FALSE(shows());
+
+	SECTION("in a hidden item")
+	{
+		obs_sceneitem_set_visible(user.add(logo), false);
+		CHECK(shows());
+		user.remove(logo);
+		CHECK_FALSE(shows());
+	}
+	SECTION("in a group")
+	{
+		obs_sceneitem_t *group = obs_scene_add_group(user.scene(), "Group");
+		REQUIRE(group);
+		CHECK_FALSE(shows());
+		obs_sceneitem_t *item = user.add(logo);
+		obs_sceneitem_group_add_item(group, item);
+		CHECK(shows());
+		// As OBS deletes a group: its items go with it, and nothing marks them.
+		const OBSSourceAutoRelease held = obs_source_get_ref(obs_sceneitem_get_source(group));
+		obs_sceneitem_remove(group);
+		CHECK_FALSE(shows());
+		obs_source_remove(held);
+	}
+	SECTION("in a nested scene")
+	{
+		// Scenes of a canvas are the user's by themselves, so the logo is in the one
+		// that is nested in a group of the other.
+		HoldingScene inner({logo}, "Inner");
+		obs_sceneitem_t *group = obs_scene_add_group(user.scene(), "Group");
+		REQUIRE(group);
+		obs_sceneitem_group_add_item(group, user.add(inner.source()));
+		CHECK(shows());
+		inner.remove(logo);
+		CHECK_FALSE(shows());
+		inner.add(logo);
+		CHECK(shows());
+		// The other scene has it until OBS next draws or ticks that one.
+		obs_source_remove(inner.source());
+		CHECK_FALSE(shows());
+	}
+	SECTION("in a scene of another canvas")
+	{
+		obs_video_info video = {};
+		REQUIRE(obs_get_video_info(&video));
+		OBSCanvasAutoRelease canvas = obs_canvas_create("Vertical", &video, 0);
+		REQUIRE(canvas);
+		{
+			const OBSSceneAutoRelease scene = obs_canvas_scene_create(canvas, "Upright");
+			REQUIRE(scene);
+			obs_scene_add(scene, logo);
+			CHECK(shows());
+			obs_source_remove(obs_scene_get_source(scene));
+			CHECK_FALSE(shows());
+		}
+		obs_canvas_remove(canvas);
+	}
+	SECTION("as a scene of the user's, which needs no other")
+	{
+		HoldingScene board({}, "Board");
+		overlays.items = {overlayOf(board.source())};
+		composition.setOverlays(overlays);
+		composition.apply();
+		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, board.source()});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay whose source is only in what is not the user's is left out",
+		 "[obs][composition]")
+{
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	OBSSourceAutoRelease score = createTestPattern(64, 64, "Score");
+	HoldingScene user{score};
+	Composition composition(replay);
+
+	// Studio mode shows a private copy of a scene.
+	const OBSSceneAutoRelease copy = obs_scene_create_private("Copy");
+	obs_scene_add(copy, logo);
+	// The other composition is the editor's, which holds what it shows.
+	const OBSSourceAutoRelease placeholder = createTestPattern(320, 180, "Placeholder");
+	Composition preview(placeholder);
+	OverlaySettings overlays;
+	overlays.items = {overlayOf(logo), overlayOf(score)};
+	const OBSSceneAutoRelease removed = obs_scene_create("Removed");
+	obs_scene_add(removed, logo);
+	preview.setOverlays(overlays);
+	preview.apply();
+	REQUIRE(sourcesOf(preview.source()).size() == 3);
+	obs_source_remove(obs_scene_get_source(removed));
+
+	composition.setOverlays(overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, score});
+	preview.apply();
+	CHECK(sourcesOf(preview.source()) == std::vector<obs_source_t *>{placeholder, score});
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay that OBS drops as it draws shows again once its source is back",
@@ -426,6 +999,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay that OBS drops as it draws shows again 
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	HoldingScene user{logo};
 	const OBSDataAutoRelease saved = obs_save_source(logo);
 	Composition composition(replay);
 	OverlaySettings overlays;
@@ -437,12 +1011,14 @@ TEST_CASE_METHOD(ObsFixture, "an overlay that OBS drops as it draws shows again 
 	{
 		// OBS drops the item before the composition's own task runs.
 		const HeldDestroyQueue held;
+		user.remove(logo);
 		obs_source_remove(logo);
 		REQUIRE(waitFor([&] { return sourcesOf(composition.source()).size() == 1; }, std::chrono::seconds(5)));
 	}
 	logo = nullptr;
 	obs_wait_for_destroy_queue();
 	logo = obs_load_source(saved);
+	user.add(logo);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
 	obs_set_output_source(0, nullptr);
@@ -453,6 +1029,7 @@ TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a remov
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	HoldingScene user{logo};
 	const OBSWeakSourceAutoRelease weakReplay = obs_source_get_weak_source(replay);
 	const OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
 	{
@@ -462,6 +1039,7 @@ TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a remov
 		overlays.items = {overlayOf(logo)};
 		composition.setOverlays(overlays);
 		composition.apply();
+		user.remove(logo);
 		obs_source_remove(logo);
 		// Nothing is let go of while OBS says it removes the source.
 		CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
@@ -470,7 +1048,7 @@ TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a remov
 	obs_wait_for_destroy_queue();
 	replay = nullptr;
 	logo = nullptr;
-	CHECK(obs_weak_source_expired(weakReplay));
+	CHECK(expires(weakReplay));
 	CHECK(obs_weak_source_expired(weakLogo));
 }
 
@@ -478,6 +1056,7 @@ TEST_CASE_METHOD(ObsFixture, "a destroyed composition lets go of the replay and 
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	HoldingScene user{logo};
 	OBSWeakSourceAutoRelease weakReplay = obs_source_get_weak_source(replay);
 	OBSWeakSourceAutoRelease weakLogo = obs_source_get_weak_source(logo);
 	Composition composition(replay);
@@ -489,9 +1068,10 @@ TEST_CASE_METHOD(ObsFixture, "a destroyed composition lets go of the replay and 
 	composition.destroy();
 	CHECK(composition.source() == nullptr);
 	replay = nullptr;
+	user.remove(logo);
 	logo = nullptr;
-	CHECK(obs_weak_source_expired(weakReplay));
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakReplay));
+	CHECK(expires(weakLogo));
 
 	// Nothing is left to do for a source removed later.
 	OBSSourceAutoRelease other = createTestPattern(64, 64, "Other");
@@ -505,6 +1085,7 @@ TEST_CASE_METHOD(ObsFixture, "overlays are placed at the canvas OBS has when app
 {
 	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const HoldingScene user{logo};
 	Composition composition(replay);
 	OverlaySettings overlays;
 	overlays.canvas = {640, 360};
@@ -597,6 +1178,80 @@ TEST_CASE_METHOD(ObsFixture, "overlays are saved with the collection and loaded 
 	CHECK(got.items[1] == got.items[0]);
 }
 
+TEST_CASE_METHOD(ObsFixture, "every setting of the overlays is saved with the collection and loaded again",
+		 "[obs][composition]")
+{
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSceneAutoRelease scene = obs_scene_create("Replay scene");
+	QuietHost host;
+	BufferSettings settings;
+	settings.overlays.mode = tapeloop::OverlayMode::Scene;
+	settings.overlays.scene = {obs_source_get_uuid(obs_scene_get_source(scene)), "Replay scene"};
+	settings.overlays.canvas = {640, 360};
+	OverlayItem item = overlayOf(logo);
+	item.visible = false;
+	item.anchor = OverlayAnchor::BottomLeft;
+	item.x = 11;
+	item.y = 22;
+	item.width = 130;
+	item.height = 70;
+	item.fit = OverlayFit::Fill;
+	item.opacity = 35;
+	item.blend = OverlayBlend::Multiply;
+	item.crop = {1, 2, 3, 4};
+	settings.overlays.items = {item};
+
+	const OBSDataAutoRelease collection = obs_data_create();
+	{
+		CaptureManager manager(host);
+		manager.setSettings(settings);
+		manager.save(collection);
+	}
+	CaptureManager loaded(host);
+	loaded.load(collection);
+	CHECK(loaded.settings().overlays == settings.overlays);
+	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the numbers of an overlay are saved whole where they are, and never changed",
+		 "[obs][composition]")
+{
+	tapeloop::SavedSettings saved;
+	tapeloop::SavedOverlay overlay;
+	overlay.name = "Logo";
+	overlay.x = -12;
+	overlay.y = 0.5;
+	overlay.width = 1e30;
+	saved.overlays.items = {overlay};
+	const OBSDataAutoRelease data = tapeloop::obs::createSettingsData(saved);
+	const tapeloop::SavedSettings read = tapeloop::obs::readSettingsData(data);
+	REQUIRE(read.overlays.items.size() == 1);
+	CHECK(read.overlays.items[0].x == -12);
+	CHECK(read.overlays.items[0].y == 0.5);
+	CHECK(read.overlays.items[0].width == 1e30);
+
+	const OBSDataAutoRelease overlays = obs_data_get_obj(data, "overlays");
+	const OBSDataArrayAutoRelease items = obs_data_get_array(overlays, "items");
+	const OBSDataAutoRelease entry = obs_data_array_item(items, 0);
+	obs_data_item_t *x = obs_data_item_byname(entry, "x");
+	CHECK(obs_data_item_numtype(x) == OBS_DATA_NUM_INT);
+	obs_data_item_release(&x);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a loaded overlay of a scene is found again by the scene's name", "[obs][composition]")
+{
+	const OBSSceneAutoRelease scene = obs_scene_create("Graphics");
+	const OBSDataAutoRelease collection = obs_data_create_from_json(R"({"tapeloop": {"version": 1,
+		"overlays": {"items": [{"uuid": "9f1c0a7e-0000-4000-8000-000000000007", "name": "Graphics"}]}}})");
+	REQUIRE(collection);
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	REQUIRE(manager.settings().overlays.items.size() == 1);
+	CHECK(manager.settings().overlays.items[0].uuid == obs_source_get_uuid(obs_scene_get_source(scene)));
+	obs_source_remove(obs_scene_get_source(scene));
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not saved", "[obs][composition]")
 {
 	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
@@ -646,6 +1301,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source whose plugin did not load i
 	obs_data_set_string(saved, "uuid", "9f1c0a7e-0000-4000-8000-000000000004");
 	OBSSourceAutoRelease scoreboard = obs_load_source(saved);
 	REQUIRE(scoreboard);
+	HoldingScene user{scoreboard};
 	BufferSettings settings;
 	settings.overlays.canvas = {640, 360};
 	settings.overlays.items = {overlayOf(scoreboard)};
@@ -670,10 +1326,12 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a source whose plugin did not load i
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
 
 	// The same source of the collection, once its plugin is there.
+	user.remove(scoreboard);
 	scoreboard = nullptr;
 	obs_wait_for_destroy_queue();
 	obs_data_set_string(saved, "id", tapeloop::test::kTestPatternId);
 	scoreboard = obs_load_source(saved);
+	user.add(scoreboard);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, scoreboard});
 }
@@ -800,11 +1458,10 @@ TEST_CASE_METHOD(ObsFixture, "the replay scene is found again by its name, and k
 	collection = saved(settings);
 	CHECK(loaded(collection) == tapeloop::OverlayScene{obs_source_get_uuid(source), "Replay scene"});
 
-	// A key that only begins with its UUID, which libobs alone would take for it, is kept
-	// as it is.
-	const tapeloop::OverlayScene longer{std::string(obs_source_get_uuid(source)) + "0", "Before"};
-	settings.overlays.scene = longer;
-	CHECK(loaded(saved(settings)) == longer);
+	// A key that only begins with its UUID, which libobs alone would take for it, is left
+	// out, and the name stays.
+	settings.overlays.scene = {std::string(obs_source_get_uuid(source)) + "0", "Before"};
+	CHECK(loaded(saved(settings)) == tapeloop::OverlayScene{"", "Before"});
 
 	// Not found by the name of a source that is not a scene.
 	const tapeloop::OverlayScene logo{"9f1c0a7e-0000-4000-8000-000000000004", "Logo"};
@@ -820,10 +1477,12 @@ TEST_CASE_METHOD(ObsFixture, "a composition takes the first kMaxOverlays overlay
 {
 	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	std::vector<OBSSourceAutoRelease> logos;
+	HoldingScene user{};
 	OverlaySettings overlays;
 	std::vector<obs_source_t *> kept{replay};
 	for (size_t i = 0; i < kMaxOverlays + 8; ++i) {
 		logos.push_back(createTestPattern(16, 16, ("Logo " + std::to_string(i)).c_str()));
+		user.add(logos.back());
 		overlays.items.push_back(overlayOf(logos.back()));
 		if (i < kMaxOverlays) {
 			kept.push_back(logos.back());
@@ -923,6 +1582,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay goes when OBS removes its source with i
 	const OBSSourceAutoRelease replay = dropping.createSource();
 	REQUIRE(replay);
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	HoldingScene user{logo};
 	const OBSWeakSourceAutoRelease weak = obs_source_get_weak_source(logo);
 	OverlaySettings overlays;
 	overlays.canvas = {640, 360};
@@ -935,6 +1595,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay goes when OBS removes its source with i
 
 	const auto removeInTheList = [&] {
 		watchdog.step("holding a draw");
+		user.remove(logo);
 		dropping.hold();
 		watchdog.step("removing the source of the overlay");
 		struct Removal {

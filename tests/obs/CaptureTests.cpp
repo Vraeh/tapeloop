@@ -472,6 +472,22 @@ TEST_CASE_METHOD(ObsFixture, "a capture reports an encoder that fails while runn
 	CHECK(capture.stats().state == CaptureState::Stopped);
 }
 
+TEST_CASE_METHOD(ObsFixture, "a capture counts the frames OBS skips for its encoder", "[obs][capture]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360, "camera");
+	SourceCapture capture;
+	CaptureSettings settings;
+	settings.candidates = {testEncoder(tapeloop::test::kNvencHevcId, "hevc")};
+	tapeloop::test::enableTestNvenc();
+	tapeloop::test::delayTestNvenc();
+	REQUIRE(capture.start(pattern, settings) == StartResult::Started);
+	CHECK(waitFor([&] { return capture.stats().skippedFrames > 0; }, 30s));
+	const auto stats = capture.stats();
+	CHECK(stats.state == CaptureState::Running);
+	CHECK(stats.skippedFrames < stats.totalFrames);
+	capture.stop();
+}
+
 // Once no encoder runs, OBS lets the video be reset. That frees the video the failed encoder
 // was given, and the encoder still points at it.
 TEST_CASE_METHOD(ObsFixture, "a failed capture still gives its stats after a video reset", "[obs][capture]")

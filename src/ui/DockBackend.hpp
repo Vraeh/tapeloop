@@ -70,7 +70,6 @@ struct DockSource {
 	bool missing = false;
 };
 
-// An input or scene an overlay can show.
 struct OverlaySource {
 	std::string uuid;
 	std::string name;
@@ -78,6 +77,8 @@ struct OverlaySource {
 	// Zero while it has no size yet.
 	uint32_t width = 0;
 	uint32_t height = 0;
+	// Hidden ones too. Replays leave such an overlay out, as it could draw them twice.
+	bool hasReplayView = false;
 };
 
 // A replay as the dock lists it.
@@ -232,14 +233,15 @@ public:
 	virtual std::string unplayableOutro() const = 0;
 	// The user's scenes the scene mode can show, in the order of OBS's scene list.
 	virtual std::vector<OverlayScene> scenes() const = 0;
-	// Whether the scene holds a Tapeloop replay view, hidden or nested ones too; false
-	// when OBS does not have it.
-	virtual bool sceneHoldsReplay(const std::string &uuid) const = 0;
+	// Whether a Tapeloop replay view shows in it. False when OBS does not have the scene.
+	virtual bool sceneShowsReplay(const std::string &uuid) const = 0;
 	// The name of the scene the scene mode asks for and replays go on air without, empty
 	// when there is none.
 	virtual std::string missingScene() const = 0;
-	// The inputs and scenes with video an overlay can show, by name regardless of case.
-	// Groups, private sources and Tapeloop's replay views are left out.
+	// The name of that scene when OBS has it and no replay view shows in it, empty otherwise.
+	virtual std::string sceneWithoutReplay() const = 0;
+	// The inputs and scenes with video, by name regardless of case. Groups, private sources,
+	// Tapeloop's replay views and inputs in none of the user's scenes are left out.
 	virtual std::vector<OverlaySource> overlaySources() const = 0;
 	// The size of OBS's canvas, which overlays are placed on.
 	virtual CanvasSize canvas() const = 0;

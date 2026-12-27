@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <functional>
 
+struct obs_weak_source;
+
 namespace tapeloop::test {
 
 struct CanvasFormat {
@@ -43,5 +45,9 @@ private:
 
 // Polls condition every few milliseconds until it holds or timeout passes.
 bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds timeout);
+
+// Waits up to five seconds: libobs holds every source while it ticks them, so for a moment the
+// last reference can be its own.
+bool expires(obs_weak_source *source);
 
 } // namespace tapeloop::test

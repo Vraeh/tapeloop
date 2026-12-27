@@ -5,6 +5,7 @@
 
 #include "core/FileIo.hpp"
 
+#include "obs/ReplayView.hpp"
 #include "obs/SourceLookup.hpp"
 
 #include <obs.hpp>
@@ -169,8 +170,12 @@ void AirComposition::show(AirPhase part)
 		listener_.wentOffAir();
 		return;
 	}
-	if (part == AirPhase::Source && !airedScene_) {
-		airedScene_ = obs_weak_source_get_source(scene_);
+	if (part == AirPhase::Source) {
+		if (!airedScene_) {
+			airedScene_ = obs_weak_source_get_source(scene_);
+		}
+		// One that a way back still shows may have been removed since. The way back holds it
+		// until it ends below.
 		if (airedScene_ && obs_source_removed(airedScene_)) {
 			obs_source_release(airedScene_);
 			airedScene_ = nullptr;
@@ -416,6 +421,21 @@ std::string AirComposition::missingScene() const
 		return {};
 	}
 	return overlays.scene.name.empty() ? overlays.scene.uuid : overlays.scene.name;
+}
+
+std::string AirComposition::sceneWithoutReplay() const
+{
+	const OverlaySettings &overlays = composition_.overlays();
+	if (destroyed_ || overlays.mode != OverlayMode::Scene) {
+		return {};
+	}
+	const OBSSourceAutoRelease scene = userScene(overlays.scene.uuid);
+	if (!scene || showsReplayView(scene)) {
+		return {};
+	}
+	// It may have been renamed since it was chosen.
+	const char *name = obs_source_get_name(scene);
+	return name && *name ? name : overlays.scene.uuid;
 }
 
 std::string AirComposition::unplayableIntro() const
@@ -715,7 +735,6 @@ void AirComposition::onTask(const Task &task)
 {
 	if (task.removed) {
 		dropRemovedScene();
-		return;
 	}
 	// The channel's signal may come from anywhere, so it is checked against the channel.
 	if (task.lost && onChannel_ && channelLost()) {
@@ -772,7 +791,8 @@ void AirComposition::handleTick(void *data, float) noexcept
 	++self.ticks_;
 	// Of the tick before, should libobs have drawn no pass since.
 	self.handOver();
-	if (!self.armed_.load(std::memory_order_relaxed)) {
+	const bool removed = self.sceneRemoved_.load();
+	if (!self.armed_.load(std::memory_order_relaxed) && !removed) {
 		return;
 	}
 	const uint64_t now = os_gettime_ns();
@@ -782,7 +802,7 @@ void AirComposition::handleTick(void *data, float) noexcept
 		const bool due = self.deadline_ != 0 && now >= self.deadline_;
 		const bool probe = self.probe_ || (due && self.reprobe_);
 		const bool ended = self.ended_ || self.stopped_ || (due && !self.reprobe_);
-		if (!self.lost_ && !probe && !ended) {
+		if (!self.lost_ && !probe && !ended && !removed) {
 			return;
 		}
 		// Should it fail, the next tick tries again.
@@ -793,6 +813,7 @@ void AirComposition::handleTick(void *data, float) noexcept
 		made->alive = self.alive_;
 		made->composition = &self;
 		made->watch = self.watch_;
+		made->removed = self.sceneRemoved_.exchange(false);
 		made->lost = std::exchange(self.lost_, false);
 		made->probe = probe;
 		made->ended = ended;
@@ -897,16 +918,10 @@ void AirComposition::handleSourceRemove(void *data, calldata_t *call) noexcept
 	if (!obs_scene_from_source(sourceOf(call))) {
 		return;
 	}
-	auto &self = *static_cast<AirComposition *>(data);
-	// Should it fail, a removed scene is still left out the next time it would go on air.
-	std::unique_ptr<Task> task(new (std::nothrow) Task);
-	if (!task) {
-		return;
-	}
-	task->alive = self.alive_;
-	task->composition = &self;
-	task->removed = true;
-	obs_queue_task(OBS_TASK_UI, runTask, task.release(), false);
+	// OBS runs a task that its UI thread queues for itself at once, and may have its list of
+	// scenes locked here, which a draw can wait for while it has the graphics that going off
+	// air may take.
+	static_cast<AirComposition *>(data)->sceneRemoved_ = true;
 }
 
 } // namespace tapeloop::obs

@@ -13,6 +13,7 @@
 #include "obs/Composition.hpp"
 #include "obs/ObsEncoders.hpp"
 #include "obs/RenderAdapter.hpp"
+#include "obs/ReplayView.hpp"
 #include "obs/SettingsData.hpp"
 #include "obs/SourceLookup.hpp"
 
@@ -59,13 +60,23 @@ bool addInput(void *param, obs_source_t *source) noexcept
 	}
 	try {
 		const char *name = obs_source_get_name(source);
-		const bool video = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
 		static_cast<std::vector<SourceIdentity> *>(param)->push_back(
-			{obs_source_get_uuid(source), name ? name : "", video});
+			{obs_source_get_uuid(source), name ? name : "", capturable(source)});
 	} catch (...) {
 		return false;
 	}
 	return true;
+}
+
+// The dock does not list replay views, so nothing could untick one that a scene collection
+// has selected. An input whose plugin did not load cannot be captured either, but keeps its
+// settings for when it does.
+void dropReplayViews(BufferSettings &settings)
+{
+	std::erase_if(settings.sources, [](const auto &saved) {
+		OBSSourceAutoRelease source = sourceByUuid(saved.first.c_str());
+		return source && isReplayView(source);
+	});
 }
 
 // Every input and scene, marked as an overlay could show it.
@@ -219,6 +230,7 @@ CaptureManager::~CaptureManager()
 
 void CaptureManager::setSettings(BufferSettings settings)
 {
+	dropReplayViews(settings);
 	settings_ = std::move(settings);
 	lifecycle_.setStartWithOutputs(settings_.startWithOutputs);
 	reconcile();
@@ -426,7 +438,8 @@ void CaptureManager::save(obs_data_t *collection) const
 	std::vector<SavedSequenceEntry> listed;
 	for (SavedSequenceEntry &entry : saved.sequence) {
 		OBSSourceAutoRelease found = sourceByUuid(entry.uuid.c_str());
-		if (found) {
+		// A replay can still have a view, which the dock lists as missing.
+		if (found && !isReplayView(found)) {
 			entry.name = obs_source_get_name(found);
 			listed.push_back(std::move(entry));
 		}
@@ -482,6 +495,7 @@ void CaptureManager::load(obs_data_t *collection)
 	}
 	matchSequenceByName(settings.sequence, listedNames, inputs);
 
+	dropReplayViews(settings);
 	settings_ = std::move(settings);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
 	for (const std::string &uuid : settings_.selectedSources()) {

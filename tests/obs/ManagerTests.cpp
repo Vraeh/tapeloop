@@ -25,6 +25,7 @@
 #include "obs/Composition.hpp"
 #include "obs/ManagerDockBackend.hpp"
 #include "obs/ReplaySource.hpp"
+#include "obs/ReplayView.hpp"
 #include "obs/SequencePlayer.hpp"
 #include "obs/SettingsData.hpp"
 
@@ -1816,6 +1817,65 @@ TEST_CASE_METHOD(ObsFixture, "a scene or an input without video never takes a sa
 	// before shutting down.
 	obs_source_remove(group);
 	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view saved as selected is not captured", "[obs][manager]")
+{
+	tapeloop::obs::registerReplayView("Replay view");
+	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");
+	OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "Replay view", nullptr, nullptr);
+	OBSDataAutoRelease collection = collectionNaming({namedSource(obs_source_get_uuid(camera), "Camera", true),
+							  namedSource(obs_source_get_uuid(view), "Replay view", true)});
+
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	{
+		CaptureManager alone(host);
+		alone.setSettings(selecting(uuidOf(camera)));
+		CHECK(manager.memoryNeeded() == alone.memoryNeeded());
+	}
+	REQUIRE(manager.manualStart());
+	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
+	CHECK(manager.buffer(uuidOf(view)) == nullptr);
+	CHECK_FALSE(manager.status(uuidOf(view)).selected);
+
+	// Nor when it is asked for while the buffers run.
+	manager.setSettings(selecting(uuidOf(camera)));
+	CHECK(manager.buffer(uuidOf(view)) == nullptr);
+	BufferSettings settings = selecting(uuidOf(camera));
+	settings.sources[uuidOf(view)].selected = true;
+	manager.setSettings(settings);
+	manager.poll();
+	CHECK(manager.buffer(uuidOf(view)) == nullptr);
+	CHECK(manager.settings().sources.size() == 1);
+	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
+
+	// Nothing lists it any more, so its settings are not written back.
+	OBSDataAutoRelease saved = obs_data_create();
+	manager.save(saved);
+	OBSDataAutoRelease written = obs_data_get_obj(saved, tapeloop::obs::kSettingsKey);
+	const SavedSettings again = readSettingsData(written);
+	REQUIRE(again.sources.size() == 1);
+	CHECK(again.sources[0].uuid == uuidOf(camera));
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view never takes a saved name", "[obs][manager]")
+{
+	tapeloop::obs::registerReplayView("Replay view");
+	OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "Main", nullptr, nullptr);
+	const char *gone = "4f8beeda-0000-4000-8000-000000000001";
+	OBSDataAutoRelease collection = collectionNaming({namedSource(gone, "Main", true)});
+
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	CHECK(manager.settings().sources.contains(gone));
+	CHECK_FALSE(manager.settings().sources.contains(uuidOf(view)));
+	REQUIRE(manager.manualStart());
+	CHECK(manager.buffer(uuidOf(view)) == nullptr);
+	manager.manualStop();
 }
 
 TEST_CASE_METHOD(ObsFixture, "a sizeless source that appears later is shown on the next poll", "[obs][manager]")

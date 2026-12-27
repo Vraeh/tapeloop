@@ -20,8 +20,10 @@ using tapeloop::CanvasSize;
 using tapeloop::DragOptions;
 using tapeloop::kMaxCanvasSize;
 using tapeloop::kMaxOverlayExtent;
+using tapeloop::kMaxOverlayNameBytes;
 using tapeloop::kMaxOverlays;
 using tapeloop::kMinOverlaySize;
+using tapeloop::kOverlayUuidLength;
 using tapeloop::OverlayAnchor;
 using tapeloop::OverlayBox;
 using tapeloop::OverlayItem;
@@ -52,6 +54,44 @@ std::string readName(FuzzInput &input)
 	return {taken.begin(), taken.end()};
 }
 
+// The UUIDs and names of saved overlays: as readName gives them, or with a length around
+// the longest one kept. Few of a name's length in each input, as each step copies them.
+class IdentityReader {
+public:
+	explicit IdentityReader(FuzzInput &input) : input_(input) {}
+
+	std::string read()
+	{
+		if (input_.byte() % 4 != 0) {
+			return std::string(kNames[input_.byte() % kNames.size()]);
+		}
+		const uint8_t length = input_.byte();
+		const auto taken = input_.bytes(length % 16);
+		std::string text(taken.begin(), taken.end());
+		if (length >= 0xf0 && longNames_ > 0) {
+			--longNames_;
+			return repeated(text, kMaxOverlayNameBytes - 2 + length % 16);
+		}
+		if (length >= 0xc0) {
+			return repeated(text, kOverlayUuidLength - 2 + length % 16);
+		}
+		return text;
+	}
+
+private:
+	static std::string repeated(const std::string &text, size_t size)
+	{
+		std::string made(size, 'x');
+		for (size_t index = 0; !text.empty() && index < size; ++index) {
+			made[index] = text[index % text.size()];
+		}
+		return made;
+	}
+
+	FuzzInput &input_;
+	int longNames_ = 2;
+};
+
 // A number as a file can hold it: mostly a plain one near the ranges, sometimes any
 // double, NaN and the infinities included.
 double readNumber(FuzzInput &input)
@@ -65,15 +105,16 @@ double readNumber(FuzzInput &input)
 SavedOverlays readSaved(FuzzInput &input)
 {
 	SavedOverlays saved;
+	IdentityReader identities(input);
 	saved.mode = readName(input);
-	saved.sceneUuid = readName(input);
-	saved.sceneName = readName(input);
+	saved.sceneUuid = identities.read();
+	saved.sceneName = identities.read();
 	saved.canvasWidth = readNumber(input);
 	saved.canvasHeight = readNumber(input);
 	saved.items.resize(input.below(kMaxOverlays + 8));
 	for (SavedOverlay &item : saved.items) {
-		item.uuid = readName(input);
-		item.name = readName(input);
+		item.uuid = identities.read();
+		item.name = identities.read();
 		item.visible = input.flag();
 		item.anchor = readName(input);
 		item.x = readNumber(input);
@@ -115,8 +156,12 @@ void checkSettings(const OverlaySettings &settings)
 {
 	require(inRange(settings.canvas.width, 1, kMaxCanvasSize));
 	require(inRange(settings.canvas.height, 1, kMaxCanvasSize));
+	require(settings.scene.uuid.size() <= kOverlayUuidLength);
+	require(settings.scene.name.size() <= kMaxOverlayNameBytes);
 	require(settings.items.size() <= kMaxOverlays);
 	for (const OverlayItem &item : settings.items) {
+		require(item.uuid.size() <= kOverlayUuidLength);
+		require(item.name.size() <= kMaxOverlayNameBytes);
 		require(inRange(item.x, -kMaxOverlayExtent, kMaxOverlayExtent));
 		require(inRange(item.y, -kMaxOverlayExtent, kMaxOverlayExtent));
 		require(inRange(item.width, kMinOverlaySize, kMaxOverlayExtent));
@@ -129,6 +174,33 @@ void checkSettings(const OverlaySettings &settings)
 	}
 	// What is saved loads back unchanged.
 	require(tapeloop::loadOverlays(tapeloop::saveOverlays(settings), settings.canvas) == settings);
+}
+
+bool wholeOrNone(const std::string &loaded, const std::string &saved, size_t longest)
+{
+	return saved.size() <= longest ? loaded == saved : loaded.empty();
+}
+
+// Each UUID and name is loaded as it was saved or not at all, never a part of it.
+void checkIdentities(const OverlaySettings &loaded, const SavedOverlays &saved)
+{
+	require(wholeOrNone(loaded.scene.uuid, saved.sceneUuid, kOverlayUuidLength));
+	require(wholeOrNone(loaded.scene.name, saved.sceneName, kMaxOverlayNameBytes));
+	size_t next = 0;
+	for (const SavedOverlay &item : saved.items) {
+		const bool named = !item.uuid.empty() && item.uuid.size() <= kOverlayUuidLength;
+		if (!named && (item.name.empty() || item.name.size() > kMaxOverlayNameBytes)) {
+			continue;
+		}
+		if (next == kMaxOverlays) {
+			break;
+		}
+		require(next < loaded.items.size());
+		require(wholeOrNone(loaded.items[next].uuid, item.uuid, kOverlayUuidLength));
+		require(wholeOrNone(loaded.items[next].name, item.name, kMaxOverlayNameBytes));
+		++next;
+	}
+	require(next == loaded.items.size());
 }
 
 void checkLayout(const OverlayLayout &layout)
@@ -159,8 +231,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	FuzzInput input(data, size);
 
 	const CanvasSize canvas = readCanvas(input);
-	const OverlaySettings loaded = tapeloop::loadOverlays(readSaved(input), canvas);
+	const SavedOverlays saved = readSaved(input);
+	const OverlaySettings loaded = tapeloop::loadOverlays(saved, canvas);
 	require(loaded.canvas == tapeloop::clampCanvas(canvas));
+	checkIdentities(loaded, saved);
 	checkSettings(loaded);
 
 	OverlayLayout layout(loaded);

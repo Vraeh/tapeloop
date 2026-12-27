@@ -21,6 +21,10 @@ inline constexpr int32_t kMaxOverlayExtent = 32768;
 inline constexpr int32_t kMinOverlaySize = 1;
 // One private wrapper and one scene item each at most; far more than a replay needs.
 inline constexpr size_t kMaxOverlays = 32;
+inline constexpr size_t kOverlayUuidLength = 36;
+// The longest name that can be typed in OBS: the 32767 UTF-16 units that a Qt line edit
+// takes, each at most three bytes of UTF-8.
+inline constexpr size_t kMaxOverlayNameBytes = size_t{32767} * 3;
 // The graphics-safe area of Rec. ITU-R BT.1848-1, as OBS draws it: 5% of each side.
 inline constexpr int32_t kSafeMarginPercent = 5;
 
@@ -267,7 +271,8 @@ SavedOverlays saveOverlays(const OverlaySettings &settings);
 // Saved settings are untrusted. Numbers are rounded and brought within their ranges, NaN
 // counting as zero except for an opacity, which counts as full. An anchor, fit or blend
 // this build does not know becomes the top left, inner and normal, and an unknown mode
-// simple. Items with neither a UUID nor a name are dropped, as are those past
+// simple. A UUID or a name longer than OBS makes them is left out, as a part of one could
+// find another source. Items with neither a UUID nor a name are dropped, as are those past
 // kMaxOverlays. Values made at a valid canvas other than `canvas` are rescaled to it.
 OverlaySettings loadOverlays(const SavedOverlays &saved, CanvasSize canvas);
 

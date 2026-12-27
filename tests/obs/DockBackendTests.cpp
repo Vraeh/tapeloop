@@ -3,6 +3,7 @@
 
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "HoldingScene.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "TestEncoders.hpp"
@@ -54,6 +55,7 @@ using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::HoldingScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
@@ -86,6 +88,50 @@ bool runUntil(const std::function<bool()> &condition)
 			return condition();
 		},
 		std::chrono::seconds(10));
+}
+
+constexpr const char *kShowingId = "tapeloop_test_showing";
+
+// An input that shows another source, which it is given and does not own.
+struct Showing {
+	obs_source_t *source = nullptr;
+	obs_source_t *shown = nullptr;
+};
+
+void enumShown(void *data, obs_source_enum_proc_t callback, void *param) noexcept
+{
+	const auto &showing = *static_cast<Showing *>(data);
+	if (showing.shown) {
+		callback(showing.source, showing.shown, param);
+	}
+}
+
+void registerShowing()
+{
+	obs_source_info info = {};
+	info.id = kShowingId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	info.get_name = [](void *) noexcept -> const char * {
+		return "Showing";
+	};
+	info.create = [](obs_data_t *, obs_source_t *source) noexcept -> void * {
+		return new Showing{source, nullptr};
+	};
+	info.destroy = [](void *data) noexcept {
+		delete static_cast<Showing *>(data);
+	};
+	info.get_width = [](void *) noexcept -> uint32_t {
+		return 64;
+	};
+	info.get_height = [](void *) noexcept -> uint32_t {
+		return 36;
+	};
+	info.video_render = [](void *, gs_effect_t *) noexcept {
+	};
+	info.enum_active_sources = enumShown;
+	info.enum_all_sources = enumShown;
+	obs_register_source(&info);
 }
 
 std::vector<std::string> namesOf(const std::vector<tapeloop::ui::DockSource> &sources)
@@ -211,6 +257,22 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees the video inputs of the scene collec
 	// The main canvas keeps its scenes until they are removed, as the frontend does
 	// before shutting down; libobs frees source types before canvases.
 	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock sees the frames OBS skips for the encoder of a source", "[obs][dock]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	BufferSettings settings = capturing({obs_source_get_uuid(camera)});
+	settings.replayEncoder = tapeloop::test::kNvencHevcId;
+	backend.setSettings(settings);
+	tapeloop::test::enableTestNvenc();
+	tapeloop::test::delayTestNvenc();
+	REQUIRE(backend.toggleRunning());
+	CHECK(waitFor([&] { return backend.sources().front().skippedFrames > 0; }, std::chrono::seconds(30)));
+	REQUIRE(backend.toggleRunning());
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock sees a source waiting for its size", "[obs][dock]")
@@ -343,6 +405,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock sees the video memory of the overlays on 
 	const ManagerDockBackend dock(manager);
 	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
 	const OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const HoldingScene user{logo};
 	tapeloop::OverlayItem item;
 	item.uuid = obs_source_get_uuid(logo);
 	item.width = 64;
@@ -920,7 +983,7 @@ TEST_CASE_METHOD(ObsFixture, "a source created since the list was last set can b
 	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"C camera", "A camera", "B camera-"});
 }
 
-TEST_CASE_METHOD(ObsFixture, "the dock is offered the user's scenes and told which hold a replay view",
+TEST_CASE_METHOD(ObsFixture, "the dock is offered the user's scenes and told which show a replay view",
 		 "[obs][dock][air]")
 {
 	class Catalog final : public tapeloop::obs::SceneCatalog {
@@ -933,6 +996,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the user's scenes and told whi
 
 	tapeloop::obs::registerReplaySource({});
 	tapeloop::obs::registerReplayView("Replay view");
+	registerShowing();
 	const tapeloop::test::UiTasks ui;
 	OfflineHost host;
 	CaptureManager manager(host);
@@ -944,49 +1008,95 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the user's scenes and told whi
 
 	const OBSSceneAutoRelease plain = obs_scene_create("Plain");
 	const OBSSceneAutoRelease direct = obs_scene_create("Direct");
-	const OBSSceneAutoRelease hidden = obs_scene_create("Hidden");
 	const OBSSceneAutoRelease nesting = obs_scene_create("Nesting");
 	const OBSSceneAutoRelease grouping = obs_scene_create("Grouping");
 	const OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "View", nullptr, nullptr);
 	const OBSSourceAutoRelease input = createTestPattern(64, 36, "Input");
 	obs_scene_add(plain, input);
-	obs_scene_add(direct, view);
-	obs_sceneitem_set_visible(obs_scene_add(hidden, view), false);
-	obs_scene_add(nesting, obs_scene_get_source(direct));
+	obs_sceneitem_t *item = obs_scene_add(direct, view);
+	obs_sceneitem_t *nested = obs_scene_add(nesting, obs_scene_get_source(direct));
 	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
-	obs_sceneitem_group_add_item(group, obs_scene_add(grouping, view));
-	const auto holds = [&backend](obs_scene_t *scene) {
-		return backend.sceneHoldsReplay(obs_source_get_uuid(obs_scene_get_source(scene)));
+	obs_sceneitem_t *grouped = obs_scene_add(grouping, view);
+	obs_sceneitem_group_add_item(group, grouped);
+	const auto shows = [&backend](obs_scene_t *scene) {
+		return backend.sceneShowsReplay(obs_source_get_uuid(obs_scene_get_source(scene)));
 	};
-	CHECK_FALSE(holds(plain));
-	CHECK(holds(direct));
-	CHECK(holds(hidden));
-	CHECK(holds(nesting));
-	CHECK(holds(grouping));
-	CHECK_FALSE(backend.sceneHoldsReplay(obs_source_get_uuid(input)));
-	CHECK_FALSE(backend.sceneHoldsReplay(obs_source_get_uuid(view)));
-	CHECK_FALSE(backend.sceneHoldsReplay("9f1c0a7e-0000-4000-8000-000000000008"));
-	CHECK_FALSE(backend.sceneHoldsReplay(""));
-	CHECK_FALSE(backend.sceneHoldsReplay(std::string(obs_source_get_uuid(obs_scene_get_source(direct))) + "0"));
+	CHECK_FALSE(shows(plain));
+	CHECK(shows(direct));
+	CHECK(shows(nesting));
+	CHECK(shows(grouping));
+	CHECK_FALSE(backend.sceneShowsReplay(obs_source_get_uuid(input)));
+	CHECK_FALSE(backend.sceneShowsReplay(obs_source_get_uuid(view)));
+	CHECK_FALSE(backend.sceneShowsReplay("9f1c0a7e-0000-4000-8000-000000000008"));
+	CHECK_FALSE(backend.sceneShowsReplay(""));
+	CHECK_FALSE(backend.sceneShowsReplay(std::string(obs_source_get_uuid(obs_scene_get_source(direct))) + "0"));
+
+	// None of the scenes is on air, where libobs keeps what is hidden active for a while.
+	obs_sceneitem_set_visible(nested, false);
+	CHECK_FALSE(shows(nesting));
+	CHECK(shows(direct));
+	// The same scene once more, not hidden.
+	obs_sceneitem_t *again = obs_scene_add(nesting, obs_scene_get_source(direct));
+	CHECK(shows(nesting));
+	obs_sceneitem_remove(again);
+	obs_sceneitem_set_visible(nested, true);
+	CHECK(shows(nesting));
+	obs_sceneitem_set_visible(item, false);
+	CHECK_FALSE(shows(direct));
+	CHECK_FALSE(shows(nesting));
+	obs_sceneitem_set_visible(item, true);
+	CHECK(shows(direct));
+	CHECK(shows(nesting));
+	obs_sceneitem_set_visible(group, false);
+	CHECK_FALSE(shows(grouping));
+	obs_sceneitem_set_visible(group, true);
+	CHECK(shows(grouping));
+	obs_sceneitem_set_visible(grouped, false);
+	CHECK_FALSE(shows(grouping));
+
+	// An input can show a view as well as a scene can.
+	const OBSSourceAutoRelease showing = obs_source_create(kShowingId, "Showing", nullptr, nullptr);
+	static_cast<Showing *>(obs_obj_get_data(showing))->shown = view;
+	obs_sceneitem_t *shower = obs_scene_add(plain, showing);
+	CHECK(shows(plain));
+	obs_sceneitem_set_visible(shower, false);
+	CHECK_FALSE(shows(plain));
 
 	BufferSettings settings = backend.settings();
 	settings.overlays.mode = tapeloop::OverlayMode::Scene;
 	settings.overlays.scene = {obs_source_get_uuid(obs_scene_get_source(direct)), "Direct"};
 	backend.setSettings(settings);
 	CHECK(backend.missingScene().empty());
+	CHECK(backend.sceneWithoutReplay().empty());
+	obs_sceneitem_set_visible(item, false);
+	obs_source_set_name(obs_scene_get_source(direct), "Renamed");
+	CHECK(backend.sceneWithoutReplay() == "Renamed");
+	CHECK(backend.missingScene().empty());
+	// Without a sequence nothing goes on air.
+	CHECK(ManagerDockBackend(manager).sceneWithoutReplay().empty());
+	settings.overlays.mode = tapeloop::OverlayMode::Simple;
+	backend.setSettings(settings);
+	CHECK(backend.sceneWithoutReplay().empty());
+	settings.overlays.mode = tapeloop::OverlayMode::Scene;
+	backend.setSettings(settings);
+	CHECK(backend.sceneWithoutReplay() == "Renamed");
+	obs_sceneitem_set_visible(item, true);
+	CHECK(backend.sceneWithoutReplay().empty());
+
+	obs_sceneitem_set_visible(item, false);
 	obs_source_remove(obs_scene_get_source(direct));
-	CHECK_FALSE(holds(direct));
+	CHECK_FALSE(shows(direct));
 	CHECK(backend.missingScene() == "Direct");
-	// Without a sequence nothing goes on air, so nothing is missing.
+	CHECK(backend.sceneWithoutReplay().empty());
 	CHECK(ManagerDockBackend(manager).missingScene().empty());
 
 	obs_source_remove(obs_sceneitem_get_source(group));
-	for (obs_scene_t *scene : {plain.Get(), hidden.Get(), nesting.Get(), grouping.Get()}) {
+	for (obs_scene_t *scene : {plain.Get(), nesting.Get(), grouping.Get()}) {
 		obs_source_remove(obs_scene_get_source(scene));
 	}
 }
 
-TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can show and opens their properties",
+TEST_CASE_METHOD(ObsFixture, "the dock is given the sources for overlays and opens their properties",
 		 "[obs][dock][air]")
 {
 	class Opener final : public tapeloop::obs::PropertiesOpener {
@@ -1011,6 +1121,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 	const OBSSourceAutoRelease hidden =
 		obs_source_create_private(tapeloop::test::kTestPatternId, "Private", nullptr);
 	const OBSSceneAutoRelease scene = obs_scene_create("Graphics");
+	for (obs_source_t *source : {logo.Get(), board.Get(), audio.Get(), hidden.Get()}) {
+		REQUIRE(obs_scene_add(scene, source));
+	}
+	const HoldingScene withView{view};
 	const OBSSceneAutoRelease grouping = obs_scene_create("Grouping");
 	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
 
@@ -1026,24 +1140,121 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 		      {"Board", false, 320, 90},
 		      {"Graphics", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
 		      {"Grouping", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
+		      {"Holding", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
 		      {"logo", false, 64, 36}});
 	CHECK(sources[0].uuid == obs_source_get_uuid(board));
 	CHECK(canvas == tapeloop::obs::mainCanvas());
 
 	CHECK(backend.openProperties(obs_source_get_uuid(logo)));
 	CHECK(opener.opened == std::vector<std::string>{"logo"});
+	// A scene with a replay view opens as any other.
+	CHECK(backend.openProperties(obs_source_get_uuid(withView.source())));
+	CHECK(opener.opened == std::vector<std::string>{"logo", "Holding"});
 	CHECK_FALSE(backend.openProperties("9f1c0a7e-0000-4000-8000-000000000009"));
 	CHECK_FALSE(backend.openProperties(""));
 	obs_source_remove(board);
 	CHECK_FALSE(backend.openProperties(obs_source_get_uuid(board)));
-	CHECK(opener.opened.size() == 1);
-	CHECK(backend.overlaySources().size() == 3);
+	CHECK(opener.opened.size() == 2);
+	CHECK(backend.overlaySources().size() == 4);
 	// Without an opener nothing opens.
 	CHECK_FALSE(ManagerDockBackend(manager).openProperties(obs_source_get_uuid(logo)));
 
 	obs_source_remove(obs_sceneitem_get_source(group));
 	obs_source_remove(obs_scene_get_source(grouping));
 	obs_source_remove(obs_scene_get_source(scene));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock is not offered a source the user deleted while a buffer holds it", "[obs][dock]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease logo = createTestPattern(320, 180, "Logo");
+	const std::string uuid = obs_source_get_uuid(logo);
+	HoldingScene user{logo};
+	const auto offered = [&backend] {
+		std::vector<std::string> names;
+		for (const tapeloop::ui::OverlaySource &source : backend.overlaySources()) {
+			names.push_back(source.name);
+		}
+		return names;
+	};
+	BufferSettings settings = capturing({uuid});
+	settings.startWithOutputs = false;
+	backend.setSettings(settings);
+	REQUIRE(backend.toggleRunning());
+	REQUIRE(offered() == std::vector<std::string>{"Holding", "Logo"});
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	// The buffer keeps it, and OBS knows it by its name and UUID as before.
+	const OBSSourceAutoRelease held = obs_get_source_by_uuid(uuid.c_str());
+	REQUIRE(held);
+	CHECK_FALSE(obs_source_removed(held));
+	CHECK(offered() == std::vector<std::string>{"Holding"});
+
+	// OBS undoes the deletion with the source it still finds.
+	const OBSSourceAutoRelease back = obs_get_source_by_name("Logo");
+	REQUIRE(back.Get() == held.Get());
+	user.add(back);
+	CHECK(offered() == std::vector<std::string>{"Holding", "Logo"});
+	REQUIRE(backend.toggleRunning());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock is told which sources have a replay view in them", "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplayView("Replay view");
+	registerShowing();
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	const ManagerDockBackend backend(manager);
+
+	const OBSSceneAutoRelease plain = obs_scene_create("Plain");
+	const OBSSceneAutoRelease direct = obs_scene_create("Direct");
+	const OBSSceneAutoRelease hidden = obs_scene_create("Hidden");
+	const OBSSceneAutoRelease nesting = obs_scene_create("Nesting");
+	const OBSSceneAutoRelease grouping = obs_scene_create("Grouping");
+	const OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "View", nullptr, nullptr);
+	const OBSSourceAutoRelease input = createTestPattern(64, 36, "Input");
+	obs_scene_add(plain, input);
+	obs_scene_add(direct, view);
+	obs_sceneitem_set_visible(obs_scene_add(hidden, view), false);
+	obs_scene_add(nesting, obs_scene_get_source(direct));
+	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
+	obs_sceneitem_group_add_item(group, obs_scene_add(grouping, view));
+	// An input can show a view as well as a scene can.
+	const OBSSourceAutoRelease showing = obs_source_create(kShowingId, "Showing", nullptr, nullptr);
+	static_cast<Showing *>(obs_obj_get_data(showing))->shown = view;
+	obs_scene_add(plain, showing);
+	const auto withView = [&backend] {
+		std::vector<std::string> names;
+		for (const tapeloop::ui::OverlaySource &source : backend.overlaySources()) {
+			names.push_back(source.name + (source.hasReplayView ? "*" : ""));
+		}
+		return names;
+	};
+	// The view itself is none of them.
+	CHECK(withView() ==
+	      std::vector<std::string>{"Direct*", "Grouping*", "Hidden*", "Input", "Nesting*", "Plain*", "Showing*"});
+
+	static_cast<Showing *>(obs_obj_get_data(showing))->shown = nullptr;
+	const std::vector<std::string> without{"Direct*",  "Grouping*", "Hidden*", "Input",
+					       "Nesting*", "Plain",     "Showing"};
+	CHECK(withView() == without);
+
+	// It is read each time.
+	obs_sceneitem_t *item = obs_scene_add(plain, view);
+	CHECK(withView() ==
+	      std::vector<std::string>{"Direct*", "Grouping*", "Hidden*", "Input", "Nesting*", "Plain*", "Showing"});
+	obs_sceneitem_remove(item);
+	CHECK(withView() == without);
+
+	obs_source_remove(obs_sceneitem_get_source(group));
+	for (obs_scene_t *scene : {plain.Get(), direct.Get(), hidden.Get(), nesting.Get(), grouping.Get()}) {
+		obs_source_remove(obs_scene_get_source(scene));
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "the dock lists the sources that only the current replay has", "[obs][dock][missing]")
@@ -1097,6 +1308,75 @@ TEST_CASE_METHOD(ObsFixture, "the dock lists the sources that only the current r
 	// Without the replays there is nothing to miss.
 	ManagerDockBackend alone(manager);
 	CHECK(missingOf(alone.sources()) == "..");
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock does not list replay views", "[obs][dock]")
+{
+	tapeloop::obs::registerReplaySource({});
+	tapeloop::obs::registerReplayView("Replay view");
+	OBSSourceAutoRelease a = createCamera("A camera");
+	OBSSourceAutoRelease b = createCamera("B camera");
+	OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "Aa view", nullptr, nullptr);
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidB = obs_source_get_uuid(b);
+	OfflineHost host;
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "B camera"});
+
+	// It takes no place in the order either.
+	REQUIRE(backend.moveSource(uuidB, uuidA));
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidB, uuidA});
+
+	BufferSettings selected = backend.settings();
+	selected.sources[uuidA].selected = true;
+	backend.setSettings(selected);
+	REQUIRE(backend.toggleRunning());
+	OBSSourceAutoRelease later = obs_source_create(tapeloop::obs::kReplayViewId, "Later view", nullptr, nullptr);
+	manager.poll();
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"B camera", "A camera"});
+	CHECK(manager.buffer(obs_source_get_uuid(later)) == nullptr);
+	REQUIRE(backend.toggleRunning());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view that an old replay holds is listed as missing", "[obs][dock][missing]")
+{
+	tapeloop::obs::registerReplaySource({});
+	tapeloop::obs::registerReplayView("Replay view");
+	const tapeloop::test::UiTasks ui;
+	OBSSourceAutoRelease a = createCamera("A camera");
+	OBSSourceAutoRelease view = obs_source_create(tapeloop::obs::kReplayViewId, "Replay view", nullptr, nullptr);
+	const std::string uuidA = obs_source_get_uuid(a);
+	const std::string uuidView = obs_source_get_uuid(view);
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(2);
+	storeReplay(host, "replay", 10, {storedAs(uuidView, "Replay view", gops), storedAs(uuidA, "A camera", gops)});
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	manager.loadLibrary();
+	manager.finishWrites();
+	sequence.cueCurrent();
+	REQUIRE(runUntil([&] { return sequence.replaySources().size() == 2; }));
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "Replay view"});
+	CHECK(missingOf(backend.sources()) == ".m");
+
+	// The replay still plays it.
+	REQUIRE(backend.setShown(uuidA, false));
+	sequence.cueCurrent();
+	CHECK(sequence.cuedSource() == uuidView);
+	REQUIRE(backend.setShown(uuidA, true));
+	REQUIRE(backend.setShown(uuidView, false));
+	CHECK(namesOf(backend.sources()) == std::vector<std::string>{"A camera", "Replay view-"});
+	sequence.cueCurrent();
+	CHECK(sequence.cuedSource() == uuidA);
+
+	// Like the others that are missing, it is not saved, though OBS has it.
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(keysOf(sequence) == std::vector<std::string>{uuidA});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a missing source is hidden and moved like any other", "[obs][dock][missing]")

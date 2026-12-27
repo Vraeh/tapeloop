@@ -8,6 +8,7 @@
 #include <obs.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -36,14 +37,17 @@ public:
 	const OverlaySettings &overlays() const noexcept { return overlays_; }
 	// Shown from the next apply().
 	void setOverlays(const OverlaySettings &overlays);
-	// Builds the scene again when the overlays, the canvas or which of their sources OBS
-	// has changed since it was last built, and otherwise only places the overlays again.
+	// An overlay that stays keeps its scene item, so an edit of another one does not hide
+	// and show its source.
 	void apply();
 	// Empties the scene and lets go of it, for good.
 	void destroy();
 
 private:
 	static void handleSourceRemove(void *data, calldata_t *call) noexcept;
+	// Once for each, until its source is found again or it is in the overlays no more.
+	// `found` has a value for each visible one.
+	void logMissing(const std::vector<OverlayItem> &items, const std::vector<bool> &found);
 
 	obs_scene_t *scene_ = nullptr;
 	// Owned by the scene.
@@ -51,8 +55,10 @@ private:
 	OverlaySettings overlays_;
 	bool stale_ = true;
 	CanvasSize placedAt_{0, 0};
-	// Whether each visible overlay's source was found when the scene was built.
+	// Whether the source of each visible overlay could be shown when last built.
 	std::vector<bool> found_;
+	// The UUIDs, or names without one, of those logged.
+	std::vector<std::string> missing_;
 };
 
 } // namespace tapeloop::obs

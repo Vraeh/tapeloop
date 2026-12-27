@@ -122,10 +122,14 @@ public:
 		return sequence_ ? sequence_->air().unplayableOutro() : std::string();
 	}
 	std::vector<OverlayScene> scenes() const override;
-	bool sceneHoldsReplay(const std::string &uuid) const override;
+	bool sceneShowsReplay(const std::string &uuid) const override;
 	std::string missingScene() const override
 	{
 		return sequence_ ? sequence_->air().missingScene() : std::string();
+	}
+	std::string sceneWithoutReplay() const override
+	{
+		return sequence_ ? sequence_->air().sceneWithoutReplay() : std::string();
 	}
 	std::vector<ui::OverlaySource> overlaySources() const override;
 	CanvasSize canvas() const override;
