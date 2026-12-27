@@ -1914,6 +1914,20 @@ TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene shows a replay from 
 	CHECK(setup.drawnInTurn() == "-12-");
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene is still drawn once the sequence on air is gone",
+		 "[obs][sequence][air][view]")
+{
+	LiveViewSetup setup;
+	REQUIRE(setup.sequence->putOnAir(setup.captured.id()));
+	REQUIRE(setup.passes->untilDrawn('1'));
+	setup.passes.reset();
+	// A view that still drew the player would read freed memory, which the address sanitizer sees.
+	setup.sequence.reset();
+	obs_wait_for_destroy_queue();
+	waitForPasses(3);
+	CHECK(obs_source_showing(setup.live.view));
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay view in a live scene is empty however the replay goes off air",
 		 "[obs][sequence][air][view]")
 {
@@ -4718,6 +4732,28 @@ TEST_CASE_METHOD(ObsFixture, "a replay goes on air on the channel the settings c
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay leaves the channel it is on when another is chosen meanwhile",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back.duration = 100ms;
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	CHECK(playing(*setup.sequence) == "a");
+	REQUIRE_FALSE(channelName().empty());
+
+	air.channel = 50;
+	setup.sequence->setAir(air);
+	setup.sequence->takeOffAir();
+	CHECK(setup.leaving());
+	CHECK(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	CHECK(channelName().empty());
+	const OBSSourceAutoRelease chosen = obs_get_output_source(50);
+	CHECK_FALSE(chosen);
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays set while a replay is on air show from the next one", "[obs][sequence][air]")
 {
 	AirSetup setup;
@@ -6057,6 +6093,128 @@ TEST_CASE_METHOD(ObsFixture, "a scene removed while a replay is on air in it cut
 		 "[obs][sequence][air]")
 {
 	checkSceneRemovedOnAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay goes on air with an overlay whose source came after the overlays were set",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	OBSSourceAutoRelease logo = createTestPattern(64, 36, "Logo");
+	const tapeloop::OverlaySettings overlays = overlaysOf(logo);
+	const OBSDataAutoRelease saved = obs_save_source(logo);
+	const OBSWeakSourceAutoRelease gone = obs_source_get_weak_source(logo);
+	HoldingScene user{logo};
+	user.remove(logo);
+	logo = nullptr;
+	REQUIRE(expires(gone));
+	obs_wait_for_destroy_queue();
+	setup.sequence->setOverlays(overlays);
+	CHECK(layersOf(*setup.sequence).size() == 1);
+
+	// As undoing its deletion does.
+	logo = obs_load_source(saved);
+	REQUIRE(logo);
+	user.add(logo);
+	setup.putOnAir();
+	CHECK(layersOf(*setup.sequence) == std::vector<obs_source_t *>{setup.sequence->source(), logo});
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene chosen before is not missed while the overlays are on", "[obs][sequence][air]")
+{
+	AirSetup setup;
+	const tapeloop::test::LogCounter said("is not there, so the replay goes on air with its overlays");
+	tapeloop::OverlaySettings overlays;
+	overlays.scene = {"9f1c0a7e-0000-4000-8000-000000000005", "Gone"};
+	setup.sequence->setOverlays(overlays);
+	CHECK(setup.sequence->air().missingScene().empty());
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	CHECK(said.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the replay scene removed with nothing on air is said to be gone at once",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	const tapeloop::test::LogCounter said("is not there, so the replay goes on air with its overlays");
+	obs_source_remove(user.source());
+	CHECK(runUntil([&] { return said.lines == 1; }));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene removed during the intro leaves the replay with its overlays",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	REQUIRE(setup.phase() == AirPhase::Intro);
+	obs_source_remove(user.source());
+	waitForFrames();
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Intro);
+
+	setup.sequence->skip();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().onAir());
+	CHECK(shownName() == "Tapeloop composition");
+	setup.sequence->takeOffAir();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a scene chosen on air waits for the next replay when another scene is removed",
+		 "[obs][sequence][air]")
+{
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	REQUIRE(setup.phase() == AirPhase::Intro);
+
+	const OBSSceneAutoRelease second = obs_scene_create("Second scene");
+	tapeloop::OverlaySettings overlays = user.overlays();
+	overlays.scene = {obs_source_get_uuid(obs_scene_get_source(second)), "Second scene"};
+	setup.sequence->setOverlays(overlays);
+	const OBSSceneAutoRelease other = obs_scene_create("Other scene");
+	obs_source_remove(obs_scene_get_source(other));
+	waitForFrames();
+	UiTasks::run();
+	setup.sequence->skip();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(shownName() == "Replay scene");
+	setup.sequence->takeOffAir();
+	obs_source_remove(obs_scene_get_source(second));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air during the way back of the scene mode is in the scene again",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	UserScene user;
+	setup.sequence->setOverlays(user.overlays());
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+
+	setup.putOnAir();
+	CHECK_FALSE(setup.leaving());
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().partSource(AirPhase::Source) == user.source());
+	CHECK(shownName() == "Replay scene");
+	setup.sequence->programWentBlack();
+	CHECK_FALSE(setup.sequence->air().onAir());
 }
 
 TEST_CASE_METHOD(ObsFixture, "a sequence that is gone hears of no other channel change or removed scene",

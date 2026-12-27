@@ -27,6 +27,7 @@
 #include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <graphics/matrix4.h>
 #include <obs.hpp>
 #include <util/platform.h>
 
@@ -38,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -932,6 +934,48 @@ TEST_CASE_METHOD(ObsFixture, "a replay view draws the replay when nothing else d
 	CHECK(screen.alphaAt(kLeft, kClipHeight / 2) == 255);
 	CHECK(screen.alphaAt(kLeft + kClipWidth - 1, kClipHeight / 2) == 255);
 	CHECK(screen.alphaAt(kLeft + kClipWidth, kClipHeight / 2) == 0);
+	unsetViewedReplay(run.source());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay view fits the replay to a canvas higher than it, and moves nothing drawn next",
+		 "[obs][player][source][view]")
+{
+	const Clip clip = captureClip(1);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	// Twice as high as the clip, which fits it at its own size in the middle. The screen
+	// has the upper half of it.
+	constexpr uint32_t kTop = kClipHeight / 2;
+	REQUIRE(ObsFixture::resetCanvas({kClipWidth, kClipHeight * 2, 30}) == OBS_VIDEO_SUCCESS);
+	registerReplaySource(makeDecoder);
+	registerReplayView("Replay view");
+	const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "View", nullptr, nullptr);
+	REQUIRE(view);
+
+	SourceRun run(expected);
+	SourceScreen screen(view);
+	setViewedReplay(run.source());
+	setViewedReplayOnAir(run.source(), true);
+	REQUIRE(run.control().load(gopsOf(clip)));
+	run.frame();
+	screen.draw(true);
+	for (const uint32_t x : {uint32_t{0}, kClipWidth / 2, kClipWidth - 1}) {
+		CAPTURE(x);
+		CHECK(screen.alphaAt(x, kTop - 1) == 0);
+		CHECK(screen.alphaAt(x, kTop) == 255);
+	}
+	CHECK(screen.alphaAt(0, kClipHeight - 1) == 255);
+
+	matrix4 before = {};
+	matrix4 after = {};
+	obs_enter_graphics();
+	gs_matrix_push();
+	gs_matrix_translate3f(3.0f, 5.0f, 0.0f);
+	gs_matrix_get(&before);
+	obs_source_video_render(view);
+	gs_matrix_get(&after);
+	gs_matrix_pop();
+	obs_leave_graphics();
+	CHECK(std::memcmp(&before, &after, sizeof(matrix4)) == 0);
 	unsetViewedReplay(run.source());
 }
 
