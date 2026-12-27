@@ -70,6 +70,9 @@ Please do not use the upload buttons of OBS's log menu. Attach the file instead.
   source does not cause this.
 - `[tapeloop] Saving or loading the settings failed` (error): the settings of the
   scene collection were not saved or read. Send the log.
+- `[tapeloop] Reading the settings before their scene collection failed` (error): the
+  audio of the source chosen in "Replay audio from" is listened to a moment later, once
+  the collection has loaded. Send the log.
 
 Dock texts:
 

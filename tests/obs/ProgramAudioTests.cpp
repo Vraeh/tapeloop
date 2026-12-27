@@ -20,12 +20,15 @@
 #include <util/platform.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -153,8 +156,9 @@ public:
 
 	// The clicks of a second source are negative and a sample later, so that the program has
 	// both.
-	ClickSource(const char *name, uint32_t channel, bool second = false)
-		: source_(obs_source_create(tapeloop::test::kSilenceId, name, nullptr, nullptr)),
+	ClickSource(const char *name, uint32_t channel, bool second = false,
+		    const char *id = tapeloop::test::kSilenceId)
+		: source_(obs_source_create(id, name, nullptr, nullptr)),
 		  feed_(source_, kStereo),
 		  second_(second),
 		  ring_(mixFormat())
@@ -238,26 +242,100 @@ private:
 	std::vector<Click> clicks_;
 };
 
-// Sends clicks and gives them the times the manager's own capture works out.
-std::vector<ClickSource::Click> sendTimed(const CaptureManager &manager, ClickSource &source, int packets)
+// A device on a clock an hour ahead of OBS's, which sends from a thread that starts as it is
+// created. Its first packets are held up and come all at once, and the others when they are
+// due. After those of its own thread, whoever has the source goes on.
+class LateAudio {
+public:
+	static constexpr const char *kId = "tapeloop_test_late_audio";
+	static constexpr Nanoseconds kHeld = 200ms;
+
+	explicit LateAudio(obs_source_t *source) : thread_([this, source] { send(source); }) {}
+	~LateAudio() { thread_.join(); }
+	LateAudio(const LateAudio &) = delete;
+	LateAudio &operator=(const LateAudio &) = delete;
+
+	static void registerSource()
+	{
+		obs_source_info info = {};
+		info.id = kId;
+		info.type = OBS_SOURCE_TYPE_INPUT;
+		info.output_flags = OBS_SOURCE_AUDIO;
+		info.get_name = [](void *) {
+			return "Tapeloop test late audio";
+		};
+		info.create = [](obs_data_t *, obs_source_t *source) -> void * {
+			return std::make_unique<LateAudio>(source).release();
+		};
+		info.destroy = [](void *data) {
+			const std::unique_ptr<LateAudio> late(static_cast<LateAudio *>(data));
+		};
+		obs_register_source(&info);
+	}
+	static const LateAudio &of(obs_source_t *source)
+	{
+		return *static_cast<const LateAudio *>(obs_obj_get_data(source));
+	}
+
+	bool done() const { return done_; }
+	// Once it is done: of its first packet, and where the next one starts.
+	ClickSource::Lateness first() const { return first_; }
+	uint64_t stamp() const { return stamp_; }
+
+private:
+	void send(obs_source_t *source)
+	{
+		constexpr int kPackets = 40;
+		const Pace pace;
+		AudioFeed feed(source, kStereo);
+		feed.setStamp(pace.start() + kHour);
+		const auto late = [&, stamp = feed.stamp()] {
+			return Nanoseconds(static_cast<int64_t>(os_gettime_ns() - stamp));
+		};
+		os_sleepto_ns(pace.start() + static_cast<uint64_t>(kHeld.count()));
+		first_.least = late();
+		feed.push();
+		first_.most = late();
+		for (int i = 1; i < kPackets; ++i) {
+			os_sleepto_ns(feed.stamp() - kHour);
+			feed.push();
+		}
+		stamp_ = feed.stamp();
+		done_ = true;
+	}
+
+	ClickSource::Lateness first_;
+	uint64_t stamp_ = 0;
+	std::atomic<bool> done_{false};
+	std::thread thread_;
+};
+
+// Clicks with the times that the manager's own capture works out.
+struct Timed {
+	// Of the packet before them.
+	ClickSource::Lateness before;
+	std::vector<ClickSource::Click> clicks;
+};
+
+Timed sendTimed(const CaptureManager &manager, ClickSource &source, int packets)
 {
 	const auto stats = [&] {
 		return manager.replayAudioStats().value_or(AudioIntakeStats{});
 	};
 	// What was sent before may still be on its way.
-	const Nanoseconds before(static_cast<int64_t>(os_gettime_ns()));
-	source.push();
-	REQUIRE(waitFor([&] { return stats().lastArrival >= before; }, 20s));
+	const Nanoseconds start(static_cast<int64_t>(os_gettime_ns()));
+	Timed timed;
+	timed.before = source.push();
+	REQUIRE(waitFor([&] { return stats().lastArrival >= start; }, 20s));
 
-	std::vector<ClickSource::Click> clicks;
 	std::optional<Nanoseconds> last = stats().lastTime;
 	for (int i = 0; i < packets; ++i) {
 		source.push();
 		REQUIRE(waitFor([&] { return stats().lastTime != last; }, 20s));
 		last = stats().lastTime;
-		clicks.push_back(source.last(*last));
+		timed.clicks.push_back(source.last(*last));
 	}
-	return clicks;
+	return timed;
 }
 
 // How far the clock may be off the program, later if positive.
@@ -499,9 +577,46 @@ TEST_CASE_METHOD(ProgramFixture, "audio after the buffers start is timed with al
 		REQUIRE(manager.manualStop());
 		REQUIRE(manager.manualStart());
 	}
-	const std::vector<ClickSource::Click> clicks = sendTimed(manager, source, kPackets);
+	const std::vector<ClickSource::Click> clicks = sendTimed(manager, source, kPackets).clicks;
 	Pace pace;
 	source.pushSilence(pace);
 	REQUIRE(program.waitFor(clicks.back().value));
 	CHECK(check(program, clicks, 0, kPackets) == kPackets);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "audio is timed right only from the first packet of a source that begins late",
+		 "[obs][audio][program]")
+{
+	constexpr int kPackets = 5;
+	const bool fromCreation = GENERATE(true, false);
+	CAPTURE(fromCreation);
+	LateAudio::registerSource();
+	const Program program;
+	IdleHost host;
+	CaptureManager manager(host);
+	OBSDataAutoRelease collection = collectionWithAudio("4f8beeda-0000-4000-8000-000000000001", "Mic");
+	if (fromCreation) {
+		manager.preload(collection);
+	}
+	ClickSource source("Mic", 0, false, LateAudio::kId);
+	const LateAudio &late = LateAudio::of(source.source());
+	REQUIRE(waitFor([&] { return late.done(); }, 20s));
+	source.setStamp(late.stamp());
+	while (source.stamp() < os_gettime_ns() + kHour) {
+		source.push();
+	}
+
+	manager.load(collection);
+	REQUIRE(manager.manualStart());
+	const Timed timed = sendTimed(manager, source, kPackets);
+	Pace pace;
+	source.pushSilence(pace);
+	REQUIRE(program.waitFor(timed.clicks.back().value));
+
+	// From the load the clock takes what sets the source's clock apart from a packet that was
+	// on time, and libobs took it from one that was not.
+	const Error allowed =
+		fromCreation ? Error{}
+			     : Error{timed.before.least - late.first().most, timed.before.most - late.first().least};
+	CHECK(check(program, timed.clicks, 0, kPackets, allowed) == kPackets);
 }

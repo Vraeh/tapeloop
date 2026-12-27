@@ -55,6 +55,7 @@ private:
 
 	static void handleEvent(obs_frontend_event event, void *data) noexcept;
 	static void handleSave(obs_data_t *collection, bool saving, void *data) noexcept;
+	static void handlePreload(obs_data_t *collection, bool saving, void *data) noexcept;
 	static void handleTick(void *data, float seconds) noexcept;
 	// Runs work on the UI thread, where captures start and stop, unless the bridge is
 	// gone by then.

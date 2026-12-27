@@ -16,5 +16,8 @@ inline constexpr const char *kSettingsKey = "tapeloop";
 // The caller owns the result.
 obs_data_t *createSettingsData(const SavedSettings &saved);
 SavedSettings readSettingsData(obs_data_t *data);
+// Of what a scene collection has under kSettingsKey, only the source chosen for the replay
+// audio: none if the collection is null or its settings are of another version.
+ReplayAudioSource readReplayAudio(obs_data_t *collection);
 
 } // namespace tapeloop::obs

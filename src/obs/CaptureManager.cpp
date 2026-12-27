@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -192,10 +193,15 @@ CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory 
 		};
 	}
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
+	// For as long as the manager is there and not only during a load: connecting waits while
+	// another thread signals a source it created, and if that is a scene the frontend has it
+	// wait for this thread.
+	signal_handler_connect(obs_get_signal_handler(), "source_create", handleCreate, this);
 }
 
 CaptureManager::~CaptureManager()
 {
+	signal_handler_disconnect(obs_get_signal_handler(), "source_create", handleCreate, this);
 	releaseAll();
 }
 
@@ -457,6 +463,18 @@ void CaptureManager::load(obs_data_t *collection)
 		}
 	}
 	reconcile();
+}
+
+void CaptureManager::preload(obs_data_t *collection)
+{
+	loadingAudio_.reset();
+	if (!kReplayAudioSupported || exiting_) {
+		return;
+	}
+	ReplayAudioSource chosen = readReplayAudio(collection);
+	if (chosen.chosen()) {
+		loadingAudio_ = std::move(chosen);
+	}
 }
 
 SourceStatus CaptureManager::status(const std::string &uuid) const
@@ -1272,6 +1290,7 @@ void CaptureManager::followOutputs()
 
 void CaptureManager::followReplayAudio()
 {
+	loadingAudio_.reset();
 	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
 		stopReplayAudio();
 		return;
@@ -1290,8 +1309,41 @@ void CaptureManager::followReplayAudio()
 
 void CaptureManager::stopReplayAudio() noexcept
 {
+	loadingAudio_.reset();
 	audio_.stop();
 	awaitedAudio_.reset();
+}
+
+void CaptureManager::followCreated(obs_source_t *source) noexcept
+{
+	if (!loadingAudio_) {
+		return;
+	}
+	if (loadingAudio_->uuid == obs_source_get_uuid(source)) {
+		audio_.follow(source);
+		loadingAudio_.reset();
+		return;
+	}
+	// In a duplicated collection every source has another UUID. One with the right UUID can
+	// still come after this.
+	const char *name = obs_source_get_name(source);
+	const bool hasAudio = (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0;
+	if (hasAudio && name && loadingAudio_->name == name) {
+		audio_.follow(source);
+	}
+}
+
+void CaptureManager::handleCreate(void *data, calldata_t *params) noexcept
+{
+	// Other plugins create sources on threads of their own, where nothing else here may be
+	// touched. The frontend creates those of a collection on this one.
+	auto &manager = *static_cast<CaptureManager *>(data);
+	if (std::this_thread::get_id() != manager.uiThread_) {
+		return;
+	}
+	if (auto *source = static_cast<obs_source_t *>(calldata_ptr(params, "source"))) {
+		manager.followCreated(source);
+	}
 }
 
 bool CaptureManager::noReplayAudioReceived() const

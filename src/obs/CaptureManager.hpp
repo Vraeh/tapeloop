@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -189,6 +190,14 @@ public:
 	// list keeps only sources the collection has, found the same way.
 	void save(obs_data_t *collection) const;
 	void load(obs_data_t *collection);
+	// The frontend is about to create the sources of a scene collection, and gives load()
+	// the same data once it has. Until then the capture of the replay audio goes on the
+	// source chosen there as soon as it is created, on this thread: libobs places the audio
+	// of a source with a clock of its own from its first packet on, and by the load that
+	// one is gone. Null, a collection without settings, or with those of another version, is
+	// none. Nothing else of the settings is read, and load() has the last word on which
+	// source it is.
+	void preload(obs_data_t *collection);
 
 	SourceStatus status(const std::string &uuid) const;
 	// Null when the source has no buffer.
@@ -368,6 +377,8 @@ private:
 	// whether audio is awaited.
 	void followReplayAudio();
 	void stopReplayAudio() noexcept;
+	void followCreated(obs_source_t *source) noexcept;
+	static void handleCreate(void *data, calldata_t *params) noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
 	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
 					 Nanoseconds now);
@@ -383,6 +394,7 @@ private:
 	void saveEdit();
 
 	CaptureHost &host_;
+	const std::thread::id uiThread_ = std::this_thread::get_id();
 	ReplayExporter exporter_;
 	ViewConditions conditions_;
 	ViewMemoryGate viewGate_;
@@ -402,6 +414,9 @@ private:
 	AudioCapture audio_;
 	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
+	// The one chosen in the collection being loaded, from preload() until its source is
+	// found or anything else says which source to capture.
+	std::optional<ReplayAudioSource> loadingAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
 	std::map<std::string, std::string> savedNames_;

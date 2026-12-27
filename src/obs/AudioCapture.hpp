@@ -37,7 +37,8 @@ void captureAudio(void *ring, obs_source_t *source, const audio_data *audio, boo
 // a source deleted from its scenes, without the remove signal: held here, the device would
 // stay open, and undoing the deletion would bring the source back under another name and UUID.
 //
-// Every call runs on the UI thread, and none from inside a libobs callback.
+// Every call runs on the UI thread, and none from inside a libobs callback, except the signal
+// that a source was created: it comes without a lock of any source.
 class AudioCapture {
 public:
 	AudioCapture() = default;

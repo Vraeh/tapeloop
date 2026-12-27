@@ -135,6 +135,15 @@ placed the first packet. Only a clock that has listened since then knows where t
 has the audio by the time the buffers start. Until they do, nothing of it is used but the
 time.
 
+By the time the frontend gives a module its settings, the sources of the collection have
+been created and may have sent audio. So the FrontendBridge also has a preload callback,
+which comes with the same data before any of them, and from then until the settings are
+loaded the CaptureManager puts the callback on the chosen source as libobs signals that it
+was created. That signal also comes on threads of other plugins, where it is ignored. The
+source is known by its UUID or, in a duplicated collection, by its name. Loading the
+settings decides as if nothing had been there, and leaves the callback on if it comes to
+the same source. What a source sends before its `create` returns is still missed.
+
 libobs calls the callback with each packet of the source, on whatever thread the source
 sends its audio from, and with three of the source's mutexes held. So it only asks libobs
 for where the source's audio buffer starts, its sync offset and the time, copies the
