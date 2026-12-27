@@ -101,8 +101,7 @@ private:
 	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
-	// False when the settings are not the ones the dialog was opened with any more.
-	bool applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &chosen);
+	void applyReplayAudio(const ReplayAudioSource &opened, const ReplayAudioSource &chosen);
 	void openAirSettings();
 	void applyAirSettings(const AirSettings &opened, const AirSettings &chosen);
 	// Builds the player again where the settings put it and with what they show, when

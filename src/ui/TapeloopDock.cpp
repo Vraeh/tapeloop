@@ -1689,43 +1689,44 @@ void TapeloopDock::applySourceSettings(const std::string &uuid, const SourceSett
 	refresh();
 }
 
-bool TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &chosen)
+void TapeloopDock::applyReplayAudio(const ReplayAudioSource &opened, const ReplayAudioSource &chosen)
 {
-	BufferSettings settings = backend_.settings();
-	// The scene collection can change while the dialog is open. Of the audio source only
-	// the UUID tells, as a rename changes its name.
-	if (settings.air != opened.air || settings.replayAudio.uuid != opened.replayAudio.uuid) {
-		return false;
-	}
-	if (chosen == opened.replayAudio) {
-		return true;
+	if (chosen == opened) {
+		return;
 	}
 	// A source picked just now can be gone already, or be another collection's.
 	const std::vector<AudioSourceChoice> sources = backend_.audioSources();
 	if (chosen.chosen() && std::none_of(sources.begin(), sources.end(),
 					    [&](const auto &source) { return source.uuid == chosen.uuid; })) {
-		return true;
+		return;
 	}
+	BufferSettings settings = backend_.settings();
 	settings.replayAudio = chosen;
 	backend_.setSettings(settings);
 	refresh();
-	return true;
 }
 
 void TapeloopDock::openAirSettings()
 {
 	guarded([&] {
+		const uint64_t collections = backend_.collectionsOpened();
 		const BufferSettings opened = backend_.settings();
 		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
 					       backend_.replayAudioSupported()};
 		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
-		connect(dialog, &QDialog::accepted, this, [this, dialog, opened] {
+		connect(dialog, &QDialog::accepted, this, [this, dialog, opened, collections] {
 			guarded([&] {
-				if (applyReplayAudio(opened, dialog->chosenAudio())) {
-					applyAirSettings(opened.air, dialog->chosen());
+				// The scene collection can change while the dialog is open, and what the
+				// dialog shows is then another collection's. Two can have the same
+				// settings, and one that is still loading is not counted as opened yet.
+				if (backend_.collectionsOpened() != collections ||
+				    backend_.settings().air != opened.air) {
+					return;
 				}
+				applyReplayAudio(opened.replayAudio, dialog->chosenAudio());
+				applyAirSettings(opened.air, dialog->chosen());
 			});
 		});
 		dialog->open();
@@ -1739,11 +1740,6 @@ void TapeloopDock::applyAirSettings(const AirSettings &opened, const AirSettings
 		return;
 	}
 	BufferSettings settings = backend_.settings();
-	// The scene collection can change while the dialog is open, and what the dialog shows
-	// is then another collection's.
-	if (settings.air != opened) {
-		return;
-	}
 	settings.air = chosen;
 	backend_.setSettings(settings);
 	refresh();

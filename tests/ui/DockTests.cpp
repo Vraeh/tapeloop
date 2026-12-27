@@ -2659,16 +2659,92 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK(backend.settingsChanges == 0);
 		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
 	}
-	SECTION("another scene collection's choice is left alone")
+}
+
+TEST_CASE("the on-air settings are kept when the replay audio device came back under another UUID")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	auto *combo = child<QComboBox>(*dialog, "replayAudioSource");
+	auto *duration = child<QSpinBox>(*dialog, "introDuration");
+
+	backend.audioChoices[0].uuid = "uuid-back";
+	backend.current.replayAudio.uuid = "uuid-back";
+
+	SECTION("the device stays as it is now")
 	{
-		backend.audioChoices = {{"uuid-other", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
-		backend.current.replayAudio = {"uuid-other", "Mic/Aux"};
+		duration->setValue(2000);
+		dialog->accept();
+		CHECK(backend.settingsChanges == 1);
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-back", "Mic/Aux"});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("another source picked is taken")
+	{
+		duration->setValue(2000);
 		combo->setCurrentIndex(2);
 		dialog->accept();
-		CHECK(backend.settingsChanges == 0);
-		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-other", "Mic/Aux"});
-		CHECK(backend.current.air == AirSettings{});
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-camera", "Camera 1"});
+		CHECK(backend.current.air.into.duration == 2000ms);
 	}
+	SECTION("picking none is taken")
+	{
+		duration->setValue(2000);
+		combo->setCurrentIndex(0);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("nothing is written when nothing changed in the dialog")
+	{
+		dialog->accept();
+		CHECK(backend.settingsChanges == 0);
+	}
+}
+
+TEST_CASE("another scene collection does not get the on-air settings of the last one")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+	child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(2);
+
+	SECTION("with devices of the same names")
+	{
+		++backend.collections;
+		backend.audioChoices[0].uuid = "uuid-other";
+		backend.current.replayAudio.uuid = "uuid-other";
+	}
+	SECTION("with the same settings")
+	{
+		++backend.collections;
+	}
+	SECTION("once the dock shows it")
+	{
+		++backend.collections;
+		dock.refresh();
+	}
+	SECTION("nor does the last one when it is opened again")
+	{
+		backend.collections += 2;
+	}
+	const ReplayAudioSource now = backend.current.replayAudio;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.current.replayAudio == now);
+	CHECK(backend.current.air == AirSettings{});
 }
 
 TEST_CASE("every control of the dock is reached with the keyboard in order")
