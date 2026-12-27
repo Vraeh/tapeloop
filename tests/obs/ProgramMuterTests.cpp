@@ -2225,7 +2225,8 @@ TEST_CASE_METHOD(ObsFixture, "a load keeps no source from being destroyed", "[ob
 	}
 	sources.clear();
 	for (const OBSWeakSourceAutoRelease &source : weak) {
-		CHECK(obs_weak_source_expired(source));
+		// libobs holds every source while it ticks them.
+		CHECK(waitFor([&] { return obs_weak_source_expired(source); }, 5s));
 	}
 	muter.poll();
 	CHECK(muted() == Names{});

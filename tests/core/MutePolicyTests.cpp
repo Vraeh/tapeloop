@@ -1684,6 +1684,42 @@ TEST_CASE("a load forgets the collection before it")
 	CHECK(program.sources.calls == Calls{"+c"});
 }
 
+TEST_CASE("a collection that goes is forgotten without giving anything back")
+{
+	Program program;
+	program.sources.set("c", true);
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	program.mute.saved();
+	program.sources.takeCalls();
+
+	bool mutesInFile = true;
+	size_t allocations = 0;
+	{
+		const tapeloop::test::AllocationCounter counter;
+		program.mute.forget();
+		program.mute.walkAgain({});
+		allocations = counter.count();
+	}
+	// The replay went with the collection, so a source that comes now is not muted.
+	program.mute.walkAgain(program.sources.walk({"d"}));
+	{
+		const tapeloop::test::AllocationCounter counter;
+		mutesInFile = program.mute.restore({});
+		allocations += counter.count();
+	}
+	CHECK_FALSE(mutesInFile);
+	CHECK(program.sources.calls.empty());
+	CHECK(program.mute.journal().empty());
+	if (tapeloop::test::kExactAllocationCounts) {
+		CHECK(allocations == 0);
+	}
+
+	// What was the user's in the replay before is not in the next one.
+	program.sources.set("c", false);
+	program.mute.start(program.sources.walk({"c"}));
+	CHECK(program.sources.calls == Calls{"+c"});
+}
+
 TEST_CASE("a source without a name in the file has no copies")
 {
 	LoadedCollection collection;
