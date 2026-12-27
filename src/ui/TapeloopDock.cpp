@@ -1559,6 +1559,10 @@ void TapeloopDock::updateAirStatus()
 	if (!scene.empty()) {
 		lines << text_("Dock.Air.SceneMissing").arg(shownName(scene));
 	}
+	const std::string withoutReplay = backend_.sceneWithoutReplay();
+	if (!withoutReplay.empty()) {
+		lines << text_("Dock.Air.SceneNoReplayView").arg(shownName(withoutReplay));
+	}
 	const QString text = breakLongWords(lines.join('\n'));
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {

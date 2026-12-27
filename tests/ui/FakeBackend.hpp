@@ -69,9 +69,10 @@ public:
 	std::string outroUnplayable;
 	std::vector<std::string> logged;
 	std::vector<OverlayScene> sceneList;
-	// The scenes that hold a replay view.
+	// The scenes a replay view shows in.
 	std::vector<std::string> sceneViews;
 	std::string sceneMissing;
+	std::string sceneWithout;
 	std::vector<tapeloop::ui::OverlaySource> overlayList;
 	CanvasSize canvasSize;
 	// The sources whose properties the dock asked to open.
@@ -236,11 +237,12 @@ public:
 	std::string unplayableIntro() const override { return introUnplayable; }
 	std::string unplayableOutro() const override { return outroUnplayable; }
 	std::vector<OverlayScene> scenes() const override { return sceneList; }
-	bool sceneHoldsReplay(const std::string &uuid) const override
+	bool sceneShowsReplay(const std::string &uuid) const override
 	{
 		return std::find(sceneViews.begin(), sceneViews.end(), uuid) != sceneViews.end();
 	}
 	std::string missingScene() const override { return sceneMissing; }
+	std::string sceneWithoutReplay() const override { return sceneWithout; }
 	std::vector<tapeloop::ui::OverlaySource> overlaySources() const override { return overlayList; }
 	CanvasSize canvas() const override { return canvasSize; }
 	bool openProperties(const std::string &uuid) override

@@ -610,7 +610,9 @@ TEST_CASE("the overlay dialog says when the replay scene will not show the repla
 
 	scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
 	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-replays", "Replays"});
-	CHECK(warning->text() == "The scene Replays holds no Tapeloop Replay View, so the replay does not show in it.");
+	CHECK(warning->text() ==
+	      "The scene Replays shows no Tapeloop Replay View, so it goes on air without the replay. Add one to the "
+	      "scene, or show it if it is hidden.");
 
 	scene->setCurrentIndex(scene->findData(QString("uuid-intro")));
 	CHECK_FALSE(warning->isVisibleTo(&dialog));
@@ -721,7 +723,7 @@ TEST_CASE("the replay scene list is read again when the combo is reached")
 	{
 		backend.sceneViews = {"uuid-intro"};
 		scene->setCurrentIndex(scene->findData(QString("uuid-replays")));
-		REQUIRE(warning->text().startsWith("The scene Replays holds no"));
+		REQUIRE(warning->text().startsWith("The scene Replays shows no"));
 		backend.sceneList = {{"uuid-replays", "Renamed"}, {"uuid-intro", "Intro"}};
 		QMouseEvent click(QEvent::MouseButtonPress, scene->rect().center(),
 				  scene->mapToGlobal(scene->rect().center()), Qt::LeftButton, Qt::LeftButton,
@@ -729,7 +731,7 @@ TEST_CASE("the replay scene list is read again when the combo is reached")
 		QApplication::sendEvent(scene, &click);
 		scene->hidePopup();
 		CHECK(scene->currentText() == "Renamed");
-		CHECK(warning->text().startsWith("The scene Renamed holds no"));
+		CHECK(warning->text().startsWith("The scene Renamed shows no"));
 	}
 	SECTION("by the wheel, which moves a combo that has the focus already")
 	{
@@ -877,6 +879,50 @@ TEST_CASE("the overlay dialog follows a replay view added to a scene and taken o
 	CHECK(list->currentRow() == 1);
 	CHECK(list->item(1)->toolTip().isEmpty());
 	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("the overlay dialog follows the replay scene while it is open")
+{
+	FakeBackend backend;
+	backend.current.showAdvanced = true;
+	backend.sceneList = {{"uuid-replays", "Replays"}, {"uuid-intro", "Intro"}};
+	backend.sceneViews = {"uuid-replays"};
+	backend.current.overlays.mode = OverlayMode::Scene;
+	backend.current.overlays.scene = {"uuid-replays", "Replays"};
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *scene = child<QComboBox>(dialog, "replayScene");
+	auto *warning = child<QLabel>(dialog, "sceneWarning");
+	REQUIRE_FALSE(warning->isVisible());
+
+	SECTION("its replay view hidden and shown")
+	{
+		backend.sceneViews.clear();
+		CHECK(QTest::qWaitFor([warning] { return warning->isVisible(); }));
+		CHECK(warning->text() == localeText()("Overlays.ReplayScene.NoReplayView").arg("Replays"));
+		backend.sceneViews = {"uuid-replays"};
+		CHECK(QTest::qWaitFor([warning] { return !warning->isVisible(); }));
+	}
+	SECTION("the scene deleted")
+	{
+		backend.sceneViews.clear();
+		backend.sceneList = {{"uuid-intro", "Intro"}};
+		CHECK(QTest::qWaitFor([warning] { return warning->isVisible(); }));
+		CHECK(warning->text() == localeText()("Overlays.ReplayScene.MissingWarning").arg("Replays"));
+		CHECK(scene->currentText() == "Replays (not found)");
+	}
+	SECTION("but not while its list is open")
+	{
+		scene->showPopup();
+		REQUIRE(scene->view()->isVisible());
+		backend.sceneList = {{"uuid-replays", "Replays"}};
+		QTest::qWait(1500);
+		CHECK(scene->count() == 3);
+		scene->hidePopup();
+		CHECK(QTest::qWaitFor([scene] { return scene->count() == 2; }));
+	}
+	CHECK(dialog.editing().settings().scene == OverlayScene{"uuid-replays", "Replays"});
+	CHECK_FALSE(dialogButton(dialog, QDialogButtonBox::Apply)->isEnabled());
 }
 
 TEST_CASE("without the advanced settings the overlay dialog says a scene of the user's goes on air")

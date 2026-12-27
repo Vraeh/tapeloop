@@ -5,6 +5,7 @@
 
 #include "core/FileIo.hpp"
 
+#include "obs/ReplayView.hpp"
 #include "obs/SourceLookup.hpp"
 
 #include <obs.hpp>
@@ -416,6 +417,21 @@ std::string AirComposition::missingScene() const
 		return {};
 	}
 	return overlays.scene.name.empty() ? overlays.scene.uuid : overlays.scene.name;
+}
+
+std::string AirComposition::sceneWithoutReplay() const
+{
+	const OverlaySettings &overlays = composition_.overlays();
+	if (destroyed_ || overlays.mode != OverlayMode::Scene) {
+		return {};
+	}
+	const OBSSourceAutoRelease scene = userScene(overlays.scene.uuid);
+	if (!scene || showsReplayView(scene)) {
+		return {};
+	}
+	// It may have been renamed since it was chosen.
+	const char *name = obs_source_get_name(scene);
+	return name && *name ? name : overlays.scene.uuid;
 }
 
 std::string AirComposition::unplayableIntro() const

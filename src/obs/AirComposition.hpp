@@ -126,6 +126,9 @@ public:
 	// The name of the scene the scene mode asks for and OBS does not have at the time of
 	// the call, or its UUID when the name is not known; empty when there is none.
 	std::string missingScene() const;
+	// The name of that scene when OBS has it and no replay view shows in it, empty otherwise.
+	// Takes the scene's locks.
+	std::string sceneWithoutReplay() const;
 	// Whether the channel is empty or holds the composition.
 	bool channelFree() const;
 

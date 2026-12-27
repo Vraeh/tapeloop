@@ -7,11 +7,15 @@
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 
+#include <obs.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace tapeloop::obs {
 namespace {
@@ -101,6 +105,33 @@ void noteView(obs_source_t *, obs_source_t *child, void *param) noexcept
 	}
 }
 
+struct ViewSearch {
+	bool found = false;
+	// Every source met that is not hidden, looked through in turn. Kept until the end, so
+	// that none of them goes inside a scene's lock.
+	std::vector<OBSSource> sources;
+	std::unordered_set<obs_source_t *> met;
+};
+
+bool lookAtVisible(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
+{
+	auto &search = *static_cast<ViewSearch *>(param);
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	// The item of a removed source stays until the scene is next rendered.
+	if (!obs_sceneitem_visible(item) || obs_source_removed(source)) {
+		return true;
+	}
+	noteView(nullptr, source, &search.found);
+	try {
+		if (!search.found && search.met.insert(source).second) {
+			search.sources.emplace_back(source);
+		}
+	} catch (...) {
+		return false;
+	}
+	return !search.found;
+}
+
 } // namespace
 
 void registerReplayView(std::string displayName)
@@ -161,6 +192,25 @@ bool holdsReplayView(obs_source_t *scene)
 		obs_source_enum_full_tree(scene, noteView, &held);
 	}
 	return held;
+}
+
+bool showsReplayView(obs_source_t *scene)
+{
+	// Not obs_source_enum_active_tree: a nested scene or group just hidden stays active until
+	// the audio of the scene it is in is mixed, which it is not while off air.
+	ViewSearch search;
+	if (scene) {
+		search.sources.emplace_back(scene);
+	}
+	for (size_t next = 0; next < search.sources.size() && !search.found; ++next) {
+		obs_source_t *source = search.sources[next];
+		if (obs_scene_t *inside = obs_group_or_scene_from_source(source)) {
+			obs_scene_enum_items(inside, lookAtVisible, &search);
+		} else {
+			search.found = holdsReplayView(source);
+		}
+	}
+	return search.found;
 }
 
 } // namespace tapeloop::obs

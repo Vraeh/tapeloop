@@ -61,6 +61,7 @@ private:
 	void buildScenes();
 	// OBS's scenes and sources can change while the dialog is open.
 	void readScenes();
+	void followScene();
 	void readSources(const std::vector<OverlaySource> &sources);
 	void showItems();
 	void showSelected();

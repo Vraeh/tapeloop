@@ -401,13 +401,13 @@ std::vector<OverlayScene> ManagerDockBackend::scenes() const
 	return scenes_->scenes();
 }
 
-bool ManagerDockBackend::sceneHoldsReplay(const std::string &uuid) const
+bool ManagerDockBackend::sceneShowsReplay(const std::string &uuid) const
 {
 	const OBSSourceAutoRelease scene = sourceByUuid(uuid.c_str());
 	if (!scene || !obs_scene_from_source(scene) || obs_source_removed(scene)) {
 		return false;
 	}
-	return holdsReplayView(scene);
+	return showsReplayView(scene);
 }
 
 std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const

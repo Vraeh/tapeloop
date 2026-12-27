@@ -33,4 +33,10 @@ void unsetViewedReplay(obs_source_t *replay);
 // of OBS's locks held.
 bool holdsReplayView(obs_source_t *scene);
 
+// Whether one shows when the scene does, on air or not: a hidden view does not count, nor
+// one inside a hidden nested scene or group. An input counts with any view it shows, since
+// OBS does not tell what it hides. Takes the locks of the scenes too, one after another
+// except inside such an input.
+bool showsReplayView(obs_source_t *scene);
+
 } // namespace tapeloop::obs

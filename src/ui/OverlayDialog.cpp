@@ -7,6 +7,7 @@
 #include "ui/OverlayPreview.hpp"
 #include "ui/WheelGuard.hpp"
 
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -352,9 +353,13 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	});
 
 	// OBS's own windows stay in use beside this one, and nothing tells when the last scene
-	// with a source is without it. The dock's timer stops while the dock is hidden.
+	// with a source is without it, or when a replay view is hidden. The dock's timer stops
+	// while the dock is hidden.
 	auto *timer = new QTimer(this);
-	connect(timer, &QTimer::timeout, this, [this] { guarded([this] { readSources(backend_.overlaySources()); }); });
+	connect(timer, &QTimer::timeout, this, [this] {
+		guarded([this] { readSources(backend_.overlaySources()); });
+		guarded([this] { followScene(); });
+	});
 	timer->start(kSourcesIntervalMs);
 
 	buildScenes();
@@ -445,6 +450,17 @@ void OverlayDialog::readScenes()
 	}
 	scenes_ = std::move(scenes);
 	buildScenes();
+	showScene();
+}
+
+void OverlayDialog::followScene()
+{
+	// Not while its list is open, which would move the user off the row they are on.
+	if (layout_.settings().mode != OverlayMode::Scene || scene_->view()->isVisible()) {
+		return;
+	}
+	// A scene deleted since the list was read is missing, not without a replay view.
+	readScenes();
 	showScene();
 }
 
@@ -580,7 +596,7 @@ void OverlayDialog::showScene()
 	QString warning;
 	if (sceneMode && !found) {
 		warning = text_("Overlays.ReplayScene.MissingWarning").arg(name);
-	} else if (sceneMode && !backend_.sceneHoldsReplay(settings.scene.uuid)) {
+	} else if (sceneMode && !backend_.sceneShowsReplay(settings.scene.uuid)) {
 		warning = text_("Overlays.ReplayScene.NoReplayView").arg(name);
 	}
 	sceneWarning_->setText(breakLongWords(warning));

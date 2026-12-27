@@ -3495,6 +3495,37 @@ TEST_CASE("the dock says which replay scene is missing")
 	CHECK(status->text() == outro);
 }
 
+TEST_CASE("the dock says which replay scene shows no replay")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *status = child<QLabel>(dock, "airStatus");
+	REQUIRE_FALSE(status->isVisible());
+
+	backend.sceneWithout = "<b>Replays %1\nMore";
+	const QString warning =
+		"The replay scene shows no Tapeloop Replay View, so it goes on air without the replay. Add one to the "
+		"scene, or show it if it is hidden: <b>Replays %1" +
+		QString(QChar(tapeloop::ui::kLayoutMark)) + "More";
+	CHECK(QTest::qWaitFor([status] { return status->isVisible(); }));
+	CHECK(status->text() == warning);
+	// A label without a name of its own is read by its text.
+	QAccessibleInterface *accessible = QAccessible::queryAccessibleInterface(status);
+	REQUIRE(accessible);
+	CHECK(accessible->text(QAccessible::Name) == status->text());
+
+	backend.outroMissing = "/pictures/outro.png";
+	dock.refresh();
+	CHECK(status->text() == localeText()("Dock.Air.OutroMissing").arg("outro.png") + "\n" + warning);
+
+	backend.outroMissing.clear();
+	backend.sceneWithout.clear();
+	CHECK(QTest::qWaitFor([status] { return !status->isVisible(); }));
+	CHECK(status->text().isEmpty());
+}
+
 TEST_CASE("the dock says which intro or outro could not be played")
 {
 	FakeBackend backend;
