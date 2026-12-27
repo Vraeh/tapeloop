@@ -94,8 +94,9 @@ private:
 	void updateEncoders(const std::string &chosen);
 	void changeSettings(void (*change)(BufferSettings &, int), int value);
 	void moveSource(int from, int to);
-	// The source of the row, as the backend named it.
-	std::string uuidAt(int row) const;
+	// The source of the row, as the backend named it. Nothing for a row a failed rebuild
+	// left without its cells.
+	std::optional<std::string> uuidAt(int row) const;
 	// False for a missing source, which has no settings to change.
 	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
@@ -107,7 +108,7 @@ private:
 	void updatePlayer(const BufferSettings &settings);
 	void showPlayerWindow();
 	void deletePlayerWindow();
-	bool restorePlayerGeometry(const std::string &geometry);
+	bool restorePlayerGeometry(QWidget &window, const std::string &geometry);
 	// Keeps where the player's window is, when it moved since it was last kept, in the
 	// settings it was placed from.
 	void savePlayerGeometry();
@@ -119,6 +120,9 @@ private:
 	std::vector<std::pair<std::string, std::string>> shownEncoders_;
 	std::vector<std::string> shownNames_;
 	std::vector<bool> shownMissing_;
+	// The last rebuild of the source list failed on the way, so the rows it left may match
+	// neither the list shown before nor the one it was for.
+	bool sourcesCut_ = false;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
 	QPushButton *sourceSettings_;

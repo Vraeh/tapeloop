@@ -49,6 +49,8 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -551,14 +553,17 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 			return;
 		}
 		guarded([&] {
-			const std::string uuid = uuidAt(item->row());
+			const std::optional<std::string> uuid = uuidAt(item->row());
+			if (!uuid) {
+				return;
+			}
 			const bool checked = item->checkState() == Qt::Checked;
 			if (item->column() == kShownColumn) {
-				backend_.setShown(uuid, checked);
+				backend_.setShown(*uuid, checked);
 				return;
 			}
 			BufferSettings settings = backend_.settings();
-			settings.sources[uuid].selected = checked;
+			settings.sources[*uuid].selected = checked;
 			backend_.setSettings(settings);
 		});
 		refresh();
@@ -769,8 +774,10 @@ void TapeloopDock::refresh()
 			names.push_back(source.name);
 			missing.push_back(source.missing);
 		}
-		if (uuids != shownUuids_ || names != shownNames_ || missing != shownMissing_) {
+		if (sourcesCut_ || uuids != shownUuids_ || names != shownNames_ || missing != shownMissing_) {
+			sourcesCut_ = true;
 			rebuildSources(sources);
+			sourcesCut_ = false;
 			shownUuids_ = std::move(uuids);
 			shownNames_ = std::move(names);
 			shownMissing_ = std::move(missing);
@@ -921,7 +928,7 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 		return;
 	}
 	if (inWindow && playerWindow_ && settings.playerGeometry != playerGeometry_) {
-		restorePlayerGeometry(settings.playerGeometry);
+		restorePlayerGeometry(*playerWindow_, settings.playerGeometry);
 	}
 	if (player_ && player_->shows() == settings.playerShows && playerPlaced_ == settings.playerPlace) {
 		player_->refresh();
@@ -942,17 +949,21 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 	}
 	playerSlot_->hide();
 	if (!playerWindow_) {
-		playerWindow_ = new QWidget(mainWindow_ ? mainWindow_ : this, Qt::Tool);
-		playerWindow_->setObjectName("playerWindow");
+		// Kept once it is whole, so that a failure on the way leaves none for the next
+		// refresh to take as built.
+		auto window = std::make_unique<QWidget>(mainWindow_ ? mainWindow_ : this, Qt::Tool);
+		window->setObjectName("playerWindow");
 		// It opens on its own after a collection change, maybe while the user types. Qt reads
 		// this when it creates the native window; showPlayerWindow() still activates it.
-		playerWindow_->setAttribute(Qt::WA_ShowWithoutActivating);
-		playerWindow_->setWindowTitle(text_("Dock.Player.Window"));
-		new QVBoxLayout(playerWindow_);
-		if (!restorePlayerGeometry(settings.playerGeometry)) {
-			playerWindow_->resize(playerWindow_->sizeHint());
+		window->setAttribute(Qt::WA_ShowWithoutActivating);
+		window->setWindowTitle(text_("Dock.Player.Window"));
+		new QVBoxLayout(window.get());
+		if (!restorePlayerGeometry(*window, settings.playerGeometry)) {
+			window->resize(window->sizeHint());
 		}
-		playerWindow_->installEventFilter(this);
+		window->installEventFilter(this);
+		playerWindow_ = window.get();
+		window.release();
 	}
 	player_ = new MiniPlayer(backend_, text_, settings.playerShows, playerWindow_);
 	playerWindow_->layout()->addWidget(player_);
@@ -972,10 +983,10 @@ void TapeloopDock::showPlayerWindow()
 	playerWindow_->activateWindow();
 }
 
-bool TapeloopDock::restorePlayerGeometry(const std::string &geometry)
+bool TapeloopDock::restorePlayerGeometry(QWidget &window, const std::string &geometry)
 {
 	playerGeometry_ = geometry;
-	return playerWindow_->restoreGeometry(QByteArray::fromBase64(QByteArray::fromStdString(geometry)));
+	return window.restoreGeometry(QByteArray::fromBase64(QByteArray::fromStdString(geometry)));
 }
 
 void TapeloopDock::savePlayerGeometry()
@@ -991,7 +1002,7 @@ void TapeloopDock::savePlayerGeometry()
 		BufferSettings settings = backend_.settings();
 		// Another collection is still loading: its place is not this window's.
 		if (settings.playerGeometry != playerGeometry_) {
-			restorePlayerGeometry(settings.playerGeometry);
+			restorePlayerGeometry(*playerWindow_, settings.playerGeometry);
 			return;
 		}
 		std::string geometry = playerWindow_->saveGeometry().toBase64().toStdString();
@@ -1574,13 +1585,23 @@ void TapeloopDock::moveSource(int from, int to)
 	if (from < 0 || to < 0 || from >= sources_->rowCount() || to >= sources_->rowCount()) {
 		return;
 	}
-	guarded([&] { backend_.moveSource(uuidAt(from), uuidAt(to)); });
+	guarded([&] {
+		const std::optional<std::string> uuid = uuidAt(from);
+		const std::optional<std::string> target = uuidAt(to);
+		if (uuid && target) {
+			backend_.moveSource(*uuid, *target);
+		}
+	});
 	refresh();
 }
 
-std::string TapeloopDock::uuidAt(int row) const
+std::optional<std::string> TapeloopDock::uuidAt(int row) const
 {
-	return sources_->item(row, kSourceColumn)->data(Qt::UserRole).toByteArray().toStdString();
+	const QTableWidgetItem *item = sources_->item(row, kSourceColumn);
+	if (!item) {
+		return std::nullopt;
+	}
+	return item->data(Qt::UserRole).toByteArray().toStdString();
 }
 
 bool TapeloopDock::hasSettings(int row) const
@@ -1595,7 +1616,10 @@ void TapeloopDock::openSourceSettings(int row)
 	}
 	guarded([&] {
 		const QTableWidgetItem *item = sources_->item(row, kSourceColumn);
-		const std::string uuid = uuidAt(row);
+		if (!item) {
+			return;
+		}
+		const std::string uuid = item->data(Qt::UserRole).toByteArray().toStdString();
 		const BufferSettings settings = backend_.settings();
 		const auto found = settings.sources.find(uuid);
 		const SourceSettings current = found != settings.sources.end() ? found->second : SourceSettings{};

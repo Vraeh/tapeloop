@@ -169,6 +169,17 @@ private:
 	}
 };
 
+// The texts of localeText(), but for key, which throws while fails is set.
+tapeloop::ui::TextLookup failingText(const std::string &key, const bool &fails)
+{
+	return [&fails, key, text = localeText()](const char *wanted) {
+		if (fails && key == wanted) {
+			throw std::runtime_error("out of order");
+		}
+		return text(wanted);
+	};
+}
+
 template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 {
 	auto *widget = parent.findChild<Widget *>(name);
@@ -2885,6 +2896,73 @@ TEST_CASE("dragging a source in the dock changes the order of the replay")
 	CHECK(names() == QStringList{"Camera 1", "Scoreboard", "Camera 2"});
 }
 
+TEST_CASE("a row the source list could not fill takes no drop")
+{
+	FakeBackend backend;
+	addSources(backend);
+	bool fails = false;
+	TapeloopDock dock(backend, failingText("Dock.Source.Unnamed", fails));
+	dock.resize(380, 900);
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const auto dropBelowAll = [&](int from) {
+		const int last = table->rowCount() - 1;
+		table->setCurrentCell(from, 0);
+		const std::unique_ptr<QMimeData> data(table->model()->mimeData({table->model()->index(from, 0)}));
+		QDropEvent event(QPointF(5, table->rowViewportPosition(last) + table->rowHeight(last) + 5),
+				 Qt::MoveAction, data.get(), Qt::LeftButton, Qt::NoModifier);
+		(table->*TableDrop::handler)(&event);
+	};
+
+	fails = true;
+	backend.shown.push_back({"uuid-unnamed", "", false, SourceState::Stopped, 0s, 0});
+	dock.refresh();
+	REQUIRE(table->rowCount() == 4);
+	REQUIRE_FALSE(table->item(3, 0));
+	dropBelowAll(0);
+	CHECK(backend.moves.empty());
+
+	fails = false;
+	dock.refresh();
+	REQUIRE(table->item(3, 0));
+	CHECK(table->item(3, 0)->text() == localeText()("Dock.Source.Unnamed"));
+	dropBelowAll(0);
+	CHECK(backend.moves == std::vector<std::pair<size_t, size_t>>{{0, 3}});
+}
+
+TEST_CASE("a source list that failed on the way is built again")
+{
+	FakeBackend backend;
+	addSources(backend);
+	bool fails = false;
+	TapeloopDock dock(backend, failingText("Dock.Source.Unnamed", fails));
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	const std::vector<DockSource> whole = backend.shown;
+
+	// Fewer rows and then more, neither filled: those that came back have no cells.
+	fails = true;
+	backend.shown = {{"uuid-unnamed", "", false, SourceState::Stopped, 0s, 0}};
+	dock.refresh();
+	backend.shown.insert(backend.shown.end(), whole.begin(), whole.end());
+	dock.refresh();
+	REQUIRE(table->rowCount() == 4);
+	REQUIRE_FALSE(table->item(1, 0));
+	table->setCurrentCell(1, 0);
+	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(table, &enter);
+	CHECK_FALSE(sourceDialog(dock));
+
+	// The same sources as before the first failure.
+	backend.shown = whole;
+	dock.refresh();
+	REQUIRE(table->rowCount() == 3);
+	REQUIRE(table->item(1, 0));
+	CHECK(table->item(0, 0)->text() == "Camera 1");
+	CHECK(table->item(1, 0)->text() == "Camera 2");
+	CHECK(table->item(2, 0)->text() == "Scoreboard");
+}
+
 TEST_CASE("the dock takes no drag from outside its source list")
 {
 	FakeBackend backend;
@@ -3853,6 +3931,27 @@ TEST_CASE("the mini player's settings come back as they were saved")
 		CHECK(window->findChild<QWidget *>("picture"));
 		CHECK(!window->findChild<QWidget *>("playerControls"));
 	}
+}
+
+TEST_CASE("a mini player's window that failed on the way is built again")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	bool fails = true;
+	TapeloopDock dock(backend, failingText("Dock.Player.Window", fails));
+	dock.show();
+	REQUIRE_FALSE(dock.findChild<QWidget *>("playerWindow"));
+	child<QPushButton>(dock, "showPlayer")->click();
+	CHECK_FALSE(dock.playerWindow());
+
+	fails = false;
+	dock.refresh();
+	auto *window = child<QWidget>(dock, "playerWindow");
+	CHECK(dock.playerWindow() == window);
+	CHECK(window->isVisible());
+	CHECK(window->windowTitle() == localeText()("Dock.Player.Window"));
+	CHECK(child<QSlider>(*window, "position")->isVisible());
 }
 
 TEST_CASE("the mini player's window hides when closed and comes back from the dock")
