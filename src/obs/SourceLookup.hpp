@@ -16,6 +16,10 @@ namespace tapeloop::obs {
 // another length, or null, is a source not found.
 OBSSourceAutoRelease sourceByUuid(const char *uuid);
 
+// An input with video other than a replay view, which draws nothing until a replay is on
+// air: its buffer would hold empty pictures, and then the replay itself.
+bool capturable(obs_source_t *source);
+
 // One of the user's inputs or scenes with video. Private sources are left out, the
 // replay and the composition among them, and so are Tapeloop's replay views. A scene that
 // holds a view is not: this is asked with OBS's list of scenes locked, and looking inside

@@ -18,6 +18,8 @@ inline constexpr const char *kReplayViewId = "tapeloop_replay_view";
 
 void registerReplayView(std::string displayName);
 
+bool isReplayView(obs_source_t *source);
+
 // The replay source, of kReplaySourceId, the views draw while it is on air, which it is not
 // until told; null for none. The source must stay valid until it is replaced or unset. The
 // UI thread.

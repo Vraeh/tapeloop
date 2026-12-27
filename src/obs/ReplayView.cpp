@@ -99,8 +99,7 @@ void freeName(void *typeData) noexcept
 
 void noteView(obs_source_t *, obs_source_t *child, void *param) noexcept
 {
-	const char *id = obs_source_get_unversioned_id(child);
-	if (id && std::strcmp(id, kReplayViewId) == 0) {
+	if (isReplayView(child)) {
 		*static_cast<bool *>(param) = true;
 	}
 }
@@ -133,6 +132,12 @@ bool lookAtVisible(obs_scene_t *, obs_sceneitem_t *item, void *param) noexcept
 }
 
 } // namespace
+
+bool isReplayView(obs_source_t *source)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	return id && std::strcmp(id, kReplayViewId) == 0;
+}
 
 void registerReplayView(std::string displayName)
 {

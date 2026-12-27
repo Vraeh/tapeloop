@@ -31,10 +31,9 @@ namespace {
 // again every second. The rest still play, after the ones listed.
 constexpr size_t kMaxMissingSources = 64;
 
-bool addVideoInput(void *param, obs_source_t *source) noexcept
+bool addCapturable(void *param, obs_source_t *source) noexcept
 {
-	if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT ||
-	    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0) {
+	if (!capturable(source)) {
 		return true;
 	}
 	try {
@@ -118,7 +117,7 @@ ui::SourceState stateOf(const SourceStatus &status)
 std::vector<ui::DockSource> ManagerDockBackend::sources() const
 {
 	std::vector<ui::DockSource> sources;
-	obs_enum_sources(addVideoInput, &sources);
+	obs_enum_sources(addCapturable, &sources);
 	for (ui::DockSource &source : sources) {
 		const SourceStatus status = manager_.status(source.uuid);
 		source.selected = status.selected;
