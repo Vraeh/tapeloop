@@ -174,7 +174,7 @@ public:
 	// as every UUID does in a duplicated collection, by its saved name (see
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
 	// settings. The dock's list keeps only sources the collection has, found the same
-	// way.
+	// way. So does the list of what a replay leaves alone, but a save writes all of it.
 	void save(obs_data_t *collection) const;
 	void load(obs_data_t *collection);
 

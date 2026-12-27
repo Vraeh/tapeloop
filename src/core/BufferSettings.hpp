@@ -6,6 +6,7 @@
 #include "core/DecodePlanner.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/MediaTime.hpp"
+#include "core/MutePolicy.hpp"
 #include "core/ReplaySequence.hpp"
 #include "core/ReplaySize.hpp"
 
@@ -83,6 +84,9 @@ struct SourceSettings {
 enum class PlayerPlace { Dock, Window };
 enum class PlayerShows { Both, Controls, Picture };
 
+// What a replay with its own sound mutes in the program.
+enum class ProgramMuteMode { AllSources, AllButKept };
+
 // What the dock edits, saved with the scene collection. Sources are known by UUID.
 struct BufferSettings {
 	Nanoseconds length = kDefaultBufferLength;
@@ -114,6 +118,11 @@ struct BufferSettings {
 	// The order the dock lists sources in and whether a replay shows each, by UUID.
 	// Sources it leaves out come after them, shown, by name.
 	std::vector<SequenceEntry> sequence;
+	ProgramMuteMode programMute = ProgramMuteMode::AllSources;
+	// The sources that AllButKept leaves alone. A name here does not follow a rename until
+	// the next load: the private copies that OBS made of the source keep the old one, and
+	// are told by it.
+	std::vector<KeptSource> keptSources;
 	AirSettings air;
 
 	Nanoseconds lengthFor(const std::string &uuid) const;
@@ -182,6 +191,8 @@ struct SavedSettings {
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
 	std::vector<SavedSequenceEntry> sequence;
+	std::string programMute = "all";
+	std::vector<KeptSource> keptSources;
 	SavedMedia intro;
 	SavedTransition into;
 	SavedMedia outro;
@@ -192,9 +203,9 @@ SavedSettings saveSettings(const BufferSettings &settings);
 
 // Empty when the version is not kSettingsVersion. Values out of range are brought
 // back into it, a resolution this build does not know becomes the canvas, and an intro
-// or outro of a kind it does not know becomes none, and a player place or view it does
-// not know becomes the default. A list entry without a UUID, or with one listed before,
-// is left out.
+// or outro of a kind it does not know becomes none, and a player place or view, or a way
+// to mute the program, it does not know becomes the default. A list entry without a UUID,
+// or with one listed before, is left out.
 std::optional<BufferSettings> loadSettings(const SavedSettings &saved);
 
 struct SourceIdentity {
@@ -218,5 +229,9 @@ std::map<std::string, std::string> matchSourcesByName(BufferSettings &settings,
 // when it finds none.
 void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<std::string, std::string> &savedNames,
 			 const std::vector<SourceIdentity> &sources);
+
+// The same for the sources a replay leaves alone, which need no video. An entry that finds
+// its source has the name of now, and of several that find one source, one stays.
+void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources);
 
 } // namespace tapeloop

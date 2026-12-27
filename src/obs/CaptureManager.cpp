@@ -361,6 +361,14 @@ void CaptureManager::save(obs_data_t *collection) const
 		}
 	}
 	saved.sequence = std::move(listed);
+	// One that is gone stays until the next load: an audio device that is switched off and on
+	// again comes back under another UUID, and is found by its name.
+	for (KeptSource &entry : saved.keptSources) {
+		OBSSourceAutoRelease found = sourceByUuid(entry.uuid);
+		if (found) {
+			entry.name = obs_source_get_name(found);
+		}
+	}
 	OBSDataAutoRelease data = createSettingsData(saved);
 	obs_data_set_obj(collection, kSettingsKey, data);
 }
@@ -398,6 +406,7 @@ void CaptureManager::load(obs_data_t *collection)
 		     savedNames_.at(move.first).c_str());
 	}
 	matchSequenceByName(settings.sequence, listedNames, inputs);
+	findKeptSources(settings.keptSources, inputs);
 
 	settings_ = std::move(settings);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());

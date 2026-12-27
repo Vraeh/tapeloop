@@ -16,6 +16,8 @@
 using namespace std::chrono_literals;
 using tapeloop::AirMediaKind;
 using tapeloop::BufferSettings;
+using tapeloop::KeptSource;
+using tapeloop::ProgramMuteMode;
 using tapeloop::ReplayResolution;
 using tapeloop::ResolutionMode;
 using tapeloop::SavedSequenceEntry;
@@ -86,6 +88,8 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.playerGeometry = "AdnQywADAAA=";
 	settings.bufferMemoryMiB = 2048;
 	settings.decodedCacheMiB = 1024;
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = {{"mic", "Mic"}, {"desktop", ""}};
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
 	settings.sources["c"] = {true, std::nullopt, std::nullopt, std::nullopt};
@@ -97,6 +101,8 @@ TEST_CASE("buffer settings survive a save and a load")
 	CHECK(saved.showAdvanced);
 	CHECK(saved.playerPlace == "window");
 	CHECK(saved.playerShows == "controls");
+	CHECK(saved.programMute == "all_but_kept");
+	CHECK(saved.keptSources == settings.keptSources);
 	REQUIRE(saved.sources.size() == 3);
 	CHECK(saved.sources[0].uuid == "a");
 	CHECK(saved.sources[0].resolution == "fixed");
@@ -440,4 +446,70 @@ TEST_CASE("two gone list entries with one name both find nothing")
 	tapeloop::matchSequenceByName(sequence, {{"gone", "Camera"}, {"also-gone", "Camera"}},
 				      {{"camera", "Camera"}, {"kept", "Kept"}});
 	CHECK(sequence == std::vector<SequenceEntry>{{"kept", true}});
+}
+
+TEST_CASE("a replay mutes every source unless the settings say otherwise")
+{
+	CHECK(BufferSettings{}.programMute == ProgramMuteMode::AllSources);
+	CHECK(tapeloop::saveSettings({}).programMute == "all");
+	// Settings saved before the choice.
+	CHECK(tapeloop::loadSettings(SavedSettings{})->programMute == ProgramMuteMode::AllSources);
+
+	SavedSettings saved;
+	saved.keptSources = {{"mic", "Mic"}};
+	for (const char *unknown : {"", "none", "ALL_BUT_KEPT", "all_but_kept "}) {
+		CAPTURE(unknown);
+		saved.programMute = unknown;
+		const auto loaded = tapeloop::loadSettings(saved);
+		REQUIRE(loaded);
+		CHECK(loaded->programMute == ProgramMuteMode::AllSources);
+		// For when the user goes back to it.
+		CHECK(loaded->keptSources == saved.keptSources);
+	}
+}
+
+TEST_CASE("a saved source to keep without a UUID or listed twice is left out")
+{
+	SavedSettings saved;
+	saved.keptSources = {{"", "Nameless"}, {"mic", "Mic"}, {"desktop", ""}, {"mic", "Other"}};
+	const auto loaded = tapeloop::loadSettings(saved);
+	REQUIRE(loaded);
+	CHECK(loaded->keptSources == std::vector<KeptSource>{{"mic", "Mic"}, {"desktop", ""}});
+}
+
+TEST_CASE("the sources to keep are found by UUID or else by a name that is clear")
+{
+	const std::vector<SourceIdentity> sources = {{"new-mic", "Mic", false}, {"twin-1", "Twin"},
+						     {"twin-2", "Twin"},        {"music", "Music (live)", false},
+						     {"nameless", ""},          {"added", "Added", false}};
+	std::vector<KeptSource> kept = {{"old-mic", "Mic"},
+					{"deleted", "Deleted"},
+					{"music", "Music"},
+					{"twin", "Twin"},
+					{"unnamed", ""}};
+	tapeloop::findKeptSources(kept, sources);
+	CHECK(kept == std::vector<KeptSource>{{"new-mic", "Mic"}, {"music", "Music (live)"}});
+}
+
+TEST_CASE("two entries that find one source to keep become one")
+{
+	// The first was removed from OBS, and the second made in its place.
+	std::vector<KeptSource> kept = {{"removed", "Mic"}, {"mic", "Mic"}};
+	SECTION("in the same collection")
+	{
+		tapeloop::findKeptSources(kept, {{"mic", "Mic", false}});
+		CHECK(kept == std::vector<KeptSource>{{"mic", "Mic"}});
+	}
+	SECTION("in a copy of it")
+	{
+		tapeloop::findKeptSources(kept, {{"copy", "Mic", false}});
+		CHECK(kept == std::vector<KeptSource>{{"copy", "Mic"}});
+	}
+}
+
+TEST_CASE("a source to keep is not taken for another one that has its old name")
+{
+	std::vector<KeptSource> kept = {{"mic", "Mic"}};
+	tapeloop::findKeptSources(kept, {{"other", "Mic", false}, {"mic", "Commentator", false}});
+	CHECK(kept == std::vector<KeptSource>{{"mic", "Commentator"}});
 }

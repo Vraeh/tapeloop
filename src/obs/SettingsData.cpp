@@ -119,6 +119,16 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	}
 	obs_data_set_array(data, "sequence", sequence);
 
+	obs_data_set_string(data, "program_mute", saved.programMute.c_str());
+	OBSDataArrayAutoRelease keptSources = obs_data_array_create();
+	for (const KeptSource &kept : saved.keptSources) {
+		OBSDataAutoRelease entry = obs_data_create();
+		obs_data_set_string(entry, "uuid", kept.uuid.c_str());
+		obs_data_set_string(entry, "name", kept.name.c_str());
+		obs_data_array_push_back(keptSources, entry);
+	}
+	obs_data_set_array(data, "kept_sources", keptSources);
+
 	setMedia(data, "intro", saved.intro);
 	setTransition(data, "intro_transition", saved.into);
 	setMedia(data, "outro", saved.outro);
@@ -179,6 +189,14 @@ SavedSettings readSettingsData(obs_data_t *data)
 		place.name = obs_data_get_string(entry, "name");
 		readBool(entry, "shown", place.shown);
 		saved.sequence.push_back(std::move(place));
+	}
+
+	// Settings saved before these two mute every source.
+	saved.programMute = obs_data_get_string(data, "program_mute");
+	OBSDataArrayAutoRelease keptSources = obs_data_get_array(data, "kept_sources");
+	for (size_t i = 0; i < obs_data_array_count(keptSources); ++i) {
+		OBSDataAutoRelease entry = obs_data_array_item(keptSources, i);
+		saved.keptSources.push_back({obs_data_get_string(entry, "uuid"), obs_data_get_string(entry, "name")});
 	}
 
 	readMedia(data, "intro", saved.intro);

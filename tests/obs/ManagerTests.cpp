@@ -54,6 +54,8 @@ using tapeloop::AirPhase;
 using tapeloop::BufferSettings;
 using tapeloop::ExportFormat;
 using tapeloop::FrameSize;
+using tapeloop::KeptSource;
+using tapeloop::ProgramMuteMode;
 using tapeloop::Replay;
 using tapeloop::ReplayState;
 using tapeloop::ReplayResolution;
@@ -1227,6 +1229,8 @@ TEST_CASE_METHOD(ObsFixture, "settings are saved with the scene collection and l
 	settings.forceH264 = true;
 	settings.replayEncoder = "obs_x264";
 	settings.allowOtherAdapters = false;
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = {{uuidOf(wide), "Wide"}, {uuidOf(camera), "Camera"}};
 	settings.sources[uuidOf(camera)] = {true, 30s, std::nullopt, std::nullopt};
 	settings.sources[uuidOf(wide)] =
 		SourceSettings{false, std::nullopt, ReplayResolution{ResolutionMode::Output, 1080}, false};
@@ -1430,6 +1434,122 @@ TEST_CASE_METHOD(ObsFixture, "a duplicated scene collection keeps the dock's lis
 	CaptureManager manager(host);
 	manager.load(collection);
 	CHECK(manager.settings().sequence == std::vector<SequenceEntry>{{uuidOf(wide), false}, {uuidOf(camera), true}});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the sources a replay keeps are saved with the names they have now", "[obs][manager]")
+{
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	const std::vector<KeptSource> chosen = {{uuidOf(mic), "Mic"}};
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings;
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = chosen;
+	manager.setSettings(settings);
+
+	obs_source_set_name(mic, "Commentator");
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+	CHECK(readSettingsData(written).keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator"}});
+	// The program can still show a copy that OBS made under the old name.
+	CHECK(manager.settings().keptSources == chosen);
+
+	manager.load(collection);
+	CHECK(manager.settings().keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator"}});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a removed source stays among those to keep until the next load", "[obs][manager]")
+{
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	OBSSourceAutoRelease desktop = obs_source_create(tapeloop::test::kSilenceId, "Desktop", nullptr, nullptr);
+	const std::string micUuid = uuidOf(mic);
+	const std::vector<KeptSource> chosen = {{micUuid, "Mic"}, {uuidOf(desktop), "Desktop"}};
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings;
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = chosen;
+	manager.setSettings(settings);
+
+	obs_source_remove(mic);
+	mic = nullptr;
+	OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+	CHECK(readSettingsData(written).keptSources == chosen);
+	CHECK(manager.settings().keptSources == chosen);
+
+	SECTION("which drops it")
+	{
+		manager.load(collection);
+		CHECK(manager.settings().keptSources == std::vector<KeptSource>{{uuidOf(desktop), "Desktop"}});
+	}
+	SECTION("which finds the one that has its name")
+	{
+		OBSSourceAutoRelease again = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+		REQUIRE(uuidOf(again) != micUuid);
+		manager.load(collection);
+		CHECK(manager.settings().keptSources ==
+		      std::vector<KeptSource>{{uuidOf(again), "Mic"}, {uuidOf(desktop), "Desktop"}});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a duplicated scene collection keeps by name what a replay leaves alone", "[obs][manager]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(640, 360, "Camera");
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	SavedSettings saved;
+	saved.programMute = "all_but_kept";
+	saved.keptSources = {{"4f8beeda-0000-4000-8000-000000000001", "Mic"},
+			     {"4f8beeda-0000-4000-8000-000000000002", "Deleted"},
+			     {"4f8beeda-0000-4000-8000-000000000003", "Camera"}};
+	OBSDataAutoRelease data = createSettingsData(saved);
+	OBSDataAutoRelease collection = obs_data_create();
+	obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
+
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	CHECK(manager.settings().programMute == ProgramMuteMode::AllButKept);
+	CHECK(manager.settings().keptSources ==
+	      std::vector<KeptSource>{{uuidOf(mic), "Mic"}, {uuidOf(camera), "Camera"}});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what a replay mutes is read from settings edited by hand", "[obs][manager]")
+{
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	OBSSourceAutoRelease music = obs_source_create(tapeloop::test::kSilenceId, "Music", nullptr, nullptr);
+	const auto loadJson = [](const std::string &fields) {
+		const std::string json = R"({"version": 1)" + fields + "}";
+		OBSDataAutoRelease data = obs_data_create_from_json(json.c_str());
+		REQUIRE(data);
+		OBSDataAutoRelease collection = obs_data_create();
+		obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
+		FakeHost host;
+		CaptureManager manager(host);
+		manager.load(collection);
+		return manager.settings();
+	};
+
+	// Settings saved before the choice.
+	const BufferSettings before = loadJson("");
+	CHECK(before.programMute == ProgramMuteMode::AllSources);
+	CHECK(before.keptSources.empty());
+	CHECK(loadJson(R"(, "program_mute": "all_but_kept")").programMute == ProgramMuteMode::AllButKept);
+	CHECK(loadJson(R"(, "program_mute": "none")") == before);
+	CHECK(loadJson(R"(, "program_mute": 1)") == before);
+	CHECK(loadJson(R"(, "program_mute": ["all_but_kept"])") == before);
+
+	CHECK(loadJson(R"(, "kept_sources": "Mic")") == before);
+	CHECK(loadJson(R"(, "kept_sources": {"uuid": ")" + uuidOf(mic) + R"("})") == before);
+	CHECK(loadJson(R"(, "kept_sources": [5, [], null, {}, "Mic"])") == before);
+	const std::vector<KeptSource> read =
+		loadJson(R"(, "kept_sources": [7, {"uuid": 7, "name": "Music"}, {"name": "Music"}, {"uuid": ")" +
+			 uuidOf(mic).substr(0, 23) + R"("}, {"uuid": ")" + uuidOf(mic) +
+			 R"(", "name": ["Music"]}, {"uuid": ")" + uuidOf(mic) + R"(", "name": "Music"}])")
+			.keptSources;
+	CHECK(read == std::vector<KeptSource>{{uuidOf(mic), "Mic"}});
 }
 
 TEST_CASE_METHOD(ObsFixture, "two saved sources with one name find neither of them", "[obs][manager]")

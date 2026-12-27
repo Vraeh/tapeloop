@@ -177,6 +177,16 @@ PlayerShows showsFrom(const std::string &name) noexcept
 	return PlayerShows::Both;
 }
 
+const char *programMuteName(ProgramMuteMode mode) noexcept
+{
+	return mode == ProgramMuteMode::AllButKept ? "all_but_kept" : "all";
+}
+
+ProgramMuteMode programMuteFrom(const std::string &name) noexcept
+{
+	return name == "all_but_kept" ? ProgramMuteMode::AllButKept : ProgramMuteMode::AllSources;
+}
+
 } // namespace
 
 SavedSettings saveSettings(const BufferSettings &settings)
@@ -213,6 +223,8 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	for (const SequenceEntry &entry : settings.sequence) {
 		saved.sequence.push_back({entry.sourceKey, {}, entry.shown});
 	}
+	saved.programMute = programMuteName(settings.programMute);
+	saved.keptSources = settings.keptSources;
 	saved.intro = saveMedia(settings.air.intro);
 	saved.into = {settings.air.into.name, settings.air.into.duration.count()};
 	saved.outro = saveMedia(settings.air.outro);
@@ -259,6 +271,13 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	for (const SavedSequenceEntry &entry : saved.sequence) {
 		if (!entry.uuid.empty() && listed.insert(entry.uuid).second) {
 			settings.sequence.push_back({entry.uuid, entry.shown});
+		}
+	}
+	settings.programMute = programMuteFrom(saved.programMute);
+	std::set<std::string> keptUuids;
+	for (const KeptSource &entry : saved.keptSources) {
+		if (!entry.uuid.empty() && keptUuids.insert(entry.uuid).second) {
+			settings.keptSources.push_back(entry);
 		}
 	}
 	settings.air.intro = loadMedia(saved.intro);
@@ -368,6 +387,34 @@ void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<st
 		kept.push_back(std::move(entry));
 	}
 	sequence = std::move(kept);
+}
+
+void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources)
+{
+	std::map<std::string, const SourceIdentity *> byUuid;
+	// Null for a name that several have.
+	std::map<std::string, const SourceIdentity *> byName;
+	for (const SourceIdentity &source : sources) {
+		byUuid.emplace(source.uuid, &source);
+		if (const auto [named, first] = byName.emplace(source.name, &source); !first) {
+			named->second = nullptr;
+		}
+	}
+
+	std::vector<KeptSource> found;
+	std::set<std::string> listed;
+	for (const KeptSource &entry : kept) {
+		const SourceIdentity *source = nullptr;
+		if (const auto present = byUuid.find(entry.uuid); present != byUuid.end()) {
+			source = present->second;
+		} else if (const auto named = byName.find(entry.name); !entry.name.empty() && named != byName.end()) {
+			source = named->second;
+		}
+		if (source && listed.insert(source->uuid).second) {
+			found.push_back({source->uuid, source->name});
+		}
+	}
+	kept = std::move(found);
 }
 
 } // namespace tapeloop
