@@ -353,7 +353,7 @@ open.
   Groups are not in the list: put the group in a scene and add the scene. Nor are the
   Tapeloop Replay View and the scene you chose for replays (see below). The new overlay
   goes on top, in the center, at the size of its source or smaller to fit the canvas. A
-  source with no picture yet, such as a game capture whose game is not running, gets a
+  source with no size yet, such as a game capture whose game is not running, gets a
   quarter of the canvas's width and height. There can be up to 32 overlays.
 - The list has the topmost overlay first. "Move up" and "Move down" change the order.
   The box of each row shows or hides that overlay.
