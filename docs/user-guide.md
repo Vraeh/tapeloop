@@ -51,9 +51,9 @@ clip per source, so you can show the same moment from every angle.
 
 ## Choosing the sources to buffer
 
-The dock lists the video sources of the current scene collection, and those that only
-the current replay has (see "The sequence"). Each row has three columns, Source, Shown
-and Buffer.
+The dock lists the video sources of the current scene collection, other than the
+Tapeloop Replay View, and those that only the current replay has (see "The sequence").
+Each row has three columns, Source, Shown and Buffer.
 
 - Tick a source's name to give it a buffer.
 - Shown decides whether the source plays when the replay goes on air (see "The
@@ -349,12 +349,13 @@ before a match.
 "Overlays..." in the dock opens their window. You can use the dock and OBS while it is
 open.
 
-- "Add..." lists the sources that have a picture and the scenes of the scene collection.
-  Groups are not in the list: put the group in a scene and add the scene. Nor are the
-  Tapeloop Replay View and the scene you chose for replays (see below). The new overlay
-  goes on top, in the center, at the size of its source or smaller to fit the canvas. A
-  source with no size yet, such as a game capture whose game is not running, gets a
-  quarter of the canvas's width and height. There can be up to 32 overlays.
+- "Add..." lists the scenes of the scene collection, and the sources that have a picture
+  and are in one of those scenes, even hidden. Groups are not in the list: put the group
+  in a scene and add the scene. Nor are the Tapeloop Replay View, the scenes with one in
+  them and the scene you chose for replays (see below). The new overlay goes on top, in
+  the center, at the size of its source or smaller to fit the canvas. A source with no
+  size yet, such as a game capture whose game is not running, gets a quarter of the
+  canvas's width and height. There can be up to 32 overlays.
 - The list has the topmost overlay first. "Move up" and "Move down" change the order.
   The box of each row shows or hides that overlay.
 - "Remove" takes an overlay off the list. The source stays in OBS.
@@ -421,12 +422,19 @@ With "Advanced settings" ticked in the dock, the window also has these:
 - An overlay with sound is heard with the program audio while it is on air, if its
   opacity is 100%. Below that it is silent, unless the source is in the program too.
   This has not been tried yet.
-- Deleting a source from your scenes does not take it off the replays: its overlay, if
-  its box is ticked, still shows while OBS is open. Remove it in "Overlays..." too. After
-  a restart, or a change of scene collection, the overlay is left out and reads "(not
-  found)" in the list.
+- The source of an overlay has to stay in one of your scenes. It can be hidden there,
+  and the scene can be one you never show. If you delete it from the last scene that has
+  it, or delete that scene, its overlay is left out from the next replay on and reads
+  "(not found)" in the list. Undo the deletion in OBS to get it back. Once you restart
+  OBS or change the scene collection you can no longer undo it. The overlay then leaves
+  the list too; if it is still there, remove it.
 - When the overlay is a scene, deleting that scene leaves it out at once, and undoing
   the deletion brings it back.
+- A scene with a Tapeloop Replay View in it is not used as an overlay, since the replay
+  could show twice. That includes a view that is hidden, or in a group or another scene
+  inside it. If you put a view in a scene that is already an overlay, that overlay reads
+  "(has a Replay View)" in the list and is left out from the next replay on, until you
+  remove the view.
 - Overlays are saved with the scene collection.
 
 ## A scene of your own for replays
@@ -436,7 +444,7 @@ goes on air for replays instead of the replay with its overlays.
 
 1. In OBS, create a scene and add the source "Tapeloop Replay View" to it. The replay
    shows there. It has the size of the canvas, and you can move, resize and crop it like
-   any other source. The dock lists it too: leave it unticked there.
+   any other source.
 2. Add to the scene whatever else has to show with the replay, and a background that
    covers the canvas, since the program shows where the scene is empty. OBS puts each new
    source on top: move the background to the bottom of the scene's list, or it hides the
@@ -460,9 +468,10 @@ you will not see the replay in it while you set up the scene.
 - If the scene is missing, replays go on air with the overlays of the list, and the dock
   says "The replay scene is missing, so replays go on air with the overlays instead:
   %1". It is used again once it is back.
-- If the scene holds no Tapeloop Replay View, it goes on air without the replay. Only
-  the "Overlays..." window warns you, with "Advanced settings" ticked, so look at it
-  after choosing the scene.
+- If the scene has no Tapeloop Replay View, or the view is hidden, it goes on air
+  without the replay. The "Overlays..." window says so when you choose the scene, and
+  the dock from then on: "The scene %1 shows no Tapeloop Replay View, so it goes on air
+  without the replay. Add one to the scene, or show it if it is hidden."
 
 The choice of the scene is saved with the scene collection.
 

@@ -97,10 +97,11 @@ on it:
   second, which restarts captures that failed or whose source changed size, drops
   removed sources, collects the store's results and lets the library forget what the
   buffers no longer hold. The SequencePlayer's watches for the clip on air to reach
-  its end and for the store to end a read. The AirComposition's, while it is on the
-  channel, watches for what its signals noted and the deadline of a part;
+  its end and for the store to end a read. The AirComposition's watches for a scene
+  being removed and, while it is on the channel, for what its signals noted and the
+  deadline of a part;
 - a callback of each of those two after libobs has drawn the program, which hands what
-  their ticks saw of the part on air to the UI thread.
+  their ticks saw to the UI thread.
 
 It waits for the pass because a transition places what it shows as it ticks: the pass
 that follows a cut made between the two could draw the new part out of place or not at
@@ -187,12 +188,14 @@ the UI thread for it from the graphics thread. The handlers make no libobs call 
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
-The handlers of OBS's own `source_remove` signal queue tasks themselves. When a scene is
-removed, a task on the UI thread looks whether it is the one on air. For any source, a
-task on OBS's destroy queue takes the overlays of removed sources out of the scene that
-holds them. OBS can raise the signal with its list of sources locked, while a draw that
-has that scene's lock and the graphics waits for the list, so the handler waits for
-neither.
+OBS can raise its own `source_remove` signal with its list of sources locked, while a
+draw that has a scene's lock and the graphics waits for the list, so the handlers wait
+for neither. When a scene is removed, the AirComposition's only sets an atomic flag, and
+the next tick has the UI thread look whether that scene is the one on air. The handler
+queues no task to the UI thread itself, because one queued from that thread runs at
+once, inside the signal. For any source, the Composition's queues a task on OBS's
+destroy queue, which takes the overlays of removed sources out of the scene that holds
+them.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -421,11 +424,19 @@ The part with the replay is a private scene, which Composition builds: the repla
 fitted to the canvas and the overlays above it, each a scene item placed by the layout
 in core. An overlay below full opacity is in it through a private source that draws it,
 since a scene item has no opacity. With a replay scene chosen, that scene of the user's
-is the part instead, and the replay shows in it where it holds a Tapeloop Replay View. A
-view draws nothing while no replay is on air, nor in the intro and the outro. If the
-scene is not there, the private one goes on air. The overlays and the scene are looked
-up when they are set and before each replay, never while a part or the way back is on
-the channel, so a change made on air shows from the next replay.
+is the part instead, and the replay shows in it where it has a Tapeloop Replay View that
+is not hidden. A view draws nothing while no replay is on air, nor in the intro and the
+outro. If the scene is not there, the private one goes on air. The overlays and the
+scene are looked up when they are set, once a replay is back to live and before each
+replay, and the scene also when one is removed, but never while a part or the way back
+is on the channel, so a change made on air shows from the next replay. One that goes on
+air during the way back uses the same scene again, unless it was removed meanwhile: then
+the private one goes on air.
+
+An overlay is left out while its source is in none of the user's scenes: OBS marks
+nothing on a source deleted from its last scene, and the private scene would keep it
+alive and go on showing it. A scene with a Tapeloop Replay View in it is left out too,
+even if the view is hidden, because the replay could be drawn twice.
 
 The overlay editor works on a copy of the overlays, and its preview draws them with a
 Composition of its own, over a placeholder for the replay. What it edits reaches the one

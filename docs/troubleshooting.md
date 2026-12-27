@@ -455,12 +455,14 @@ Dock messages:
   with its overlays`. The scene picked as the replay scene under "Overlays..." was
   deleted, or the scene collection no longer has it. Undo the deletion, or pick another
   scene there, with the advanced settings on.
+- "The scene %1 shows no Tapeloop Replay View, so it goes on air without the replay. Add
+  one to the scene, or show it if it is hidden." The scene is the one picked as the
+  replay scene. Nothing is written to the log. "Overlays..." says the same with
+  "Advanced settings" ticked.
 
-The replay scene can also be there and not show the replay, and neither the dock nor the
-log says so. With "Advanced settings" ticked, "Overlays..." says "The scene %1 holds no
-Tapeloop Replay View, so the replay does not show in it.": add one to the scene. Nothing
-warns you when the view is in the scene but hidden. The view is empty while no replay is
-on air; see "A scene of your own for replays" in the
+Nothing warns you when the view is in the replay scene but another source covers it, or
+it is outside the canvas. The view is empty while no replay is on air; see "A scene of
+your own for replays" in the
 [user guide](user-guide.md#a-scene-of-your-own-for-replays).
 
 Log lines:
@@ -469,11 +471,14 @@ Log lines:
   informational.
 - `[tapeloop] The scene on air was removed, so the replay is off air`: you deleted the
   scene chosen as the replay scene while a replay was on air in it.
-- `[tapeloop] The overlay '%s' is not in this scene collection, so it is left out`: its
-  source was deleted before OBS last started or the scene collection changed, it is a
-  scene you deleted, or the plugin of the source did not load. "Overlays..." lists it as
-  "%1 (not found)". Keep it if a plugin did not load: it shows again once the plugin
-  loads. Otherwise remove it there.
+- `[tapeloop] The overlay '%s' is not in the scenes of this scene collection or has a
+  replay view in it, so it is left out`: if "Overlays..." lists it as "%1 (has a Replay
+  View)", it is a scene with a Tapeloop Replay View in it, or in a group or scene inside
+  it, and shows again once you remove the view. If it is listed as "%1 (not found)", its
+  source is no longer in any of your scenes, it is a scene you deleted, or the plugin of
+  the source did not load. Keep it if a plugin did not load: it shows again once the
+  plugin loads.
+  Otherwise undo the deletion in OBS, or remove the overlay from the list.
 - `[tapeloop] Found the overlay '%s' again by its name` and `[tapeloop] Found the replay
   scene '%s' again by its name` are informational: the source or scene has another
   identity in this scene collection and was matched by its name.
