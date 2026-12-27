@@ -938,8 +938,11 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 		player_->refresh();
 		return;
 	}
-	// Only a player moving into the window opens it; one the user closed stays closed.
-	const bool opens = !player_ || playerPlaced_ != PlayerPlace::Window;
+	// Only a player moving into the window opens it; one the user closed stays closed. Kept
+	// until the window opens, for the next refresh to open it if the player fails below.
+	if (!playerWindow_ || playerPlaced_ != PlayerPlace::Window) {
+		playerOpens_ = true;
+	}
 	delete player_.data();
 	playerPlaced_ = settings.playerPlace;
 	if (!inWindow) {
@@ -972,8 +975,9 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 	player_ = new MiniPlayer(backend_, text_, settings.playerShows, playerWindow_);
 	playerWindow_->layout()->addWidget(player_);
 	player_->show();
-	if (opens) {
+	if (playerOpens_) {
 		playerWindow_->show();
+		playerOpens_ = false;
 	}
 }
 
@@ -983,6 +987,7 @@ void TapeloopDock::showPlayerWindow()
 		return;
 	}
 	playerWindow_->show();
+	playerOpens_ = false;
 	playerWindow_->raise();
 	playerWindow_->activateWindow();
 }

@@ -4153,6 +4153,71 @@ TEST_CASE("a mini player's window the user closed stays closed after a failure")
 	CHECK_FALSE(dock.playerWindow()->isVisible());
 }
 
+TEST_CASE("a mini player built again after a failure opens its window only if it still has to")
+{
+	FailingBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	const auto fail = [&] {
+		backend.failing = {"pictureSurface"};
+		dock.refresh();
+		REQUIRE(backend.logged.size() == 1);
+		REQUIRE(dock.playerWindow());
+		REQUIRE_FALSE(dock.playerWindow()->findChild<QWidget *>("picture"));
+	};
+	const auto showSomethingElse = [&] {
+		mainWindow.show();
+		QApplication::processEvents();
+		REQUIRE(dock.playerWindow());
+		REQUIRE(dock.playerWindow()->isVisible());
+		backend.current.playerShows = PlayerShows::Picture;
+	};
+	bool open = false;
+
+	SECTION("closed after the failure")
+	{
+		showSomethingElse();
+		fail();
+		CHECK(dock.playerWindow()->isVisible());
+		CHECK(dock.playerWindow()->close());
+	}
+	SECTION("closed before the failure")
+	{
+		showSomethingElse();
+		CHECK(dock.playerWindow()->close());
+		fail();
+	}
+	SECTION("opened from the dock while it was empty, and closed")
+	{
+		mainWindow.show();
+		fail();
+		dock.show();
+		CHECK_FALSE(dock.playerWindow()->isVisible());
+		child<QPushButton>(dock, "showPlayer")->click();
+		CHECK(dock.playerWindow()->isVisible());
+		CHECK(dock.playerWindow()->close());
+	}
+	SECTION("moved into a window that was there already")
+	{
+		showSomethingElse();
+		dock.show();
+		backend.current.playerPlace = PlayerPlace::Dock;
+		dock.refresh();
+		CHECK_FALSE(dock.playerWindow()->isVisible());
+		backend.current.playerPlace = PlayerPlace::Window;
+		fail();
+		CHECK_FALSE(dock.playerWindow()->isVisible());
+		open = true;
+	}
+	backend.failing.clear();
+	runTimer(dock);
+	REQUIRE(dock.playerWindow());
+	CHECK(dock.playerWindow()->findChild<QWidget *>("picture"));
+	CHECK(dock.playerWindow()->isVisible() == open);
+}
+
 TEST_CASE("the mini player's window hides when closed and comes back from the dock")
 {
 	FakeBackend backend;

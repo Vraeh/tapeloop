@@ -167,6 +167,7 @@ private:
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;
 	QPointer<QWidget> playerWindow_;
+	bool playerOpens_ = false;
 	// The backend's collectionsOpened() that the player's window belongs to.
 	uint64_t collectionsSeen_ = 0;
 	// The place of the window as last taken from the settings or kept in them. Another
