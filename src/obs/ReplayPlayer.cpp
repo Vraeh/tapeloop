@@ -415,6 +415,8 @@ void ReplayPlayer::tick(Nanoseconds elapsed, const AudioOutput *output) noexcept
 	{
 		const std::lock_guard lock(mutex_);
 		airing = airing_;
+		// Before the first push, which audioEnd() may be asked during.
+		audioWasOn_ = audioWasOn_ || airing.withAudio;
 		count = commandCount_;
 		std::copy_n(commands_.begin(), count, applying_.begin());
 		commandCount_ = 0;

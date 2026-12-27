@@ -197,6 +197,9 @@ public:
 	void push(const AudioChunk &chunk) noexcept override
 	{
 		++chunks;
+		if (inPush) {
+			inPush();
+		}
 		end = chunk.time +
 		      Nanoseconds{tapeloop::rescale(chunk.frames, {1, static_cast<int32_t>(chunk.sampleRate)},
 						    tapeloop::kNanosecondTimebase)};
@@ -252,6 +255,7 @@ public:
 
 	std::vector<Heard> heard;
 	bool keep = true;
+	std::function<void()> inPush;
 	std::atomic<int64_t> chunks{0};
 	Nanoseconds end = Nanoseconds::min();
 };
@@ -550,6 +554,65 @@ TEST_CASE("the audio of a replay fades out and says when it has ended", "[obs][p
 	CHECK(speakers.chunks == chunks);
 	CHECK(player.audioEnd() == end);
 	CHECK(end < playback.video);
+}
+
+TEST_CASE("a tick without an output ends the wait for the fade of a replay", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	Speakers &speakers = playback.speakers;
+	playback.load();
+	player.startAudio(1.0f);
+	player.play();
+	playback.run(500ms);
+	player.stopAudio();
+	REQUIRE_FALSE(player.audioEnd());
+
+	const Nanoseconds pushed = speakers.end;
+	player.tick(kTick);
+	REQUIRE(player.audioEnd());
+	CHECK(std::chrono::abs(*player.audioEnd() - pushed) < 1us);
+
+	playback.tickOnly();
+	CHECK(speakers.end > pushed);
+	REQUIRE(player.audioEnd());
+	CHECK(std::chrono::abs(*player.audioEnd() - speakers.end) < 1us);
+	CHECK(speakers.heard.back().sound.gain == 0.0f);
+}
+
+TEST_CASE("the end of the audio of a replay is not known during the ticks that push it", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	Speakers &speakers = playback.speakers;
+	playback.load();
+	player.startAudio(1.0f);
+	player.play();
+	playback.run(200ms);
+	player.stopAudio();
+	playback.run(200ms);
+	REQUIRE(player.audioEnd());
+
+	// What another thread could do meanwhile.
+	int64_t ends = 0;
+	speakers.inPush = [&] {
+		player.stopAudio();
+		ends += player.audioEnd() ? 1 : 0;
+	};
+	const int64_t before = speakers.chunks;
+	player.startAudio(1.0f);
+	playback.tickOnly();
+	const int64_t first = speakers.chunks;
+	REQUIRE(first > before);
+	CHECK(ends == 0);
+	CHECK_FALSE(player.audioEnd());
+
+	// The fade.
+	playback.tickOnly();
+	CHECK(speakers.chunks > first);
+	CHECK(ends == 0);
+	REQUIRE(player.audioEnd());
+	CHECK(std::chrono::abs(*player.audioEnd() - speakers.end) < 1us);
 }
 
 TEST_CASE("the pictures of a replay wait for one piece of audio at most", "[obs][player][audio]")

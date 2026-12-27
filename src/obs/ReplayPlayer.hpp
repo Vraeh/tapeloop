@@ -228,6 +228,8 @@ public:
 	void stopAudio() noexcept;
 	// When all that was pushed has played, on the clock of AudioOutput::videoTime. Null while
 	// the audio is on, or its fade is yet to be pushed. In the past if nothing was pushed.
+	// A tick without an output ends the wait for the fade: the next one that has an output
+	// still pushes it, which makes this later.
 	std::optional<Nanoseconds> audioEnd() const noexcept;
 	// Before the first tick that is to play audio, and again only when OBS's audio is reset: it
 	// forgets what was pushed. On the thread of tick(). False, with nothing changed, when
