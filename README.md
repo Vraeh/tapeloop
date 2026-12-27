@@ -107,11 +107,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes.
 GPL-2.0-or-later. See [LICENSE](LICENSE), installed with the plugin's data as
 `Tapeloop-LICENSE.txt`.
 
-The Windows and Linux builds include [FFmpeg](https://ffmpeg.org) 8.1, linked
-statically for decoding and for exporting replays to MP4, under the LGPL 2.1 or later.
-Its notice, with the exact version, the source and the configure options, its license,
-FFmpeg's own account of its licensing, the notices of the few files under other licenses
-and the Independent JPEG Group's READMEs are installed with the plugin's data
+The Windows and Linux builds include [FFmpeg](https://ffmpeg.org) 8.1, linked statically
+for decoding, for the audio of replays and for exporting them to MP4, under the LGPL 2.1
+or later. Its notice, with the exact version, the source and the configure options, its
+license, FFmpeg's own account of its licensing, the notices of the few files under other
+licenses and the Independent JPEG Group's READMEs are installed with the plugin's data
 (`FFmpeg-NOTICE.txt`, `FFmpeg-LICENSE.txt`, `FFmpeg-LICENSE.md`, `FFmpeg-THIRD-PARTY.txt`,
 `FFmpeg-IJG-README-6b.txt`, `FFmpeg-IJG-README-4.txt`); `cmake/ffmpeg/BuildFFmpeg.cmake`
 builds it. Every release carries the exact FFmpeg source it was built from.

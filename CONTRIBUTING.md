@@ -52,7 +52,8 @@ They need the same versions CI uses: clang-format 19.1.1 and gersemi 0.21.0.
 
 On Windows and Linux the plugin decodes with its own FFmpeg, linked statically: version
 8.1.4 with only the H.264 and HEVC decoders and parsers (and the D3D11VA hwaccels on
-Windows), under the LGPL. CMake builds it the first time it configures, with
+Windows), the AAC encoder and decoder for the audio of replays and the MP4 muxer for
+their export, under the LGPL. CMake builds it the first time it configures, with
 `cmake/ffmpeg/BuildFFmpeg.cmake`, into `.deps/ffmpeg-<key>`, where the key follows that
 script and the compiler, so a new version, option or compiler builds again. The build
 takes about a minute on Linux and four on Windows, and needs nasm; on Windows it also
