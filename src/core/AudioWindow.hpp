@@ -83,7 +83,8 @@ public:
 	int64_t room() const noexcept { return begin_ + memory_.frames - written_; }
 
 	// Returns how many frames are done with, dropped ones included. The others did not fit, and
-	// are to be given again, as a piece of their own, once there is room.
+	// are to be given again, as a piece of their own, once there is room. Samples are limited to
+	// 4 times full scale.
 	size_t write(int64_t first, size_t frames, const float *const *planes) noexcept;
 	// There is no audio before a frame. False if that did not fit yet, to be said again.
 	bool silence(int64_t until) noexcept;

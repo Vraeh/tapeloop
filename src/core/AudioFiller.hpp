@@ -75,6 +75,11 @@ public:
 	// The most audio that one piece of work decodes.
 	static constexpr Nanoseconds kPiece = std::chrono::milliseconds(200);
 
+	// Whether a filler would do something after this tick, for who has to wake it: something the
+	// tick needs is missing, which the lack of a provider says, or a piece fits. `covered` and
+	// the provider are those of the tick's reading.
+	static bool hasWork(const AudioTick &tick, FrameRange covered, Nanoseconds ahead) noexcept;
+
 	// `shown` is the number that the ticks give the clip.
 	AudioFiller(AudioWindow &window, GopSource &source, AudioDecoder &decoder, uint64_t shown,
 		    AudioFillerConfig config = {}) noexcept;

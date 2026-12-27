@@ -142,6 +142,10 @@ public:
 	// to stop.
 	void tick(const AudioTick &tick, AudioSink &sink) noexcept;
 
+	// When what was pushed ends, silence included, on the clock of the video times. The lowest
+	// time if nothing was.
+	Nanoseconds end() const noexcept { return end_; }
+
 private:
 	bool playing() const noexcept { return ahead_ > 0; }
 	bool follows(const AudioTick &tick) const noexcept;

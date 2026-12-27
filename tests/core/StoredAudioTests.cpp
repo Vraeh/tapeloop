@@ -2,8 +2,11 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "core/AudioBlock.hpp"
+#include "core/AudioFiller.hpp"
 #include "core/AudioRing.hpp"
 #include "core/AudioSlice.hpp"
+#include "core/AudioTimeline.hpp"
+#include "core/AudioWindow.hpp"
 #include "core/Clip.hpp"
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
@@ -13,6 +16,7 @@
 
 #include "AllocationCounter.hpp"
 #include "AudioRecording.hpp"
+#include "FakeClipAudio.hpp"
 #include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
 #include "TempDirectory.hpp"
@@ -34,11 +38,15 @@ using tapeloop::AudioBlock;
 using tapeloop::AudioBlockBuilder;
 using tapeloop::AudioCodec;
 using tapeloop::AudioEncodeStatus;
+using tapeloop::AudioFill;
+using tapeloop::AudioFiller;
 using tapeloop::AudioFormat;
 using tapeloop::AudioRead;
 using tapeloop::AudioRing;
 using tapeloop::AudioRun;
 using tapeloop::AudioSlice;
+using tapeloop::AudioTick;
+using tapeloop::AudioWindow;
 using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::EncodedAudioPacket;
@@ -58,7 +66,10 @@ using tapeloop::WrittenReplay;
 using tapeloop::test::AllocationFailure;
 using tapeloop::test::captureOf;
 using tapeloop::test::encodeSilence;
+using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeAudioEncoder;
+using tapeloop::test::FakeClipAudio;
+using tapeloop::test::FakeClock;
 using tapeloop::test::Gops;
 using tapeloop::test::kStereo;
 using tapeloop::test::makeGops;
@@ -787,4 +798,94 @@ TEST_CASE("slicing compares a configuration once for each run, however many pack
 	const AudioSlice all = sliceAudio(blocks, Nanoseconds::min(), kAlways);
 	CHECK(all.packets.size() == 960);
 	CHECK(tapeloop::audioConfigComparisons() - before <= 2);
+}
+
+namespace {
+
+// Plays the audio of a replay from its start, with a tick every 20 ms, and fills its window as a
+// player does.
+class Listener {
+public:
+	Listener(StoredGops &replay, const Clip &clip)
+		: filler_(window_, replay, decoder_, 1, {.clock = FakeClock::read})
+	{
+		FakeClock::now = 0ns;
+		tick_.interval = 20ms;
+		tick_.withAudio = true;
+		tick_.shown = 1;
+		tick_.clipStart = clip.startTime();
+		tick_.clipEnd = clip.endTime();
+		tick_.position = clip.startTime();
+	}
+
+	// How long there was audio to play for in the ticks of this long.
+	Nanoseconds listen(Nanoseconds length)
+	{
+		Nanoseconds heard{0};
+		for (const Nanoseconds end = FakeClock::now + length; FakeClock::now < end;) {
+			heard += AudioWindow::Reading(window_, tick_).pcm() ? tick_.interval : 0ns;
+			fill();
+			FakeClock::now += tick_.interval;
+			tick_.position += tick_.interval;
+		}
+		return heard;
+	}
+
+	int unavailable = 0;
+	int damaged = 0;
+	bool over = false;
+
+private:
+	void fill()
+	{
+		AudioFill fill;
+		while (!over && fill.again == AudioFill::Again::Now) {
+			fill = filler_.work();
+			unavailable += fill.problem == AudioFill::Problem::Unavailable ? 1 : 0;
+			damaged += fill.problem == AudioFill::Problem::Damaged ? 1 : 0;
+			over = fill.again == AudioFill::Again::Never;
+		}
+	}
+
+	AudioWindow window_;
+	FakeAudioDecoder decoder_;
+	AudioFiller filler_;
+	AudioTick tick_;
+};
+
+} // namespace
+
+TEST_CASE("a replay that plays before its files come is heard once they do", "[audio]")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	const Gops gops = makeGops(120, kFirstFrame);
+	FakeClipAudio audio(kVideoStart);
+	audio.addRun(-4'800, 11 * 48'000);
+	Clip clip(gops, Nanoseconds::min(), kAlways);
+	clip.setAudio(audio.blocks());
+	REQUIRE(clip.endTime() - clip.startTime() == 10s);
+	Captured captured = capture(clip);
+	// The audio left the memory before the files came.
+	captured.held.clear();
+	StoredGops stored = captured.play();
+	Listener listener(stored, clip);
+
+	SECTION("they come late")
+	{
+		CHECK(listener.listen(2s) == 0s);
+		CHECK(listener.unavailable > 0);
+		const WrittenReplay written = writer.write(captureOf(dir.path(), {{"a", "Camera a", clip}}));
+		captured.files->set(written.manifest, std::make_shared<const ReplayIndex>(written.index));
+		CHECK(listener.listen(7s) >= 6500ms);
+		CHECK(listener.damaged == 0);
+		CHECK_FALSE(listener.over);
+	}
+	SECTION("they never do")
+	{
+		CHECK(listener.listen(9s) == 0s);
+		CHECK(listener.unavailable > 0);
+		CHECK(listener.damaged > 0);
+		CHECK(listener.over);
+	}
 }

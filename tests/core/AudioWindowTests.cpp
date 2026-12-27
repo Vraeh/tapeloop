@@ -113,14 +113,18 @@ struct Sample {
 	int64_t number = -1;
 };
 
+// The window limits what is louder than 4, so frames are counted in steps this small. A float
+// counts exactly up to 2^24 of them.
+constexpr float kStep = 0x1p-22f;
+
 // Audio whose first channel is constant, so that it carries the gain, and whose second counts
-// the frames. A float counts exactly up to 2^24.
+// the frames.
 size_t give(AudioWindow &window, int64_t first, int64_t frames, std::optional<int64_t> number = {})
 {
 	const std::vector<float> ones(static_cast<size_t>(frames), 1.0f);
 	std::vector<float> numbers(static_cast<size_t>(frames));
 	for (size_t frame = 0; frame < numbers.size(); ++frame) {
-		numbers[frame] = static_cast<float>(number.value_or(first) + static_cast<int64_t>(frame) + 1);
+		numbers[frame] = kStep * static_cast<float>(number.value_or(first) + static_cast<int64_t>(frame) + 1);
 	}
 	const std::array<const float *, 2> planes{ones.data(), numbers.data()};
 	return window.write(first, ones.size(), planes.data());
@@ -132,7 +136,7 @@ std::vector<Sample> samplesOf(const std::vector<float> &gains, const std::vector
 	for (size_t frame = 0; frame < samples.size(); ++frame) {
 		samples[frame].gain = gains[frame];
 		if (gains[frame] != 0.0f) {
-			samples[frame].number = std::llround(numbers[frame] / gains[frame]) - 1;
+			samples[frame].number = std::llround(numbers[frame] / (kStep * gains[frame])) - 1;
 		}
 	}
 	return samples;
@@ -1246,7 +1250,7 @@ TEST_CASE("AudioWindow plays every channel at any rate")
 	std::vector<std::vector<float>> planes(format.channels);
 	std::vector<const float *> given;
 	for (size_t channel = 0; channel < planes.size(); ++channel) {
-		planes[channel].assign(frames, static_cast<float>(channel + 1));
+		planes[channel].assign(frames, static_cast<float>(channel + 1) / 8);
 		given.push_back(planes[channel].data());
 	}
 	REQUIRE(window.write(0, frames, given.data()) == frames);
@@ -1260,9 +1264,47 @@ TEST_CASE("AudioWindow plays every channel at any rate")
 	AudioWindow::Reading(window, tick).read(0, static_cast<size_t>(end), taken.data());
 	for (size_t channel = 0; channel < out.size(); ++channel) {
 		CHECK(std::ranges::all_of(out[channel].begin(), out[channel].begin() + end, [channel](float sample) {
-			return sample == static_cast<float>(channel + 1);
+			return sample == static_cast<float>(channel + 1) / 8;
 		}));
 	}
+}
+
+TEST_CASE("AudioWindow limits what a damaged packet decodes to")
+{
+	constexpr float kMost = std::numeric_limits<float>::max();
+	const std::array<float, 8> decoded{3.9e8f, -3.9e8f, kMost, -kMost, 4.0f, -4.0f, 1.5f, -1.5f};
+	const std::array<float, 8> kept{4.0f, -4.0f, 4.0f, -4.0f, 4.0f, -4.0f, 1.5f, -1.5f};
+	AudioWindow window;
+	const AudioTick tick = tickAt(0);
+	start(window, tick);
+	const auto frames = static_cast<size_t>(window.room());
+	std::array<std::vector<float>, 2> given{std::vector<float>(frames), std::vector<float>(frames)};
+	for (size_t frame = 0; frame < frames; ++frame) {
+		given[0][frame] = decoded[frame % decoded.size()];
+		given[1][frame] = -given[0][frame];
+	}
+	const std::array<const float *, 2> planes{given[0].data(), given[1].data()};
+	REQUIRE(window.write(0, frames, planes.data()) == frames);
+
+	AudioWindow::Reading reading(window, tick);
+	REQUIRE(reading.pcm());
+	std::array<std::vector<float>, 2> out{std::vector<float>(960), std::vector<float>(960)};
+	const std::array<float *, 2> taken{out[0].data(), out[1].data()};
+	reading.read(0, 960, taken.data());
+	size_t wrong = 0;
+	for (size_t frame = 0; frame < 960; ++frame) {
+		const float sample = kept[frame % kept.size()];
+		if (out[0][frame] != sample || out[1][frame] != -sample) {
+			++wrong;
+		}
+	}
+	CHECK(wrong == 0);
+
+	// Before the level, which can bring down what is a little too loud.
+	reading.startGain(0.25f);
+	reading.read(0, 960, taken.data());
+	CHECK(out[0][0] == 1.0f);
+	CHECK(out[0][6] == 0.375f);
 }
 
 TEST_CASE("AudioWindow keeps its memory and what it holds for the same format and length")
@@ -1485,7 +1527,7 @@ private:
 			const int64_t end = std::min(begin + 1024, last);
 			for (int64_t frame = begin; frame < end; ++frame) {
 				packet.planes[0].push_back(1.0f);
-				packet.planes[1].push_back(static_cast<float>(frame + 1));
+				packet.planes[1].push_back(kStep * static_cast<float>(frame + 1));
 			}
 			packets_.push_back(std::move(packet));
 		}
@@ -1519,7 +1561,7 @@ public:
 		for (size_t i = 0; i < frames; ++i) {
 			const Sample &sample = clip_.sample(first + static_cast<int64_t>(i));
 			planes[0][i] = sample.gain;
-			planes[1][i] = sample.gain * static_cast<float>(sample.number + 1);
+			planes[1][i] = sample.gain * kStep * static_cast<float>(sample.number + 1);
 		}
 	}
 
@@ -1541,7 +1583,8 @@ public:
 			Pushed pushed{chunk.time + timeOf(frame, chunk.sampleRate), chunk.sampleRate, {}};
 			pushed.sample.gain = chunk.planes[0][frame];
 			if (pushed.sample.gain != 0.0f) {
-				pushed.sample.number = std::llround(chunk.planes[1][frame] / pushed.sample.gain) - 1;
+				pushed.sample.number =
+					std::llround(chunk.planes[1][frame] / (kStep * pushed.sample.gain)) - 1;
 			}
 			samples.push_back(pushed);
 		}
@@ -1790,9 +1833,9 @@ TEST_CASE("AudioWindow keeps its audio whole while one thread fills it and anoth
 							continue;
 						}
 						const Sample &sample = clip.sample(at);
-						const float number = static_cast<float>(sample.number + 1);
+						const float number = kStep * static_cast<float>(sample.number + 1);
 						if (std::abs(gains[i] - sample.gain) > 1e-6f ||
-						    std::abs(numbers[i] - gains[i] * number) > 1.0f) {
+						    std::abs(numbers[i] - gains[i] * number) > kStep) {
 							++wrong;
 						}
 					}

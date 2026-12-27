@@ -304,6 +304,54 @@ TEST_CASE("AudioFiller reads only what a timeline could play")
 	CHECK(player.look() == (counter.chunks != 0));
 }
 
+TEST_CASE("AudioFiller says after each tick whether it has work")
+{
+	constexpr int64_t kFrames = 5 * kSecond + 345;
+	Player player(kFrames);
+	player.source.addRun(-300, 3 * kSecond);
+	player.source.addRun(4 * kSecond, kFrames + 700);
+	const auto hasWork = [&] {
+		AudioWindow::Reading reading(player.window, player.tick);
+		AudioTick tick = player.tick;
+		tick.pcm = reading.pcm();
+		return AudioFiller::hasWork(tick, reading.covered(), AudioFillerConfig{}.ahead);
+	};
+	CHECK(hasWork());
+	CHECK(player.rest().again == Again::AfterTick);
+	CHECK_FALSE(hasWork());
+
+	size_t wakes = 0;
+	for (int64_t place = 0; place < kFrames; place += 960) {
+		player.moveTo(place);
+		REQUIRE(player.look());
+		if (hasWork()) {
+			// Never for nothing.
+			const size_t reads = player.source.reads.size();
+			CHECK(player.rest().again == Again::AfterTick);
+			REQUIRE(player.source.reads.size() > reads);
+			++wakes;
+		}
+	}
+	// Once for each piece past the first second, and none once the end of the clip is there.
+	CHECK(wakes <= 22);
+	CHECK(player.covered().end == kFrames);
+
+	// Audio that is needed is work wherever the playhead goes, and only if it could be played.
+	player.moveTo(kSecond);
+	CHECK_FALSE(player.look());
+	CHECK(hasWork());
+	player.tick.withAudio = false;
+	CHECK_FALSE(hasWork());
+	player.tick.withAudio = true;
+	player.tick.scrubbing = true;
+	CHECK_FALSE(hasWork());
+	player.tick.scrubbing = false;
+	player.tick.rate = 500;
+	CHECK_FALSE(hasWork());
+	player.tick.slowMotion = true;
+	CHECK(hasWork());
+}
+
 TEST_CASE("AudioFiller finds out once that a clip has no audio")
 {
 	const int64_t frames = GENERATE(int64_t{0}, int64_t{1}, 5 * kSecond, 3'600 * kSecond);

@@ -618,8 +618,10 @@ TEST_CASE("AudioTimeline fades out after what it pushed when the audio stops, th
 	NumberedPcm pcm(kStereo);
 	Recorder recorder;
 	AudioTimeline timeline;
+	CHECK(timeline.end() == Nanoseconds::min());
 	AudioTick tick = playingTick(pcm);
 	playTicks(timeline, tick, recorder, 10);
+	CHECK(timeline.end() == recorder.end());
 	const int64_t before = recorder.frames;
 	const size_t reads = pcm.reads.size();
 	NumberedPcm broken({0, 2, 2});
@@ -665,6 +667,7 @@ TEST_CASE("AudioTimeline fades out after what it pushed when the audio stops, th
 
 	REQUIRE(recorder.frames == before + kFade + 1024);
 	CHECK(recorder.contiguous);
+	CHECK(timeline.end() == recorder.end());
 	bool shaped = true;
 	bool inOrder = true;
 	for (int64_t i = 0; i < kFade; ++i) {

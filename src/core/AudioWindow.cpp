@@ -27,6 +27,11 @@ constexpr int32_t kNormalRate = 1000;
 // which add up to less than this.
 constexpr int64_t kRoundingFrames = 3;
 
+// A damaged packet can decode to samples of hundreds of millions, and a filter after this one
+// would take long to forget them. Sound a little over full scale is no fault, since the level
+// can still bring it down.
+constexpr float kLoudestSample = 4.0f;
+
 // Past any frame that a time can stand for, and far from where sums overflow.
 constexpr int64_t kFurthestFrame = int64_t{1} << 60;
 
@@ -181,7 +186,9 @@ size_t AudioWindow::write(int64_t first, size_t frames, const float *const *plan
 		source = source.subspan(static_cast<size_t>(dropped));
 		for (int64_t frame = begin; frame < written_;) {
 			const std::span<float> part = held(channel, frame, written_);
-			std::ranges::copy(source.first(part.size()), part.begin());
+			std::ranges::transform(source.first(part.size()), part.begin(), [](float sample) {
+				return std::clamp(sample, -kLoudestSample, kLoudestSample);
+			});
 			source = source.subspan(part.size());
 			frame += static_cast<int64_t>(part.size());
 		}

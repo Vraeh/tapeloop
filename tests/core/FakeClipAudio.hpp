@@ -40,6 +40,9 @@ inline Nanoseconds quadTime(int64_t frame)
 // What a FakeAudioDecoder gives for each frame, by channel: a gain, the number of the frame and
 // that of the run. All three are multiplied by the fades, so the last two are told by dividing.
 struct Sound {
+	// The numbers go in steps this small, since the window limits what is louder than 4.
+	static constexpr float kStep = 0x1p-22f;
+
 	float gain = 0.0f;
 	// Rounded, and meaningless when the gain is almost nothing.
 	int64_t frame = 0;
@@ -50,8 +53,8 @@ struct Sound {
 		if (gain < 1e-4f) {
 			return {gain};
 		}
-		return {gain, static_cast<int64_t>(frame / gain + 0.5f) - 1,
-			static_cast<int64_t>(run / gain + 0.5f) - 1};
+		return {gain, static_cast<int64_t>(frame / (kStep * gain) + 0.5f) - 1,
+			static_cast<int64_t>(run / (kStep * gain) + 0.5f) - 1};
 	}
 };
 
@@ -157,6 +160,7 @@ public:
 	}
 
 	const std::vector<Run> &runs() const { return runs_; }
+	const std::vector<std::shared_ptr<const AudioBlock>> &blocks() const { return blocks_; }
 
 	size_t gopCount() const noexcept override { return 0; }
 	size_t packetCount(size_t) const noexcept override { return 0; }
@@ -167,7 +171,9 @@ public:
 	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override
 	{
 		reads.push_back({from, to});
-		FakeClock::now += readTakes;
+		if (readTakes > Nanoseconds{0}) {
+			FakeClock::now += readTakes;
+		}
 		std::vector<Fault *> damage;
 		for (Fault &fault : faults) {
 			if (fault.reads == 0 || clipStart_ + quadTime(fault.first) >= to ||
@@ -240,8 +246,8 @@ public:
 				continue;
 			}
 			for (uint32_t i = 0; i < packet.samples; ++i) {
-				frames_[i] = static_cast<float>(held[0] + i + 1);
-				runs_[i] = static_cast<float>(held[1] + 1);
+				frames_[i] = Sound::kStep * static_cast<float>(held[0] + i + 1);
+				runs_[i] = Sound::kStep * static_cast<float>(held[1] + 1);
 			}
 			std::vector<const float *> planes(channels, gains_.data());
 			for (size_t channel = 1; channel < std::min(channels, size_t{3}); ++channel) {

@@ -51,6 +51,11 @@ Nanoseconds timeOf(int64_t frame, uint32_t sampleRate) noexcept
 	return Nanoseconds{rescale(frame, {1, static_cast<int32_t>(sampleRate)}, kNanosecondTimebase)};
 }
 
+int64_t clipFramesOf(const AudioTick &tick, uint32_t sampleRate) noexcept
+{
+	return std::max(framesAt(saturatingSub(tick.clipEnd, tick.clipStart), sampleRate), int64_t{0});
+}
+
 PcmFormat pcmFormatOf(const AudioFormat &format) noexcept
 {
 	return {format.sampleRate, format.channels, format.layout};
@@ -172,6 +177,20 @@ AudioFiller::AudioFiller(AudioWindow &window, GopSource &source, AudioDecoder &d
 {
 }
 
+bool AudioFiller::hasWork(const AudioTick &tick, FrameRange covered, Nanoseconds ahead) noexcept
+{
+	if (!canPlay(tick)) {
+		return false;
+	}
+	if (!tick.pcm) {
+		return true;
+	}
+	const uint32_t sampleRate = tick.pcm->format().sampleRate;
+	return covered.end < clipFramesOf(tick, sampleRate) &&
+	       covered.end + framesAt(kPiece, sampleRate) <=
+		       framesNeeded(tick, sampleRate).begin + framesAt(std::max(ahead, kPiece), sampleRate);
+}
+
 AudioFill AudioFiller::work() noexcept
 {
 	const std::optional<AudioTick> tick = window_.lastTick();
@@ -239,8 +258,7 @@ AudioFill AudioFiller::fillPiece(const AudioTick &tick) noexcept
 		return {.again = Again::AfterTick};
 	}
 	const uint32_t sampleRate = format_->sampleRate;
-	const int64_t clipFrames =
-		std::max(framesAt(saturatingSub(tick.clipEnd, tick.clipStart), sampleRate), int64_t{0});
+	const int64_t clipFrames = clipFramesOf(tick, sampleRate);
 	const int64_t first = window_.next();
 	int64_t last = std::min(first + std::max(framesAt(kPiece, sampleRate), kMinPieceFrames), clipFrames);
 	if (first >= last || window_.room() < last - first) {

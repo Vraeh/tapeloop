@@ -366,18 +366,19 @@ public:
 		}
 	}
 
-	// The first channel is constant, so it carries the gain alone.
+	// The first channel is constant, so it carries the gain alone. None is louder than the
+	// window lets through.
 	static float sampleOf(uint32_t piece, uint32_t offset, size_t channel)
 	{
 		switch (channel) {
 		case 0:
 			return 1.0f;
 		case 1:
-			return static_cast<float>(1 + piece % 1000);
+			return 0x1p-10f * static_cast<float>(1 + piece % 1000);
 		case 2:
-			return static_cast<float>(1 + offset);
+			return 0x1p-22f * static_cast<float>(1 + offset);
 		default:
-			return static_cast<float>(channel);
+			return static_cast<float>(channel) / 8;
 		}
 	}
 

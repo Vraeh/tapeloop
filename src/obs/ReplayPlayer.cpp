@@ -16,21 +16,27 @@
 namespace tapeloop::obs {
 namespace {
 
-void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexcept
+void sayPaced(FailurePacer &pacer, Nanoseconds now, int level, const char *what, const char *reason) noexcept
 {
 	const std::optional<uint64_t> unsaid = pacer.fail(now);
 	if (!unsaid) {
 		return;
 	}
-	const char *what = read.failure == GopFailure::Damaged
-				   ? "Part of a replay is damaged, so its pictures do not show"
-				   : "Part of a replay cannot be read, so its pictures do not show until it can";
 	if (*unsaid == 0) {
-		blog(LOG_WARNING, "[tapeloop] %s: %s", what, read.reason);
+		blog(level, "[tapeloop] %s: %s", what, reason);
 	} else {
-		blog(LOG_WARNING, "[tapeloop] %s: %s. Reading replays failed %llu more times since this was last said",
-		     what, read.reason, static_cast<unsigned long long>(*unsaid));
+		blog(level, "[tapeloop] %s: %s. Reading replays failed %llu more times since this was last said", what,
+		     reason, static_cast<unsigned long long>(*unsaid));
 	}
+}
+
+void sayUnread(FailurePacer &pacer, Nanoseconds now, const GopRead &read) noexcept
+{
+	sayPaced(pacer, now, LOG_WARNING,
+		 read.failure == GopFailure::Damaged
+			 ? "Part of a replay is damaged, so its pictures do not show"
+			 : "Part of a replay cannot be read, so its pictures do not show until it can",
+		 read.reason);
 }
 
 // Plays a clip held elsewhere as well, and says why when a GOP of it cannot be read.
@@ -59,6 +65,8 @@ public:
 		return read;
 	}
 	bool inMemory(size_t gop) const noexcept override { return gops_->inMemory(gop); }
+	// The filler tells why one failed.
+	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override { return gops_->readAudio(from, to); }
 
 private:
 	std::shared_ptr<GopSource> gops_;
@@ -106,8 +114,9 @@ ScrubDirection scrubDirectionOf(int64_t value) noexcept
 } // namespace
 
 ReplayPlayer::ReplayPlayer(DecoderFactory decoders, PlayerMemory memory, GpuPictures *gpu,
-			   Nanoseconds (*clock)() noexcept)
+			   Nanoseconds (*clock)() noexcept, AudioDecoderFactory audioDecoders)
 	: decoders_(std::move(decoders)),
+	  audioDecoders_(std::move(audioDecoders)),
 	  memory_(memory),
 	  gpu_(gpu),
 	  clock_(clock),
@@ -360,14 +369,52 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 	}
 }
 
-void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
+void ReplayPlayer::startAudio(float gain, bool slowMotion) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	airing_ = {true, slowMotion, gain};
+}
+
+void ReplayPlayer::setAudioGain(float gain) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	airing_.gain = gain;
+}
+
+void ReplayPlayer::stopAudio() noexcept
+{
+	const std::lock_guard lock(mutex_);
+	airing_.withAudio = false;
+}
+
+std::optional<Nanoseconds> ReplayPlayer::audioEnd() const noexcept
+{
+	const std::lock_guard lock(mutex_);
+	return airing_.withAudio || audioWasOn_ ? std::nullopt : std::optional{audioEnd_};
+}
+
+bool ReplayPlayer::resetAudio(uint32_t outputRate) noexcept
+{
+	try {
+		AudioTimelineConfig config;
+		config.outputRate = outputRate;
+		timeline_ = AudioTimeline(config);
+	} catch (...) {
+		return false;
+	}
+	return true;
+}
+
+void ReplayPlayer::tick(Nanoseconds elapsed, const AudioOutput *output) noexcept
 {
 	size_t count = 0;
 	std::optional<size_t> loadAt;
 	uint64_t loaded = 0;
 	uint64_t oldest = 0;
+	Airing airing;
 	{
 		const std::lock_guard lock(mutex_);
+		airing = airing_;
 		count = commandCount_;
 		std::copy_n(commands_.begin(), count, applying_.begin());
 		commandCount_ = 0;
@@ -457,6 +504,9 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		posted_ = wanted;
 		wake_.notify_one();
 	}
+
+	// Before the graphics context, which can take long to enter.
+	tickAudio(airing, output);
 
 	// Nothing on air draws the replay during its intro, and its first picture must be
 	// ready when that ends, so making room for it is not left to render(). Any other tick
@@ -598,31 +648,109 @@ bool ReplayPlayer::drawFitted(const Shown &shown, PictureRenderer &renderer, uin
 	return drawn;
 }
 
+void ReplayPlayer::tickAudio(const Airing &airing, const AudioOutput *output) noexcept
+{
+	AudioTimeline *timeline = output && output->sink && timeline_ ? &*timeline_ : nullptr;
+	AudioTick tick;
+	if (output) {
+		tick.videoTime = output->videoTime;
+		tick.interval = output->interval;
+	}
+	tick.withAudio = airing.withAudio && timeline && !playhead_.empty();
+	tick.slowMotion = airing.slowMotion;
+	tick.shown = clip_;
+	tick.clipStart = playhead_.firstTime();
+	tick.clipEnd = playhead_.lastTime();
+	tick.position = playhead_.position();
+	tick.rate = playhead_.rate();
+	tick.playing = playhead_.playing();
+	tick.scrubbing = playhead_.scrubbing();
+
+	bool due = false;
+	{
+		// Also when nothing plays, since it tells the filler where the playhead is.
+		AudioWindow::Reading reading(window_, tick);
+		if (tick.withAudio) {
+			if (heardClip_ == clip_) {
+				reading.setGain(airing.gain);
+			} else {
+				reading.startGain(airing.gain);
+			}
+		}
+		tick.pcm = reading.pcm();
+		if (timeline) {
+			timeline->tick(tick, *output->sink);
+		}
+		due = AudioFiller::hasWork(tick, reading.covered(), AudioFillerConfig{}.ahead);
+	}
+	heardClip_ = tick.withAudio ? clip_ : 0;
+
+	{
+		const std::lock_guard lock(mutex_);
+		audioWasOn_ = airing.withAudio;
+		if (timeline) {
+			audioEnd_ = timeline->end();
+		}
+		due = due && silentClip_ != clip_;
+		audioDue_ = due;
+	}
+	if (due) {
+		wake_.notify_one();
+	}
+}
+
 bool ReplayPlayer::decodeNext() noexcept
 {
 	Request request;
 	if (!takeRequest(request, false)) {
 		return false;
 	}
-	decode(request);
+	serve(request);
 	return true;
+}
+
+void ReplayPlayer::serve(Request &request) noexcept
+{
+	if (request.forPictures) {
+		decode(request);
+	}
+	if (!request.forAudio) {
+		return;
+	}
+	{
+		// A read can take long, and stop() may have come while the picture was decoded.
+		const std::lock_guard lock(mutex_);
+		if (stopping_) {
+			return;
+		}
+	}
+	fillAudio();
 }
 
 bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 {
 	std::unique_lock lock(mutex_);
-	const auto asked = [this] {
-		return stopping_ || requests_ != handled_ || (retryAt_ && clock_() >= *retryAt_);
+	const auto picturesAsked = [this] {
+		return requests_ != handled_ || (retryAt_ && clock_() >= *retryAt_);
 	};
-	while (wait && !asked()) {
+	const auto audioAsked = [this] {
+		return audioDue_ || moreAudio_;
+	};
+	while (wait && !stopping_ && !picturesAsked() && !audioAsked()) {
 		if (retryAt_) {
 			wake_.wait_for(lock, saturatingSub(*retryAt_, clock_()));
 		} else {
 			wake_.wait(lock);
 		}
 	}
-	if (stopping_ || !asked()) {
+	if (stopping_) {
 		return false;
+	}
+	request.forPictures = picturesAsked();
+	request.forAudio = audioAsked();
+	audioDue_ = false;
+	if (!request.forPictures) {
+		return request.forAudio;
 	}
 	// Whatever happens to it, a request is handled once, so that one that fails is not
 	// tried again on every pass, but only at the time decode() sets for it, if any.
@@ -630,6 +758,7 @@ bool ReplayPlayer::takeRequest(Request &request, bool wait) noexcept
 	request.republish = std::exchange(republish_, false);
 	request.inMemory = inMemory_;
 	request.cacheMiB = loadedCacheMiB_;
+	request.withAudio = airing_.withAudio;
 	request.newClip = std::exchange(gopsPending_, false);
 	if (request.newClip) {
 		request.clip = loads_;
@@ -666,6 +795,12 @@ void ReplayPlayer::decode(Request &request) noexcept
 			decodingClip_ = request.clip;
 			decoded_.reset();
 			handedOff_.reset();
+			filler_.reset();
+			audioGops_.reset();
+			saidUnheard_ = false;
+			if (!request.withAudio) {
+				window_.prepare({}, Nanoseconds{0});
+			}
 			gops_ = std::move(request.gops);
 		}
 		if (opening && !planner_ && gops_) {
@@ -732,6 +867,65 @@ void ReplayPlayer::decode(Request &request) noexcept
 		} else if (planner_) {
 			askAgainSoon();
 		}
+	}
+}
+
+void ReplayPlayer::fillAudio() noexcept
+{
+	moreAudio_ = false;
+	// Only written here. A tick may have asked again before that.
+	if (!gops_ || silentClip_ == decodingClip_) {
+		return;
+	}
+	if (!filler_) {
+		try {
+			if (!audioDecoder_ && audioDecoders_) {
+				audioDecoder_ = audioDecoders_();
+			}
+			if (audioDecoder_) {
+				audioGops_ =
+					std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_, clock_);
+				AudioFillerConfig config;
+				config.clock = clock_;
+				filler_.emplace(window_, *audioGops_, *audioDecoder_, decodingClip_, config);
+			}
+			// NOLINTNEXTLINE(bugprone-empty-catch): it is said below.
+		} catch (...) {
+		}
+	}
+	AudioFill fill{.again = AudioFill::Again::Never};
+	if (filler_) {
+		fill = filler_->work();
+		sayUnheard(fill);
+	} else {
+		blog(LOG_WARNING,
+		     "[tapeloop] A replay plays without its audio, because no decoder could be made for it");
+	}
+	// What has to wait is asked for again by the ticks, for as long as they miss it.
+	moreAudio_ = fill.again == AudioFill::Again::Now;
+	if (fill.again == AudioFill::Again::Never) {
+		const std::lock_guard lock(mutex_);
+		silentClip_ = decodingClip_;
+	}
+}
+
+void ReplayPlayer::sayUnheard(const AudioFill &fill) noexcept
+{
+	switch (fill.problem) {
+	case AudioFill::Problem::None:
+		break;
+	case AudioFill::Problem::Unavailable:
+	case AudioFill::Problem::OutOfMemory:
+		// The files of a replay that was just marked are on their way.
+		sayPaced(unavailableAudio_, clock_(), LOG_INFO,
+			 "Part of the audio of a replay cannot be read, so it does not play until it can", fill.reason);
+		break;
+	case AudioFill::Problem::Damaged:
+	case AudioFill::Problem::Unsupported:
+		if (!std::exchange(saidUnheard_, true)) {
+			blog(LOG_WARNING, "[tapeloop] Part of the audio of a replay does not play: %s", fill.reason);
+		}
+		break;
 	}
 }
 
@@ -871,9 +1065,12 @@ void ReplayPlayer::decodeLoop() noexcept
 		if (!takeRequest(request, true)) {
 			break;
 		}
-		decode(request);
+		serve(request);
 	}
-	// The decoder closes on the thread that opened it.
+	// The decoders close on the thread that opened them.
+	filler_.reset();
+	audioGops_.reset();
+	audioDecoder_.reset();
 	planner_.reset();
 	decoder_.reset();
 	gops_.reset();
