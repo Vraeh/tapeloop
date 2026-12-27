@@ -150,7 +150,8 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 // between would be muted in the file with nothing there to say who did it.
 //
 // start(), walkAgain(), load(), journal() and changedOutside() can throw std::bad_alloc.
-// What listens to a mute has to catch it, since setMuted() lets nothing through.
+// What listens to a mute has to catch it, since setMuted() lets nothing through. An airing
+// has begun even if its start() throws, and the next walk does what that one could not.
 class ProgramMute {
 public:
 	explicit ProgramMute(ProgramSources &sources) noexcept : sources_(sources) {}
@@ -161,11 +162,17 @@ public:
 	ProgramMute(ProgramMute &&) = delete;
 	ProgramMute &operator=(ProgramMute &&) = delete;
 
-	// A replay goes on air over the program of this walk, which mutes all of it but what is
-	// kept. If one is on air already, this is another walk of the same airing, and that goes
-	// on keeping what it began with: a list changed meanwhile neither mutes nor opens
-	// anything in the middle of a replay.
-	void start(std::span<const WalkedSource> walk, KeptSources &&kept = {});
+	// A replay goes on air over the program of this walk, which mutes all of it but what the
+	// list keeps, found among the sources of the collection as matchKeptSources() does. If
+	// one is on air already, this is another walk of the same airing, and that goes on
+	// keeping what it began with: a list changed meanwhile neither mutes nor opens anything
+	// in the middle of a replay.
+	//
+	// Until there is memory to match the list nothing is muted, or what it keeps could be.
+	// The airing takes the list and the sources with it for that. Without memory to make
+	// them there is no call, and so no airing: nothing is muted until start() is called.
+	void start(std::span<const WalkedSource> walk, std::vector<KeptSource> &&list = {},
+		   std::vector<WalkedSource> &&sources = {});
 	// Something went live during the airing. Coming late, off air, it mutes nothing, and
 	// gives back the copies of what the airing had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
@@ -210,7 +217,14 @@ private:
 		std::optional<bool> setSince;
 	};
 
+	// The list of an airing, with the sources there were when it began.
+	struct UnmatchedList {
+		std::vector<KeptSource> list;
+		std::vector<WalkedSource> sources;
+	};
+
 	void mute(std::span<const WalkedSource> walk);
+	void matchList();
 	void noteKeptNames();
 	void adoptCopies(std::span<const WalkedSource> alreadyMuted);
 	void giveBackKept(std::span<const WalkedSource> alreadyMuted);
@@ -221,6 +235,8 @@ private:
 
 	ProgramSources &sources_;
 	bool airing_ = false;
+	// Until what the airing keeps is known.
+	std::optional<UnmatchedList> unmatched_;
 	// What the airing keeps, or the last one kept.
 	KeptSources kept_;
 	// What Tapeloop muted since the airing started, by UUID, also when it is no longer held.

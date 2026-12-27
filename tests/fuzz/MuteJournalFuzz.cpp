@@ -19,7 +19,6 @@
 
 using tapeloop::decodeMuteJournal;
 using tapeloop::KeptSource;
-using tapeloop::matchKeptSources;
 using tapeloop::MuteJournalEntry;
 using tapeloop::ProgramMute;
 using tapeloop::ProgramSources;
@@ -719,7 +718,7 @@ private:
 		}
 		const std::vector<WalkedSource> walk = beginCall(met);
 		if (start) {
-			mute_->start(walk, matchKeptSources(list_, present()));
+			mute_->start(walk, std::vector(list_), present());
 		} else {
 			mute_->walkAgain(walk);
 		}

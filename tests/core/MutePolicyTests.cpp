@@ -147,6 +147,11 @@ MuteJournalEntry entryOf(const std::string &uuid)
 	return {.uuid = uuid, .name = "name of " + uuid};
 }
 
+KeptSource entryToKeep(const std::string &uuid)
+{
+	return {.uuid = uuid, .name = "name of " + uuid};
+}
+
 WalkedSource mutedInput(const std::string &uuid, const std::string &name)
 {
 	WalkedSource source = audibleInput(uuid);
@@ -183,9 +188,9 @@ struct Program {
 	{
 		std::vector<KeptSource> list;
 		for (const std::string &uuid : kept) {
-			list.push_back({.uuid = uuid, .name = "name of " + uuid});
+			list.push_back(entryToKeep(uuid));
 		}
-		mute.start(sources.walk(walked), matchKeptSources(list, sources.all()));
+		mute.start(sources.walk(walked), std::move(list), sources.all());
 	}
 
 	FakeSources sources;
@@ -1569,8 +1574,9 @@ TEST_CASE("the replay on air goes on keeping what it began with")
 	program.mute.restore({});
 	CHECK(program.sources.takeCalls() == Calls{"+a", "-a"});
 
-	program.mute.start(program.sources.walk({"a", "b"}));
-	CHECK(program.sources.calls == Calls{"+a", "+b"});
+	program.sources.add(privateInput("copy", "name of b"));
+	program.mute.start(program.sources.walk({"a", "b", "copy"}));
+	CHECK(program.sources.calls == Calls{"+a", "+b", "+copy"});
 }
 
 TEST_CASE("a source that comes during the replay is only kept by its UUID")
@@ -2184,7 +2190,7 @@ TEST_CASE("a replay that runs out of memory leaves nothing muted behind")
 	CHECK(failures > 10);
 }
 
-TEST_CASE("a replay that runs out of memory mutes nothing it keeps")
+TEST_CASE("a replay that runs out of memory mutes the rest on the next walk and nothing it keeps")
 {
 	if (!kAllocationFailures) {
 		SKIP("allocations cannot be made to fail in this build");
@@ -2192,33 +2198,86 @@ TEST_CASE("a replay that runs out of memory mutes nothing it keeps")
 	const std::string mic = "a source whose UUID does not fit in a small string";
 	const std::string copy = "b copy whose UUID does not fit in a small string";
 	const std::string game = "c source whose UUID does not fit in a small string";
+	const std::string music = "d source whose UUID does not fit in a small string";
 	size_t failures = 0;
-	bool triggered = true;
-	for (size_t skip = 0; triggered; ++skip) {
-		REQUIRE(skip < 1000);
-		Program program;
-		program.sources.add(audibleInput(mic));
-		program.sources.add(privateInput(copy, "name of " + mic));
-		program.sources.add(audibleInput(game));
-		const std::vector<WalkedSource> walk = program.sources.walk({mic, copy, game});
-		const std::vector<KeptSource> list{{.uuid = mic, .name = {}}};
-		KeptSources kept = matchKeptSources(list, program.sources.all());
-		program.sources.notesCalls = false;
-		{
-			const AllocationFailure failure(skip);
-			try {
-				program.mute.start(walk, std::move(kept));
-			} catch (const std::bad_alloc &) {
-				++failures;
+	size_t unmuted = 0;
+	for (const bool startsAgain : {false, true}) {
+		bool triggered = true;
+		for (size_t skip = 0; triggered; ++skip) {
+			REQUIRE(skip < 1000);
+			Program program;
+			program.sources.add(audibleInput(mic));
+			program.sources.add(privateInput(copy, "name of " + mic));
+			program.sources.add(audibleInput(game));
+			program.sources.add(audibleInput(music));
+			const std::vector<WalkedSource> walk = program.sources.walk({copy, mic, game, music});
+			std::vector<KeptSource> list{{mic, ""}, {"old", "name of " + game}};
+			std::vector<WalkedSource> all = program.sources.all();
+			program.sources.notesCalls = false;
+			bool keptMuted = false;
+			program.sources.onSignal = [&](const std::string &uuid, bool) {
+				keptMuted = keptMuted || uuid != music;
+			};
+			{
+				const AllocationFailure failure(skip);
+				try {
+					program.mute.start(walk, std::move(list), std::move(all));
+				} catch (const std::bad_alloc &) {
+					++failures;
+				}
+				triggered = failure.triggered();
 			}
-			triggered = failure.triggered();
+			if (!program.sources.isMuted(music)) {
+				++unmuted;
+			}
+			if (startsAgain) {
+				// Its list comes too late for this replay.
+				program.mute.start(walk, {{music, ""}}, program.sources.all());
+			} else {
+				program.mute.walkAgain(walk);
+			}
+			CHECK_FALSE(keptMuted);
+			CHECK(program.sources.isMuted(music));
 		}
-		program.mute.walkAgain(walk);
-		CHECK_FALSE(program.sources.isMuted(mic));
-		CHECK_FALSE(program.sources.isMuted(copy));
-		CHECK(program.sources.isMuted(game));
 	}
-	CHECK(failures > 5);
+	CHECK(failures > 20);
+	CHECK(unmuted > 20);
+}
+
+TEST_CASE("a replay that cuts in without the memory to match its list mutes nothing it keeps")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	Program program;
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.mute.restore({});
+		std::vector<KeptSource> list{entryToKeep("b")};
+		std::vector<WalkedSource> all = program.sources.all();
+		const AllocationFailure failure;
+		CHECK_THROWS_AS(program.mute.start({}, std::move(list), std::move(all)), std::bad_alloc);
+	};
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	CHECK(program.sources.takeCalls() == Calls{"+a", "-a"});
+	program.mute.walkAgain(program.sources.walk({"a", "b", "c"}));
+	CHECK(program.sources.calls == Calls{"+a", "+c"});
+}
+
+TEST_CASE("a list that was never matched is not the next replay's")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	Program program;
+	std::vector<KeptSource> list{entryToKeep("a")};
+	{
+		const AllocationFailure failure;
+		CHECK_THROWS_AS(program.mute.start({}, std::move(list), {}), std::bad_alloc);
+	}
+	program.mute.restore({});
+	program.mute.start(program.sources.walk({"a", "b"}));
+	CHECK(program.sources.calls == Calls{"+a", "+b"});
 }
 
 TEST_CASE("a late walk that runs out of memory gives back the copies it got to")
@@ -2319,7 +2378,7 @@ TEST_CASE("a hundred thousand sources do not hang a load or a walk")
 			collection.add(copies.back());
 		}
 		start = std::clock();
-		mute.start(sources, matchKeptSources(list, sources));
+		mute.start(sources, std::move(list), std::vector(sources));
 		mute.walkAgain(copies);
 		CHECK(collection.calls.empty());
 	}

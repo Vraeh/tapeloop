@@ -141,12 +141,18 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 	return journal;
 }
 
-void ProgramMute::start(std::span<const WalkedSource> walk, KeptSources &&kept)
+void ProgramMute::start(std::span<const WalkedSource> walk, std::vector<KeptSource> &&list,
+			std::vector<WalkedSource> &&sources)
 {
 	if (!airing_) {
+		// None of this takes memory, so an airing always begins, and with its own list.
 		airing_ = true;
-		// Takes no memory, so the airing always has it.
-		kept_ = std::move(kept);
+		kept_.uuids.clear();
+		kept_.names.clear();
+		unmatched_.reset();
+		if (!list.empty()) {
+			unmatched_ = {.list = std::move(list), .sources = std::move(sources)};
+		}
 		// An airing that starts while the one before is given back goes on with what is
 		// held, and so with what the user did to it.
 		if (held_.empty()) {
@@ -170,6 +176,7 @@ void ProgramMute::walkAgain(std::span<const WalkedSource> walk)
 
 void ProgramMute::mute(std::span<const WalkedSource> walk)
 {
+	matchList();
 	noteKeptNames();
 	const MuteSelection selection = selectMutes(walk, kept_);
 	adoptCopies(selection.alreadyMuted);
@@ -178,8 +185,8 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 	for (const WalkedSource &source : selection.toMute) {
 		// A walk can come late, off air. Setting a mute can also call back into any of the
 		// public functions, so what is held, the airing and what it keeps are looked up for
-		// each source.
-		if (!airing_) {
+		// each source. An airing that began that way can have its list still to match.
+		if (!airing_ || unmatched_) {
 			return;
 		}
 		if (users_.contains(source.uuid) || kept_.has(source)) {
@@ -196,6 +203,14 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 			hold(source.uuid, state->name, source.isPrivate);
 			sources_.setMuted(source.uuid, true);
 		}
+	}
+}
+
+void ProgramMute::matchList()
+{
+	if (unmatched_) {
+		kept_ = matchKeptSources(unmatched_->list, unmatched_->sources);
+		unmatched_.reset();
 	}
 }
 
