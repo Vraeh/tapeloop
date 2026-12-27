@@ -100,9 +100,9 @@ can still change from one version to the next.
   on, and OBS then starts without the Tapeloop dock. This has not been seen so far. The
   [user guide](docs/user-guide.md#installing) says where to look.
 - Replays have no audio: not in the player, on air or in the exported MP4 files. The
-  program audio goes on as it was. The sound of an intro or outro video, or of a
-  stinger not set to "Monitor Only (mute output)", is added to it, but this has not been
-  tried yet.
+  program audio goes on as it was. The sound of an intro or outro video, of a stinger
+  not set to "Monitor Only (mute output)", of an overlay at 100% opacity or of the
+  sources in your replay scene is added to it, but this has not been tried yet.
 - Overlays and the replay scene have run in tests only, not inside OBS yet.
 - There are no Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Going on air, coming off air and skipping to the next source have no button in the
