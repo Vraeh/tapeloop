@@ -29,7 +29,6 @@ extern "C" {
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -63,28 +62,13 @@ using tapeloop::test::program;
 using tapeloop::test::pushRun;
 using tapeloop::test::silence;
 using tapeloop::test::sliceOf;
-using tapeloop::test::tone;
+using tapeloop::test::softTones;
 
 namespace {
 
 constexpr AudioFormat kMono{48000, 1, 1};
 constexpr AudioFormat kStereo{48000, 2, 2};
 constexpr size_t kPacket = 1024;
-
-// Tones that come and go slowly enough for the encoder to put no noise in their place.
-Planes softTones(uint32_t channels, uint32_t sampleRate, size_t frames)
-{
-	Planes planes;
-	for (uint32_t i = 0; i < channels; ++i) {
-		std::vector<float> plane = tone(440.0 + 110.0 * i, 0.2, sampleRate, frames);
-		for (size_t j = 0; j < frames; ++j) {
-			const double turn = static_cast<double>(j) / static_cast<double>(frames);
-			plane[j] *= static_cast<float>(0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * turn));
-		}
-		planes.push_back(std::move(plane));
-	}
-	return planes;
-}
 
 // Those parts of the samples of a run that a slice of it gave out too.
 DecodedSamples sameParts(const DecodedSamples &whole, const DecodedSamples &of)

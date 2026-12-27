@@ -142,6 +142,7 @@
         "playhead-fuzz",
         "audio-timeline-fuzz",
         "audio-window-fuzz",
+        "audio-filler-fuzz",
         "decode-planner-fuzz",
         "replay-player-fuzz",
         "replay-format-fuzz",

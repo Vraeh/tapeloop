@@ -1013,6 +1013,27 @@ TEST_CASE("AudioWindow has nothing to fill until a tick shows the clip that is g
 	CHECK(covered(window, tickAt(0)) == FrameRange{0, 5'000 - kFade});
 }
 
+TEST_CASE("AudioWindow tells the last tick that looked at it")
+{
+	AudioWindow window;
+	CHECK_FALSE(window.lastTick());
+	AudioTick tick = tickAt(48'000);
+	tick.shown = 7;
+	{
+		const AudioWindow::Reading reading(window, tick);
+	}
+	REQUIRE(window.lastTick());
+	CHECK(window.lastTick()->shown == 7);
+	CHECK(window.lastTick()->position == tick.position);
+
+	tick.position += 20ms;
+	{
+		const AudioWindow::Reading reading(window, tick);
+	}
+	REQUIRE(window.prepare(kStereo, 1s));
+	CHECK(window.lastTick()->position == tick.position);
+}
+
 TEST_CASE("AudioWindow reads silence outside what it covers")
 {
 	AudioWindow window;

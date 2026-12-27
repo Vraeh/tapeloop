@@ -22,6 +22,8 @@ target_sources(
     AudioClock.hpp
     AudioDecoder.hpp
     AudioEncoder.hpp
+    AudioFiller.cpp
+    AudioFiller.hpp
     AudioIntake.cpp
     AudioIntake.hpp
     AudioRing.cpp

@@ -71,6 +71,9 @@ public:
 	// AudioTimeline does not play. If it throws std::bad_alloc nothing changed.
 	bool prepare(const PcmFormat &format, Nanoseconds ahead);
 
+	// What the last Reading was made with. Its provider is only of that tick.
+	std::optional<AudioTick> lastTick() noexcept;
+
 	// Goes where the last tick was, if it showed the clip with that number. Nothing else makes
 	// room or starts over, so it comes before each piece of work.
 	Follow follow(uint64_t shown) noexcept;

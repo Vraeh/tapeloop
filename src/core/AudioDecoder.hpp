@@ -54,8 +54,9 @@ public:
 	AudioDecoder(AudioDecoder &&) = delete;
 	AudioDecoder &operator=(AudioDecoder &&) = delete;
 
-	// The sink gets whole packets, so the first can start before the span of the slice and the
-	// last end after it. After a failure it has those before the packet that failed.
+	// The sink gets the packets that are heard one by one and whole, so the first can start
+	// before the span of the slice and the last end after it. After a failure it has those
+	// before the packet that failed.
 	virtual AudioDecodeStatus decode(const AudioSlice &slice, DecodedAudioSink &sink) noexcept = 0;
 };
 

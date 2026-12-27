@@ -143,6 +143,21 @@ inline Planes silence(uint32_t channels, size_t frames)
 	return Planes(channels, std::vector<float>(frames));
 }
 
+// Tones that come and go slowly enough for the encoder to put no noise in their place.
+inline Planes softTones(uint32_t channels, uint32_t sampleRate, size_t frames)
+{
+	Planes planes;
+	for (uint32_t i = 0; i < channels; ++i) {
+		std::vector<float> plane = tone(440.0 + 110.0 * i, 0.2, sampleRate, frames);
+		for (size_t j = 0; j < frames; ++j) {
+			const double turn = static_cast<double>(j) / static_cast<double>(frames);
+			plane[j] *= static_cast<float>(0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * turn));
+		}
+		planes.push_back(std::move(plane));
+	}
+	return planes;
+}
+
 // Tones and noise, to keep the encoder busy.
 inline Planes program(uint32_t channels, uint32_t sampleRate, size_t frames)
 {

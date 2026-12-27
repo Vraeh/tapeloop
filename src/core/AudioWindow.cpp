@@ -109,13 +109,15 @@ bool AudioWindow::prepare(const PcmFormat &format, Nanoseconds ahead)
 	return memory_.frames != 0;
 }
 
+std::optional<AudioTick> AudioWindow::lastTick() noexcept
+{
+	const std::lock_guard lock(mutex_);
+	return tick_;
+}
+
 AudioWindow::Follow AudioWindow::follow(uint64_t shown) noexcept
 {
-	std::optional<AudioTick> tick;
-	{
-		const std::lock_guard lock(mutex_);
-		tick = tick_;
-	}
+	const std::optional<AudioTick> tick = lastTick();
 	if (memory_.frames == 0 || !tick || tick->shown != shown) {
 		return Follow::Elsewhere;
 	}
