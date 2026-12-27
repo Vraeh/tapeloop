@@ -59,8 +59,8 @@ private:
 	const KnownSource *findKnownSource(const std::string &uuid) const noexcept;
 
 	void buildScenes();
-	// OBS's scenes and sources can change while the dialog is open.
-	void readScenes();
+	// OBS's scenes and sources can change while the dialog is open. True when the scenes did.
+	bool readScenes();
 	void followScene();
 	void readSources(const std::vector<OverlaySource> &sources);
 	void showItems();

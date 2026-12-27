@@ -399,7 +399,11 @@ bool OverlayDialog::eventFilter(QObject *watched, QEvent *event)
 		const bool focused = type == QEvent::FocusIn &&
 				     static_cast<QFocusEvent *>(event)->reason() != Qt::PopupFocusReason;
 		if (focused || type == QEvent::MouseButtonPress || type == QEvent::KeyPress || type == QEvent::Wheel) {
-			guarded([this] { readScenes(); });
+			guarded([this] {
+				if (readScenes()) {
+					showScene();
+				}
+			});
 		}
 		return QDialog::eventFilter(watched, event);
 	}
@@ -442,15 +446,15 @@ void OverlayDialog::buildScenes()
 	scene_->setCurrentIndex(index);
 }
 
-void OverlayDialog::readScenes()
+bool OverlayDialog::readScenes()
 {
 	std::vector<OverlayScene> scenes = backend_.scenes();
 	if (scenes == scenes_) {
-		return;
+		return false;
 	}
 	scenes_ = std::move(scenes);
 	buildScenes();
-	showScene();
+	return true;
 }
 
 void OverlayDialog::followScene()
