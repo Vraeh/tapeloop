@@ -41,6 +41,7 @@ using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::obs::registerReplayView;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::DroppingDraw;
+using tapeloop::test::expires;
 using tapeloop::test::HeldDestroyQueue;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
@@ -266,7 +267,7 @@ TEST_CASE_METHOD(ObsFixture, "only an overlay below full opacity is drawn throug
 	composition.setOverlays(overlays);
 	composition.apply();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, solid, faded});
-	CHECK(obs_weak_source_expired(weakTranslucent));
+	CHECK(expires(weakTranslucent));
 }
 
 TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "[obs][composition]")
@@ -307,7 +308,7 @@ TEST_CASE_METHOD(ObsFixture, "overlays that only move keep their scene items", "
 	composition.apply();
 	const std::vector<obs_sceneitem_t *> after = itemsOf(composition.source());
 	REQUIRE(after.size() == 3);
-	CHECK(obs_weak_source_expired(weakTranslucent));
+	CHECK(expires(weakTranslucent));
 	CHECK(overlayTarget(obs_sceneitem_get_source(after[2])) == faded.Get());
 	obs_sceneitem_get_pos(after[1], &position);
 	CHECK(position.x == 40.0f);
@@ -336,7 +337,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity whose source OBS rem
 	// lets go of it as libobs destroys that.
 	obs_wait_for_destroy_queue();
 	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay});
-	CHECK(obs_weak_source_expired(weak));
+	CHECK(expires(weak));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay of a source the collection does not have is left out", "[obs][composition]")
@@ -470,7 +471,7 @@ TEST_CASE_METHOD(ObsFixture, "a composition can go before the overlay of a remov
 	obs_wait_for_destroy_queue();
 	replay = nullptr;
 	logo = nullptr;
-	CHECK(obs_weak_source_expired(weakReplay));
+	CHECK(expires(weakReplay));
 	CHECK(obs_weak_source_expired(weakLogo));
 }
 
@@ -490,8 +491,8 @@ TEST_CASE_METHOD(ObsFixture, "a destroyed composition lets go of the replay and 
 	CHECK(composition.source() == nullptr);
 	replay = nullptr;
 	logo = nullptr;
-	CHECK(obs_weak_source_expired(weakReplay));
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakReplay));
+	CHECK(expires(weakLogo));
 
 	// Nothing is left to do for a source removed later.
 	OBSSourceAutoRelease other = createTestPattern(64, 64, "Other");

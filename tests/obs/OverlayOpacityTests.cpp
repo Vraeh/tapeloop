@@ -41,6 +41,7 @@ using tapeloop::obs::overlayTarget;
 using tapeloop::obs::registerOverlayOpacity;
 using tapeloop::test::AllocationCounter;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
@@ -361,7 +362,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity shows its target and
 	CHECK_FALSE(obs_weak_source_expired(weakLogo));
 	translucent = nullptr;
 	obs_wait_for_destroy_queue();
-	CHECK(obs_weak_source_expired(weakLogo));
+	CHECK(expires(weakLogo));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay below full opacity is not made for a key that is no UUID",

@@ -24,6 +24,7 @@ using tapeloop::OverlaySettings;
 using tapeloop::obs::PreviewFrame;
 using tapeloop::obs::PreviewRenderer;
 using tapeloop::test::createTestPattern;
+using tapeloop::test::expires;
 using tapeloop::test::NestedScene;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::SlowDraw;
@@ -216,7 +217,7 @@ TEST_CASE_METHOD(ObsFixture, "an overlay preview without its display lets go of 
 		CHECK(obs_source_showing(overlay));
 	}
 	CHECK_FALSE(obs_source_showing(overlay));
-	CHECK(obs_weak_source_expired(weakComposition));
+	CHECK(expires(weakComposition));
 }
 
 TEST_CASE_METHOD(ObsFixture, "the overlay preview shows and hides an overlay while it is drawn", "[obs][preview]")
