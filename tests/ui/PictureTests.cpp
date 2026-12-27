@@ -244,13 +244,25 @@ TEST_CASE("the picture goes along with the dock it is in", "[ui][picture]")
 		CHECK(picture->pos() == QPoint());
 		CHECK(nativePlace(*picture) == picture->mapTo(picture->window(), QPoint()));
 	};
+	const auto whileMinimized = [&](const auto &change) {
+		QWidget *shown = picture->window();
+		shown->showMinimized();
+		QApplication::processEvents();
+		change();
+		QApplication::processEvents();
+		shown->showNormal();
+	};
 	moves([&] { window.resize(1100, 600); });
 	moves([&] { window.resize(900, 600); });
 	moves([&] { note->show(); });
 	moves([&] { note->hide(); });
+	moves([&] { whileMinimized([&] { note->show(); }); });
+	moves([&] { note->hide(); });
 
 	// Floated, what the window it left does is nothing to it.
 	dock->setFloating(true);
+	moves([&] { note->show(); });
+	moves([&] { whileMinimized([&] { note->hide(); }); });
 	moves([&] { note->show(); });
 	const int updates = log.colorSpaceUpdates;
 	window.move(window.pos() + QPoint(50, 40));

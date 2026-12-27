@@ -34,6 +34,17 @@ QWidgetList widgetsAround(QWidget *widget)
 	return around;
 }
 
+// Qt leaves a native window behind when a widget around it moves, unless that one has a native
+// window too.
+void putWindowInPlace(const QWidget &widget)
+{
+	QWindow *window = widget.windowHandle();
+	const QWidget *parent = widget.nativeParentWidget();
+	if (window && parent) {
+		window->setPosition(widget.mapTo(parent, QPoint()));
+	}
+}
+
 } // namespace
 
 PlayerPicture::PlayerPicture(std::unique_ptr<PictureSurface> surface, QWidget *parent)
@@ -80,14 +91,9 @@ bool PlayerPicture::eventFilter(QObject *watched, QEvent *event)
 			detach();
 		}
 	} else if (event->type() == QEvent::Move) {
-		// The picture gets no event of its own when a widget around it moves. Qt leaves its
-		// native window behind, unless the one that moves has a native window too, and
-		// counts it on the screen of the whole window, not on the one it is on.
-		QWindow *window = windowHandle();
-		const QWidget *parent = nativeParentWidget();
-		if (window && parent) {
-			window->setPosition(mapTo(parent, QPoint()));
-		}
+		// The picture gets no event of its own when a widget around it moves, and Qt counts it
+		// on the screen of the whole window, not on the one it is on.
+		putWindowInPlace(*this);
 		sync();
 	}
 	return QWidget::eventFilter(watched, event);
@@ -114,6 +120,8 @@ void PlayerPicture::showEvent(QShowEvent *event)
 	for (QWidget *widget : widgetsAround(this)) {
 		widget->installEventFilter(this);
 	}
+	// A minimized window hides the picture too, and what is around it can move meanwhile.
+	putWindowInPlace(*this);
 	sync();
 }
 
