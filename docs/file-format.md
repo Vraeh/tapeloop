@@ -94,7 +94,7 @@ segments.
 - Times are 64-bit signed nanoseconds. Packet times, frame times, `in`, `out`,
   `start`, `end` and the capture's clock time are on the OBS clock the packets are
   stamped with. The capture's UTC time is nanoseconds since the Unix epoch.
-- Codec numbers: 1 is H.264, 2 is HEVC.
+- Codec numbers of video: 1 is H.264, 2 is HEVC. Audio has [its own](#aud-chunk).
 - Chunks start at offsets that are multiples of 4096 from the start of the file, and
   are followed by zero bytes up to the next multiple of 4096. The index chunk of a
   manifest is the exception: the footer follows it directly.
@@ -139,7 +139,7 @@ Every chunk, in segments and in manifests, starts with this 32-byte header.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | Type: `RUN `, `GOP ` or `INDX` |
+| 0 | 4 | Type: `RUN `, `GOP `, `AUD ` or `INDX` |
 | 4 | 4 | Header size, 32 |
 | 8 | 8 | Payload size in bytes, without the header and the padding |
 | 16 | 4 | Written as `0xFFFFFFFF`; not read |
@@ -199,6 +199,53 @@ Each packet entry:
 The payload size is `32 + 32 * count + data size`. The first `pts`, the first time and
 the packet count of the head, with the run key, are what the writer knows a GOP by;
 readers take the packets from the entries and do not compare the head with them.
+
+### AUD chunk
+
+An AUD chunk holds the audio that goes with one GOP. It comes right after the chunk of
+that GOP, at the next multiple of 4096.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Audio codec: 1 is AAC-LC; 2 is reserved for 16-bit PCM |
+| 4 | 4 | Sample rate in Hz |
+| 8 | 2 | Channel count |
+| 10 | 2 | Speaker layout, as the number of OBS's `speaker_layout` |
+| 12 | 4 | Audio packet count |
+| 16 | 4 | Configuration size in bytes |
+| 20 | 4 | Run key of the GOP |
+| 24 | 8 | `pts` of the first packet of the GOP |
+| 32 | 8 | Time of the first packet of the GOP |
+| 40 | 4 | Packet count of the GOP |
+| 44 | | Configuration bytes: for AAC, the AudioSpecificConfig |
+| | 0 to 7 | Zero, up to a multiple of 8 |
+| | 16 per packet | Packet entries |
+| | | Packet data, back to back in entry order |
+
+Each packet entry:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | Time at which its first sample plays, in nanoseconds |
+| 8 | 4 | Size in bytes |
+| 12 | 2 | Samples it plays in each channel |
+| 14 | 2 | Flags: bit 0 set for pre-roll; the others are written as 0 and not read |
+
+The payload size is `44 + configuration size` rounded up to a multiple of 8, plus
+`16 * count + data size`.
+
+The packets are those heard from the first frame of the GOP on, whole and in the order
+they were encoded. The first can start before the GOP and the last can end after its
+audio does, so a packet across the boundary between two GOPs is in the chunks of both.
+Pre-roll is decoded and not heard. A packet of AAC decodes right only after the one
+before it, so the chunk also has the packet before the first one heard, and all the
+priming of an encoder run that starts in the GOP.
+
+A chunk has one codec, format and configuration, but its packets can come from several
+runs of the encoder, and a decoder starts over where another run does. That is at
+pre-roll that comes after a packet that is heard, and at a packet that does not go on
+from one that is heard: its time is neither the end of that one nor 1 ns later, which it
+can be because times and lengths are each rounded down.
 
 ## Manifests (.tplp)
 
@@ -431,6 +478,9 @@ What the readers enforce:
 | `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 ticks of the encoder's time base, a whole frame each only at integer frame rates |
 | Packet size | 32-bit field; the sizes must add up to the data size exactly |
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
+| AUD chunk | At most 64 MiB, header included; a larger one is neither written nor read |
+| Packets of an AUD chunk | At least one, each with at least one byte and one sample |
+| Runs of an AUD chunk | Each takes 256 bytes and its own copy of the configuration, counted together at most 64 MiB |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
 | Decoded picture | At most 35389440 pixels (as many as 8192 x 4320), counted on the coded size, by the decoder, not the format |
 
@@ -505,6 +555,18 @@ Each GOP, when it is read:
 - the packet count equals the index's, and every packet time equals the index's frame
   time for it. A GOP whose times differ is not the one the index lists, whatever its
   CRCs say.
+
+An AUD chunk, when it is decoded:
+
+- the chunk header has type `AUD `, header size 32, a valid CRC equal to the one it was
+  meant to have, and a size within the limit; the payload CRC matches;
+- the codec is 1; the sample rate is between 1 and 2147483647; the speaker layout is one
+  of OBS's, with the channel count it has;
+- the run key, first `pts`, first time and packet count are those of the GOP it is read
+  for;
+- the configuration and the packet entries fit; the packet sizes add up to exactly what
+  is left; the numbers of packets and of runs are within the limits;
+- after each packet of pre-roll comes one with a later time, so the last one is heard.
 
 The bitstreams go to FFmpeg's decoder with the picture size limit above. Before an MP4
 export, each sequence parameter set is checked to hold every field up to the last

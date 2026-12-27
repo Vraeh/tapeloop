@@ -212,6 +212,15 @@ TEST_CASE("AudioBlockBuilder counts the packets of a run across its blocks")
 	CHECK(builder.snapshot()->firstIndex() == 0);
 	CHECK(&builder.snapshot()->run() == second.get());
 	CHECK(&last->run() == first.get());
+	builder.clear();
+
+	// A run that had some packets before those there are.
+	builder.setRun(makeRun(), 7);
+	append(builder, 0, 2, 8);
+	CHECK(builder.snapshot()->firstIndex() == 7);
+	builder.clear();
+	append(builder, 2, 1, 8);
+	CHECK(builder.snapshot()->firstIndex() == 9);
 }
 
 TEST_CASE("AudioBlock keeps its run alive")

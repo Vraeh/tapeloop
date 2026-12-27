@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/AudioBlock.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/Clip.hpp"
 #include "core/Gop.hpp"
 #include "core/MediaTime.hpp"
@@ -85,6 +87,31 @@ ChunkPlace appendGopChunk(std::vector<uint8_t> &out, uint32_t sequence, const Go
 // included.
 uint64_t runChunkSize(const Gop &gop) noexcept;
 uint64_t gopChunkSize(const Gop &gop) noexcept;
+
+// The most a chunk of audio takes, header included and padding not. The audio of the longest
+// GOP is a few megabytes, but a GOP before a gap in the video takes that of the gap too.
+inline constexpr uint64_t kMaxAudioChunkSize = uint64_t{64} << 20;
+
+// Appends the audio of a GOP, which goes right after the chunk of that GOP: its slice from the
+// first frame of the GOP on, of packets such as an AudioRing keeps. An empty slice has no
+// chunk, and neither has one that would take more than kMaxAudioChunkSize. Then nothing is
+// appended and the size of the place is zero.
+ChunkPlace appendAudioChunk(std::vector<uint8_t> &out, uint32_t sequence, const GopKey &gop, const AudioSlice &audio);
+// How many bytes appendAudioChunk adds to out for this slice, padding included.
+uint64_t audioChunkSize(const AudioSlice &audio) noexcept;
+
+// Rebuilds the blocks of a GOP's audio from its chunk, as read from a file. Their slice from
+// the first frame of the GOP to any time after the audio ends is, packet by packet, the one
+// that was written. Empty when the chunk is not the one meant (another header CRC, or the
+// audio of another GOP), fails a CRC, or does not hold audio that this version can read.
+//
+// A chunk does not say which run a packet was of, so the runs are made out from the packets.
+// Pre-roll after a packet that is heard starts another run, and so does a packet that does not
+// play from the end of one that is heard. A run starts with its first packet heard, so one
+// that had started before the GOP starts later here. When it brings pre-roll, its first block
+// has a firstIndex other than zero, which is not how many packets it had before.
+std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const uint8_t> chunk, uint32_t headerCrc,
+								const GopKey &gop);
 
 struct StoredRun {
 	VideoCodec codec = VideoCodec::H264;
