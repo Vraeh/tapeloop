@@ -65,7 +65,8 @@ ReplayIndex indexOf(const ReplayCapture &capture);
 struct WrittenReplay {
 	std::filesystem::path manifest;
 	ReplayIndex index;
-	// What the capture appended to segments, and how many of its GOPs were there already.
+	// What the capture appended to segments, and how many of its GOPs were there already. One
+	// that is appended again for its audio is not counted as shared.
 	uint64_t bytesAppended = 0;
 	size_t gopsAppended = 0;
 	size_t gopsShared = 0;
@@ -107,10 +108,12 @@ struct ReplayWriterConfig {
 // the folder holds yet are appended to the source's open segment, each with the audio its
 // clip has for it, every segment written to is flushed, and only then is the manifest
 // written as `<stem>.tplp.part`, flushed and renamed. A crash loses at most the capture being
-// written. GOPs are known by their key, so one shared by several replays is stored once, with
-// the audio it had the first time; one too old for any buffer to hold is forgotten. A writer
-// appends only to segments it created: one from before OBS restarted cannot hold a GOP of the
-// buffers, which start empty. Not thread-safe; one thread does all the writing.
+// written. GOPs are known by their key, so one shared by several replays is stored once,
+// unless a later capture has audio for it that goes on for longer than what is stored: then
+// it is appended again with that audio, and the captures after that share the new copy. One
+// too old for any buffer to hold is forgotten. A writer appends only to segments it created:
+// one from before OBS restarted cannot hold a GOP of the buffers, which start empty. Not
+// thread-safe; one thread does all the writing.
 class ReplayWriter {
 public:
 	explicit ReplayWriter(ReplayWriterConfig config = {});
@@ -143,6 +146,8 @@ private:
 		// Of the chunk with its audio, as in StoredGop.
 		uint32_t audioSize = 0;
 		uint32_t audioHeaderCrc = 0;
+		// AudioSlice::endTime of that audio, empty if there is none.
+		std::optional<Nanoseconds> audioEnd;
 	};
 
 	struct GopKeyHash {

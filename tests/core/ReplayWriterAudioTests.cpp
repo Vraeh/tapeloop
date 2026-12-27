@@ -19,10 +19,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -57,6 +59,7 @@ using tapeloop::test::requireReadsBack;
 using tapeloop::test::RingSink;
 using tapeloop::test::sameAudio;
 using tapeloop::test::segmentsOf;
+using tapeloop::test::slice;
 using tapeloop::test::sourceOf;
 using tapeloop::test::TempDirectory;
 
@@ -107,6 +110,18 @@ private:
 	int64_t frames_ = 0;
 };
 
+// The audio of a run with this configuration, which starts at the time and lasts 427 ms.
+void record(AudioRing &ring, Nanoseconds start, std::vector<uint8_t> config)
+{
+	const auto run =
+		std::make_shared<const AudioRun>(AudioRun{AudioCodec::AacLc, kStereo, std::move(config), start});
+	const std::vector<uint8_t> data(64, 0x5A);
+	ring.startRun(run);
+	for (int64_t packet = 0; packet < 20; ++packet) {
+		REQUIRE(ring.push({data, run->timeOf(packet * 1024), 1024}));
+	}
+}
+
 // The types of the chunks of a segment, whose numbers have to go up one by one from zero.
 std::vector<std::string> chunksOf(const fs::path &segment)
 {
@@ -131,29 +146,51 @@ std::vector<std::string> chunksOf(const fs::path &segment)
 	return types;
 }
 
-std::vector<size_t> writes;
+constexpr size_t kNoStep = std::numeric_limits<size_t>::max();
 
-void recordWrite(FileStep step, uint64_t, size_t size)
+std::vector<size_t> writes;
+// How many writes and flushes there are before one that fails.
+size_t stepsLeft = kNoStep;
+
+void takeStep(FileStep step, uint64_t, size_t size)
 {
+	if (stepsLeft == 0) {
+		throw std::system_error(std::make_error_code(std::errc::no_space_on_device));
+	}
+	--stepsLeft;
 	if (step == FileStep::Write) {
 		writes.push_back(size);
 	}
 }
 
-// The sizes of the writes while it lives, of every file.
-struct RecordedWrites {
-	RecordedWrites()
+// Keeps in `writes` the sizes of the writes of every file while it lives. The step numbered
+// failing, from 0, fails, and so do those after it.
+struct DiskSteps {
+	explicit DiskSteps(size_t failing = kNoStep)
 	{
 		writes.clear();
-		tapeloop::setFileHook(recordWrite);
+		stepsLeft = failing;
+		tapeloop::setFileHook(takeStep);
 	}
-	~RecordedWrites() { tapeloop::setFileHook(nullptr); }
+	~DiskSteps() { tapeloop::setFileHook(nullptr); }
 
-	RecordedWrites(const RecordedWrites &) = delete;
-	RecordedWrites &operator=(const RecordedWrites &) = delete;
-	RecordedWrites(RecordedWrites &&) = delete;
-	RecordedWrites &operator=(RecordedWrites &&) = delete;
+	DiskSteps(const DiskSteps &) = delete;
+	DiskSteps &operator=(const DiskSteps &) = delete;
+	DiskSteps(DiskSteps &&) = delete;
+	DiskSteps &operator=(DiskSteps &&) = delete;
 };
+
+// Every GOP of the replay reads back, and with each the audio these blocks have for it.
+void checkReadsBack(const fs::path &manifest, const Gops &gops, const Blocks &blocks)
+{
+	const std::optional<ReplayIndex> index = readManifest(manifest);
+	REQUIRE(index);
+	requireReadsBack(manifest, index->sources[0], gops);
+	for (size_t i = 0; i < gops.size(); ++i) {
+		CAPTURE(i);
+		CHECK(sameAudio(readAudioBack(manifest, index->sources[0], i, *gops[i]), sliceAudio(blocks, *gops[i])));
+	}
+}
 
 } // namespace
 
@@ -272,17 +309,8 @@ TEST_CASE("a GOP is written without audio that takes more than a chunk may", "[a
 {
 	const Gops gops = makeGops(4, kFirstFrame);
 	AudioRing ring;
-	const std::vector<uint8_t> data(64, 0x5A);
-	const auto record = [&](Nanoseconds start, std::vector<uint8_t> config) {
-		const auto run = std::make_shared<const AudioRun>(
-			AudioRun{AudioCodec::AacLc, kStereo, std::move(config), start});
-		ring.startRun(run);
-		for (int64_t packet = 0; packet < 20; ++packet) {
-			REQUIRE(ring.push({data, run->timeOf(packet * 1024), 1024}));
-		}
-	};
-	record(kVideoStart, {0x11, 0x90});
-	record(gops[2]->startTime(), std::vector<uint8_t>(tapeloop::kMaxAudioChunkSize));
+	record(ring, kVideoStart, {0x11, 0x90});
+	record(ring, gops[2]->startTime(), std::vector<uint8_t>(tapeloop::kMaxAudioChunkSize));
 	CaptureSource source = sourceOf("a", gops);
 	source.clip.setAudio(ring.clip(Nanoseconds::min(), Nanoseconds::max()));
 
@@ -371,7 +399,7 @@ TEST_CASE("a GOP and its audio go to the disk in one write", "[audio]")
 	config.writeBytes = 1;
 	TempDirectory dir;
 	{
-		const RecordedWrites recorded;
+		const DiskSteps steps;
 		ReplayWriter(config).write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}));
 	}
 	// The last one is that of the manifest.
@@ -380,25 +408,200 @@ TEST_CASE("a GOP and its audio go to the disk in one write", "[audio]")
 	CHECK(writes == expected);
 }
 
-TEST_CASE("a GOP several replays use is stored once with its audio", "[audio]")
+TEST_CASE("a GOP is stored once while no later capture has more of its audio", "[audio]")
 {
 	const Gops gops = makeGops(4, kFirstFrame);
 	Recording recording(kVideoStart - 200ms);
 	recording.recordUntil(kVideoStart + 2s);
+	// Up to a frame of the last GOP.
+	const auto clipUntil = [&gops](size_t frame) {
+		const Nanoseconds out = gops.back()->packets()[frame].time;
+		return CaptureSource{"a", "Camera a", Clip(gops, gops.front()->startTime(), out)};
+	};
 	TempDirectory dir;
 	ReplayWriter writer;
-	const WrittenReplay first =
-		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "first"));
-	const WrittenReplay second =
-		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "second"));
+	const WrittenReplay first = writer.write(captureOf(dir.path(), {recording.addedTo(clipUntil(2))}, "first"));
+
+	CaptureSource source = sourceOf("a", gops);
+	SECTION("the same audio")
+	{
+		source = recording.addedTo(clipUntil(2));
+	}
+	SECTION("audio that ends before")
+	{
+		source = recording.addedTo(clipUntil(0));
+	}
+	SECTION("no audio") {}
+	SECTION("audio that goes on for longer but takes more than a chunk may")
+	{
+		AudioRing ring;
+		record(ring, kVideoStart, std::vector<uint8_t>(tapeloop::kMaxAudioChunkSize));
+		source.clip.setAudio(ring.clip(Nanoseconds::min(), Nanoseconds::max()));
+	}
+	const WrittenReplay second = writer.write(captureOf(dir.path(), {source}, "second"));
 	CHECK(second.gopsShared == 4);
 	CHECK(second.gopsAppended == 0);
 	CHECK(second.bytesAppended == 0);
+
 	const std::optional<ReplayIndex> index = readManifest(second.manifest);
 	REQUIRE(index);
+	requireReadsBack(second.manifest, index->sources[0], gops);
 	for (size_t i = 0; i < gops.size(); ++i) {
-		CHECK(index->sources[0].gops[i].offset == first.index.sources[0].gops[i].offset);
-		CHECK(sameAudio(readAudioBack(second.manifest, index->sources[0], i, *gops[i]),
-				sliceAudio(recording.blocks(), *gops[i])));
+		const StoredGop &before = first.index.sources[0].gops[i];
+		const StoredGop &after = index->sources[0].gops[i];
+		CHECK(before.audioSize > 0);
+		CHECK(after.offset == before.offset);
+		CHECK(after.audioSize == before.audioSize);
+		CHECK(after.audioHeaderCrc == before.audioHeaderCrc);
+	}
+}
+
+TEST_CASE("a GOP is stored again with the audio a later capture has more of", "[audio]")
+{
+	const Gops gops = makeGops(6, kFirstFrame);
+	Recording recording(kVideoStart - 200ms);
+	// The encoder still holds back the end of the audio of the third GOP.
+	recording.recordUntil(gops[2]->endTime());
+	const Blocks early = recording.blocks();
+	TempDirectory dir;
+	const fs::path segment = dir.path() / "data" / "a-000001.tpls";
+	ReplayWriter writer;
+	const WrittenReplay first =
+		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", slice(gops, 0, 3)))}, "first"));
+	const uint64_t afterFirst = fs::file_size(segment);
+
+	recording.recordUntil(kVideoStart + 2s);
+	const Blocks late = recording.blocks();
+	REQUIRE(sliceAudio(early, *gops[1]).endTime == sliceAudio(late, *gops[1]).endTime);
+	REQUIRE(sliceAudio(early, *gops[2]).endTime < sliceAudio(late, *gops[2]).endTime);
+	const WrittenReplay second =
+		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", slice(gops, 1, 6)))}, "second"));
+	CHECK(second.gopsShared == 1);
+	CHECK(second.gopsAppended == 4);
+	CHECK(second.bytesAppended == fs::file_size(segment) - afterFirst);
+	CHECK(second.index.sources[0].gops[1].offset == afterFirst);
+	CHECK(writer.knownGops() == 6);
+
+	// The new copy is the one that counts from then on.
+	const WrittenReplay third =
+		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "third"));
+	CHECK(third.gopsShared == 6);
+	CHECK(third.bytesAppended == 0);
+	CHECK(third.index.sources[0].gops[0].offset == first.index.sources[0].gops[0].offset);
+	CHECK(third.index.sources[0].gops[2].offset == afterFirst);
+
+	checkReadsBack(first.manifest, slice(gops, 0, 3), early);
+	checkReadsBack(second.manifest, slice(gops, 1, 6), late);
+	checkReadsBack(third.manifest, gops, late);
+	CHECK(chunksOf(segment).size() == 1 + 2 * 7);
+}
+
+TEST_CASE("a GOP stored without audio is stored again once there is some", "[audio]")
+{
+	const Gops gops = makeGops(4, kFirstFrame);
+	CaptureSource silent = sourceOf("a", gops);
+	SECTION("none was recorded") {}
+	SECTION("it took more than a chunk may")
+	{
+		AudioRing ring;
+		record(ring, kVideoStart, std::vector<uint8_t>(tapeloop::kMaxAudioChunkSize));
+		silent.clip.setAudio(ring.clip(Nanoseconds::min(), Nanoseconds::max()));
+	}
+	TempDirectory dir;
+	ReplayWriter writer;
+	const WrittenReplay first = writer.write(captureOf(dir.path(), {silent}, "first"));
+
+	// The first two GOPs still have none.
+	Recording recording(gops[2]->startTime() + 1ms);
+	recording.recordUntil(kVideoStart + 2s);
+	const WrittenReplay second =
+		writer.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "second"));
+	CHECK(second.gopsShared == 2);
+	CHECK(second.gopsAppended == 2);
+	checkReadsBack(first.manifest, gops, {});
+	checkReadsBack(second.manifest, gops, recording.blocks());
+}
+
+TEST_CASE("each replay keeps to the copy of a GOP it was written with", "[audio]")
+{
+	const Gops gops = makeGops(6, kFirstFrame);
+	const fs::path name = "Liga 2026-10-09 21-00";
+	TempDirectory dir;
+	const fs::path folder = dir.path() / name;
+	// Every GOP gets a segment of its own.
+	ReplayWriterConfig config;
+	config.segmentBytes = tapeloop::kReplayAlignment;
+	ReplayWriter writer(config);
+	Recording recording(kVideoStart - 200ms);
+	recording.recordUntil(gops[2]->endTime());
+	writer.write(captureOf(folder, {recording.addedTo(sourceOf("a", slice(gops, 0, 3)))}, "1"));
+	recording.recordUntil(kVideoStart + 2s);
+	writer.write(captureOf(folder, {recording.addedTo(sourceOf("a", slice(gops, 3, 6)))}, "2"));
+	const WrittenReplay all = writer.write(captureOf(folder, {recording.addedTo(sourceOf("a", gops))}, "3"));
+
+	// The third GOP is now after those that follow it.
+	std::vector<uint32_t> segments;
+	for (const StoredGop &gop : all.index.sources[0].gops) {
+		segments.push_back(gop.segment);
+	}
+	CHECK(segments == std::vector<uint32_t>{1, 2, 7, 4, 5, 6});
+	checkReadsBack(all.manifest, gops, recording.blocks());
+
+	const auto intact = [&dir] {
+		std::vector<bool> found;
+		for (const tapeloop::FoundReplay &replay : tapeloop::scanReplays(dir.path()).replays) {
+			found.push_back(replay.intact);
+		}
+		return found;
+	};
+	CHECK(intact() == std::vector<bool>{true, true, true});
+	fs::remove(folder / "data" / "a-000003.tpls");
+	CHECK(intact() == std::vector<bool>{false, true, true});
+}
+
+TEST_CASE("a capture that fails while it stores more audio leaves nothing for the next to share", "[audio]")
+{
+	const Gops gops = makeGops(4, kFirstFrame);
+	ReplayWriterConfig config;
+	config.writeBytes = 1;
+	bool failed = true;
+	// Fails in turn each write and flush of a capture, until one gets by without them.
+	for (size_t step = 0; failed; ++step) {
+		CAPTURE(step);
+		REQUIRE(step < 20);
+		TempDirectory dir;
+		const fs::path segment = dir.path() / "data" / "a-000001.tpls";
+		ReplayWriter writer(config);
+		Recording recording(kVideoStart - 200ms);
+		recording.recordUntil(gops[1]->endTime());
+		const Blocks early = recording.blocks();
+		const WrittenReplay first = writer.write(
+			captureOf(dir.path(), {recording.addedTo(sourceOf("a", slice(gops, 0, 2)))}, "first"));
+		const uint64_t afterFirst = fs::file_size(segment);
+
+		recording.recordUntil(kVideoStart + 2s);
+		const CaptureSource whole = recording.addedTo(sourceOf("a", gops));
+		{
+			const DiskSteps steps(step);
+			try {
+				writer.write(captureOf(dir.path(), {whole}, "second"));
+				failed = false;
+			} catch (const std::system_error &) {
+				CHECK_FALSE(fs::exists(dir.path() / "second.tplp"));
+			}
+		}
+		if (failed) {
+			// What it wrote may never have reached the disk.
+			fs::resize_file(segment, afterFirst);
+		}
+
+		const WrittenReplay third = writer.write(
+			captureOf(dir.path(), {recording.addedTo(sourceOf("a", slice(gops, 0, 2)))}, "third"));
+		CHECK(third.gopsAppended == (failed ? 2 : 0));
+		const WrittenReplay fourth = writer.write(captureOf(dir.path(), {whole}, "fourth"));
+		CHECK(fourth.gopsAppended == (failed ? 2 : 0));
+		checkReadsBack(first.manifest, slice(gops, 0, 2), early);
+		checkReadsBack(third.manifest, slice(gops, 0, 2), recording.blocks());
+		checkReadsBack(fourth.manifest, gops, recording.blocks());
 	}
 }

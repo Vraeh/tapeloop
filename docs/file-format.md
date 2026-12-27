@@ -78,11 +78,20 @@ For each source, the GOPs that no segment of the broadcast folder holds yet are
 appended to the source's open segment, each followed by its audio when the capture has
 any for it (see [AUD chunk](#aud-chunk)). A GOP is known by its run key, its first `pts`,
 its first time and its packet count (see [GOP chunk](#gop-chunk)), so a GOP that
-several replays use is stored once, with the audio it had in the first of them. The
-packet count is part of it because a GOP still being encoded can be captured before it
-is complete. Every segment written to is flushed, and only then is the manifest written.
-A crash while a capture is written loses that capture; bytes appended to a segment that
-no manifest refers to are never read.
+several replays use is stored once. The packet count is part of it because a GOP still
+being encoded can be captured before it is complete.
+
+The audio of the last GOPs of a capture can lack its end, which the audio encoder had
+not given out yet. When a later capture has audio for a GOP that ends later than the
+audio stored with it, or has some for a GOP stored without, the GOP and its audio are
+appended again, and the captures after that use the new copy. The manifests from before
+keep to the old one, so a segment can hold the same GOP more than once. A capture whose
+audio for a GOP ends no later than that, or that has none, uses the GOP that is stored
+with all its audio, which can go on after the clip ends.
+
+Every segment written to is flushed, and only then is the manifest written. A crash while
+a capture is written loses that capture; bytes appended to a segment that no manifest
+refers to are never read.
 
 A segment is only appended to by the OBS session that created it. A segment rolls over
 before a GOP and its audio would take it past 1 GiB, so the two are always in the same

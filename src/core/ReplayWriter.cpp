@@ -211,6 +211,13 @@ AudioSlice audioOf(const Clip &clip, size_t gop)
 	return sliceAudio(clip.audio(), gops[gop]->startTime(), std::min(end, clip.endTime()));
 }
 
+// When this audio ends once it is stored with its GOP. Empty if it has no chunk there, which
+// compares as earlier than any time.
+std::optional<Nanoseconds> storedEndOf(const AudioSlice &audio) noexcept
+{
+	return audioChunkSize(audio) != 0 ? std::optional(audio.endTime) : std::nullopt;
+}
+
 bool hasRun(const std::vector<std::pair<uint32_t, Nanoseconds>> &runs, const std::pair<uint32_t, Nanoseconds> &run)
 {
 	return std::find(runs.begin(), runs.end(), run) != runs.end();
@@ -413,12 +420,16 @@ void ReplayWriter::writeSource(const CaptureSource &source, StoredSource &stored
 	const std::span<const std::shared_ptr<const Gop>> gops = source.clip.gops();
 	for (size_t i = 0; i < gops.size(); ++i) {
 		const GopKey key = gopKeyOf(*gops[i]);
+		const AudioSlice audio = audioOf(source.clip, i);
 		Place place;
-		if (const auto found = state.written.find(key); found != state.written.end()) {
+		// The encoder gives out audio some time after it is heard, so a later capture can
+		// have more of it for the same GOP.
+		if (const auto found = state.written.find(key);
+		    found != state.written.end() && found->second.audioEnd >= storedEndOf(audio)) {
 			place = found->second;
 			++written.gopsShared;
 		} else {
-			place = append(state, source, *gops[i], key, audioOf(source.clip, i));
+			place = append(state, source, *gops[i], key, audio);
 			++written.gopsAppended;
 		}
 		StoredGop &gop = stored.gops[i];
@@ -460,7 +471,8 @@ ReplayWriter::Place ReplayWriter::append(SourceState &state, const CaptureSource
 			  chunk.size,
 			  chunk.headerCrc,
 			  static_cast<uint32_t>(audioChunk.size),
-			  audioChunk.headerCrc};
+			  audioChunk.headerCrc,
+			  storedEndOf(audio)};
 	batchGops_.emplace_back(key, place);
 	if (batch_.size() >= config_.writeBytes) {
 		writeBatch(state);
@@ -482,7 +494,7 @@ void ReplayWriter::writeBatch(SourceState &state)
 	segment.unflushed = true;
 	appended_ += batch_.size();
 	for (const auto &[key, place] : batchGops_) {
-		state.written.emplace(key, place);
+		state.written.insert_or_assign(key, place);
 	}
 	batch_.clear();
 	batchGops_.clear();
