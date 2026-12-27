@@ -147,6 +147,12 @@ std::vector<std::shared_ptr<const AudioBlock>> AudioRing::clip(Nanoseconds from,
 	return blocks;
 }
 
+bool AudioRing::holds(const AudioBlock &block) const
+{
+	std::lock_guard lock(mutex_);
+	return std::any_of(blocks_.begin(), blocks_.end(), [&block](const auto &held) { return held.get() == &block; });
+}
+
 AudioRingStats AudioRing::stats() const
 {
 	std::lock_guard lock(mutex_);

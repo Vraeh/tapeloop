@@ -951,6 +951,54 @@ TEST_CASE("AudioRing clips stay readable whatever becomes of the ring")
 	CHECK(std::all_of(clip.begin(), clip.end(), [](const auto &block) { return asEncoded(*block); }));
 }
 
+TEST_CASE("AudioRing says which blocks it holds")
+{
+	AudioRing ring;
+	Recorder recorder(ring);
+	const std::shared_ptr<const AudioRun> run = recorder.start(kStart);
+	recorder.encode(60 * kPacket);
+	const Blocks blocks = allBlocks(ring);
+	REQUIRE(sizesOf(blocks) == std::vector<size_t>{24, 24, 11});
+	CHECK(ring.holds(*blocks[0]));
+	CHECK(ring.holds(*blocks[1]));
+	CHECK_FALSE(ring.holds(*blocks[2]));
+
+	SECTION("not those of another ring")
+	{
+		AudioRing other;
+		Recorder(other).record(kStart, 60 * kPacket);
+		for (const auto &block : allBlocks(other)) {
+			CHECK_FALSE(ring.holds(*block));
+		}
+	}
+	SECTION("the one being filled once it is full")
+	{
+		recorder.encode(24 * kPacket);
+		CHECK_FALSE(ring.holds(*blocks[2]));
+		CHECK(ring.holds(*allBlocks(ring)[2]));
+	}
+	SECTION("none that was let go of")
+	{
+		ring.evict(run->timeOf(30 * kPacket), kStart + 1h);
+		CHECK_FALSE(ring.holds(*blocks[0]));
+		CHECK(ring.holds(*blocks[1]));
+	}
+	SECTION("none that another run cut short")
+	{
+		recorder.start(run->timeOf(30 * kPacket));
+		REQUIRE(sizesOf(allBlocks(ring)) == std::vector<size_t>{24, 7});
+		CHECK(ring.holds(*blocks[0]));
+		CHECK_FALSE(ring.holds(*blocks[1]));
+		CHECK(ring.holds(*allBlocks(ring)[1]));
+	}
+	SECTION("none after a clear")
+	{
+		ring.clear();
+		CHECK_FALSE(ring.holds(*blocks[0]));
+		CHECK_FALSE(ring.holds(*blocks[1]));
+	}
+}
+
 TEST_CASE("AudioRing does not allocate per packet in steady state")
 {
 	if (!tapeloop::test::kAllocationHooks) {

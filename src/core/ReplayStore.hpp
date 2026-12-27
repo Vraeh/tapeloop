@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/AudioBlock.hpp"
+#include "core/AudioRing.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/SourceBuffer.hpp"
 
@@ -126,16 +128,18 @@ public:
 	// Drops captures waiting to be written until dropping the rest of them would free no
 	// more than bound. The capture being written, the newest one and those whose ticket is
 	// in keep are never dropped. What the others would free is the bytes of the GOPs that
-	// neither these nor the buffer of the source hold, each GOP counted once; a source
-	// without a buffer among those given has none. So the captures that stay can hold far
-	// more than bound, up to every GOP they have, and that costs no replay. When dropping one
-	// capture is enough, the oldest that is enough goes. Otherwise, from the newest to the
-	// oldest, each stays if what it adds to those that stay fits in bound. So none goes that
-	// would still fit beside those that stay. A capture dropped lets go of its GOPs at once
-	// and fails with kDropped, its files never set. Returns how many it dropped. It locks the
-	// buffers while it holds the store's own lock, so nothing holding a buffer's lock may
-	// call the store.
-	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {});
+	// neither these nor the buffer of the source hold, and of the blocks of audio that
+	// neither these nor the ring hold, each counted once; a source without a buffer among
+	// those given has none. So the captures that stay can hold far more than bound, up to
+	// all that is in them, and that costs no replay. When dropping one capture is enough, the
+	// oldest that is enough goes. Otherwise, from the newest to the oldest, each stays if what
+	// it adds to those that stay fits in bound. So none goes that would still fit beside those
+	// that stay. A capture dropped lets go of what it holds at once and fails with kDropped,
+	// its files never set. Returns how many it dropped. It locks the buffers and the ring
+	// while it holds the store's own lock, so nothing holding the lock of either may call the
+	// store.
+	size_t dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep = {},
+			   const AudioRing *audio = nullptr);
 	// Whether the jobs' thread could lower its I/O priority; nothing until it has tried.
 	std::optional<bool> lowPriority() const noexcept;
 
@@ -154,12 +158,17 @@ private:
 		bool dropped = false;
 	};
 
-	// A GOP as one capture holds it: with the buffer of its source, if it has one, and
-	// the place of the capture in jobs_, or 0 when the capture may not be dropped.
-	struct HeldGop {
+	// A GOP or a block of audio as one capture holds it, the other one null: with the
+	// buffer of its source, if it has one, and the place of the capture in jobs_, or 0 when
+	// the capture may not be dropped.
+	struct HeldPart {
 		const Gop *gop = nullptr;
+		const AudioBlock *block = nullptr;
 		const SourceBuffer *buffer = nullptr;
 		size_t job = 0;
+
+		const void *address() const noexcept { return gop ? static_cast<const void *>(gop) : block; }
+		size_t byteSize() const noexcept { return gop ? gop->byteSize() : block->byteSize(); }
 	};
 
 	uint64_t enqueue(Job job);
@@ -169,10 +178,11 @@ private:
 	void stop();
 	StoreResult execute(const Job &job, bool stopping) noexcept;
 	// The bytes that dropping every capture that may be dropped would free. Leaves those
-	// captures in droppable_, and the GOPs they would free in counted_.
-	size_t countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep);
-	// The bytes of those GOPs that the capture at this place in jobs_ holds and no other
-	// capture not dropped does.
+	// captures in droppable_, and what they would free in counted_.
+	size_t countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep,
+			      const AudioRing *audio);
+	// The bytes of what is in counted_ that the capture at this place in jobs_ holds and no
+	// other capture not dropped does.
 	size_t heldAlone(size_t job) const;
 
 	// Touched only by the jobs' thread.
@@ -191,7 +201,7 @@ private:
 	std::list<StoreResult> results_;
 	// Kept from one count to the next for their memory.
 	std::vector<size_t> droppable_;
-	std::vector<HeldGop> counted_;
+	std::vector<HeldPart> counted_;
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;
 	// 0 until the thread has tried, then 1 when lowered and 2 when not.

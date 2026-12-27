@@ -135,12 +135,13 @@ size_t ReplayStore::pending() const
 	return jobs_.size() - dropped_;
 }
 
-size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
+size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep,
+				const AudioRing *audio)
 {
-	// Before the lock, so that the GOPs of the captures dropped go once it is released.
+	// Before the lock, so that what the captures dropped hold goes once it is released.
 	std::vector<std::vector<CaptureSource>> released;
 	const std::lock_guard lock(mutex_);
-	const size_t bytes = countDroppable(buffers, keep);
+	const size_t bytes = countDroppable(buffers, keep, audio);
 	if (bytes <= bound) {
 		return 0;
 	}
@@ -264,7 +265,8 @@ void ReplayStore::runReads() noexcept
 	}
 }
 
-size_t ReplayStore::countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep)
+size_t ReplayStore::countDroppable(std::span<const KeyedBuffer> buffers, std::span<const uint64_t> keep,
+				   const AudioRing *audio)
 {
 	// The first job is the one running, or the next to.
 	size_t newest = 0;
@@ -290,27 +292,32 @@ size_t ReplayStore::countDroppable(std::span<const KeyedBuffer> buffers, std::sp
 				std::find_if(buffers.begin(), buffers.end(),
 					     [&source](const KeyedBuffer &held) { return held.key == source.key; });
 			const SourceBuffer *buffer = found != buffers.end() ? found->buffer : nullptr;
+			const size_t place = stays ? 0 : i;
 			for (const std::shared_ptr<const Gop> &gop : source.clip.gops()) {
-				counted_.push_back({gop.get(), buffer, stays ? 0 : i});
+				counted_.push_back({.gop = gop.get(), .buffer = buffer, .job = place});
+			}
+			for (const std::shared_ptr<const AudioBlock> &block : source.clip.audio()) {
+				counted_.push_back({.block = block.get(), .job = place});
 			}
 		}
 	}
-	// Captures after one another share most of their GOPs. Those of one GOP end up together,
-	// after any that stays.
-	std::sort(counted_.begin(), counted_.end(), [](const HeldGop &a, const HeldGop &b) {
-		return a.gop != b.gop ? std::less<>()(a.gop, b.gop) : a.job < b.job;
+	// Captures after one another share most of what they hold, and the sources of a capture
+	// their audio. Those of one GOP or block end up together, after any that stays.
+	std::sort(counted_.begin(), counted_.end(), [](const HeldPart &a, const HeldPart &b) {
+		return a.address() != b.address() ? std::less<>()(a.address(), b.address()) : a.job < b.job;
 	});
 	size_t bytes = 0;
 	size_t kept = 0;
 	for (size_t first = 0, next = 0; first < counted_.size(); first = next) {
-		const HeldGop held = counted_[first];
-		while (next < counted_.size() && counted_[next].gop == held.gop) {
+		const HeldPart held = counted_[first];
+		while (next < counted_.size() && counted_[next].address() == held.address()) {
 			++next;
 		}
-		if (held.job == 0 || (held.buffer && held.buffer->holds(*held.gop))) {
+		if (held.job == 0 || (held.buffer && held.buffer->holds(*held.gop)) ||
+		    (held.block && audio && audio->holds(*held.block))) {
 			continue;
 		}
-		bytes += held.gop->byteSize();
+		bytes += held.byteSize();
 		for (size_t i = first; i < next; ++i) {
 			counted_[kept++] = counted_[i];
 		}
@@ -323,16 +330,16 @@ size_t ReplayStore::heldAlone(size_t job) const
 {
 	size_t bytes = 0;
 	for (size_t i = 0; i < counted_.size();) {
-		const Gop *gop = counted_[i].gop;
+		const HeldPart &part = counted_[i];
 		bool holds = false;
 		bool shared = false;
-		for (; i < counted_.size() && counted_[i].gop == gop; ++i) {
+		for (; i < counted_.size() && counted_[i].address() == part.address(); ++i) {
 			const size_t holder = counted_[i].job;
 			holds |= holder == job;
 			shared |= holder != job && !jobs_[holder].dropped;
 		}
 		if (holds && !shared) {
-			bytes += gop->byteSize();
+			bytes += part.byteSize();
 		}
 	}
 	return bytes;

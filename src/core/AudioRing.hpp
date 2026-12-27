@@ -90,6 +90,10 @@ public:
 	// so they can have packets that no slice needs.
 	std::vector<std::shared_ptr<const AudioBlock>> clip(Nanoseconds from, Nanoseconds to) const;
 
+	// Whether the block is one the ring holds. The copy that clip() gives of the one being
+	// filled is not.
+	bool holds(const AudioBlock &block) const;
+
 	AudioRingStats stats() const;
 
 	// Lets go of the audio that no GOP can need, given the earliestStart of the buffers and

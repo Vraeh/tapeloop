@@ -39,6 +39,8 @@ public:
 		frames_ += frames;
 	}
 
+	AudioRing &ring() noexcept { return ring_; }
+
 	std::vector<std::shared_ptr<const AudioBlock>> blocks() const
 	{
 		return ring_.clip(Nanoseconds::min(), Nanoseconds::max());

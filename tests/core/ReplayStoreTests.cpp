@@ -6,6 +6,8 @@
 #include "core/FileIo.hpp"
 
 #include "AllocationCounter.hpp"
+#include "AudioRecording.hpp"
+#include "FakeAudioEncoder.hpp"
 #include "HeldFiles.hpp"
 #include "StoredReplays.hpp"
 #include "StoreStall.hpp"
@@ -32,6 +34,10 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AudioBlock;
+using tapeloop::AudioEncodeStatus;
+using tapeloop::AudioRing;
+using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::File;
 using tapeloop::Gop;
@@ -42,13 +48,18 @@ using tapeloop::SourceBuffer;
 using tapeloop::StoreRead;
 using tapeloop::StoreResult;
 using tapeloop::test::captureOf;
+using tapeloop::test::encodeSilence;
+using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::fileBytes;
 using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
 using tapeloop::test::HeldWrites;
+using tapeloop::test::kStereo;
 using tapeloop::test::makeGops;
 using tapeloop::test::readManifest;
+using tapeloop::test::Recording;
 using tapeloop::test::requireReadsBack;
+using tapeloop::test::RingSink;
 using tapeloop::test::slice;
 using tapeloop::test::sourceOf;
 using tapeloop::test::StoreStall;
@@ -83,6 +94,23 @@ size_t bytesOf(const Gops &gops)
 		bytes += gop->byteSize();
 	}
 	return bytes;
+}
+
+using Blocks = std::vector<std::shared_ptr<const AudioBlock>>;
+
+size_t audioBytesOf(const Blocks &blocks)
+{
+	size_t bytes = 0;
+	for (const std::shared_ptr<const AudioBlock> &block : blocks) {
+		bytes += block->byteSize();
+	}
+	return bytes;
+}
+
+CaptureSource withAudio(CaptureSource source, Blocks blocks)
+{
+	source.clip.setAudio(std::move(blocks));
+	return source;
 }
 
 std::vector<uint64_t> ticketsOf(const std::vector<StoreResult> &results)
@@ -405,6 +433,141 @@ TEST_CASE("a capture waiting to be written counts for what its buffer no longer 
 	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{one, two});
 }
 
+TEST_CASE("a capture waiting to be written counts for the audio its ring no longer holds")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(24);
+	Recording recording(0ns);
+	recording.recordUntil(2s);
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	// Three full blocks and a copy of the one being filled, shared by the sources of both
+	// captures. The newest one keeps the GOPs in memory, so only the audio counts.
+	const Blocks blocks = recording.blocks();
+	REQUIRE(blocks.size() == 4);
+	const auto capture = [&](const std::string &stem) {
+		return store.write(captureOf(
+			dir.path(), {withAudio(sourceOf("a", gops), blocks), withAudio(sourceOf("b", gops), blocks)},
+			stem));
+	};
+	const uint64_t one = capture("one");
+	const uint64_t two = capture("two");
+	store.write(captureOf(dir.path(), {sourceOf("a", gops)}, "newest"));
+
+	AudioRing other;
+	const AudioRing *ring = &recording.ring();
+	size_t counted = audioBytesOf(blocks);
+	SECTION("with its ring")
+	{
+		counted = blocks[3]->byteSize();
+	}
+	SECTION("with the oldest let go of by its ring")
+	{
+		recording.ring().evict(blocks[1]->packets()[2].time, 1h);
+		REQUIRE(recording.ring().holds(*blocks[1]));
+		counted = blocks[0]->byteSize() + blocks[3]->byteSize();
+	}
+	SECTION("with one cut short in its ring by another run")
+	{
+		FakeAudioEncoder encoder;
+		REQUIRE(encoder.start(kStereo, blocks[2]->packets()[2].time) == AudioEncodeStatus::Ok);
+		recording.ring().startRun(encoder.run());
+		REQUIRE(recording.ring().holds(*blocks[1]));
+		counted = blocks[2]->byteSize() + blocks[3]->byteSize();
+	}
+	SECTION("with its ring cleared")
+	{
+		recording.ring().clear();
+	}
+	SECTION("with another ring")
+	{
+		ring = &other;
+	}
+	SECTION("with no ring")
+	{
+		ring = nullptr;
+	}
+	CHECK(store.dropWaiting(counted, {}, {}, ring) == 0);
+	// Neither of the two frees anything without the other, so both go.
+	CHECK(store.dropWaiting(counted - 1, {}, {}, ring) == 2);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{one, two});
+}
+
+TEST_CASE("audio counts once, and for nothing while a capture that stays holds it")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(48);
+	Recording recording(0ns);
+	recording.recordUntil(4s);
+	const Blocks blocks = recording.blocks();
+	REQUIRE(blocks.size() > 6);
+	const size_t each = blocks[0]->byteSize();
+	REQUIRE(audioBytesOf({blocks.begin(), blocks.begin() + 6}) == 6 * each);
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	// The newest one has the GOPs of all of them, so only the audio counts.
+	const auto capture = [&](const std::string &stem, const Blocks &audio) {
+		return store.write(captureOf(
+			dir.path(), {withAudio(sourceOf("a", gops), audio), withAudio(sourceOf("b", gops), audio)},
+			stem));
+	};
+	const std::vector<uint64_t> kept{capture("kept", {blocks[0]})};
+	const uint64_t oldest = capture("oldest", {blocks[0], blocks[1]});
+	const uint64_t middle = capture("middle", {blocks[2], blocks[3]});
+	const uint64_t last = capture("last", {blocks[4], blocks[5]});
+	capture("newest", {blocks[2]});
+
+	// The oldest two free a block each and the last one two, so it is enough by itself. If
+	// any other block counted it would not be, and it would stay in place of those two.
+	CHECK(store.dropWaiting(4 * each, {}, kept) == 0);
+	CHECK(store.dropWaiting(2 * each, {}, kept) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{last});
+	CHECK(store.dropWaiting(0, {}, kept) == 2);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{oldest, middle});
+}
+
+TEST_CASE("the capture that goes is chosen by its audio too, and lets go of it at once")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(30);
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 24, 28))}, "silent"));
+	uint64_t loud = 0;
+	size_t audio = 0;
+	std::vector<std::weak_ptr<const AudioBlock>> held;
+	{
+		Recording recording(0ns);
+		recording.recordUntil(2s);
+		const Blocks blocks = recording.blocks();
+		audio = audioBytesOf(blocks);
+		held.assign(blocks.begin(), blocks.end());
+		loud = store.write(
+			captureOf(dir.path(), {withAudio(sourceOf("a", slice(gops, 0, 24)), blocks)}, "loud"));
+	}
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 24))}, "newest"));
+
+	// Its GOPs stay with the newest, so without its audio it would seem to free nothing.
+	const size_t silent = bytesOf(slice(gops, 24, 28));
+	REQUIRE(audio > silent);
+	CHECK(store.dropWaiting(silent + audio, {}) == 0);
+	for (const std::weak_ptr<const AudioBlock> &block : held) {
+		CHECK_FALSE(block.expired());
+	}
+	CHECK(store.dropWaiting(silent, {}) == 1);
+	CHECK(ticketsOf(store.poll()) == std::vector<uint64_t>{loud});
+	for (const std::weak_ptr<const AudioBlock> &block : held) {
+		CHECK(block.expired());
+	}
+	CHECK(store.dropWaiting(silent, {}) == 0);
+}
+
 TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
 {
 	TempDirectory dir;
@@ -610,6 +773,39 @@ TEST_CASE("a buffer takes packets while the store looks for what it holds")
 	size_t dropped = 0;
 	for (int i = 0; i < 200; ++i) {
 		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), buffers);
+	}
+	done = true;
+	encoding.join();
+	CHECK(dropped == 0);
+}
+
+TEST_CASE("a ring takes audio while the store looks for what it holds")
+{
+	Recording recording(0ns);
+	recording.recordUntil(2s);
+	AudioRing &ring = recording.ring();
+	TempDirectory dir;
+	ReplayStore store;
+	StoreStall stall;
+	stallStore(store, stall, dir.path());
+	const Gops gops = makeGops(24);
+	store.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "older"));
+	store.write(captureOf(dir.path(), {sourceOf("b", gops)}, "newest"));
+
+	FakeAudioEncoder encoder;
+	REQUIRE(encoder.start(kStereo, 2s) == AudioEncodeStatus::Ok);
+	ring.startRun(encoder.run());
+	std::atomic<bool> done{false};
+	std::thread encoding([&] {
+		RingSink sink(ring);
+		while (!done) {
+			encodeSilence(encoder, 1024, sink);
+			ring.evict(std::nullopt, ring.stats().newestTime);
+		}
+	});
+	size_t dropped = 0;
+	for (int i = 0; i < 200; ++i) {
+		dropped += store.dropWaiting(std::numeric_limits<size_t>::max(), {}, {}, &ring);
 	}
 	done = true;
 	encoding.join();
