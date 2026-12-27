@@ -63,6 +63,7 @@ private:
 	enum class Part {
 		StartStop,
 		AirStatus,
+		MutedForReplay,
 		Sources,
 		Settings,
 		Player,
@@ -73,7 +74,7 @@ private:
 		Exports,
 		DecodeNote
 	};
-	static constexpr size_t kPartCount = 11;
+	static constexpr size_t kPartCount = 12;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -88,6 +89,7 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
+	void updateMutedForReplay();
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
 	void updateDecodedCache(int64_t settingMiB);
@@ -156,6 +158,7 @@ private:
 	QWidget *decodeNote_;
 	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
+	QLabel *mutedForReplay_;
 	QLabel *airStatus_;
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;

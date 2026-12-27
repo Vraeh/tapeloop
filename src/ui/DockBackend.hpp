@@ -206,6 +206,10 @@ public:
 	// air, empty when there is none.
 	virtual std::string unplayableIntro() const = 0;
 	virtual std::string unplayableOutro() const = 0;
+	// The names of the sources kept muted while the replay on air plays its own sound, each
+	// once and sorted regardless of case, without those that the user muted or opened
+	// meanwhile. One can be any bytes, or empty.
+	virtual std::vector<std::string> mutedForReplay() const = 0;
 
 	virtual bool canExport(ExportFormat format) const = 0;
 	// Exports a stored replay in the background. False when refused.

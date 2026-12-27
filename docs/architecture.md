@@ -184,7 +184,10 @@ listens to the `mute` signal of the sources it has met and, while a replay with 
 on air, to `channel_change`, which each canvas but the main one has among signals of its
 own, to `canvas_create`, to `source_activate` and to the `transition_start` of the
 program's transition. Its handlers note at most the change of a mute, and queue a task to
-the UI thread by way of the thread on which libobs destroys sources.
+the UI thread by way of the thread on which libobs destroys sources. The dock asks it, on
+the UI thread, for the names of what it holds muted. It reads them through weak
+references, since a lookup by UUID or by name would wait for a lock that libobs holds
+while it calls back whoever goes through its sources.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -438,6 +441,13 @@ under `tapeloop_muted`, and loading it gives back what a crash left muted. When 
 takes over a source that the last save named there, the muter asks for another save, so
 that a crash does not undo what they did. The sources of that list still muted at the
 load are opened, also when somebody muted them on purpose in a run without the plugin.
+
+While the muter holds any source muted, the dock names the first ones and says how many
+more there are. It asks again every second, as it does for the rest of what it shows. A
+source that the user opened or muted meanwhile is not among them. A private copy, as
+studio mode puts on the program, goes by the present name of its source, which the muter
+looks up by name and type when it first meets the copy. If the source was renamed before
+that, the copy goes by the name it was made with.
 
 What the sequence answers, all on the UI thread:
 

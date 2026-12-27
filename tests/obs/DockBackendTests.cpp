@@ -5,6 +5,7 @@
 #include "../core/TempDirectory.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
+#include "ProgramScenes.hpp"
 #include "TestEncoders.hpp"
 #include "TestPattern.hpp"
 #include "UiTasks.hpp"
@@ -55,6 +56,8 @@ using tapeloop::obs::SequencePlayer;
 using tapeloop::test::capturing;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::OnChannel;
+using tapeloop::test::silence;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
 using tapeloop::ui::SourceState;
@@ -430,6 +433,32 @@ TEST_CASE_METHOD(ObsFixture, "why a replay did not go on air reaches the dock", 
 	CHECK(backend.airRefusal() == AirRefusal::Damaged);
 	// Without a sequence nothing goes on air, so nothing is refused.
 	CHECK(ManagerDockBackend(manager).airRefusal() == AirRefusal::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "what is muted for a replay reaches the dock sorted by name", "[obs][dock][mute]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const OBSSourceAutoRelease music = silence("Music");
+	const OBSSourceAutoRelease microphone = silence("microphone");
+	const OBSSourceAutoRelease desktop = silence("Desktop");
+	const OnChannel first(1, music);
+	const OnChannel second(2, microphone);
+	const OnChannel third(3, desktop);
+
+	muter.start();
+	// Nobody has told the backend of a muter.
+	CHECK(backend.mutedForReplay().empty());
+	sequence.setMuter(&muter);
+	CHECK(backend.mutedForReplay() == std::vector<std::string>{"Desktop", "microphone", "Music"});
+	CHECK(ManagerDockBackend(manager).mutedForReplay().empty());
+	muter.restore();
+	CHECK(backend.mutedForReplay().empty());
 }
 
 TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches the dock", "[obs][dock][air]")

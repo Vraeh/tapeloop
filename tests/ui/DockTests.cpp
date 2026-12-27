@@ -122,6 +122,7 @@ public:
 	bool encodersFail = false;
 	bool replaysFail = false;
 	bool runningFails = false;
+	bool mutedFails = false;
 	bool logFails = false;
 
 	std::vector<DockSource> sources() const override
@@ -153,6 +154,11 @@ public:
 	{
 		failIf(runningFails);
 		return FakeBackend::running();
+	}
+	std::vector<std::string> mutedForReplay() const override
+	{
+		failIf(mutedFails);
+		return FakeBackend::mutedForReplay();
 	}
 	void log(const std::string &message) override
 	{
@@ -2386,6 +2392,10 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	backend.playerState = {true, true, false, 1000, 1s, 4s};
 	dock.refresh();
 	child<QComboBox>(dock, "playerPlace")->setCurrentIndex(1);
+	backend.mutedNames = {"Desktop"};
+	dock.refresh();
+	backend.mutedNames = {"Camera", "Desktop", "Guest", "Microphone", "Music"};
+	dock.refresh();
 	CHECK(missing.empty());
 
 	// The plugin looks the dock's title up itself, when it adds the dock.
@@ -2412,6 +2422,10 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	SECTION("the sources")
 	{
 		backend.sourcesFail = true;
+	}
+	SECTION("the sources muted for the replay")
+	{
+		backend.mutedFails = true;
 	}
 
 	backend.isRunning = true;
@@ -3311,6 +3325,104 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	dock.refresh();
 	CHECK_FALSE(status->isVisible());
 	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock says what is muted while a replay plays its sound")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *muted = child<QLabel>(dock, "mutedForReplay");
+	CHECK_FALSE(muted->isVisible());
+
+	backend.mutedNames = {"Mic/Aux"};
+	dock.refresh();
+	CHECK(muted->isVisible());
+	CHECK(muted->text() == "Muted while the replay plays its sound: Mic/Aux");
+
+	backend.mutedNames = {"Camera", "Desktop Audio", "Mic/Aux"};
+	dock.refresh();
+	CHECK(muted->text() == "Muted while the replay plays its sound: Camera, Desktop Audio, Mic/Aux");
+
+	// Four at most, and the count of the rest.
+	backend.mutedNames = {"Alerts", "Camera", "Desktop Audio", "Mic/Aux"};
+	dock.refresh();
+	CHECK(muted->text() == "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux");
+	backend.mutedNames.emplace_back("Music");
+	dock.refresh();
+	CHECK(muted->text() ==
+	      "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux and 1 more");
+	backend.mutedNames.resize(40, "Source");
+	dock.refresh();
+	CHECK(muted->text() ==
+	      "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux and 36 more");
+
+	// Beside why another replay did not go on air.
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	dock.refresh();
+	CHECK(muted->isVisible());
+	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.AlreadyOnAir"));
+
+	backend.mutedNames.clear();
+	dock.refresh();
+	CHECK_FALSE(muted->isVisible());
+	CHECK(muted->text().isEmpty());
+}
+
+TEST_CASE("the dock shows the names of muted sources as they are")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *muted = child<QLabel>(dock, "mutedForReplay");
+	CHECK(muted->textFormat() == Qt::PlainText);
+	const QString start = "Muted while the replay plays its sound: ";
+	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	const auto shown = [&](std::vector<std::string> names) {
+		backend.mutedNames = std::move(names);
+		dock.refresh();
+		return muted->text();
+	};
+	CHECK(shown({"<b>Mic</b>"}) == start + "<b>Mic</b>");
+	// Not taken for the place of the count.
+	CHECK(shown({"%1", "%2", "%3", "%L1", "Mic"}) == start + "%1, %2, %3, %L1 and 1 more");
+	const std::string hebrew = "\xD7\x9E\xD7\x99\xD7\xA7\xD7\xA8\xD7\x95\xD7\xA4\xD7\x95\xD7\x9F";
+	CHECK(shown({hebrew, "Mic"}) == start + QString::fromStdString(hebrew) + ", Mic");
+	// One that would turn what follows it, and one that would start another line.
+	CHECK(shown({"\xE2\x80\xAEMic", "Mic\nAux"}) == start + mark + "Mic, Mic" + mark + "Aux");
+	CHECK(shown({"", "Mic"}) == start + localeText()("Dock.Source.Unnamed") + ", Mic");
+}
+
+TEST_CASE("long names of muted sources neither widen the dock nor take the height of its lists")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	const auto *muted = child<QLabel>(dock, "mutedForReplay");
+	const QString ellipsis(QChar(0x2026));
+	const QString gap(QChar(0x200B));
+
+	// Cut between whole characters: the last of these is a letter and its accent.
+	const std::string longest = std::string(39, 'n') + "o\xCC\x81";
+	backend.mutedNames = {longest, longest + "n"};
+	dock.refresh();
+	const QString whole = QString::fromStdString(longest);
+	CHECK(muted->text().remove(gap) ==
+	      "Muted while the replay plays its sound: " + whole + ", " + whole + ellipsis);
+
+	backend.mutedNames.assign(4, std::string(40, 'W'));
+	dock.refresh();
+	const int height = muted->heightForWidth(width);
+	backend.mutedNames.assign(50, std::string(2000, 'W'));
+	dock.refresh();
+	REQUIRE(muted->isVisible());
+	CHECK(dock.minimumSizeHint().width() == width);
+	// At most a line more, for the ellipses and the count.
+	CHECK(muted->heightForWidth(width) <= height + muted->fontMetrics().lineSpacing());
 }
 
 TEST_CASE("the dock says which intro or outro could not be played")

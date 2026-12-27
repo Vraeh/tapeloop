@@ -30,6 +30,7 @@
 #include <future>
 #include <memory>
 #include <new>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -60,6 +61,7 @@ using tapeloop::test::WalkWatch;
 namespace {
 
 using Names = std::vector<std::string>;
+using NameSet = std::set<std::string>;
 
 // OBS says which sources went live or off air on the frame after, as it looks at each. All of
 // them have been looked at since the call once the second frame from it begins.
@@ -971,6 +973,193 @@ TEST_CASE_METHOD(ObsFixture, "a copy made during the replay is given back too", 
 	CHECK(muted() == Names{});
 }
 
+TEST_CASE_METHOD(ObsFixture, "the muter names what it holds muted", "[obs][mute]")
+{
+	const UiThread ui;
+	Match match;
+	const OBSSourceAutoRelease music = silence("Music");
+	match.scene.add(music);
+	obs_source_set_muted(music, true);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	CHECK(muter.heldNames() == NameSet{});
+	muter.start();
+	CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Guest"});
+
+	SECTION("until it gives the program back")
+	{
+		muter.restore();
+		CHECK(muter.heldNames() == NameSet{});
+	}
+	SECTION("until the scene collection goes")
+	{
+		muter.release();
+		CHECK(muter.heldNames() == NameSet{});
+	}
+	SECTION("and what goes live during the replay")
+	{
+		const OBSSourceAutoRelease late = silence("Late");
+		match.scene.add(late);
+		UiThread::runPasses();
+		CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Guest", "Late"});
+	}
+	SECTION("by the names that the sources have now")
+	{
+		obs_source_set_name(match.guest, "Referee");
+		CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Referee"});
+	}
+	SECTION("but for a source that was removed, until that is undone")
+	{
+		obs_source_remove(match.desktop);
+		CHECK(muter.heldNames() == NameSet{"Camera", "Guest"});
+		const OBSDataAutoRelease saved = removeSource(match.camera);
+		CHECK(muter.heldNames() == NameSet{"Guest"});
+		match.camera = obs_load_source(saved);
+		match.scene.add(match.camera);
+		UiThread::runPasses();
+		CHECK(muter.heldNames() == NameSet{"Camera", "Guest"});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the muter does not name what the user took over", "[obs][mute]")
+{
+	const bool scripted = GENERATE(false, true);
+	CAPTURE(scripted);
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	match.scene.add(microphone);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+
+	SECTION("whether it was told already or not")
+	{
+		muter.start();
+		doOn(scripted, [&] {
+			// Opens one, mutes another, which it is already, and opens and mutes the last.
+			obs_source_set_muted(match.guest, false);
+			obs_source_set_muted(match.desktop, true);
+			obs_source_set_muted(match.camera, false);
+			obs_source_set_muted(match.camera, true);
+		});
+		CHECK(muter.heldNames() == NameSet{"Microphone"});
+	}
+	SECTION("unless it was muted here after that")
+	{
+		// The camera is the first to be muted, with the desktop still open.
+		const Answer answer(match.camera, true,
+				    [&] { doOn(scripted, [&] { obs_source_set_muted(match.desktop, false); }); });
+		muter.start();
+		REQUIRE(obs_source_muted(match.desktop));
+		CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Guest", "Microphone"});
+	}
+	const NameSet before = muter.heldNames();
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muter.heldNames() == before);
+	muter.poll();
+	CHECK(muter.heldNames() == before);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the muter names a private copy after its source", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	// Studio mode can have only the copy on the program, and the source in the preview.
+	OBSSourceAutoRelease microphone = silence("Microphone");
+	const OBSSourceAutoRelease copy = obs_source_duplicate(microphone, "Microphone", true);
+	match.scene.add(copy);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(obs_source_muted(copy));
+	REQUIRE_FALSE(obs_source_muted(microphone));
+	CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Guest", "Microphone"});
+
+	SECTION("as the user renames it")
+	{
+		obs_source_set_name(microphone, "Commentator");
+		CHECK(muter.heldNames() == NameSet{"Camera", "Commentator", "Desktop", "Guest"});
+	}
+	SECTION("once, with the source muted too")
+	{
+		match.scene.add(microphone);
+		muter.poll();
+		REQUIRE(obs_source_muted(microphone));
+		obs_source_set_name(microphone, "Commentator");
+		CHECK(muter.heldNames() == NameSet{"Camera", "Commentator", "Desktop", "Guest"});
+	}
+	SECTION("made during the replay too")
+	{
+		const OBSSourceAutoRelease later = obs_source_duplicate(match.camera, "Camera", true);
+		match.scene.add(later);
+		muter.poll();
+		obs_source_set_name(match.camera, "Wide");
+		CHECK(muter.heldNames() == NameSet{"Desktop", "Guest", "Microphone", "Wide"});
+	}
+	SECTION("and by its own name once the source is gone")
+	{
+		obs_source_set_name(microphone, "Commentator");
+		removeSource(microphone);
+		CHECK(muter.heldNames() == NameSet{"Camera", "Desktop", "Guest", "Microphone"});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the muter names a private source that is no copy by its own name", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const char *id = obs_source_get_id(match.camera);
+	const OBSSourceAutoRelease effect = obs_source_create_private(id, "Effect", nullptr);
+	const OBSSourceAutoRelease nameless = obs_source_create_private(id, nullptr, nullptr);
+	match.scene.add(effect);
+	match.scene.add(nameless);
+	// Of another type.
+	const OBSSourceAutoRelease namesake = obs_source_create(kToneId, "Effect", nullptr, nullptr);
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	CHECK(muter.heldNames() == NameSet{"", "Camera", "Desktop", "Effect", "Guest"});
+	obs_source_set_name(namesake, "Tone");
+	CHECK(muter.heldNames() == NameSet{"", "Camera", "Desktop", "Effect", "Guest"});
+}
+
+// OBS holds a lock while it calls back, and what is called can take its time.
+TEST_CASE_METHOD(ObsFixture, "the muter names what it holds without waiting for a callback of OBS", "[obs][mute]")
+{
+	const bool signaled = GENERATE(false, true);
+	CAPTURE(signaled);
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	std::atomic<bool> called{false};
+	std::atomic<bool> named{false};
+	bool inTime = false;
+	std::function<void()> takeAWhile = [&] {
+		called = true;
+		inTime = waitFor([&] { return named.load(); }, 10s);
+	};
+	const Answer answer(match.camera, true, takeAWhile);
+	std::thread script([&] {
+		if (signaled) {
+			obs_source_set_muted(match.camera, true);
+			return;
+		}
+		obs_enum_all_sources(
+			[](void *param, obs_source_t *) {
+				(*static_cast<std::function<void()> *>(param))();
+				return false;
+			},
+			&takeAWhile);
+	});
+	CHECK(waitFor([&] { return called.load(); }, 10s));
+	const NameSet names = muter.heldNames();
+	named = true;
+	script.join();
+	CHECK(inTime);
+	CHECK(names == (signaled ? NameSet{"Desktop", "Guest"} : NameSet{"Camera", "Desktop", "Guest"}));
+}
+
 TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs", "[obs][mute]")
 {
 	const bool scripted = GENERATE(false, true);
@@ -1711,10 +1900,14 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	const auto end = std::chrono::steady_clock::now() + 1s;
 	int airings = 0;
 	bool allMuted = true;
+	bool allNamed = true;
 	while (running > 0) {
 		muter.start();
 		allMuted = allMuted && obs_source_muted(match.camera) && obs_source_muted(match.guest) &&
 			   obs_source_muted(match.desktop);
+		// The desktop is being renamed.
+		const NameSet names = muter.heldNames();
+		allNamed = allNamed && names.contains("Camera") && names.contains("Guest");
 		UiTasks::run();
 		muter.poll();
 		muter.walkAgain();
@@ -1734,6 +1927,7 @@ TEST_CASE_METHOD(ObsFixture, "the program is muted and given back while other th
 	canvases.join();
 	CHECK(airings > 10);
 	CHECK(allMuted);
+	CHECK(allNamed);
 	muter.poll();
 	CHECK_FALSE(obs_source_muted(match.camera));
 	CHECK_FALSE(obs_source_muted(match.guest));

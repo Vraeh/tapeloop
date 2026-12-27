@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <iterator>
 #include <new>
+#include <string_view>
 #include <utility>
 
 namespace tapeloop::obs {
@@ -54,6 +55,21 @@ OBSSourceAutoRelease presentSource(const std::string &uuid) noexcept
 {
 	OBSSourceAutoRelease source = sourceByUuid(uuid);
 	return source && obs_source_removed(source) ? nullptr : std::move(source);
+}
+
+// OBS does not say what a private copy was made from. It has the type of that source and the
+// name it had then, which stays when the user renames the source.
+OBSWeakSourceAutoRelease originalOf(obs_source_t *source) noexcept
+{
+	const char *name = obs_source_get_name(source);
+	if (!name || !obs_obj_is_private(source)) {
+		return nullptr;
+	}
+	const OBSSourceAutoRelease original = obs_get_source_by_name(name);
+	if (!original || std::string_view(obs_source_get_id(original)) != obs_source_get_id(source)) {
+		return nullptr;
+	}
+	return obs_source_get_weak_source(original);
 }
 
 void addName(std::string &names, const obs_source_t *source) noexcept
@@ -248,6 +264,34 @@ void ProgramMuter::release() noexcept
 	logChanges();
 }
 
+// By weak references, since OBS holds the lock that a lookup takes while it calls back whoever
+// goes through its sources.
+std::set<std::string> ProgramMuter::heldNames() const
+{
+	std::set<std::string> names;
+	for (const auto &[uuid, listener] : listeners_) {
+		if (!policy_.holds(uuid)) {
+			continue;
+		}
+		const OBSSourceAutoRelease source = obs_weak_source_get_source(listener.source);
+		if (!source || obs_source_removed(source) || !staysHeld(listener, source)) {
+			continue;
+		}
+		const OBSSourceAutoRelease original = obs_weak_source_get_source(listener.original);
+		const char *name = obs_source_get_name(original ? original : source);
+		names.emplace(name ? name : "");
+	}
+	return names;
+}
+
+// Whether a source held now still is once the change that waits is told. One that the user
+// muted is theirs, and one that they opened and is muted all the same was muted here later.
+bool ProgramMuter::staysHeld(const Listener &listener, const obs_source_t *source) const noexcept
+{
+	const std::lock_guard lock(mutex_);
+	return obs_source_muted(source) && !(listener.notice && listener.notice->muted);
+}
+
 std::optional<SourceState> ProgramMuter::state(const std::string &uuid) noexcept
 {
 	const OBSSourceAutoRelease source = presentSource(uuid);
@@ -414,6 +458,8 @@ void ProgramMuter::listenTo(obs_source_t *source)
 		return;
 	}
 	listener.muter = this;
+	listener.source = obs_source_get_weak_source(source);
+	listener.original = originalOf(source);
 	listener.connection.Connect(signals, "mute", muteChanged, &listener);
 	listener.signals = signals;
 }

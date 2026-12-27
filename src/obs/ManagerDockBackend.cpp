@@ -6,6 +6,7 @@
 #include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
 #include "obs/ObsEncoders.hpp"
+#include "obs/ProgramMuter.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/SourceDisplay.hpp"
@@ -14,6 +15,7 @@
 #include <cctype>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -24,6 +26,15 @@ namespace {
 // A damaged or crafted file can name any number of sources, and the dock lists them all
 // again every second. The rest still play, after the ones listed.
 constexpr size_t kMaxMissingSources = 64;
+
+// Regardless of case.
+bool byName(const std::string &a, const std::string &b)
+{
+	return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),
+					    [](unsigned char x, unsigned char y) {
+						    return std::tolower(x) < std::tolower(y);
+					    });
+}
 
 bool addVideoInput(void *param, obs_source_t *source) noexcept
 {
@@ -113,12 +124,8 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 	if (sequence_) {
 		addMissing(sources, sequence_->replaySources());
 	}
-	std::sort(sources.begin(), sources.end(), [](const ui::DockSource &a, const ui::DockSource &b) {
-		return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(),
-						    [](unsigned char x, unsigned char y) {
-							    return std::tolower(x) < std::tolower(y);
-						    });
-	});
+	std::sort(sources.begin(), sources.end(),
+		  [](const ui::DockSource &a, const ui::DockSource &b) { return byName(a.name, b.name); });
 	if (!sequence_) {
 		return sources;
 	}
@@ -303,6 +310,18 @@ void ManagerDockBackend::seekPlayer(Nanoseconds position, uint64_t clip)
 void ManagerDockBackend::log(const std::string &message)
 {
 	blog(LOG_WARNING, "[tapeloop] %s", message.c_str());
+}
+
+std::vector<std::string> ManagerDockBackend::mutedForReplay() const
+{
+	const ProgramMuter *muter = sequence_ ? sequence_->muter() : nullptr;
+	if (!muter) {
+		return {};
+	}
+	const std::set<std::string> held = muter->heldNames();
+	std::vector<std::string> names(held.begin(), held.end());
+	std::sort(names.begin(), names.end(), byName);
+	return names;
 }
 
 std::vector<ui::DockExport> ManagerDockBackend::exports() const

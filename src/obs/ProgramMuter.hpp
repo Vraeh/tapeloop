@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,9 +29,9 @@ inline constexpr const char *kMutedKey = "tapeloop_muted";
 // whatever thread OBS signals it, and tells those not made here on a later pass of the UI
 // thread, on poll(), or in the call that comes first.
 //
-// It keeps no reference to a source: OBS closes if one is held when the scene collection
-// changes, and a removal that is undone while one is held brings the source back under
-// another UUID. Everything here is for the UI thread.
+// It keeps only weak references to sources: OBS closes if one is held when the scene
+// collection changes, and a removal that is undone while one is held brings the source back
+// under another UUID. Everything here is for the UI thread.
 //
 // OBS saves a source muted here as muted, so the scene collection says which ones are, and
 // what a crash left muted is given back when the collection is loaded.
@@ -73,6 +74,11 @@ public:
 	// Stops listening to the sources of the scene collection and forgets it. It does not
 	// give the program back, so a restore() comes first.
 	void release() noexcept;
+	// The names, as they are now, of the sources muted here that are still to be given back,
+	// each once. A private copy goes by the name of the source it was made from. A change
+	// that waits to be told counts already. Looks nothing up in OBS, so as not to wait for
+	// someone who is going through its sources. Can throw std::bad_alloc.
+	std::set<std::string> heldNames() const;
 
 private:
 	// The last change of a source that waits to be told. The numbers go up with every
@@ -86,6 +92,9 @@ private:
 		// Which object of OBS it listens to: a source whose removal is undone is another
 		// one with the same UUID. The connection keeps the address from being used again.
 		signal_handler_t *signals = nullptr;
+		OBSWeakSourceAutoRelease source;
+		// What a private copy was made from, as far as is known.
+		OBSWeakSourceAutoRelease original;
 		// Under mutex_.
 		std::optional<Notice> notice;
 		// Goes first, since the handler uses the rest.
@@ -109,6 +118,7 @@ private:
 	std::vector<WalkedSource> walk() noexcept;
 	std::vector<WalkedSource> listenAndLook(const std::vector<OBSSourceAutoRelease> &sources);
 	void listenTo(obs_source_t *source);
+	bool staysHeld(const Listener &listener, const obs_source_t *source) const noexcept;
 	void dropListenersOfGone() noexcept;
 	void tellNotices() noexcept;
 	std::optional<ToldNotice> takeNotice(uint64_t upTo);
@@ -155,7 +165,7 @@ private:
 
 	// Held only to write or take a notice. libobs calls the handler with the lock of the
 	// signal held, which connecting and disconnecting wait for.
-	std::mutex mutex_;
+	mutable std::mutex mutex_;
 	uint64_t lastNotice_ = 0;
 	bool passAsked_ = false;
 

@@ -112,4 +112,14 @@ QString breakLongWords(const QString &text)
 	return broken;
 }
 
+QString shortened(const QString &text, int length)
+{
+	QTextBoundaryFinder characters(QTextBoundaryFinder::Grapheme, text);
+	qsizetype end = 0;
+	for (int i = 0; i < length && end < text.size(); ++i) {
+		end = characters.toNextBoundary();
+	}
+	return end < text.size() ? text.left(end) + QChar(0x2026) : text;
+}
+
 } // namespace tapeloop::ui

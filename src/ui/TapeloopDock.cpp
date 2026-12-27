@@ -61,6 +61,10 @@ constexpr int kStatusColumn = 2;
 // Below this the buffers would keep little more than a keyframe each, which is a slip
 // rather than a budget.
 constexpr int kMinBufferMemoryMiB = 256;
+// The line of the sources muted for a replay names this many, up to this many characters of
+// each, so that it takes little of the dock's height from the lists.
+constexpr size_t kMutedNamed = 4;
+constexpr int kMutedNameLength = 40;
 
 int seconds(Nanoseconds length)
 {
@@ -345,6 +349,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  decodeNote_(new QWidget(this)),
 	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
+	  mutedForReplay_(new QLabel(this)),
 	  airStatus_(new QLabel(this)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
@@ -461,6 +466,11 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	decodeRow->addWidget(decodeIcon, 0, Qt::AlignTop);
 	decodeRow->addWidget(decodeNoteText_, 1);
 	decodeNote_->hide();
+	mutedForReplay_->setObjectName("mutedForReplay");
+	mutedForReplay_->setWordWrap(true);
+	// It names sources.
+	mutedForReplay_->setTextFormat(Qt::PlainText);
+	mutedForReplay_->hide();
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -543,6 +553,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(showPlayer_);
 	layout->addWidget(playerSlot_);
 	layout->addWidget(decodeNote_);
+	layout->addWidget(mutedForReplay_);
 	layout->addWidget(airStatus_);
 	layout->addWidget(exportStatus_);
 
@@ -759,6 +770,7 @@ void TapeloopDock::refresh()
 	// What the operator acts on during a match comes first.
 	refreshPart(Part::StartStop, [this] { updateStartStop(); });
 	refreshPart(Part::AirStatus, [this] { updateAirStatus(); });
+	refreshPart(Part::MutedForReplay, [this] { updateMutedForReplay(); });
 	refreshPart(Part::Sources, [this] {
 		const std::vector<DockSource> sources = backend_.sources();
 		std::vector<std::string> uuids;
@@ -840,6 +852,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the start and stop button";
 	case Part::AirStatus:
 		return "the air status";
+	case Part::MutedForReplay:
+		return "the sources muted for the replay";
 	case Part::Sources:
 		return "the sources";
 	case Part::Settings:
@@ -1527,6 +1541,30 @@ void TapeloopDock::updateAirStatus()
 	airStatus_->setVisible(!text.isEmpty());
 	if (airStatus_->text() != text) {
 		airStatus_->setText(text);
+	}
+}
+
+void TapeloopDock::updateMutedForReplay()
+{
+	const std::vector<std::string> names = backend_.mutedForReplay();
+	const size_t named = std::min(names.size(), kMutedNamed);
+	QStringList shown;
+	for (size_t i = 0; i < named; ++i) {
+		shown << shortened(shownSourceName(names[i], text_), kMutedNameLength);
+	}
+	const QString list = shown.join(QStringLiteral(", "));
+	QString text;
+	if (names.size() > named) {
+		// In one call, so that a name with %2 in it is not taken for a placeholder.
+		text = text_("Dock.Muted.More")
+			       .arg(list, QString::number(static_cast<qulonglong>(names.size() - named)));
+	} else if (named > 0) {
+		text = text_("Dock.Muted").arg(list);
+	}
+	text = breakLongWords(text);
+	mutedForReplay_->setVisible(!text.isEmpty());
+	if (mutedForReplay_->text() != text) {
+		mutedForReplay_->setText(text);
 	}
 }
 
