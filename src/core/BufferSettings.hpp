@@ -90,6 +90,9 @@ struct ReplayAudioSource {
 	bool operator==(const ReplayAudioSource &) const = default;
 };
 
+// What becomes of the program while a replay plays its own audio.
+enum class AirAudioMode { MuteProgram, PlayOver };
+
 // Where the dock's player stands, and what of it shows.
 enum class PlayerPlace { Dock, Window };
 enum class PlayerShows { Both, Controls, Picture };
@@ -116,6 +119,7 @@ struct BufferSettings {
 	// Base64; empty before it was first shown.
 	std::string playerGeometry;
 	ReplayAudioSource replayAudio;
+	AirAudioMode airAudioMode = AirAudioMode::MuteProgram;
 	// The memory every buffer may hold together, in MiB; zero for the automatic budget.
 	int64_t bufferMemoryMiB = 0;
 	// The memory the replay player may keep decoded frames in, in MiB. It may be more than
@@ -193,6 +197,7 @@ struct SavedSettings {
 	// Empty for none.
 	std::string replayAudioSource;
 	std::string replayAudioSourceName;
+	std::string airAudioMode = "mute_program";
 	int64_t bufferMemoryMiB = 0;
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
@@ -207,9 +212,9 @@ SavedSettings saveSettings(const BufferSettings &settings);
 
 // Empty when the version is not kSettingsVersion. Values out of range are brought
 // back into it, a resolution this build does not know becomes the canvas, and an intro
-// or outro of a kind it does not know becomes none, and a player place or view it does
-// not know becomes the default. A list entry without a UUID, or with one listed before,
-// is left out.
+// or outro of a kind it does not know becomes none, and an audio mode, or a player place
+// or view, it does not know becomes the default. A list entry without a UUID, or with one
+// listed before, is left out.
 std::optional<BufferSettings> loadSettings(const SavedSettings &saved);
 
 struct SourceIdentity {

@@ -14,6 +14,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AirAudioMode;
 using tapeloop::AirMediaKind;
 using tapeloop::BufferSettings;
 using tapeloop::ReplayAudioSource;
@@ -133,6 +134,29 @@ TEST_CASE("no replay audio source is chosen until someone picks one")
 	loaded = tapeloop::loadSettings(saved);
 	REQUIRE(loaded);
 	CHECK(loaded->replayAudio == ReplayAudioSource{});
+}
+
+TEST_CASE("a replay with its audio mutes the program unless saved otherwise")
+{
+	BufferSettings settings;
+	CHECK(settings.airAudioMode == AirAudioMode::MuteProgram);
+	SavedSettings saved = tapeloop::saveSettings(settings);
+	CHECK(saved.airAudioMode == "mute_program");
+	CHECK(tapeloop::loadSettings(saved) == settings);
+
+	settings.airAudioMode = AirAudioMode::PlayOver;
+	saved = tapeloop::saveSettings(settings);
+	CHECK(saved.airAudioMode == "play_over");
+	CHECK(tapeloop::loadSettings(saved) == settings);
+
+	// Settings saved before it, or by a later build with a mode this one does not know.
+	for (const char *unknown : {"", "duck", "PLAY_OVER"}) {
+		CAPTURE(unknown);
+		saved.airAudioMode = unknown;
+		const std::optional<BufferSettings> loaded = tapeloop::loadSettings(saved);
+		REQUIRE(loaded);
+		CHECK(loaded->airAudioMode == AirAudioMode::MuteProgram);
+	}
 }
 
 TEST_CASE("a replay audio source whose UUID is gone is found by its name when that is clear")

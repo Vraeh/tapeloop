@@ -91,6 +91,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	obs_data_set_string(data, "player_geometry", saved.playerGeometry.c_str());
 	obs_data_set_string(data, "replay_audio_source", saved.replayAudioSource.c_str());
 	obs_data_set_string(data, "replay_audio_source_name", saved.replayAudioSourceName.c_str());
+	obs_data_set_string(data, "replay_audio_mode", saved.airAudioMode.c_str());
 	obs_data_set_int(data, "buffer_memory_mib", saved.bufferMemoryMiB);
 	obs_data_set_int(data, "decoded_cache_mib", saved.decodedCacheMiB);
 
@@ -156,6 +157,7 @@ SavedSettings readSettingsData(obs_data_t *data)
 	saved.playerPlace = obs_data_get_string(data, "player_place");
 	saved.playerShows = obs_data_get_string(data, "player_shows");
 	saved.playerGeometry = obs_data_get_string(data, "player_geometry");
+	saved.airAudioMode = obs_data_get_string(data, "replay_audio_mode");
 	saved.bufferMemoryMiB = obs_data_get_int(data, "buffer_memory_mib");
 	readInt(data, "decoded_cache_mib", saved.decodedCacheMiB);
 

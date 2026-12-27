@@ -177,6 +177,16 @@ PlayerShows showsFrom(const std::string &name) noexcept
 	return PlayerShows::Both;
 }
 
+const char *audioModeName(AirAudioMode mode) noexcept
+{
+	return mode == AirAudioMode::PlayOver ? "play_over" : "mute_program";
+}
+
+AirAudioMode audioModeFrom(const std::string &name) noexcept
+{
+	return name == "play_over" ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram;
+}
+
 } // namespace
 
 bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources)
@@ -219,6 +229,7 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.playerGeometry = settings.playerGeometry;
 	saved.replayAudioSource = settings.replayAudio.uuid;
 	saved.replayAudioSourceName = settings.replayAudio.name;
+	saved.airAudioMode = audioModeName(settings.airAudioMode);
 	saved.bufferMemoryMiB = settings.bufferMemoryMiB;
 	saved.decodedCacheMiB = settings.decodedCacheMiB;
 	for (const auto &[uuid, source] : settings.sources) {
@@ -266,6 +277,7 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	if (!saved.replayAudioSource.empty()) {
 		settings.replayAudio = {saved.replayAudioSource, saved.replayAudioSourceName};
 	}
+	settings.airAudioMode = audioModeFrom(saved.airAudioMode);
 	settings.bufferMemoryMiB = std::max<int64_t>(saved.bufferMemoryMiB, 0);
 	settings.decodedCacheMiB = std::max(saved.decodedCacheMiB, kLeastDecodedCacheMiB);
 	for (const SavedSource &entry : saved.sources) {

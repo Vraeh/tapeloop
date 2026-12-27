@@ -3819,6 +3819,19 @@ TEST_CASE("the replay audio source is saved with the settings", "[obs][manager]"
 	CHECK(tapeloop::loadSettings(readSettingsData(data))->replayAudio == ReplayAudioSource{});
 }
 
+TEST_CASE("what a replay with its audio does to the program is saved with the settings", "[obs][manager]")
+{
+	BufferSettings settings;
+	settings.airAudioMode = tapeloop::AirAudioMode::PlayOver;
+	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
+	CHECK(obs_data_get_int(data, "version") == 1);
+	CHECK(std::string(obs_data_get_string(data, "replay_audio_mode")) == "play_over");
+	CHECK(tapeloop::loadSettings(readSettingsData(data)) == settings);
+	// Settings saved before it mute the program.
+	obs_data_erase(data, "replay_audio_mode");
+	CHECK(tapeloop::loadSettings(readSettingsData(data)) == BufferSettings{});
+}
+
 TEST_CASE("settings saved before the other-adapter setting allow other adapters", "[obs][manager]")
 {
 	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(BufferSettings{}));
