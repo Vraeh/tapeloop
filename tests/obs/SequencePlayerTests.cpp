@@ -240,11 +240,13 @@ private:
 };
 
 // Decodes as a FakeDecoder does, into small pictures of one color for each source of the
-// replay: red for the first one, then green and blue.
+// replay: red for the first one, then green and blue. Each can say it holds more memory than
+// it does, for the player to keep fewer of them.
 class ColorDecoder final : public PictureDecoder {
 public:
-	explicit ColorDecoder(DecodeGate &gate) : gate_(gate)
+	explicit ColorDecoder(DecodeGate &gate, size_t frameBytes = 0) : gate_(gate)
 	{
+		decoder_.frameBytes = frameBytes;
 		// In BT.709, limited range.
 		constexpr std::array<std::array<uint8_t, 3>, 3> kYuv{{{63, 102, 240}, {173, 42, 26}, {32, 240, 118}}};
 		for (size_t color = 0; color < kYuv.size(); ++color) {
@@ -5772,6 +5774,75 @@ TEST_CASE_METHOD(ObsFixture, "a cue stepped to its last frame plays on air from 
 	CHECK(player.state().frame < 30);
 	CHECK(sequence->state().source() == "a");
 	CHECK(runUntil([&] { return sequence->state().source() == "b"; }));
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a cue left at its end never shows its last picture on air", "[obs][sequence][cue]")
+{
+	constexpr size_t kMiB = size_t{1} << 20;
+	DecodeGate gate;
+	// The player keeps about half of the clip's pictures, so the first is decoded again.
+	registerReplaySource([&gate](bool) { return std::make_unique<ColorDecoder>(gate, 4 * kMiB); },
+			     tapeloop::obs::PlayerMemory{{0, 8192 * kMiB}, tapeloop::FrameMemory::System});
+	const UiTasks ui;
+	const TempDirectory folder;
+	ReplayLibrary library;
+	const Captured captured(library, {"a"}, 12);
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence(std::in_place, library, store);
+	REQUIRE(sequence->player());
+	tapeloop::obs::ReplayPlayer &player = *sequence->player();
+	bool intro = false;
+	SECTION("without an intro") {}
+	SECTION("after an intro")
+	{
+		intro = true;
+		AirSettings air;
+		air.intro = {AirMediaKind::Image, fileIn(folder, "intro.png"), 60000ms};
+		setAir(*sequence, air);
+		setSize(sequence->air().partSource(AirPhase::Intro));
+	}
+	sequence->setDecodedCache(128);
+	sequence->cueCurrent();
+	REQUIRE(cuedOn(*sequence, captured.id(), "a"));
+	const uint64_t cued = player.state().clip;
+	player.play();
+	REQUIRE(playerUntil(*sequence, [](const PlayerState &state) { return state.ended; }));
+	REQUIRE(runUntil([&] {
+		drawOffAir(sequence->source());
+		const PlayerState state = player.state();
+		return state.drawn && *state.drawn + 1 == state.frames;
+	}));
+
+	std::optional<PassWatch> passes(std::in_place, *sequence);
+	gate.close(0);
+	size_t before = 0;
+	{
+		const TicksHeld held;
+		before = passes->drawn().size();
+		REQUIRE(sequence->putOnAir(captured.id()));
+	}
+	if (intro) {
+		REQUIRE(passes->untilDrawn('i'));
+		REQUIRE(sequence->state().phase() == AirPhase::Intro);
+		const PlayerState waiting = player.state();
+		CHECK(waiting.clip > cued);
+		CHECK(waiting.frame == 0);
+		CHECK_FALSE(waiting.playing);
+		const TicksHeld held;
+		sequence->skip();
+	}
+	REQUIRE(playing(*sequence) == "a");
+	waitForPasses(5);
+	const std::string drawn = passes->drawn().substr(before);
+	CAPTURE(drawn);
+	CHECK(drawn.find('1') == std::string::npos);
+	CHECK(drawn.back() == '-');
+	gate.open();
+	CHECK(passes->untilDrawn('1'));
+
+	passes.reset();
 	sequence.reset();
 	obs_wait_for_destroy_queue();
 }

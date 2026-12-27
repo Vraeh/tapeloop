@@ -226,10 +226,14 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	}
 	if (carry) {
 		state_.setRate(cuedRate);
-		carriedClip_ = clip_;
-		carriedSource_ = std::move(cuedSource_);
-		// It goes on from here once its source is on air, after the intro if there is one.
-		player_->pause();
+		// One at its end is loaded again, since it starts over: kept, it would show its last
+		// picture on air until its first one is decoded.
+		if (!player_->state().ended) {
+			carriedClip_ = clip_;
+			carriedSource_ = std::move(cuedSource_);
+			// It goes on from here once its source is on air, after the intro if there is one.
+			player_->pause();
+		}
 	}
 	cued_ = 0;
 	cuedSource_.clear();
