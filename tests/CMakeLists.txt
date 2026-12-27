@@ -67,6 +67,7 @@ target_sources(
     core/AudioRunTests.cpp
     core/AudioSliceTests.cpp
     core/AudioTimelineTests.cpp
+    core/AudioWindowTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp

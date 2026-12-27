@@ -103,6 +103,12 @@ jobs:
           ../build_tests/linux-clang-fuzz/fuzz/audio-timeline-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-timeline" fuzz/corpus/audio-timeline
 
+      - name: Fuzz the audio window
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-window" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-window-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-window" fuzz/corpus/audio-window
+
       - name: Fuzz the replay format
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-format" "$RUNNER_TEMP/crashes"
