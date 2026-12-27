@@ -226,9 +226,11 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	}
 	if (carry) {
 		state_.setRate(cuedRate);
-		// One at its end is loaded again, since it starts over: kept, it would show its last
-		// picture on air until its first one is decoded.
-		if (!player_->state().ended) {
+		// One on its last frame is loaded again, since it starts over: kept, it would show
+		// that picture on air until its first one is decoded, and a scrub held there would
+		// run through it. The state can still be of the clip loaded before it.
+		const PlayerState cue = player_->state();
+		if (cue.clip != clip_ || cue.position < cue.end) {
 			carriedClip_ = clip_;
 			carriedSource_ = std::move(cuedSource_);
 			// It goes on from here once its source is on air, after the intro if there is one.
