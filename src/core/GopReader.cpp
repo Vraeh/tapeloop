@@ -21,9 +21,10 @@
 namespace tapeloop {
 namespace {
 
-constexpr std::string_view kNoFiles = "it has no files yet";
-constexpr std::string_view kNotListed = "its index does not say where they are";
-constexpr std::string_view kNoMemory = "out of memory";
+constexpr const char *kNoFiles = "it has no files yet";
+constexpr const char *kNotListed = "its index does not say where they are";
+constexpr const char *kNoMemory = "out of memory";
+constexpr const char *kNeverSaved = "it was never saved";
 
 // The index times and cuts the replay by its frame times, so a GOP whose own times differ
 // is not the one it lists, whatever its CRCs say.
@@ -54,6 +55,18 @@ bool lists(const StoredSource &source, size_t gop) noexcept
 uint64_t mostKeptOf(uint64_t chunkSize) noexcept
 {
 	return 3 * chunkSize + 4096;
+}
+
+// When the out frame ends, as Clip::endTime says.
+Nanoseconds endOf(const StoredSource &source) noexcept
+{
+	const auto next = std::upper_bound(source.frameTimes.begin(), source.frameTimes.end(), source.out);
+	if (next != source.frameTimes.end()) {
+		return *next;
+	}
+	const uint32_t run = source.gops.back().run;
+	return saturatingAdd(source.frameTimes.back(),
+			     run < source.runs.size() ? source.runs[run].frameDuration : Nanoseconds{0});
 }
 
 // The header CRC tells apart chunks at one offset of segments that were written again.
@@ -371,7 +384,7 @@ size_t GopReader::memoryOf(const AudioEntry &entry) noexcept
 }
 
 StoredGops::StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
-		       size_t cacheBytes, std::vector<std::weak_ptr<const AudioBlock>> liveAudio)
+		       size_t cacheBytes, std::vector<LiveAudioBlock> liveAudio)
 	: manifest_(std::move(manifest)),
 	  source_(std::move(source)),
 	  live_(std::move(live)),
@@ -382,7 +395,7 @@ StoredGops::StoredGops(std::filesystem::path manifest, StoredSource source, std:
 
 StoredGops::StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		       std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes,
-		       std::vector<std::weak_ptr<const AudioBlock>> liveAudio)
+		       std::vector<LiveAudioBlock> liveAudio)
 	: source_(std::move(source)),
 	  live_(std::move(live)),
 	  liveAudio_(std::move(liveAudio)),
@@ -421,7 +434,7 @@ GopRead StoredGops::read(size_t gop) noexcept
 			++missesWithoutFiles_;
 			read.failure = GopFailure::Unavailable;
 		} else {
-			read.reason = "it was never saved";
+			read.reason = kNeverSaved;
 		}
 	}
 	return read;
@@ -429,20 +442,90 @@ GopRead StoredGops::read(size_t gop) noexcept
 
 AudioRead StoredGops::readAudio(Nanoseconds from, Nanoseconds to) noexcept
 {
-	std::vector<std::shared_ptr<const AudioBlock>> held;
 	try {
-		held.reserve(liveAudio_.size());
+		return readParts(from, to);
 	} catch (const std::bad_alloc &) {
-		AudioRead read;
-		read.unavailable = true;
-		return read;
+		return {.slice = {}, .unavailable = true, .reason = kNoMemory};
 	}
-	for (const std::weak_ptr<const AudioBlock> &live : liveAudio_) {
-		if (std::shared_ptr<const AudioBlock> block = live.lock()) {
-			held.push_back(std::move(block));
+}
+
+AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
+{
+	const std::vector<Nanoseconds> &times = source_.frameTimes;
+	if (source_.gops.empty() || times.empty()) {
+		return {};
+	}
+	from = std::max(from, times.front());
+	to = std::min(to, endOf(source_));
+	if (std::optional<AudioSlice> live = sliceLive(from, to)) {
+		return {.slice = std::move(*live)};
+	}
+
+	AudioRead read;
+	std::vector<AudioSlice> parts;
+	size_t frame = 0;
+	for (size_t gop = 0; gop < source_.gops.size() && frame < times.size() && times[frame] < to; ++gop) {
+		const Nanoseconds start = std::max(from, times[frame]);
+		frame += source_.gops[gop].packetCount;
+		const Nanoseconds end = frame < times.size() ? std::min(to, times[frame]) : to;
+		if (start >= end) {
+			continue;
+		}
+		// The blocks are looked at before the files: the store holds them until it has set
+		// those, as it does the GOPs.
+		std::optional<AudioSlice> part = sliceLive(start, end);
+		if (!part && files_) {
+			takeFiles();
+		}
+		if (!part && files_) {
+			if (liveAudio_.empty()) {
+				return {};
+			}
+			if (audioMissesWithoutFiles_ < kMaxMissesWithoutFiles) {
+				++audioMissesWithoutFiles_;
+				return {.slice = {}, .unavailable = true, .reason = kNoFiles};
+			}
+			read.damaged = true;
+			read.reason = kNeverSaved;
+			continue;
+		}
+		if (!part) {
+			const StoredAudio stored = reader_.readAudio(manifest(), source(), gop);
+			if (stored.failure == GopFailure::Unavailable) {
+				return {.slice = {}, .unavailable = true, .reason = stored.reason};
+			}
+			if (stored.failure) {
+				read.damaged = true;
+				read.reason = stored.reason;
+				continue;
+			}
+			if (!stored.blocks) {
+				continue;
+			}
+			part = sliceAudio(*stored.blocks, start, end);
+		}
+		parts.push_back(std::move(*part));
+	}
+	read.slice = joinSlices(parts);
+	return read;
+}
+
+std::optional<AudioSlice> StoredGops::sliceLive(Nanoseconds from, Nanoseconds to) const
+{
+	if (liveAudio_.empty()) {
+		return std::nullopt;
+	}
+	std::vector<std::shared_ptr<const AudioBlock>> held;
+	for (const LiveAudioBlock &live : liveAudio_) {
+		if (!live.neededBy(from, to)) {
+			continue;
+		}
+		held.push_back(live.block.lock());
+		if (!held.back()) {
+			return std::nullopt;
 		}
 	}
-	return tapeloop::readAudio(held, from, to);
+	return sliceAudio(held, from, to);
 }
 
 bool StoredGops::inMemory(size_t gop) const noexcept

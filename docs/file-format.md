@@ -255,6 +255,12 @@ decoded and not heard. A packet of AAC decodes right only after the one before i
 the chunk also has the packet before the first one heard, and all the priming of an
 encoder run that starts in the GOP.
 
+A reader that plays one GOP after another plays the packets that both chunks have once.
+They are the same when their times, their samples and their data are. The chunks can come
+from two captures, and if an encoder run started between them, the first can have packets
+that the run took the place of. So where the two do not agree the later GOP is right: the
+packets of the one before it end where the new ones of the later one are first heard.
+
 A chunk has one codec, format and configuration, but its packets can come from several
 runs of the encoder, and a decoder starts over where another run does. That is at
 pre-roll that comes after a packet that is heard, and at a packet that does not go on

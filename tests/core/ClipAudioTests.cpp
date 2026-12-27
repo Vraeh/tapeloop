@@ -23,7 +23,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <limits>
 #include <memory>
 #include <new>
@@ -117,9 +116,13 @@ Blocks allOf(const AudioRing &ring)
 	return ring.clip(Nanoseconds::min(), Nanoseconds::max());
 }
 
-StoredGops storedWith(const Blocks &blocks)
+// A replay captured just now, which plays from memory while the clip holds it all.
+StoredGops storedOf(const Clip &clip)
 {
-	return StoredGops(std::filesystem::path(), {}, {}, 0, {blocks.begin(), blocks.end()});
+	tapeloop::ReplayCapture capture;
+	capture.sources = {{"a", "Camera a", clip}};
+	return StoredGops(std::make_shared<const ReplayFiles>(), tapeloop::indexOf(capture).sources.front(), {}, 0,
+			  tapeloop::liveAudioOf(clip.audio()));
 }
 
 bool same(const AudioSlice &a, const AudioSlice &b)
@@ -176,7 +179,7 @@ TEST_CASE("the GOPs of a clip have the audio the ring held when it was cut", "[a
 			REQUIRE(cut.moment.clips.size() == 1);
 			const Clip &clip = cut.moment.clips.front().clip;
 			ClipGops gops(clip);
-			StoredGops stored = storedWith({clip.audio().begin(), clip.audio().end()});
+			StoredGops stored = storedOf(clip);
 			for (const auto &gop : clip.gops()) {
 				const Nanoseconds from = gop->startTime();
 				const Nanoseconds to = std::min(gop->endTime(), clip.endTime());
@@ -303,7 +306,7 @@ TEST_CASE("a source without audio says there is none", "[audio]")
 	const Camera camera(60);
 	Clip clip = camera.buffer.clip(kStart, camera.encoder.timeOf(59));
 	ClipGops silent(clip);
-	StoredGops stored = storedWith({});
+	StoredGops stored = storedOf(clip);
 	AudioRing ring;
 	record(ring, 0, 60);
 	clip.setAudio(allOf(ring));
@@ -314,62 +317,6 @@ TEST_CASE("a source without audio says there is none", "[audio]")
 		const AudioRead read = source->readAudio(kStart, kStart + 1s);
 		CHECK(read.slice.empty());
 		CHECK_FALSE(read.unavailable);
-	}
-}
-
-TEST_CASE("a replay has the audio still in memory as its blocks go one by one", "[audio]")
-{
-	AudioRing ring;
-	record(ring, 0, 100);
-	record(ring, 100, 30);
-	record(ring, 135, 90);
-	Blocks blocks = allOf(ring);
-	ring.clear();
-	REQUIRE(blocks.size() == 11);
-	// As one captured just now plays, before its files are set.
-	StoredGops stored(std::make_shared<const ReplayFiles>(), {}, {}, 0, {blocks.begin(), blocks.end()});
-
-	// From the oldest on, as the ring lets go of them, from the newest, and leaving holes.
-	const size_t step = GENERATE(size_t{1}, size_t{10}, size_t{4});
-	size_t next = step == 10 ? 10 : 0;
-	CAPTURE(step);
-
-	for (size_t gone = 0; gone <= blocks.size(); ++gone) {
-		CAPTURE(gone);
-		std::vector<HeldSamples> expected;
-		for (size_t b = 0; b < blocks.size(); ++b) {
-			for (size_t i = 0; blocks[b] && i < blocks[b]->packets().size(); ++i) {
-				const bool decodable = i > 0 || blocks[b]->firstIndex() == 0 || blocks[b - 1];
-				if (decodable && !blocks[b]->packets()[i].preroll) {
-					expected.push_back(*FakeAudioEncoder::heldSamples(blocks[b]->packetData(i)));
-				}
-			}
-		}
-		{
-			const AudioRead all = stored.readAudio(kStart, timeOf(225));
-			CHECK_FALSE(all.unavailable);
-			CHECK(heardIn(all.slice) == expected);
-		}
-		// Every packet is heard in one of the spans that start with it.
-		std::vector<HeldSamples> parts;
-		for (int64_t packet = 0; packet < 225; ++packet) {
-			const AudioRead part = stored.readAudio(timeOf(packet) + 1us, timeOf(packet) + 2us);
-			CHECK_FALSE(part.unavailable);
-			const std::vector<HeldSamples> heard = heardIn(part.slice);
-			parts.insert(parts.end(), heard.begin(), heard.end());
-		}
-		CHECK(parts == expected);
-
-		for (const auto &block : blocks) {
-			CHECK(block.use_count() == (block ? 1 : 0));
-		}
-		if (gone < blocks.size()) {
-			REQUIRE(blocks[next]);
-			blocks[next].reset();
-			next = (next + step) % blocks.size();
-		} else {
-			CHECK(expected.empty());
-		}
 	}
 }
 
@@ -386,7 +333,7 @@ TEST_CASE("audio that could not be read for lack of memory is read later", "[aud
 	const AudioSlice expected = sliceAudio(clip.audio(), kStart + 1s, kStart + 2s);
 	REQUIRE(expected.blocks.size() == 3);
 	ClipGops gops(clip);
-	StoredGops stored = storedWith({clip.audio().begin(), clip.audio().end()});
+	StoredGops stored = storedOf(clip);
 
 	for (GopSource *source : {static_cast<GopSource *>(&gops), static_cast<GopSource *>(&stored)}) {
 		size_t failures = 0;

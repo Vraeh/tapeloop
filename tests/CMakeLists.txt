@@ -102,6 +102,7 @@ target_sources(
     core/ReplayWriterAudioTests.cpp
     core/ReplayWriterTests.cpp
     core/SourceBufferTests.cpp
+    core/StoredAudioTests.cpp
     core/StoredReplays.hpp
     core/StoreStall.hpp
     core/SyntheticEncoder.hpp

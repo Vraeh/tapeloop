@@ -146,25 +146,28 @@ private:
 class StoredGops final : public GopSource {
 public:
 	// live holds the buffer's GOPs by index, and may be shorter than the source's GOPs.
-	// liveAudio holds the blocks of its audio in order, those of the clip it was captured in.
+	// liveAudio is that of the clip the source was captured in, all of it or none.
 	StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
-		   size_t cacheBytes = kDefaultGopCacheBytes,
-		   std::vector<std::weak_ptr<const AudioBlock>> liveAudio = {});
+		   size_t cacheBytes = kDefaultGopCacheBytes, std::vector<LiveAudioBlock> liveAudio = {});
 	// For a replay that may not be stored yet. The store holds the capture's GOPs until it
 	// has set the files, so each is in the buffer or in the files; should it run out of
 	// memory setting them, the library sets them at its next poll. A capture the store
 	// drops never gets its files, and plays only what the buffers still hold. source may
-	// be the capture's, which lists the GOPs the files list.
+	// be the capture's, which lists the GOPs the files list. The same goes for its audio, and
+	// without any liveAudio it was captured without.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes,
-		   std::vector<std::weak_ptr<const AudioBlock>> liveAudio = {});
+		   std::vector<LiveAudioBlock> liveAudio = {});
 
 	size_t gopCount() const noexcept override { return source_.gops.size(); }
 	size_t packetCount(size_t gop) const noexcept override { return source_.gops[gop].packetCount; }
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
 	GopRead read(size_t gop) noexcept override;
-	// Only what is still in memory: the audio of a block that is gone is as none.
+	// What ClipGops gives for the clip it was captured in, but for damage, which is silence
+	// until the next GOP. A part of the span is one GOP and the gap after it: it comes from the
+	// buffer while that holds all it needs, else from the GOP's chunk. Outside the clip there
+	// is none.
 	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override;
 	bool inMemory(size_t gop) const noexcept override;
 
@@ -173,13 +176,17 @@ public:
 private:
 	// Takes the files of the replay, if they are set by now.
 	void takeFiles();
+	// As readAudio, but throws std::bad_alloc.
+	AudioRead readParts(Nanoseconds from, Nanoseconds to);
+	// The audio of a span from the buffer. Empty unless that has every block it needs.
+	std::optional<AudioSlice> sliceLive(Nanoseconds from, Nanoseconds to) const;
 	const std::filesystem::path &manifest() const noexcept { return written_ ? written_->manifest : manifest_; }
 	const StoredSource &source() const noexcept { return stored_ ? *stored_ : source_; }
 
 	std::filesystem::path manifest_;
 	StoredSource source_;
 	std::vector<std::weak_ptr<const Gop>> live_;
-	std::vector<std::weak_ptr<const AudioBlock>> liveAudio_;
+	std::vector<LiveAudioBlock> liveAudio_;
 	GopReader reader_;
 	// Null once the files are taken, or when the manifest was known from the start.
 	std::shared_ptr<const ReplayFiles> files_;
@@ -191,6 +198,8 @@ private:
 	// next poll, which is when files that come late are set.
 	static constexpr int kMaxMissesWithoutFiles = 16;
 	int missesWithoutFiles_ = 0;
+	// The same for reads of audio, whose misses use up none of the GOPs'.
+	int audioMissesWithoutFiles_ = 0;
 };
 
 // The most that playing a source through StoredGops may keep in memory besides what the

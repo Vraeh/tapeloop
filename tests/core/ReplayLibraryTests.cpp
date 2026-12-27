@@ -4,6 +4,7 @@
 #include "core/ReplayLibrary.hpp"
 
 #include "AllocationCounter.hpp"
+#include "AudioRecording.hpp"
 #include "StoredReplays.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -29,6 +30,7 @@ using tapeloop::ReplayState;
 using tapeloop::test::captureOf;
 using tapeloop::test::Gops;
 using tapeloop::test::makeGops;
+using tapeloop::test::Recording;
 using tapeloop::test::sourceOf;
 
 namespace fs = std::filesystem;
@@ -736,6 +738,31 @@ TEST_CASE("ReplayLibrary points at the buffers' GOPs only while they live")
 	}
 }
 
+TEST_CASE("ReplayLibrary points at the audio of each source beside its GOPs", "[audio]")
+{
+	const Gops gops = makeGops(3);
+	Recording recording(gops.front()->startTime());
+	recording.recordUntil(gops.back()->endTime() + std::chrono::seconds{1});
+	ReplayCapture capture = captureAt(10, gops);
+	// A source without frames is not in the index, so it has none here either.
+	capture.sources.insert(capture.sources.begin(), {"empty", "Empty", Clip()});
+	capture.sources.push_back(recording.addedTo(sourceOf("loud", gops)));
+	const auto audio = capture.sources.back().clip.audio();
+	REQUIRE_FALSE(audio.empty());
+
+	ReplayLibrary library;
+	const uint64_t id = library.addCaptured(capture, "Liga");
+	const Replay *replay = library.find(id);
+	REQUIRE(replay->live.size() == 2);
+	REQUIRE(replay->liveAudio.size() == 2);
+	CHECK(replay->liveAudio[0].empty());
+	REQUIRE(replay->liveAudio[1].size() == audio.size());
+	for (size_t i = 0; i < audio.size(); ++i) {
+		CHECK(replay->liveAudio[1][i].block.lock() == audio[i]);
+		CHECK(replay->liveAudio[1][i].neededBy(gops.front()->startTime(), gops.back()->endTime()));
+	}
+}
+
 TEST_CASE("ReplayLibrary forgets the frames of a replay the buffers no longer hold")
 {
 	ReplayLibrary library;
@@ -760,6 +787,7 @@ TEST_CASE("ReplayLibrary forgets the frames of a replay the buffers no longer ho
 	CHECK(library.releaseExpired() == 2);
 	CHECK(library.find(stored)->index == nullptr);
 	CHECK(library.find(stored)->live.empty());
+	CHECK(library.find(stored)->liveAudio.empty());
 	CHECK(library.find(stored)->files == nullptr);
 	CHECK(library.find(stored)->state == ReplayState::Stored);
 	CHECK(library.find(stored)->sources.size() == 1);
