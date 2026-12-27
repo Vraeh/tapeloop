@@ -3,8 +3,8 @@
 Tapeloop stores replays in two kinds of files: segments (`.tpls`), which hold the
 encoded video of one source and the audio that goes with it, and manifests (`.tplp`),
 which describe one replay and point into the segments. An exported replay is a
-self-contained `.tplp` that holds its own video. This page describes these files as the
-code in this repository reads and writes them.
+self-contained `.tplp` that holds its own video and audio. This page describes these
+files as the code in this repository reads and writes them.
 
 Tapeloop is not released. The format can change before the first stable release, and
 nothing here promises that a later version reads files written by this one. Every file
@@ -432,19 +432,22 @@ of each of its runs in order, with nothing between them.
 | 60 | 4 | CRC-32C of bytes 0 to 59 |
 
 A reader finds the index from the footer, so it reads the head, the index and the
-footer, and never the GOP chunks between them in a self-contained replay.
+footer, and never the chunks between them in a self-contained replay.
 
 ## Self-contained replays
 
 An exported replay has the manifest's layout with bit 0 of the header flags clear, and
-its own GOP chunks between the tag slots and the index:
+its own chunks between the tag slots and the index:
 
 | Offset | Part |
 |---|---|
 | 0 | Header and both tag slots, as in a manifest |
-| 12288 | For each source in order, its GOP chunks in order, with a RUN chunk before each GOP whose run differs from that of the GOP before it in the source |
+| 12288 | For each source in order, its GOP chunks in order, each followed by its AUD chunk if it has audio, with a RUN chunk before each GOP whose run differs from that of the GOP before it in the source |
 | index offset | Index chunk |
 | file size - 64 | Footer |
+
+The payload of each AUD chunk is that of the segment it came from, whole, even if it goes
+on after the clip ends. Audio that is damaged there is left out, so its GOP has none.
 
 Every GOP entry has segment `0xFFFFFFFF` and an offset into the file itself. The
 export gives the copy a new replay id and the tags of the replay it came from, both

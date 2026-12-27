@@ -24,7 +24,8 @@ namespace tapeloop {
 // segments `data/<source key>-<sequence>.tpls` of GOP chunks, each followed by one with its
 // audio if it has any, and per replay a small manifest `<name>.tplp` that lists the GOPs it
 // uses with their frame times, and its tags. An exported replay is self-contained: one
-// `.tplp` with the manifest's layout and its GOP chunks between the tag slots and the index.
+// `.tplp` with the manifest's layout, and between the tag slots and the index its GOP chunks,
+// each followed by that of its audio as in a segment.
 // Everything is little-endian, chunks start at multiples of kReplayAlignment, and every chunk
 // header and payload carries a CRC-32C. These functions only encode and decode bytes;
 // ReplayWriter and GopReader read and write the files.
@@ -203,10 +204,10 @@ bool selfContained(const ReplayIndex &index) noexcept;
 // in its own file.
 std::vector<uint8_t> encodeManifestHead(const ReplayIndex &index, std::span<const std::string> tags);
 // The index chunk and the footer, for a file whose index starts at indexOffset: right
-// after the head in a manifest, after the GOP chunks in a self-contained replay.
+// after the head in a manifest, after the chunks in a self-contained replay.
 std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t indexOffset);
 // A whole manifest. Throws std::invalid_argument for a self-contained replay, which needs
-// its GOP chunks between the head and the tail.
+// its chunks between the head and the tail.
 std::vector<uint8_t> encodeManifest(const ReplayIndex &index, std::span<const std::string> tags);
 
 // Where the index chunk of a file of this size lies, from the file's last

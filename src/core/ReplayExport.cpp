@@ -344,7 +344,7 @@ ExportResult ReplayExporter::execute(const Job &job) noexcept
 		}
 		// Every GOP is read once, so the reader keeps only the last, and nothing once the
 		// export is done.
-		GopReader reader(0);
+		GopReader reader(0, 0);
 		result.files = job.request.format == ExportFormat::Mp4 ? exportMp4(job.request, *index, reader)
 								       : exportReplay(job.request, *index, reader);
 	} catch (const std::exception &e) {
@@ -474,9 +474,16 @@ std::vector<std::filesystem::path> ReplayExporter::exportReplay(const ExportRequ
 				run = stored.run;
 			}
 			const ChunkPlace place = appendGopChunk(chunks, 0, *gop);
+			const ChunkPlace audio = copyAudio(chunks, request, index, reader, s, g, gopKeyOf(*gop));
 			file.writeAt(offset, chunks);
-			stored = {kOwnFile,   stored.packetCount, offset + place.offset,
-				  place.size, place.headerCrc,    stored.run};
+			stored = {kOwnFile,
+				  stored.packetCount,
+				  offset + place.offset,
+				  place.size,
+				  place.headerCrc,
+				  stored.run,
+				  static_cast<uint32_t>(audio.size),
+				  audio.headerCrc};
 			offset += chunks.size();
 			countDone(gop->packets().size());
 		}
@@ -504,6 +511,22 @@ std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request,
 					 utf8FromPath(request.manifest.parent_path()));
 	}
 	return read;
+}
+
+ChunkPlace ReplayExporter::copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request,
+				     const ReplayIndex &index, GopReader &reader, size_t source, size_t gop,
+				     const GopKey &key)
+{
+	const StoredAudio read = reader.readAudio(request.manifest, index.sources[source], gop);
+	if (read.failure == GopFailure::Unavailable) {
+		throw std::runtime_error("cannot read the audio of " + index.sources[source].name + " from " +
+					 utf8FromPath(request.manifest.parent_path()));
+	}
+	if (!read.blocks) {
+		return {};
+	}
+	// All of it, which can go on after the clip ends.
+	return appendAudioChunk(chunks, 0, key, sliceAudio(*read.blocks, key.firstTime, Nanoseconds::max()));
 }
 
 void ReplayExporter::setProgress(const ExportProgress &progress)
