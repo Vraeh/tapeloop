@@ -1,7 +1,7 @@
 # The FFmpeg Tapeloop decodes and exports with, linked statically: built once by
 # BuildFFmpeg.cmake into .deps at the top of the repository, in a directory keyed on that
-# script's hash and the compiler, so a new version, configure line or compiler builds
-# again and anything else reuses it.
+# script's hash and the compiler with its arguments, so a new version, configure line or
+# compiler builds again and anything else reuses it.
 # tapeloop_add_ffmpeg() defines the imported targets FFmpeg::avformat, FFmpeg::avcodec and
 # FFmpeg::avutil, and the global property TAPELOOP_FFMPEG_NOTICES: the notice and license
 # files a package that links them carries.
@@ -53,19 +53,28 @@ function(tapeloop_add_ffmpeg)
     endif()
   endif()
   # Elsewhere FFmpeg is built with the project's own compiler, which its ID and version
-  # name in the key: the same compiler under another name (cc, gcc) shares the build.
+  # name in the key: the same compiler under another name (cc, gcc) shares the build. The
+  # arguments given with it (CC="gcc -m32") are in the key too, as they change the objects;
+  # the C++ compiler's are not, as this FFmpeg compiles no C++. CMake puts a space before
+  # the arguments when they come from CC and none when the compiler is given as a list.
   set(compilers)
+  set(c_arguments)
   if(NOT CMAKE_HOST_WIN32)
-    list(APPEND compilers "-DC_COMPILER=${CMAKE_C_COMPILER}${CMAKE_C_COMPILER_ARG1}")
+    string(STRIP "${CMAKE_C_COMPILER_ARG1}" c_arguments)
+    string(STRIP "${CMAKE_C_COMPILER} ${c_arguments}" c_compiler)
+    list(APPEND compilers "-DC_COMPILER=${c_compiler}")
     if(CMAKE_CXX_COMPILER)
-      list(APPEND compilers "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}${CMAKE_CXX_COMPILER_ARG1}")
+      string(STRIP "${CMAKE_CXX_COMPILER_ARG1}" cxx_arguments)
+      string(STRIP "${CMAKE_CXX_COMPILER} ${cxx_arguments}" cxx_compiler)
+      list(APPEND compilers "-DCXX_COMPILER=${cxx_compiler}")
     endif()
     if(CMAKE_AR)
       list(APPEND compilers "-DARCHIVER=${CMAKE_AR}")
     endif()
   endif()
   file(SHA256 "${script}" script_hash)
-  string(SHA256 key "${script_hash};${toolchain};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
+  string(STRIP "${CMAKE_C_COMPILER_VERSION} ${c_arguments}" c_version)
+  string(SHA256 key "${script_hash};${toolchain};${CMAKE_C_COMPILER_ID};${c_version}")
   string(SUBSTRING "${key}" 0 16 key)
   cmake_path(ABSOLUTE_PATH _tapeloop_ffmpeg_dir NORMALIZE OUTPUT_VARIABLE repository)
   cmake_path(GET repository PARENT_PATH repository)
