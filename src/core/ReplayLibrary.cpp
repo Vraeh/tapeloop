@@ -51,7 +51,7 @@ template<typename Counts> void dropCount(Counts &counts, const typename Counts::
 }
 
 // Whether one found intact with its id is a replay the library has already. Not for a
-// damaged one: found intact, it can be played, so it is listed.
+// damaged one: found intact, it can be played.
 bool knownById(const Replay &replay) noexcept
 {
 	return replay.state != ReplayState::Damaged;
@@ -274,7 +274,8 @@ uint64_t ReplayLibrary::addFound(const FoundReplay &found, LeftOutTags &leftOut)
 	std::vector<std::string> sorted = added;
 	makeRoom(tags_, added.size());
 	makeRoom(tagIndex_, added.size());
-	const uint64_t id = add(std::move(replay));
+	Replay *const mended = found.intact ? damagedAt(found.manifest) : nullptr;
+	const uint64_t id = mended ? mend(*mended, std::move(replay)) : add(std::move(replay));
 	for (std::string &name : sorted) {
 		tags_.insert(std::lower_bound(tags_.begin(), tags_.end(), name), std::move(name));
 	}
@@ -593,6 +594,29 @@ uint64_t ReplayLibrary::add(Replay replay)
 	addCounts(uuids_, uuid);
 	addCounts(manifests_, manifest);
 	++nextId_;
+	return id;
+}
+
+Replay *ReplayLibrary::damagedAt(const std::filesystem::path &manifest) noexcept
+{
+	if (!manifests_.contains(manifest)) {
+		return nullptr;
+	}
+	const auto at = std::ranges::find_if(replays_, [&](const auto &entry) {
+		return entry.second.state == ReplayState::Damaged && entry.second.manifest == manifest;
+	});
+	return at != replays_.end() ? &at->second : nullptr;
+}
+
+uint64_t ReplayLibrary::mend(Replay &damaged, Replay found)
+{
+	const uint64_t id = damaged.id;
+	found.id = id;
+	// What can throw comes before the replay changes.
+	KeyCounts<ReplayId> uuid;
+	uuid.emplace(found.uuid, 1);
+	damaged = std::move(found);
+	addCounts(uuids_, uuid);
 	return id;
 }
 

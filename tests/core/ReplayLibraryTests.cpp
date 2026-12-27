@@ -857,9 +857,85 @@ TEST_CASE("ReplayLibrary damages a replay that misses a segment once it can no l
 	CHECK(library.addFound(damaged("10.tplp")) == 0);
 	FoundReplay back = foundAt(10);
 	back.id = capture.id;
-	CHECK(library.addFound(back) != 0);
+	CHECK(library.addFound(back) == id);
 	CHECK(library.addFound(back) == 0);
+	CHECK(library.size() == 2);
+	CHECK(library.find(id)->state == ReplayState::Stored);
+	CHECK(library.pick(id));
+	// Deleted again, that is found again.
+	CHECK(library.missesSegment(id));
+	CHECK(library.damageMissing(0) == 1);
+	CHECK(library.addFound(back) == id);
 	REQUIRE(library.remove(id));
+	CHECK(library.addFound(back) != 0);
+}
+
+TEST_CASE("ReplayLibrary lists a replay once when a scan finds its files back")
+{
+	ReplayLibrary library;
+	const uint64_t before = library.addFound(damaged("other.tplp"));
+	const uint64_t broken = library.addFound(damaged("10.tplp"));
+	const uint64_t playing = library.addFound(foundAt(5, {"saves"}));
+	REQUIRE(library.pick(playing));
+
+	FoundReplay back = foundAt(10, {"goals", "Saves"});
+	back.segments = {"wide-000001.tpls"};
+	CHECK(library.addFound(back) == broken);
+	CHECK(library.size() == 3);
+	const Replay *replay = library.find(broken);
+	REQUIRE(replay);
+	CHECK(replay->id == broken);
+	CHECK(replay->state == ReplayState::Stored);
+	CHECK(replay->uuid == back.id);
+	CHECK(replay->capturedAt == wallClock(10));
+	CHECK(replay->sources.size() == 2);
+	CHECK(replay->segments == back.segments);
+	CHECK(replay->tags == std::vector<std::string>{"goals", "saves"});
+	CHECK(library.tags().size() == 2);
+	CHECK(library.list("goals") == std::vector<uint64_t>{broken});
+	CHECK(library.current() == playing);
+	CHECK(library.find(before)->state == ReplayState::Damaged);
+
+	// Known by its id and by its file, until it is removed.
+	FoundReplay moved = back;
+	moved.manifest = fs::path("Copa") / "moved.tplp";
+	CHECK(library.addFound(moved) == 0);
+	CHECK(library.addFound(damaged("10.tplp")) == 0);
+	REQUIRE(library.remove(broken));
+	const uint64_t again = library.addFound(damaged("10.tplp"));
+	CHECK(again != 0);
+	CHECK(again != broken);
+	CHECK(library.addFound(moved) != 0);
+}
+
+TEST_CASE("ReplayLibrary keeps a damaged replay when its files are back and taking it in fails")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocation failures cannot be injected in this configuration");
+	}
+	const FoundReplay back = foundAt(10, {"goals", "fouls"});
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		REQUIRE(skip < 60);
+		ReplayLibrary library;
+		const uint64_t broken = library.addFound(damaged("10.tplp"));
+		uint64_t added = 0;
+		{
+			tapeloop::test::AllocationFailure failure(skip);
+			try {
+				added = library.addFound(back);
+			} catch (const std::bad_alloc &) {
+			}
+		}
+		if (added != 0) {
+			CHECK(added == broken);
+			break;
+		}
+		CHECK(library.find(broken)->state == ReplayState::Damaged);
+		CHECK(library.tags().empty());
+		// Its id is not taken for one the library has.
+		CHECK(library.addFound(back) == broken);
+	}
 }
 
 TEST_CASE("ReplayLibrary gives the segments of the stored replays of a folder")
@@ -948,7 +1024,7 @@ TEST_CASE("ReplayLibrary knows a replay by its id or its file until it lets go o
 	CHECK(library.addFound(broken) != 0);
 	CHECK(library.addFound(intact) == 0);
 	CHECK(library.addFound(broken) == 0);
-	CHECK(library.size() == 3);
+	CHECK(library.size() == 2);
 }
 
 TEST_CASE("ReplayLibrary knows a captured replay when a scan finds it")
@@ -995,22 +1071,23 @@ TEST_CASE("ReplayLibrary knows a captured replay when a scan finds it")
 TEST_CASE("ReplayLibrary knows a file two replays share until both are gone")
 {
 	ReplayLibrary library;
-	const FoundReplay intact = foundAt(10);
-	// Its footage was missing in the first scan and is back in the next one.
-	FoundReplay broken = intact;
-	broken.intact = false;
-	const uint64_t first = library.addFound(broken);
-	const uint64_t second = library.addFound(intact);
+	const FoundReplay found = foundAt(10);
+	// Another replay in the file since the first scan.
+	FoundReplay replaced = foundAt(20);
+	replaced.manifest = found.manifest;
+	const FoundReplay broken = damaged("10.tplp");
+	const uint64_t first = library.addFound(found);
+	const uint64_t second = library.addFound(replaced);
 	REQUIRE(first != 0);
 	REQUIRE(second != 0);
-	SECTION("The damaged one first")
+	CHECK(library.size() == 2);
+	SECTION("The first one first")
 	{
 		REQUIRE(library.remove(first));
 		CHECK(library.addFound(broken) == 0);
-		CHECK(library.addFound(intact) == 0);
 		REQUIRE(library.remove(second));
 	}
-	SECTION("The intact one first")
+	SECTION("The second one first")
 	{
 		REQUIRE(library.remove(second));
 		CHECK(library.addFound(broken) == 0);

@@ -94,7 +94,8 @@ public:
 	uint64_t addCaptured(const ReplayCapture &capture, std::string broadcast);
 	// A replay a scan found, stored or damaged as the scan says, with its tags joining the
 	// tag list. Zero when the library has it already, as when a scan comes upon a replay
-	// captured since OBS started. Nothing changes when it throws. Its tags that are not
+	// captured since OBS started. One found intact in the file of a damaged replay takes the
+	// place of that one, with its id. Nothing changes when it throws. Its tags that are not
 	// valid go to fileOnlyTags, as do, in the file's order, those past kMaxTagsPerReplay
 	// on it or kMaxTags in the library; the second form adds how many were past a limit,
 	// that of a tag's length included, to leftOut.
@@ -173,6 +174,10 @@ private:
 	template<typename Key> using KeyCounts = std::map<Key, size_t, KeyLess>;
 
 	uint64_t add(Replay replay);
+	// Null when there is none.
+	Replay *damagedAt(const std::filesystem::path &manifest) noexcept;
+	// Has what a scan found intact take the place of a damaged replay. Returns its id.
+	uint64_t mend(Replay &damaged, Replay found);
 	// Where name is, or would go, in names ordered ignoring ASCII case.
 	size_t indexIgnoringCase(const std::vector<std::string> &names, std::string_view name) const noexcept;
 	// The library's spelling of a valid name, or null when it has no such tag.

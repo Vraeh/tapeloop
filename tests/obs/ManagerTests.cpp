@@ -2813,6 +2813,32 @@ TEST_CASE_METHOD(ObsFixture, "picking a replay finds the ones of its broadcast w
 	CHECK(manager.library().current() == saved.id("three"));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay is listed once when its deleted footage is back and read again",
+		 "[obs][manager][replay][deleted]")
+{
+	SavedReplays saved;
+	CaptureManager &manager = saved.manager;
+	const uint64_t one = saved.id("one");
+	const uint64_t two = saved.id("two");
+	const fs::path footage = saved.data / "a-000001.tpls";
+	const fs::path away = saved.host.dir.path() / "a-000001.tpls";
+	fs::rename(footage, away);
+	saved.pick("three");
+	REQUIRE(saved.state("one") == ReplayState::Damaged);
+	REQUIRE(saved.state("two") == ReplayState::Damaged);
+
+	fs::rename(away, footage);
+	manager.loadLibrary();
+	saved.settle();
+	CHECK(manager.library().size() == 3);
+	CHECK(manager.library().find(one)->state == ReplayState::Stored);
+	CHECK(manager.library().find(two)->state == ReplayState::Stored);
+	CHECK(manager.library().current() == saved.id("three"));
+	saved.pick("one");
+	CHECK(saved.state("one") == ReplayState::Stored);
+	CHECK(saved.told.lines == 1);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a deleted manifest or a drive that is gone damages no replay",
 		 "[obs][manager][replay][deleted]")
 {
