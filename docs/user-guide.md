@@ -270,7 +270,7 @@ list") goes over the program: your scenes are not touched. It goes out on an out
 channel, 32 unless you change "Replay channel" in the advanced settings. It draws above
 the program and above the lower channels, where the frontend keeps its audio devices and
 the Downstream Keyer plugin puts its sources by default. A source on a higher channel,
-such as a keyer moved above the replay's, draws over the
+such as a keyer you have moved above the channel of the replay, draws over the
 replay. What you stream and record shows it. The replay is scaled to the canvas and
 keeps its shape: a source whose shape is not the canvas's, such as a 4:3 webcam on a
 16:9 canvas, leaves the program visible at its sides or above and below. The same goes
@@ -352,8 +352,9 @@ open.
 - "Add..." lists the sources that have a picture and the scenes of the scene collection.
   Groups are not in the list: put the group in a scene and add the scene. Nor are the
   Tapeloop Replay View and the scene you chose for replays (see below). The new overlay
-  goes on top, in the center, at the size of its source or smaller to fit the canvas.
-  There can be up to 32 overlays.
+  goes on top, in the center, at the size of its source or smaller to fit the canvas. A
+  source with no size yet, such as a page still loading, gets a quarter of the canvas's
+  width and height. There can be up to 32 overlays.
 - The list has the topmost overlay first. "Move up" and "Move down" change the order.
   The box of each row shows or hides that overlay.
 - "Remove" takes an overlay off the list. The source stays in OBS.
@@ -376,20 +377,24 @@ what is on air.
 - Escape undoes the drag you are making. With no drag, it closes the window as "Cancel"
   does.
 
-A hidden overlay is not in the preview: select it in the list.
+A hidden overlay is not in the preview: select it in the list. Where overlays lie over
+each other, a click takes the top one. To move one below it, select it in the list and
+use the arrow keys or the fields, or hide the top one for a moment.
 
-"Preset" places the selected overlay for you:
+What you place is the box of the overlay. The picture fits inside it in its proportions,
+unless you change "Fit" in the advanced settings.
+
+"Preset" places the box for you:
 
 | Preset | What it does |
 |---|---|
 | Top left corner, Top right corner, Bottom left corner, Bottom right corner | Moves it to that corner, inside the 5% margin, at the size it has. |
-| Lower third | Makes it as wide as the canvas between the margins and a third of its height, at the bottom margin. |
+| Lower third | Makes it as wide as the canvas between the margins and a third of the canvas's height, at the bottom margin. |
 | Full screen | Makes it cover the canvas. |
 
-It reads "Custom" when the overlay is in none of these places. "X" and "Y" are the top
-left corner of the overlay and "Width" and "Height" its size, all in pixels of the
-canvas. "Opacity" goes from 0% to 100%. If the canvas changes size, the overlays change
-with it.
+It reads "Custom" once you place the box yourself. "X" and "Y" are the top left corner
+of the box and "Width" and "Height" its size, all in pixels of the canvas. "Opacity"
+goes from 0% to 100%. If the canvas changes size, the overlays change with it.
 
 "Apply" saves what you changed and leaves the window open, "OK" saves it and closes, and
 "Cancel" closes without what you had not applied. If you switch to another scene
@@ -418,7 +423,8 @@ With "Advanced settings" ticked in the dock, the window also has these:
 - Deleting a source from your scenes does not take it off the replays: its overlay still
   shows while OBS is open. Remove it in "Overlays..." too. After a restart, or a change
   of scene collection, the overlay is left out and reads "(not found)" in the list.
-- An overlay whose scene you delete is left out at once, and is back if you undo that.
+- When the overlay is a scene, deleting that scene leaves it out at once, and undoing
+  the deletion brings it back.
 - Overlays are saved with the scene collection.
 
 ## A scene of your own for replays
@@ -428,8 +434,9 @@ goes on air for replays instead of the replay with its overlays.
 
 1. In OBS, create a scene and add the source "Tapeloop Replay View" to it. The replay
    shows there. It has the size of the canvas, and you can move, resize and crop it like
-   any other source.
-2. Add to the scene whatever else has to show with the replay.
+   any other source. The dock lists it too: leave it unticked there.
+2. Add to the scene whatever else has to show with the replay, and a background that
+   covers the canvas. Where the scene is empty, the program shows.
 3. In the dock, tick "Advanced settings", open "Overlays..." and choose the scene in
    "Replay scene (advanced)". Click "OK".
 4. Put a replay on air to check it.
@@ -439,8 +446,8 @@ intro, the outro and the transitions stay the same. The overlays of the list do 
 show, but they are kept, and "None: the overlays above" goes back to them. The scene
 goes on being used when you untick "Advanced settings"; the "Overlays..." window then
 says so. What you change in the scene in OBS shows at once, on air too. Choosing another
-scene while a replay is on air counts from the next one. The sources of the scene are
-heard with the program audio, which has not been tried yet.
+scene while a replay is on air counts once that replay is back to live. The sources of
+the scene are heard with the program audio, which has not been tried yet.
 
 The view shows the replay only while it is on air, from its first source until it is
 back to live. It is empty the rest of the time, during the intro and the outro too, so
@@ -450,7 +457,8 @@ you will not see the replay in it while you set up the scene.
   says "The replay scene is missing, so replays go on air with the overlays instead:
   %1". It is used again once it is back.
 - If the scene holds no Tapeloop Replay View, it goes on air without the replay. Only
-  the "Overlays..." window warns you, so look at it after choosing the scene.
+  the "Overlays..." window warns you, with "Advanced settings" ticked, so look at it
+  after choosing the scene.
 
 The choice of the scene is saved with the scene collection.
 

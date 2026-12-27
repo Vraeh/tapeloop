@@ -43,8 +43,8 @@ one version to the next.
 - Overlays: sources and scenes of yours drawn over the replay while it is on air, placed
   in a preview, with an opacity for each. A whole scene of yours can go on air for
   replays instead, with the replay where you put it.
-- Stats of each buffer in the advanced settings: the memory it holds and the frames its
-  encoder skipped.
+- Stats of each buffer in the advanced settings: the memory it holds and the frames
+  skipped because its encoder did not keep up.
 - Export: each source of a replay to MP4 without encoding it again, in one file, or
   in several where its codec or picture size changed during the replay, or the whole
   replay to a single `.tplp` file. Placed in a folder inside another computer's

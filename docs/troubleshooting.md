@@ -456,10 +456,11 @@ Dock messages:
   deleted, or the scene collection no longer has it. Undo the deletion, or pick another
   scene there, with the advanced settings on.
 
-The replay scene can also be there and not show the replay. "Overlays..." then says "The
-scene %1 holds no Tapeloop Replay View, so the replay does not show in it.", and neither
-the dock nor the log does. Add a Tapeloop Replay View to the scene. The view is empty
-while no replay is on air; see "A scene of your own for replays" in the
+The replay scene can also be there and not show the replay, and neither the dock nor the
+log says so. With "Advanced settings" ticked, "Overlays..." says "The scene %1 holds no
+Tapeloop Replay View, so the replay does not show in it.": add one to the scene. Nothing
+warns you when the view is in the scene but hidden. The view is empty while no replay is
+on air; see "A scene of your own for replays" in the
 [user guide](user-guide.md#a-scene-of-your-own-for-replays).
 
 Log lines:
@@ -469,8 +470,8 @@ Log lines:
 - `[tapeloop] The scene on air was removed, so the replay is off air`: you deleted the
   scene chosen as the replay scene while a replay was on air in it.
 - `[tapeloop] The overlay '%s' is not in this scene collection, so it is left out`: its
-  source was deleted before OBS last started or the scene collection changed, or its
-  scene was deleted. "Overlays..." lists it as "%1 (not found)": remove it there. It can
+  source was deleted before OBS last started or the scene collection changed, or it is a
+  scene you deleted. "Overlays..." lists it as "%1 (not found)": remove it there. It can
   also be a source whose plugin did not load. Then keep the overlay, which shows again
   once the plugin loads.
 - `[tapeloop] Found the overlay '%s' again by its name` and `[tapeloop] Found the replay
