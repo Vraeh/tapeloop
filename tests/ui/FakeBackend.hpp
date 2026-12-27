@@ -61,7 +61,8 @@ public:
 	std::string outroMissing;
 	std::string introUnplayable;
 	std::string outroUnplayable;
-	std::vector<std::string> mutedNames;
+	std::vector<tapeloop::ui::DockMutedSource> muted;
+	std::vector<std::pair<std::string, bool>> leaveMutedCalls;
 	std::vector<std::string> logged;
 
 	std::vector<tapeloop::ui::DockSource> sources() const override
@@ -216,7 +217,16 @@ public:
 	std::string missingOutro() const override { return outroMissing; }
 	std::string unplayableIntro() const override { return introUnplayable; }
 	std::string unplayableOutro() const override { return outroUnplayable; }
-	std::vector<std::string> mutedForReplay() const override { return mutedNames; }
+	std::vector<tapeloop::ui::DockMutedSource> mutedForReplay() const override { return muted; }
+	void leaveMuted(const std::string &uuid, bool leave) override
+	{
+		leaveMutedCalls.emplace_back(uuid, leave);
+		for (auto &source : muted) {
+			if (source.uuid == uuid) {
+				source.leftMuted = leave;
+			}
+		}
+	}
 	void pickReplay(uint64_t id) override
 	{
 		++picks;

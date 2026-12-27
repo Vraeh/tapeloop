@@ -185,9 +185,9 @@ on air, to `channel_change`, which each canvas but the main one has among signal
 own, to `canvas_create`, to `source_activate` and to the `transition_start` of the
 program's transition. Its handlers note at most the change of a mute, and queue a task to
 the UI thread by way of the thread on which libobs destroys sources. The dock asks it, on
-the UI thread, for the names of what it holds muted. It reads them through weak
-references, since a lookup by UUID or by name would wait for a lock that libobs holds
-while it calls back whoever goes through its sources.
+the UI thread, for what it holds muted. It reads the names through weak references,
+since a lookup by UUID or by name would wait for a lock that libobs holds while it calls
+back whoever goes through its sources.
 
 The plugin runs no code on libobs's audio thread: the capture views mix no audio and
 the plugin registers no audio processing.
@@ -447,12 +447,17 @@ there, and when it is asked to leave a source muted or to give it back after all
 a crash does not undo what they did. The sources of that list still muted at the load are
 opened, also when somebody muted them on purpose in a run without the plugin.
 
-While the muter holds any source muted, the dock names the first ones and says how many
-more there are. It asks again every second, as it does for the rest of what it shows. A
-source that the user opened or muted meanwhile is not among them. A private copy, as
-studio mode puts on the program, goes by the present name of its source, which the muter
-looks up by name and type when it first meets the copy. If the source was renamed before
-that, the copy goes by the name it was made with.
+While the muter holds any source muted, the dock lists them all, each with a "Leave muted"
+button that asks the muter for that, or takes it back. The list shows a few, fewer in a
+low dock, and scrolls to the rest. The dock asks for them again every second, as it does
+for the rest of what it shows, and tells them apart by UUID, since two can show the same
+name. A source that the user opened or muted meanwhile is not among them, and nothing
+comes of a press for one that is not held any more.
+
+A private copy, as studio mode puts on the program, is not listed apart from its source,
+which the muter looks up by name and type when it first meets the copy. If the source was
+renamed before that and the muter had not met it under the old name, the copy has an entry
+of its own, with the name it was made with.
 
 What the sequence answers, all on the UI thread:
 

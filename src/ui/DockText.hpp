@@ -37,8 +37,4 @@ QString shownSourceName(const std::string &name, const TextLookup &text);
 inline constexpr int kLongestWord = 20;
 QString breakLongWords(const QString &text);
 
-// text, or its first characters up to length and an ellipsis when it has more, for a line
-// that names several and is to stay short.
-QString shortened(const QString &text, int length);
-
 } // namespace tapeloop::ui

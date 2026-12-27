@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QCheckBox>
@@ -34,6 +35,7 @@
 #include <QListWidget>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
@@ -71,6 +73,7 @@ using tapeloop::SourceSettings;
 using tapeloop::test::FakeBackend;
 using tapeloop::test::localeText;
 using tapeloop::ui::AirSettingsDialog;
+using tapeloop::ui::DockMutedSource;
 using tapeloop::ui::DockSource;
 using tapeloop::ui::PlayerControl;
 using tapeloop::ui::SourceState;
@@ -123,6 +126,7 @@ public:
 	bool replaysFail = false;
 	bool runningFails = false;
 	bool mutedFails = false;
+	bool markFails = false;
 	bool logFails = false;
 
 	std::vector<DockSource> sources() const override
@@ -155,10 +159,15 @@ public:
 		failIf(runningFails);
 		return FakeBackend::running();
 	}
-	std::vector<std::string> mutedForReplay() const override
+	std::vector<DockMutedSource> mutedForReplay() const override
 	{
 		failIf(mutedFails);
 		return FakeBackend::mutedForReplay();
+	}
+	void leaveMuted(const std::string &uuid, bool leave) override
+	{
+		failIf(markFails);
+		FakeBackend::leaveMuted(uuid, leave);
 	}
 	void log(const std::string &message) override
 	{
@@ -181,6 +190,34 @@ template<typename Widget> Widget *child(const QWidget &parent, const char *name)
 	REQUIRE(widget);
 	return widget;
 }
+
+// The rows of the sources that a replay keeps muted, from top to bottom.
+std::vector<const QWidget *> mutedRows(const QWidget &dock)
+{
+	const QLayout *list = child<QScrollArea>(dock, "mutedSources")->widget()->layout();
+	std::vector<const QWidget *> rows;
+	for (int i = 0; i < list->count(); ++i) {
+		rows.push_back(list->itemAt(i)->widget());
+	}
+	return rows;
+}
+
+// What each of them shows, without the places where a long name may break.
+QStringList mutedNames(const QWidget &dock)
+{
+	QStringList names;
+	for (const QWidget *row : mutedRows(dock)) {
+		names << child<QLabel>(*row, "mutedName")->text().remove(QChar(0x200B));
+	}
+	return names;
+}
+
+QPushButton *leaveMutedButton(const QWidget &dock, size_t row)
+{
+	return child<QPushButton>(*mutedRows(dock).at(row), "leaveMuted");
+}
+
+using Marks = std::vector<std::pair<std::string, bool>>;
 
 } // namespace
 
@@ -2298,6 +2335,8 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 	QWidget mainWindow;
 	TapeloopDock dock(backend, localeText(), &mainWindow);
 	dock.show();
+	backend.muted = {{"uuid-mic", "Mic/Aux"}};
+	dock.refresh();
 	// Only Qt's own parts, such as the table's corner button, a spin box's line edit or the
 	// list a combo box opens, may go without a name.
 	const auto partOfQt = [](const QWidget *widget) {
@@ -2327,7 +2366,7 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 				   "bufferMemory",     "decodedCache",   "airSettings",   "startStop",
 				   "captureReplay",    "tagFilter",      "deleteTag",     "replays",
 				   "tagName",          "addTag",         "removeTag",     "exportMp4",
-				   "exportReplay",     "showPlayer"});
+				   "exportReplay",     "showPlayer",     "leaveMuted"});
 
 	for (const QWidget *control : dock.findChildren<QWidget *>()) {
 		if (!partOfQt(control) &&
@@ -2392,9 +2431,7 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	backend.playerState = {true, true, false, 1000, 1s, 4s};
 	dock.refresh();
 	child<QComboBox>(dock, "playerPlace")->setCurrentIndex(1);
-	backend.mutedNames = {"Desktop"};
-	dock.refresh();
-	backend.mutedNames = {"Camera", "Desktop", "Guest", "Microphone", "Music"};
+	backend.muted = {{"uuid-desktop", "Desktop"}, {"uuid-mic", "", true}};
 	dock.refresh();
 	CHECK(missing.empty());
 
@@ -3327,36 +3364,29 @@ TEST_CASE("the dock says which intro or outro replays go on air without")
 	CHECK(status->text().isEmpty());
 }
 
-TEST_CASE("the dock says what is muted while a replay plays its sound")
+TEST_CASE("the dock lists what a replay keeps muted while it plays its sound")
 {
 	FakeBackend backend;
 	addSources(backend);
 	TapeloopDock dock(backend, localeText());
 	dock.show();
-	auto *muted = child<QLabel>(dock, "mutedForReplay");
+	const auto *muted = child<QWidget>(dock, "mutedForReplay");
 	CHECK_FALSE(muted->isVisible());
 
-	backend.mutedNames = {"Mic/Aux"};
+	backend.muted = {{"uuid-mic", "Mic/Aux"}};
 	dock.refresh();
 	CHECK(muted->isVisible());
-	CHECK(muted->text() == "Muted while the replay plays its sound: Mic/Aux");
+	CHECK(child<QLabel>(*muted, "mutedHeading")->text() == "Muted while the replay plays its sound:");
+	CHECK(mutedNames(dock) == QStringList{"Mic/Aux"});
+	CHECK(leaveMutedButton(dock, 0)->isVisible());
 
-	backend.mutedNames = {"Camera", "Desktop Audio", "Mic/Aux"};
+	// In the order of the backend, wherever a source comes in, moves or goes.
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}, {"uuid-music", "Music"}};
 	dock.refresh();
-	CHECK(muted->text() == "Muted while the replay plays its sound: Camera, Desktop Audio, Mic/Aux");
-
-	// Four at most, and the count of the rest.
-	backend.mutedNames = {"Alerts", "Camera", "Desktop Audio", "Mic/Aux"};
+	CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux", "Music"});
+	backend.muted = {{"uuid-music", "Alerts"}, {"uuid-desktop", "Desktop"}, {"uuid-camera", "Guest"}};
 	dock.refresh();
-	CHECK(muted->text() == "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux");
-	backend.mutedNames.emplace_back("Music");
-	dock.refresh();
-	CHECK(muted->text() ==
-	      "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux and 1 more");
-	backend.mutedNames.resize(40, "Source");
-	dock.refresh();
-	CHECK(muted->text() ==
-	      "Muted while the replay plays its sound: Alerts, Camera, Desktop Audio, Mic/Aux and 36 more");
+	CHECK(mutedNames(dock) == QStringList{"Alerts", "Desktop", "Guest"});
 
 	// Beside why another replay did not go on air.
 	backend.refusal = AirRefusal::AlreadyOnAir;
@@ -3364,10 +3394,288 @@ TEST_CASE("the dock says what is muted while a replay plays its sound")
 	CHECK(muted->isVisible());
 	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.AlreadyOnAir"));
 
-	backend.mutedNames.clear();
+	backend.muted.clear();
 	dock.refresh();
 	CHECK_FALSE(muted->isVisible());
-	CHECK(muted->text().isEmpty());
+	CHECK(mutedNames(dock).isEmpty());
+}
+
+TEST_CASE("the dock leaves a source muted and takes that back")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *camera = leaveMutedButton(dock, 0);
+	auto *mic = leaveMutedButton(dock, 1);
+	CHECK_FALSE(mic->isChecked());
+	CHECK(mic->toolTip() == localeText()("Dock.LeaveMuted.Tooltip"));
+
+	SECTION("with the mouse")
+	{
+		QTest::mouseClick(mic, Qt::LeftButton);
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}});
+		CHECK(mic->isChecked());
+		// It stays in the list, which says so in words too.
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux (stays muted)"});
+		CHECK_FALSE(camera->isChecked());
+
+		QTest::mouseClick(mic, Qt::LeftButton);
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}, {"uuid-mic", false}});
+		CHECK_FALSE(mic->isChecked());
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux"});
+	}
+	SECTION("with the keyboard")
+	{
+		mic->setFocus();
+		QTest::keyClick(mic, Qt::Key_Space);
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}});
+		CHECK(mic->isChecked());
+		QTest::keyClick(mic, Qt::Key_Space);
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}, {"uuid-mic", false}});
+	}
+	SECTION("as a screen reader does")
+	{
+		mic->toggle();
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}});
+		CHECK(mic->isChecked());
+	}
+	SECTION("as the backend says it is")
+	{
+		backend.muted[0].leftMuted = true;
+		dock.refresh();
+		CHECK(camera->isChecked());
+		CHECK(mutedNames(dock) == QStringList{"Camera (stays muted)", "Mic/Aux"});
+		backend.muted[0].leftMuted = false;
+		dock.refresh();
+		CHECK_FALSE(camera->isChecked());
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux"});
+		CHECK(backend.leaveMutedCalls.empty());
+	}
+}
+
+TEST_CASE("the dock shows a source as left muted only when it is")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *mic = leaveMutedButton(dock, 1);
+
+	SECTION("not when the backend fails")
+	{
+		backend.markFails = true;
+		mic->click();
+		CHECK_FALSE(mic->isChecked());
+		// Nor when what is muted cannot be told after it.
+		backend.mutedFails = true;
+		mic->click();
+		CHECK_FALSE(mic->isChecked());
+		CHECK(backend.leaveMutedCalls.empty());
+	}
+	SECTION("not when the replay ended before the press")
+	{
+		backend.muted.clear();
+		mic->click();
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}});
+		CHECK_FALSE(child<QWidget>(dock, "mutedForReplay")->isVisible());
+		CHECK(mutedNames(dock).isEmpty());
+	}
+	SECTION("not when the source went before the press")
+	{
+		backend.muted.pop_back();
+		mic->click();
+		CHECK(mutedNames(dock) == QStringList{"Camera"});
+		CHECK_FALSE(leaveMutedButton(dock, 0)->isChecked());
+	}
+	QApplication::processEvents();
+	backend.mutedFails = false;
+	dock.refresh();
+}
+
+TEST_CASE("muted sources that show the same name are left muted apart")
+{
+	FakeBackend backend;
+	addSources(backend);
+	// The second has a character in its name that nobody sees.
+	backend.muted = {{"uuid-first", "Mic"}, {"uuid-second", "Mic\xE2\x80\x8B"}, {"uuid-third", "Mic"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+
+	leaveMutedButton(dock, 1)->click();
+	CHECK(backend.leaveMutedCalls == Marks{{"uuid-second", true}});
+	CHECK_FALSE(leaveMutedButton(dock, 0)->isChecked());
+	CHECK(leaveMutedButton(dock, 1)->isChecked());
+	CHECK_FALSE(leaveMutedButton(dock, 2)->isChecked());
+	// The mark stays with its source when another takes its place in the list.
+	backend.muted.erase(backend.muted.begin());
+	dock.refresh();
+	CHECK(leaveMutedButton(dock, 0)->isChecked());
+	CHECK_FALSE(leaveMutedButton(dock, 1)->isChecked());
+}
+
+TEST_CASE("the button of a muted source keeps the focus while the list changes")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *mic = leaveMutedButton(dock, 1);
+	mic->setFocus();
+
+	SECTION("when nothing changed")
+	{
+		dock.refresh();
+		CHECK(leaveMutedButton(dock, 1) == mic);
+	}
+	SECTION("when others come and go")
+	{
+		backend.muted = {{"uuid-alerts", "Alerts"}, {"uuid-mic", "Mic/Aux"}};
+		dock.refresh();
+		CHECK(leaveMutedButton(dock, 1) == mic);
+		backend.muted = {{"uuid-mic", "Mic/Aux"}, {"uuid-music", "Music"}};
+		dock.refresh();
+		CHECK(leaveMutedButton(dock, 0) == mic);
+	}
+	SECTION("when a new name moves it")
+	{
+		backend.muted = {{"uuid-mic", "Announcer"}, {"uuid-camera", "Camera"}};
+		dock.refresh();
+		CHECK(leaveMutedButton(dock, 0) == mic);
+		CHECK(mic->accessibleName() == "Leave Announcer muted");
+	}
+	SECTION("when it is pressed")
+	{
+		QTest::keyClick(mic, Qt::Key_Space);
+		CHECK(mic->isChecked());
+	}
+	QApplication::processEvents();
+	CHECK(dock.focusWidget() == mic);
+}
+
+TEST_CASE("Tab goes through the muted sources in the order they are shown in")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+
+	SECTION("with one that comes in above the others")
+	{
+		backend.muted.insert(backend.muted.begin(), {"uuid-alerts", "Alerts"});
+	}
+	SECTION("with one that a new name moves")
+	{
+		backend.muted = {{"uuid-mic", "Announcer"}, {"uuid-camera", "Camera"}};
+	}
+	dock.refresh();
+	QApplication::processEvents();
+	child<QListWidget>(dock, "replays")->setFocus();
+	for (size_t row = 0; row < backend.muted.size(); ++row) {
+		CAPTURE(row);
+		QTest::keyClick(dock.focusWidget(), Qt::Key_Tab);
+		CHECK(dock.focusWidget() == leaveMutedButton(dock, row));
+	}
+}
+
+TEST_CASE("the focus of a muted source that goes is not given to the button of another")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}, {"uuid-music", "Music"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	leaveMutedButton(dock, 1)->setFocus();
+
+	SECTION("when others stay")
+	{
+		backend.muted.erase(backend.muted.begin() + 1);
+		dock.refresh();
+		QApplication::processEvents();
+		REQUIRE(dock.focusWidget());
+		QTest::keyClick(dock.focusWidget(), Qt::Key_Space);
+		CHECK(backend.leaveMutedCalls.empty());
+		// Tab goes on from the list.
+		QTest::keyClick(dock.focusWidget(), Qt::Key_Tab);
+		CHECK(dock.focusWidget() == leaveMutedButton(dock, 0));
+	}
+	SECTION("when the list goes")
+	{
+		backend.muted.clear();
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(dock.focusWidget() == &dock);
+	}
+	SECTION("when it was elsewhere")
+	{
+		auto *start = child<QPushButton>(dock, "startStop");
+		start->setFocus();
+		backend.muted.erase(backend.muted.begin() + 1);
+		dock.refresh();
+		CHECK(dock.focusWidget() == start);
+		backend.muted.clear();
+		dock.refresh();
+		QApplication::processEvents();
+		CHECK(dock.focusWidget() == start);
+	}
+}
+
+TEST_CASE("the muted sources stay as they are while one of their buttons is held down")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.muted = {{"uuid-camera", "Camera"}, {"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *mic = leaveMutedButton(dock, 1);
+	QTest::mousePress(mic, Qt::LeftButton);
+	REQUIRE(mic->isDown());
+
+	SECTION("when another comes in above it")
+	{
+		backend.muted.insert(backend.muted.begin(), {"uuid-alerts", "Alerts"});
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux"});
+		QTest::mouseRelease(mic, Qt::LeftButton);
+		CHECK(backend.leaveMutedCalls == Marks{{"uuid-mic", true}});
+		CHECK(mutedNames(dock) == QStringList{"Alerts", "Camera", "Mic/Aux (stays muted)"});
+	}
+	SECTION("when the replay ends")
+	{
+		backend.muted.clear();
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux"});
+		QTest::mouseRelease(mic, Qt::LeftButton);
+		CHECK(mutedNames(dock).isEmpty());
+		QApplication::processEvents();
+	}
+	SECTION("when the press is let go outside it")
+	{
+		backend.muted.erase(backend.muted.begin());
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{"Camera", "Mic/Aux"});
+		QTest::mouseMove(mic, QPoint(-20, 0));
+		QTest::mouseRelease(mic, Qt::LeftButton, {}, QPoint(-20, 0));
+		dock.refresh();
+		CHECK(backend.leaveMutedCalls.empty());
+		CHECK(mutedNames(dock) == QStringList{"Mic/Aux"});
+	}
+	SECTION("until the dock is hidden, which loses the release")
+	{
+		dock.hide();
+		backend.muted.erase(backend.muted.begin());
+		dock.show();
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{"Mic/Aux"});
+		CHECK(backend.leaveMutedCalls.empty());
+		// Not to leave the button down for the tests that come after.
+		QTest::mouseRelease(&dock, Qt::LeftButton);
+	}
+	CHECK(QGuiApplication::mouseButtons() == Qt::NoButton);
 }
 
 TEST_CASE("the dock shows the names of muted sources as they are")
@@ -3376,53 +3684,213 @@ TEST_CASE("the dock shows the names of muted sources as they are")
 	addSources(backend);
 	TapeloopDock dock(backend, localeText());
 	dock.show();
-	const auto *muted = child<QLabel>(dock, "mutedForReplay");
-	CHECK(muted->textFormat() == Qt::PlainText);
-	const QString start = "Muted while the replay plays its sound: ";
 	const QString mark(QChar(tapeloop::ui::kLayoutMark));
-	const auto shown = [&](std::vector<std::string> names) {
-		backend.mutedNames = std::move(names);
-		dock.refresh();
-		return muted->text();
-	};
-	CHECK(shown({"<b>Mic</b>"}) == start + "<b>Mic</b>");
-	// Not taken for the place of the count.
-	CHECK(shown({"%1", "%2", "%3", "%L1", "Mic"}) == start + "%1, %2, %3, %L1 and 1 more");
 	const std::string hebrew = "\xD7\x9E\xD7\x99\xD7\xA7\xD7\xA8\xD7\x95\xD7\xA4\xD7\x95\xD7\x9F";
-	CHECK(shown({hebrew, "Mic"}) == start + QString::fromStdString(hebrew) + ", Mic");
-	// One that would turn what follows it, and one that would start another line.
-	CHECK(shown({"\xE2\x80\xAEMic", "Mic\nAux"}) == start + mark + "Mic, Mic" + mark + "Aux");
-	CHECK(shown({"", "Mic"}) == start + localeText()("Dock.Source.Unnamed") + ", Mic");
+	const std::vector<std::pair<std::string, QString>> names{
+		{"<b>Mic</b>", "<b>Mic</b>"},
+		{"%1", "%1"},
+		{hebrew, QString::fromStdString(hebrew)},
+		// One that would turn what follows it, and one that would start another line.
+		{"\xE2\x80\xAEMic", mark + "Mic"},
+		{"Mic\nAux", "Mic" + mark + "Aux"},
+		{"", localeText()("Dock.Source.Unnamed")},
+	};
+	for (const auto &[name, shown] : names) {
+		CAPTURE(shown.toStdString());
+		backend.muted = {{"uuid", name}};
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{shown});
+		CHECK(child<QLabel>(dock, "mutedName")->textFormat() == Qt::PlainText);
+		// Every button reads the same, so what a screen reader says of it names the source.
+		CHECK(leaveMutedButton(dock, 0)->text() == "Leave muted");
+		CHECK(leaveMutedButton(dock, 0)->accessibleName() == "Leave " + shown + " muted");
+		backend.muted[0].leftMuted = true;
+		dock.refresh();
+		CHECK(mutedNames(dock) == QStringList{shown + " (stays muted)"});
+		CHECK(leaveMutedButton(dock, 0)->accessibleName() == "Leave " + shown + " muted");
+	}
 }
 
-TEST_CASE("long names of muted sources neither widen the dock nor take the height of its lists")
+TEST_CASE("the list of muted sources takes a few rows and scrolls to the rest")
 {
 	FakeBackend backend;
 	addSources(backend);
 	TapeloopDock dock(backend, localeText());
 	dock.show();
 	const int width = dock.minimumSizeHint().width();
-	const auto *muted = child<QLabel>(dock, "mutedForReplay");
-	const QString ellipsis(QChar(0x2026));
-	const QString gap(QChar(0x200B));
+	const int leastHeight = dock.minimumSizeHint().height();
+	dock.resize(width, 1400);
+	const auto *muted = child<QWidget>(dock, "mutedForReplay");
+	const auto addMuted = [&](int count, const std::string &name) {
+		backend.muted.clear();
+		for (int i = 0; i < count; ++i) {
+			backend.muted.push_back({"uuid-" + std::to_string(i), name + std::to_string(i)});
+		}
+		dock.refresh();
+		// The rows, the room that the dock makes for them and the scroll bar follow each other,
+		// a pass of the event loop each.
+		for (int pass = 0; pass < 4; ++pass) {
+			QApplication::processEvents();
+		}
+	};
+	const auto *area = child<QScrollArea>(dock, "mutedSources");
+	const auto shows = [&](const QWidget *button) {
+		const QRect at(button->mapTo(area->viewport(), QPoint()), button->size());
+		return area->viewport()->rect().contains(at);
+	};
 
-	// Cut between whole characters: the last of these is a letter and its accent.
-	const std::string longest = std::string(39, 'n') + "o\xCC\x81";
-	backend.mutedNames = {longest, longest + "n"};
-	dock.refresh();
-	const QString whole = QString::fromStdString(longest);
-	CHECK(muted->text().remove(gap) ==
-	      "Muted while the replay plays its sound: " + whole + ", " + whole + ellipsis);
+	addMuted(1, "Mic ");
+	const int one = muted->height();
+	addMuted(2, "Mic ");
+	const int two = muted->height();
+	const int row = two - one;
+	CHECK(row >= leaveMutedButton(dock, 0)->height());
+	addMuted(4, "Mic ");
+	CHECK(muted->height() == one + 3 * row);
+	CHECK(area->verticalScrollBar()->maximum() == 0);
+	CHECK(shows(leaveMutedButton(dock, 3)));
 
-	backend.mutedNames.assign(4, std::string(40, 'W'));
-	dock.refresh();
-	const int height = muted->heightForWidth(width);
-	backend.mutedNames.assign(50, std::string(2000, 'W'));
-	dock.refresh();
-	REQUIRE(muted->isVisible());
+	addMuted(40, "Mic ");
+	CHECK(muted->height() == one + 3 * row);
+	CHECK_FALSE(shows(leaveMutedButton(dock, 39)));
+	// Tab reaches every one of them, and the list follows it.
+	child<QListWidget>(dock, "replays")->setFocus();
+	size_t reached = 0;
+	for (int presses = 0; presses < 60 && reached < 40; ++presses) {
+		QTest::keyClick(dock.focusWidget(), Qt::Key_Tab);
+		if (dock.focusWidget() == leaveMutedButton(dock, reached)) {
+			CAPTURE(reached);
+			CHECK(shows(dock.focusWidget()));
+			++reached;
+		}
+	}
+	CHECK(reached == 40);
+	// Back to the first from after the list.
+	leaveMutedButton(dock, 0)->setFocus();
+	CHECK(shows(leaveMutedButton(dock, 0)));
+	// One that is clicked stays under the pointer, also when part of it is out of view.
+	area->verticalScrollBar()->setValue(row / 2);
+	auto *halfShown = leaveMutedButton(dock, 0);
+	REQUIRE_FALSE(shows(halfShown));
+	child<QListWidget>(dock, "replays")->setFocus();
+	QTest::mouseClick(halfShown, Qt::LeftButton, {}, QPoint(halfShown->width() / 2, halfShown->height() - 2));
+	CHECK(dock.focusWidget() == halfShown);
+	CHECK(backend.leaveMutedCalls == Marks{{"uuid-0", true}});
+	CHECK(area->verticalScrollBar()->value() == row / 2);
+
+	// A dock without the height for them still shows one, for which it takes more itself.
+	CHECK(dock.minimumSizeHint().height() >=
+	      leastHeight + child<QLabel>(dock, "mutedHeading")->minimumSizeHint().height() + halfShown->height());
+	dock.resize(width, dock.minimumSizeHint().height());
+	QApplication::processEvents();
+	CHECK(area->height() >= halfShown->height());
+	dock.resize(width, 1400);
+
+	// A long name wraps beside its button, and neither widens the list nor makes it any higher.
+	const int listWidth = area->minimumSizeHint().width();
+	CHECK(listWidth >= halfShown->width() + area->verticalScrollBar()->sizeHint().width());
+	addMuted(40, std::string(2000, 'W'));
+	CHECK(muted->isVisible());
+	CHECK(area->minimumSizeHint().width() == listWidth);
 	CHECK(dock.minimumSizeHint().width() == width);
-	// At most a line more, for the ellipses and the count.
-	CHECK(muted->heightForWidth(width) <= height + muted->fontMetrics().lineSpacing());
+	CHECK(muted->height() <= one + 3 * row);
+	CHECK(child<QLabel>(*mutedRows(dock).front(), "mutedName")->height() > 2 * row);
+	CHECK(leaveMutedButton(dock, 0)->y() == 0);
+}
+
+TEST_CASE("the list of muted sources squeezes no other control in a low dock")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto settle = [] {
+		for (int pass = 0; pass < 4; ++pass) {
+			QApplication::processEvents();
+		}
+	};
+	const auto controls = [&] {
+		std::vector<std::pair<QWidget *, int>> heights;
+		for (auto *control : dock.findChildren<QWidget *>()) {
+			if (control->isVisible() &&
+			    (qobject_cast<QComboBox *>(control) || qobject_cast<QAbstractButton *>(control) ||
+			     qobject_cast<QAbstractSpinBox *>(control))) {
+				heights.emplace_back(control, control->height());
+			}
+		}
+		return heights;
+	};
+	dock.resize(dock.minimumSizeHint());
+	settle();
+	const auto before = controls();
+	REQUIRE(before.size() > 10);
+
+	for (int i = 0; i < 40; ++i) {
+		backend.muted.push_back({"uuid-" + std::to_string(i), "Mic " + std::to_string(i)});
+	}
+	dock.refresh();
+	settle();
+	dock.resize(dock.minimumSizeHint());
+	settle();
+	for (const auto &[control, height] : before) {
+		CAPTURE(control->objectName().toStdString());
+		CHECK(control->height() >= height);
+	}
+	// It still shows one of them whole.
+	const auto *area = child<QScrollArea>(dock, "mutedSources");
+	const auto *first = leaveMutedButton(dock, 0);
+	CHECK(area->viewport()->rect().contains(QRect(first->mapTo(area->viewport(), QPoint()), first->size())));
+	const auto *heading = child<QLabel>(dock, "mutedHeading");
+	CHECK(heading->height() >= heading->heightForWidth(heading->width()));
+
+	// With more height it shows more of them.
+	const int least = area->height();
+	dock.resize(dock.width(), 1400);
+	settle();
+	CHECK(area->height() > 3 * least);
+}
+
+TEST_CASE("the list of muted sources follows the width of the dock")
+{
+	FakeBackend backend;
+	addSources(backend);
+	const auto text = [known = localeText()](const char *key) {
+		return QLatin1String(key) == QLatin1String("Dock.Muted") ? QString("Muted ").repeated(20) : known(key);
+	};
+	TapeloopDock dock(backend, text);
+	dock.show();
+	const int narrow = dock.minimumSizeHint().width();
+	backend.muted = {{"a", QString("Mic ").repeated(20).toStdString()}, {"b", "Capture card"}};
+	dock.refresh();
+	const auto resizeTo = [&](int width, int height) {
+		dock.resize(width, height);
+		for (int pass = 0; pass < 4; ++pass) {
+			QApplication::processEvents();
+		}
+	};
+	const auto *heading = child<QLabel>(dock, "mutedHeading");
+	const auto *area = child<QScrollArea>(dock, "mutedSources");
+	const auto checkShown = [&] {
+		CHECK(heading->height() == heading->heightForWidth(heading->width()));
+		CHECK(area->height() == area->widget()->heightForWidth(area->widget()->width()));
+	};
+
+	resizeTo(3 * narrow, 1400);
+	checkShown();
+	const int headingLines = heading->height();
+	const int rows = area->height();
+	resizeTo(narrow, 1400);
+	checkShown();
+	CHECK(heading->height() > headingLines);
+	CHECK(area->height() > rows);
+	// The heading is whole in a low dock too.
+	resizeTo(narrow, dock.minimumSizeHint().height());
+	CHECK(heading->height() >= heading->heightForWidth(heading->width()));
+	CHECK(area->height() >= leaveMutedButton(dock, 0)->height());
+	resizeTo(3 * narrow, 1400);
+	checkShown();
+	CHECK(heading->height() == headingLines);
+	CHECK(area->height() == rows);
 }
 
 TEST_CASE("the dock says which intro or outro could not be played")
