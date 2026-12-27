@@ -415,9 +415,10 @@ With "Advanced settings" ticked in the dock, the window also has these:
 - An overlay with sound is heard with the program audio while it is on air, if its
   opacity is 100%. Below that it is silent, unless the source is in the program too.
   This has not been tried yet.
-- An overlay whose source was deleted shows as "(not found)" in the list and is left out
-  on air. If you undo the deletion it is back. Otherwise it is gone from the list once
-  OBS restarts or the scene collection changes.
+- Deleting a source from your scenes does not take it off the replays: its overlay still
+  shows while OBS is open. Remove it in "Overlays..." too. After a restart, or a change
+  of scene collection, the overlay is left out and reads "(not found)" in the list.
+- An overlay whose scene you delete is left out at once, and is back if you undo that.
 - Overlays are saved with the scene collection.
 
 ## A scene of your own for replays
