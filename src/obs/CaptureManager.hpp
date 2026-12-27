@@ -271,8 +271,11 @@ private:
 	// What became of an encoder that failed, since the buffers started or the source was
 	// selected.
 	struct Recovery {
-		// It failed and the capture has not started since.
+		// It failed, or none started for the source's new size, and the capture has not
+		// started since.
 		bool failed = false;
+		// It was for the new size, whose restart takes a length set since.
+		bool resized = false;
 		int restarts = 0;
 		// When the last restart was over.
 		Nanoseconds lastRestart{0};

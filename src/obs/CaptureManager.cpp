@@ -1046,7 +1046,8 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	CaptureSettings settings = captureSettings(uuid, candidates);
 	// Another length would take another buffer. After an encoder failed, what the buffer
 	// holds comes first, and a new length waits for a start that empties it.
-	if (const SourceBuffer *kept = entry.capture.buffer(); kept && keepBuffer && entry.recovery.failed) {
+	if (const SourceBuffer *kept = entry.capture.buffer();
+	    kept && keepBuffer && entry.recovery.failed && !entry.recovery.resized) {
 		settings.bufferLength = kept->window();
 	}
 	settings.admitView = [&](const ViewPlan &plan) {
@@ -1054,6 +1055,12 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	};
 	const StartResult result = entry.capture.start(source, settings, keepBuffer);
 	settleView(entry, source, attempt, result);
+	// Only a start for a new size keeps the buffer with no failure before it. Left as
+	// stopped, nothing would try it again, and the next edit would empty the buffer.
+	if (result == StartResult::NoEncoder && keepBuffer && !entry.recovery.failed) {
+		entry.recovery.failed = true;
+		entry.recovery.resized = true;
+	}
 	// Here because a restart that waits for video memory is started by a later poll.
 	if (entry.recovery.failed) {
 		entry.recovery.lastRestart = Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
@@ -1071,6 +1078,7 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	signal_handler_connect(obs_source_get_signal_handler(source), "remove", handleRemove, &entry.removed);
 	entry.source = std::move(source);
 	entry.recovery.failed = false;
+	entry.recovery.resized = false;
 	entry.recovery.encoderLeft = false;
 	return StartOutcome::Started;
 }
