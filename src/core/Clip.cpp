@@ -61,6 +61,28 @@ Clip::Clip(std::vector<std::shared_ptr<const Gop>> gops, Nanoseconds from, Nanos
 	out_ = out;
 }
 
+Nanoseconds Clip::startTime() const noexcept
+{
+	return empty() ? Nanoseconds{0} : gops_.front()->startTime();
+}
+
+Nanoseconds Clip::endTime() const noexcept
+{
+	if (empty()) {
+		return Nanoseconds{0};
+	}
+	const Gop &last = *gops_.back();
+	const size_t next = lastPacketUntil(last, out_) + 1;
+	return next < last.packets().size() ? last.packets()[next].time : last.endTime();
+}
+
+void Clip::setAudio(std::vector<std::shared_ptr<const AudioBlock>> audio) noexcept
+{
+	if (!empty()) {
+		audio_ = std::move(audio);
+	}
+}
+
 std::vector<Nanoseconds> Clip::frameTimes() const
 {
 	std::vector<Nanoseconds> times;

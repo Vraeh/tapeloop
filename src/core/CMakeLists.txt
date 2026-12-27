@@ -14,10 +14,19 @@ add_library(tapeloop-core STATIC)
 target_sources(
   tapeloop-core
   PRIVATE
+    AudioBlock.cpp
+    AudioBlock.hpp
     AudioClock.cpp
     AudioClock.hpp
+    AudioEncoder.hpp
     AudioIntake.cpp
     AudioIntake.hpp
+    AudioRing.cpp
+    AudioRing.hpp
+    AudioRun.cpp
+    AudioRun.hpp
+    AudioSlice.cpp
+    AudioSlice.hpp
     BroadcastGroups.cpp
     BroadcastGroups.hpp
     BufferBudget.cpp

@@ -207,18 +207,21 @@ void GopReader::remember(std::string key, std::shared_ptr<const Gop> gop)
 }
 
 StoredGops::StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
-		       size_t cacheBytes)
+		       size_t cacheBytes, std::vector<std::weak_ptr<const AudioBlock>> liveAudio)
 	: manifest_(std::move(manifest)),
 	  source_(std::move(source)),
 	  live_(std::move(live)),
+	  liveAudio_(std::move(liveAudio)),
 	  reader_(cacheBytes)
 {
 }
 
 StoredGops::StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
-		       std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes)
+		       std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes,
+		       std::vector<std::weak_ptr<const AudioBlock>> liveAudio)
 	: source_(std::move(source)),
 	  live_(std::move(live)),
+	  liveAudio_(std::move(liveAudio)),
 	  reader_(cacheBytes),
 	  files_(std::move(files))
 {
@@ -258,6 +261,24 @@ GopRead StoredGops::read(size_t gop) noexcept
 		}
 	}
 	return read;
+}
+
+AudioRead StoredGops::readAudio(Nanoseconds from, Nanoseconds to) noexcept
+{
+	std::vector<std::shared_ptr<const AudioBlock>> held;
+	try {
+		held.reserve(liveAudio_.size());
+	} catch (const std::bad_alloc &) {
+		AudioRead read;
+		read.unavailable = true;
+		return read;
+	}
+	for (const std::weak_ptr<const AudioBlock> &live : liveAudio_) {
+		if (std::shared_ptr<const AudioBlock> block = live.lock()) {
+			held.push_back(std::move(block));
+		}
+	}
+	return tapeloop::readAudio(held, from, to);
 }
 
 bool StoredGops::inMemory(size_t gop) const noexcept

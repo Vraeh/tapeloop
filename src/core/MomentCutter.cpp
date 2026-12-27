@@ -8,7 +8,8 @@
 
 namespace tapeloop {
 
-MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll)
+MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll,
+		    const AudioRing *audio)
 {
 	MomentCut cut;
 	cut.moment.start = saturatingSub(anchor, std::max(preRoll, Nanoseconds{0}));
@@ -21,6 +22,9 @@ MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, N
 		if (clip.empty()) {
 			cut.skipped.push_back(source.sourceKey);
 		} else {
+			if (audio) {
+				clip.setAudio(audio->clip(clip.startTime(), clip.endTime()));
+			}
 			cut.moment.clips.push_back({source.sourceKey, std::move(clip)});
 		}
 	}

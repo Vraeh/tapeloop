@@ -56,20 +56,27 @@ target_sources(
     core/AllocationCounter.cpp
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
+    core/AudioBlockTests.cpp
     core/AudioClockTests.cpp
+    core/AudioEncoderTests.cpp
     core/AudioIntakeTests.cpp
+    core/AudioRingTests.cpp
+    core/AudioRunTests.cpp
+    core/AudioSliceTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
     core/BufferSettingsTests.cpp
     core/CapturedAudioTests.cpp
     core/ClaimHookScope.hpp
+    core/ClipAudioTests.cpp
     core/ClipTests.cpp
     core/CopiedGops.hpp
     core/Crc32cTests.cpp
     core/DecodePlannerTests.cpp
     core/EncoderPolicyTests.cpp
     core/FailurePacerTests.cpp
+    core/FakeAudioEncoder.hpp
     core/FakeDecoder.hpp
     core/FifoWatchdog.hpp
     core/FileIoTests.cpp

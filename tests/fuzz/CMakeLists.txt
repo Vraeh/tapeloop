@@ -12,7 +12,7 @@ function(tapeloop_add_ffmpeg_fuzzer name)
   target_link_libraries(${name} PRIVATE tapeloop-decode)
 endfunction()
 
-tapeloop_add_fuzzer(source-buffer-fuzz SourceBufferFuzz.cpp)
+tapeloop_add_fuzzer(source-buffer-fuzz SourceBufferFuzz.cpp AudioRingModel.hpp)
 tapeloop_add_fuzzer(playhead-fuzz PlayheadFuzz.cpp)
 tapeloop_add_fuzzer(decode-planner-fuzz DecodePlannerFuzz.cpp)
 tapeloop_add_fuzzer(replay-player-fuzz ReplayPlayerFuzz.cpp)
