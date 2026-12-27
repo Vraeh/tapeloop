@@ -274,7 +274,8 @@ private:
 		// It failed, or none started for the source's new size, and the capture has not
 		// started since.
 		bool failed = false;
-		// It was for the new size, whose restart takes a length set since.
+		// The start that failed was for a new size, so the next one takes a length set
+		// since.
 		bool resized = false;
 		int restarts = 0;
 		// When the last restart was over.

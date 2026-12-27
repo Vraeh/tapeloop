@@ -1356,8 +1356,29 @@ TEST_CASE_METHOD(ObsFixture, "a source no encoder takes at its new size has the 
 	manager.manualStop();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a first start no encoder takes is not tried again", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter restarts(kRestarting);
+	REQUIRE(manager.manualStop());
+	tapeloop::test::refuseCaptureStarts(true);
+	manager.manualStart();
+	manager.poll();
+	manager.poll();
+	tapeloop::test::refuseCaptureStarts(false);
+	CHECK(capture.state() == CaptureState::Stopped);
+	CHECK(restarts.lines == 0);
+
+	manager.setSettings(capture.settings);
+	CHECK(capture.state() == CaptureState::Running);
+	manager.manualStop();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length", "[obs][manager][view-memory]")
 {
+	const RestartWait wait(0ms);
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
 	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
@@ -1366,6 +1387,10 @@ TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length",
 	SECTION("after its encoder failed")
 	{
 		capture.failEncoding();
+	}
+	SECTION("after its encoder failed and no encoder took the first restart")
+	{
+		capture.failRestart();
 	}
 	SECTION("after its encoder failed and its source changed size")
 	{

@@ -157,7 +157,10 @@ Encoder failed:
   and is still the same try when it starts. To keep what the buffer holds, these restarts
   leave its length as it was, even when the source has changed size too. A length set
   since the buffer started applies when the buffers are next started, when the source is
-  unticked and ticked, or when it changes size while its capture runs.
+  unticked and ticked, or when it changes size while its capture runs. The line also comes
+  when a source changed size and no encoder could start for the new one. That buffer has
+  the same three tries, but a length set since it started applies at the next one that
+  works, and the buffer then starts empty.
 - `[tapeloop] '%s' is not restarted again after its encoder failed. To try again, stop
   and start the buffers, or untick and tick the source`: the three tries are used up, or
   the encoder never stopped (see below) and was not one that takes OBS's textures. Both
@@ -221,7 +224,9 @@ Choosing an encoder:
   encoder or "Automatic", then stop and start the buffers, or untick and tick the
   source: a running buffer keeps its encoder until its next start.
 - `[tapeloop] No encoder could start for '%s'` and `[tapeloop] No encoder can
-  capture '%s'`: nothing could encode the source, so it has no buffer. Send the log.
+  capture '%s'`: nothing could encode the source. It has no buffer, unless it had one
+  before its encoder failed or its size changed: that one is kept, and tried again as
+  described above. Send the log.
   `No encoder can capture` means no usable encoder was found at all; for `No encoder
   could start`, the `could not encode` lines above it name the encoders that failed to
   start. An encoder OBS could not create is skipped without one.
