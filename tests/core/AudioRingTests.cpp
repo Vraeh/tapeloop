@@ -1704,10 +1704,11 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 	std::atomic<bool> done{false};
 	std::atomic<size_t> refused{0};
 	std::atomic<int> failures{0};
-	std::atomic<int> clipsRead{0};
+	std::atomic<int> wholeRead{0};
+	std::atomic<int> recentRead{0};
 
 	// Blocks that touch have no hole between them, and what is heard is in order.
-	const auto check = [&](const Blocks &blocks) {
+	const auto check = [&](const Blocks &blocks, std::atomic<int> &read) {
 		const AudioBlock *previous = nullptr;
 		for (const auto &block : blocks) {
 			if (!asEncoded(*block)) {
@@ -1720,7 +1721,15 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 			}
 			previous = block.get();
 		}
-		clipsRead += blocks.empty() ? 0 : 1;
+		read += blocks.empty() ? 0 : 1;
+	};
+
+	// A busy machine can finish all the pushes before a reader has started.
+	const auto waitForReaders = [&] {
+		const auto limit = std::chrono::steady_clock::now() + 10s;
+		while ((wholeRead == 0 || recentRead == 0) && std::chrono::steady_clock::now() < limit) {
+			std::this_thread::yield();
+		}
 	};
 
 	std::thread producer([&] {
@@ -1751,6 +1760,10 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 				++failures;
 			}
 			next = open->timeOf(frames);
+			// The last second leaves out the newest packet, and the first run has no other.
+			if (run == 1) {
+				waitForReaders();
+			}
 			if (run % 250 == 249) {
 				ring.clear();
 			}
@@ -1760,7 +1773,7 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 	});
 	std::thread whole([&] {
 		while (!done) {
-			check(ring.clip(Nanoseconds::min(), Nanoseconds::max()));
+			check(ring.clip(Nanoseconds::min(), Nanoseconds::max()), wholeRead);
 		}
 	});
 	std::thread recent([&] {
@@ -1769,7 +1782,7 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 			if (stats.blockCount > stats.packetCount || stats.packetCount * 64 != stats.bytes) {
 				++failures;
 			}
-			check(ring.clip(stats.newestTime - 1s, stats.newestTime));
+			check(ring.clip(stats.newestTime - 1s, stats.newestTime), recentRead);
 		}
 	});
 
@@ -1778,7 +1791,8 @@ TEST_CASE("AudioRing can be read while the audio thread pushes")
 	recent.join();
 
 	CHECK(failures == 0);
-	CHECK(clipsRead > 0);
+	CHECK(wholeRead > 0);
+	CHECK(recentRead > 0);
 	CHECK(refused == 0);
 	CHECK(ring.stats().refusedPackets == 0);
 	CHECK(ring.stats().runs == 100);
