@@ -865,6 +865,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the exports";
 	case Part::DecodeNote:
 		return "the note about decoding";
+	case Part::Count:
+		break;
 	}
 	return "one of its parts";
 }

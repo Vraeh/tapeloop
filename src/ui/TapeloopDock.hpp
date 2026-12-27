@@ -71,9 +71,10 @@ private:
 		Encoders,
 		Replays,
 		Exports,
-		DecodeNote
+		DecodeNote,
+		Count
 	};
-	static constexpr size_t kPartCount = 11;
+	static constexpr size_t kPartCount = static_cast<size_t>(Part::Count);
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;

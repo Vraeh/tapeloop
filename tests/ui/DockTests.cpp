@@ -113,59 +113,86 @@ AirSettingsDialog *airDialog(const QWidget &dock)
 	return static_cast<AirSettingsDialog *>(dock.findChild<QDialog *>("airSettingsDialog"));
 }
 
-// Throws from the calls a test says fail.
+// Throws from the calls whose names are in failing.
 class FailingBackend : public FakeBackend {
 public:
-	bool sourcesFail = false;
-	bool settingsFail = false;
-	bool cacheFails = false;
-	bool encodersFail = false;
-	bool replaysFail = false;
-	bool runningFails = false;
-	bool logFails = false;
+	std::set<std::string> failing;
 
-	std::vector<DockSource> sources() const override
+	std::vector<DockSource> sources() const override { return orFail("sources", FakeBackend::sources()); }
+	BufferSettings settings() const override { return orFail("settings", FakeBackend::settings()); }
+	uint64_t collectionsOpened() const override
 	{
-		failIf(sourcesFail);
-		return FakeBackend::sources();
-	}
-	BufferSettings settings() const override
-	{
-		failIf(settingsFail);
-		return FakeBackend::settings();
+		return orFail("collectionsOpened", FakeBackend::collectionsOpened());
 	}
 	tapeloop::DecodedCacheBounds decodedCacheBounds() const override
 	{
-		failIf(cacheFails);
-		return FakeBackend::decodedCacheBounds();
+		return orFail("decodedCacheBounds", FakeBackend::decodedCacheBounds());
 	}
 	std::vector<tapeloop::ui::EncoderChoice> encoderChoices() const override
 	{
-		failIf(encodersFail);
-		return FakeBackend::encoderChoices();
+		return orFail("encoderChoices", FakeBackend::encoderChoices());
 	}
+	uint64_t physicalMemory() const override { return orFail("physicalMemory", FakeBackend::physicalMemory()); }
+	uint64_t memoryNeeded() const override { return orFail("memoryNeeded", FakeBackend::memoryNeeded()); }
+	uint64_t memoryBudget() const override { return orFail("memoryBudget", FakeBackend::memoryBudget()); }
+	bool writesDropped() const override { return orFail("writesDropped", FakeBackend::writesDropped()); }
+	bool replayTakesMemory() const override
+	{
+		return orFail("replayTakesMemory", FakeBackend::replayTakesMemory());
+	}
+	std::vector<std::string> replayTags() const override { return orFail("replayTags", FakeBackend::replayTags()); }
+	uint64_t currentReplay() const override { return orFail("currentReplay", FakeBackend::currentReplay()); }
+	uint64_t lastCapture() const override { return orFail("lastCapture", FakeBackend::lastCapture()); }
 	std::vector<tapeloop::ui::DockReplay> replays(const std::string &tag = {}) const override
 	{
-		failIf(replaysFail);
-		return FakeBackend::replays(tag);
+		return orFail("replays", FakeBackend::replays(tag));
 	}
-	bool running() const override
+	bool canExport(ExportFormat format) const override
 	{
-		failIf(runningFails);
-		return FakeBackend::running();
+		return orFail("canExport", FakeBackend::canExport(format));
+	}
+	std::vector<tapeloop::ui::DockExport> exports() const override
+	{
+		return orFail("exports", FakeBackend::exports());
+	}
+	bool running() const override { return orFail("running", FakeBackend::running()); }
+	bool manualControlEnabled() const override
+	{
+		return orFail("manualControlEnabled", FakeBackend::manualControlEnabled());
+	}
+	AirRefusal airRefusal() const override { return orFail("airRefusal", FakeBackend::airRefusal()); }
+	std::string missingIntro() const override { return orFail("missingIntro", FakeBackend::missingIntro()); }
+	std::string missingOutro() const override { return orFail("missingOutro", FakeBackend::missingOutro()); }
+	std::string unplayableIntro() const override
+	{
+		return orFail("unplayableIntro", FakeBackend::unplayableIntro());
+	}
+	std::string unplayableOutro() const override
+	{
+		return orFail("unplayableOutro", FakeBackend::unplayableOutro());
+	}
+	tapeloop::ui::DockPlayer player() const override { return orFail("player", FakeBackend::player()); }
+	std::unique_ptr<tapeloop::ui::PictureSurface> pictureSurface() override
+	{
+		return orFail("pictureSurface", FakeBackend::pictureSurface());
 	}
 	void log(const std::string &message) override
 	{
 		FakeBackend::log(message);
-		failIf(logFails);
+		failIf("log");
 	}
 
 private:
-	static void failIf(bool fails)
+	void failIf(const std::string &call) const
 	{
-		if (fails) {
+		if (failing.contains(call)) {
 			throw std::runtime_error("out of order");
 		}
+	}
+	template<typename Value> Value orFail(const std::string &call, Value value) const
+	{
+		failIf(call);
+		return value;
 	}
 };
 
@@ -2405,40 +2432,110 @@ TEST_CASE("every string the dock asks for is in the locale file")
 
 TEST_CASE("a part of the dock that fails leaves the others following the backend")
 {
+	// Every call refresh() makes to the backend, with the part it belongs to as the log
+	// names it.
+	const std::vector<std::pair<std::string, std::string>> calls = {
+		{"running", "the start and stop button"},
+		{"manualControlEnabled", "the start and stop button"},
+		{"airRefusal", "the air status"},
+		{"missingIntro", "the air status"},
+		{"missingOutro", "the air status"},
+		{"unplayableIntro", "the air status"},
+		{"unplayableOutro", "the air status"},
+		{"sources", "the sources"},
+		{"settings", "the settings"},
+		{"collectionsOpened", "the replay player"},
+		{"pictureSurface", "the replay player"},
+		{"decodedCacheBounds", "the memory for smooth reverse"},
+		{"physicalMemory", "the memory for buffers"},
+		{"memoryNeeded", "the memory for buffers"},
+		{"memoryBudget", "the memory for buffers"},
+		{"replayTakesMemory", "the memory for buffers"},
+		{"writesDropped", "the memory for buffers"},
+		{"encoderChoices", "the list of encoders"},
+		{"replayTags", "the replays"},
+		{"currentReplay", "the replays"},
+		{"lastCapture", "the replays"},
+		{"replays", "the replays"},
+		{"canExport", "the replays"},
+		{"exports", "the exports"},
+		{"player", "the note about decoding"},
+	};
 	FailingBackend backend;
 	addSources(backend);
 	backend.current.showAdvanced = true;
+	backend.current.playerShows = PlayerShows::Controls;
 	TapeloopDock dock(backend, localeText());
 	dock.show();
-	REQUIRE(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Start"));
+	REQUIRE(backend.logged.empty());
 
-	SECTION("the encoders")
-	{
-		backend.encodersFail = true;
+	std::string failed;
+	for (const auto &[call, part] : calls) {
+		DYNAMIC_SECTION(call)
+		{
+			backend.failing = {call};
+			failed = part;
+		}
 	}
-	SECTION("the settings")
-	{
-		backend.settingsFail = true;
-	}
-	SECTION("the sources")
-	{
-		backend.sourcesFail = true;
-	}
+	REQUIRE_FALSE(failed.empty());
 
 	backend.isRunning = true;
 	backend.refusal = AirRefusal::ChannelBusy;
+	backend.shown.push_back({"uuid-camera-3", "Camera 3", false, SourceState::Stopped, 0s, 0});
+	backend.current.length = 120s;
+	backend.current.playerShows = PlayerShows::Both;
+	backend.current.decodedCacheMiB = 640;
+	backend.current.bufferMemoryMiB = 3072;
+	backend.needed = backend.budget + 1;
+	backend.current.replayEncoder = "obs_x264";
 	backend.captureReplay();
-	tapeloop::ui::DockExport failed;
-	failed.state = tapeloop::ui::DockExport::State::Failed;
-	backend.exportList = {failed};
+	tapeloop::ui::DockExport failedExport;
+	failedExport.state = tapeloop::ui::DockExport::State::Failed;
+	backend.exportList = {failedExport};
 	backend.playerState.fallback = tapeloop::DecodeFallback::TexturesFailed;
 	dock.refresh();
-	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
-	CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
-	CHECK(child<QListWidget>(dock, "replays")->count() == 1);
-	CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
-	CHECK(child<QLabel>(dock, "decodeNoteText")->text() == localeText()("Dock.Player.Fallback.TexturesFailed"));
-	CHECK(backend.logged.size() == 1);
+
+	// Without the settings, the parts that show one stay as they were too.
+	const std::set<std::string> ofSettings = {"the replay player", "the memory for smooth reverse",
+						  "the memory for buffers", "the list of encoders"};
+	const auto follows = [&](const std::string &part) {
+		return part != failed && !(failed == "the settings" && ofSettings.contains(part));
+	};
+	if (follows("the start and stop button")) {
+		CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+	}
+	if (follows("the air status")) {
+		CHECK(child<QLabel>(dock, "airStatus")->text() == localeText()("Dock.Air.ChannelBusy"));
+	}
+	if (follows("the sources")) {
+		CHECK(child<QTableWidget>(dock, "sources")->rowCount() == 4);
+	}
+	if (follows("the settings")) {
+		CHECK(child<QSpinBox>(dock, "length")->value() == 120);
+	}
+	if (follows("the replay player")) {
+		CHECK(dock.findChild<QWidget *>("picture"));
+	}
+	if (follows("the memory for smooth reverse")) {
+		CHECK(child<QSpinBox>(dock, "decodedCache")->value() == 640);
+	}
+	if (follows("the memory for buffers")) {
+		CHECK(child<QSpinBox>(dock, "bufferMemory")->value() == 3072);
+	}
+	if (follows("the list of encoders")) {
+		CHECK(child<QComboBox>(dock, "replayEncoder")->currentData().toString() == "obs_x264");
+	}
+	if (follows("the replays")) {
+		CHECK(child<QListWidget>(dock, "replays")->count() == 1);
+	}
+	if (follows("the exports")) {
+		CHECK_FALSE(child<QLabel>(dock, "exportStatus")->text().isEmpty());
+	}
+	if (follows("the note about decoding")) {
+		CHECK(child<QLabel>(dock, "decodeNoteText")->text() ==
+		      localeText()("Dock.Player.Fallback.TexturesFailed"));
+	}
+	CHECK(backend.logged == std::vector<std::string>{"The dock could not update " + failed + ": out of order"});
 }
 
 TEST_CASE("the memory for smooth reverse failing leaves the memory for buffers updating")
@@ -2447,7 +2544,7 @@ TEST_CASE("the memory for smooth reverse failing leaves the memory for buffers u
 	addSources(backend);
 	backend.current.showAdvanced = true;
 	TapeloopDock dock(backend, localeText());
-	backend.cacheFails = true;
+	backend.failing = {"decodedCacheBounds"};
 	backend.current.bufferMemoryMiB = 3072;
 	dock.refresh();
 	CHECK(child<QSpinBox>(dock, "bufferMemory")->value() == 3072);
@@ -2459,7 +2556,7 @@ TEST_CASE("the start and stop button failing leaves the rest of the dock working
 {
 	FailingBackend backend;
 	addSources(backend);
-	backend.runningFails = true;
+	backend.failing = {"running"};
 	TapeloopDock dock(backend, localeText());
 	backend.refusal = AirRefusal::ChannelBusy;
 	backend.current.length = 120s;
@@ -2477,23 +2574,23 @@ TEST_CASE("the dock logs a part that fails once until it works again")
 	TapeloopDock dock(backend, localeText());
 	CHECK(backend.logged.empty());
 
-	backend.encodersFail = true;
+	backend.failing.insert("encoderChoices");
 	dock.refresh();
 	dock.refresh();
 	REQUIRE(backend.logged.size() == 1);
 	CHECK(backend.logged[0] == "The dock could not update the list of encoders: out of order");
 
 	// Another part has a line of its own.
-	backend.replaysFail = true;
+	backend.failing.insert("replays");
 	dock.refresh();
 	dock.refresh();
 	REQUIRE(backend.logged.size() == 2);
 	CHECK(backend.logged[1] == "The dock could not update the replays: out of order");
 
-	backend.encodersFail = false;
+	backend.failing.erase("encoderChoices");
 	dock.refresh();
 	CHECK(backend.logged.size() == 2);
-	backend.encodersFail = true;
+	backend.failing.insert("encoderChoices");
 	dock.refresh();
 	dock.refresh();
 	CHECK(backend.logged.size() == 3);
@@ -2503,8 +2600,7 @@ TEST_CASE("a log that fails does not stop the dock")
 {
 	FailingBackend backend;
 	addSources(backend);
-	backend.logFails = true;
-	backend.sourcesFail = true;
+	backend.failing = {"log", "sources"};
 	TapeloopDock dock(backend, localeText());
 	backend.isRunning = true;
 	backend.captureReplay();
