@@ -96,10 +96,11 @@ std::vector<uint8_t> AudioBlockBuilder::takeExcess() noexcept
 	return release();
 }
 
-std::shared_ptr<const AudioRun> AudioBlockBuilder::setRun(std::shared_ptr<const AudioRun> run) noexcept
+std::shared_ptr<const AudioRun> AudioBlockBuilder::setRun(std::shared_ptr<const AudioRun> run,
+							  uint64_t firstIndex) noexcept
 {
 	assert(packets_.empty());
-	firstIndex_ = 0;
+	firstIndex_ = firstIndex;
 	return std::exchange(run_, std::move(run));
 }
 

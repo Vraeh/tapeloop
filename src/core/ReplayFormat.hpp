@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/AudioBlock.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/Clip.hpp"
 #include "core/Gop.hpp"
 #include "core/MediaTime.hpp"
@@ -19,17 +21,18 @@
 namespace tapeloop {
 
 // The bytes of stored replays. A broadcast folder holds, per captured source, append-only
-// segments `data/<source key>-<sequence>.tpls` of GOP chunks, and per replay a small
-// manifest `<name>.tplp` that lists the GOPs it uses with their frame times, and its
-// tags. An exported replay is self-contained: one `.tplp` with the manifest's layout and
-// its GOP chunks between the tag slots and the index. Everything is little-endian,
-// chunks start at multiples of kReplayAlignment, and every chunk header and payload
-// carries a CRC-32C. These functions only encode and decode bytes; ReplayWriter and
-// GopReader read and write the files.
+// segments `data/<source key>-<sequence>.tpls` of GOP chunks, each followed by one with its
+// audio if it has any, and per replay a small manifest `<name>.tplp` that lists the GOPs it
+// uses with their frame times, and its tags. An exported replay is self-contained: one
+// `.tplp` with the manifest's layout, and between the tag slots and the index its GOP chunks,
+// each followed by that of its audio as in a segment.
+// Everything is little-endian, chunks start at multiples of kReplayAlignment, and every chunk
+// header and payload carries a CRC-32C. These functions only encode and decode bytes;
+// ReplayWriter and GopReader read and write the files.
 
 inline constexpr size_t kReplayAlignment = 4096;
 inline constexpr uint16_t kReplayFormatMajor = 1;
-inline constexpr uint16_t kReplayFormatMinor = 0;
+inline constexpr uint16_t kReplayFormatMinor = 1;
 inline constexpr size_t kChunkHeaderSize = 32;
 // Where the tag slots and the index chunk of a manifest start.
 inline constexpr uint64_t kTagSlotA = 4096;
@@ -86,6 +89,31 @@ ChunkPlace appendGopChunk(std::vector<uint8_t> &out, uint32_t sequence, const Go
 uint64_t runChunkSize(const Gop &gop) noexcept;
 uint64_t gopChunkSize(const Gop &gop) noexcept;
 
+// The most a chunk of audio takes, header included and padding not. The audio of the longest
+// GOP is a few megabytes, but a GOP before a gap in the video takes that of the gap too.
+inline constexpr uint64_t kMaxAudioChunkSize = uint64_t{64} << 20;
+
+// Appends the audio of a GOP, which goes right after the chunk of that GOP: its slice from the
+// first frame of the GOP on, of packets such as an AudioRing keeps. An empty slice has no
+// chunk, and neither has one that would take more than kMaxAudioChunkSize. Then nothing is
+// appended and the size of the place is zero.
+ChunkPlace appendAudioChunk(std::vector<uint8_t> &out, uint32_t sequence, const GopKey &gop, const AudioSlice &audio);
+// How many bytes appendAudioChunk adds to out for this slice, padding included.
+uint64_t audioChunkSize(const AudioSlice &audio) noexcept;
+
+// Rebuilds the blocks of a GOP's audio from its chunk, as read from a file. Their slice from
+// the first frame of the GOP to any time after the audio ends is, packet by packet, the one
+// that was written. Empty when the chunk is not the one meant (another header CRC, or the
+// audio of another GOP), fails a CRC, or does not hold audio that this version can read.
+//
+// A chunk does not say which run a packet was of, so the runs are made out from the packets.
+// Pre-roll after a packet that is heard starts another run, and so does a packet that does not
+// play from the end of one that is heard. A run starts with its first packet heard, so one
+// that had started before the GOP starts later here. When it brings pre-roll, its first block
+// has a firstIndex other than zero, which is not how many packets it had before.
+std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const uint8_t> chunk, uint32_t headerCrc,
+								const GopKey &gop);
+
 struct StoredRun {
 	VideoCodec codec = VideoCodec::H264;
 	Nanoseconds frameDuration{0};
@@ -103,11 +131,16 @@ std::shared_ptr<const Gop> decodeGopChunk(std::span<const uint8_t> chunk, uint32
 // intact, belongs to a GOP chunk and has this CRC. The caller reads kChunkHeaderSize
 // bytes.
 std::optional<uint64_t> gopChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc);
+// The same for a chunk of audio. One that says it takes more than kMaxAudioChunkSize has none.
+std::optional<uint64_t> audioChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc);
 
 // Reads the GOP key of a GOP chunk header and the start of its payload, without checking
 // the payload CRC; the caller reads at least kChunkHeaderSize + 32 bytes. Null when the
 // header fails its CRC or is not a GOP chunk.
 std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart);
+// The same for the GOP that a chunk of audio goes with. The caller reads at least
+// kChunkHeaderSize + 44 bytes.
+std::optional<GopKey> peekAudioGopKey(std::span<const uint8_t> chunkStart);
 
 // The segment of a GOP that a self-contained replay holds in its own file.
 inline constexpr uint32_t kOwnFile = 0xFFFFFFFF;
@@ -121,7 +154,15 @@ struct StoredGop {
 	uint32_t headerCrc = 0;
 	// Index into the source's runs.
 	uint32_t run = 0;
+	// The size of the chunk with its audio, without the padding, and the CRC of its header.
+	// Both are zero for a GOP without audio.
+	uint32_t audioSize = 0;
+	uint32_t audioHeaderCrc = 0;
 };
+
+// Where the chunk with the audio of a GOP starts, in the file that holds the GOP: right after
+// the chunk of the GOP and its padding.
+uint64_t audioOffsetOf(const StoredGop &gop) noexcept;
 
 struct StoredSource {
 	std::string key;
@@ -163,10 +204,10 @@ bool selfContained(const ReplayIndex &index) noexcept;
 // in its own file.
 std::vector<uint8_t> encodeManifestHead(const ReplayIndex &index, std::span<const std::string> tags);
 // The index chunk and the footer, for a file whose index starts at indexOffset: right
-// after the head in a manifest, after the GOP chunks in a self-contained replay.
+// after the head in a manifest, after the chunks in a self-contained replay.
 std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t indexOffset);
 // A whole manifest. Throws std::invalid_argument for a self-contained replay, which needs
-// its GOP chunks between the head and the tail.
+// its chunks between the head and the tail.
 std::vector<uint8_t> encodeManifest(const ReplayIndex &index, std::span<const std::string> tags);
 
 // Where the index chunk of a file of this size lies, from the file's last
@@ -179,7 +220,7 @@ std::optional<IndexPlace> decodeManifestFooter(std::span<const uint8_t> footer, 
 // From the head, the index chunk at the place the footer gives, and the footer, which is
 // all a self-contained replay needs read for its index. Null for a file that is not a
 // complete and intact manifest or self-contained replay of this major version, or that
-// lists a byte of a file in two GOPs.
+// lists a byte of a file in two chunks.
 std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::span<const uint8_t> indexChunk,
 					  std::span<const uint8_t> footer, uint64_t fileSize);
 // The same, from the whole file.

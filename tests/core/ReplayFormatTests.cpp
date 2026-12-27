@@ -116,6 +116,21 @@ StoredSource sourceOf(const std::string &key, const Gops &gops, const std::vecto
 	return source;
 }
 
+// twoSources with audio in some of its GOPs. Their chunks lie 4096 bytes apart, so those with
+// audio move further on to make room for it.
+ReplayIndex withAudio(ReplayIndex index)
+{
+	std::vector<StoredGop> &gops = index.sources[0].gops;
+	for (size_t i = 0; i < gops.size(); ++i) {
+		gops[i].offset = 4096 + 3 * 4096 * i;
+	}
+	gops[0].audioSize = 500;
+	gops[0].audioHeaderCrc = 0xCAFE0001;
+	gops[2].audioSize = 8192;
+	gops[2].audioHeaderCrc = 0xCAFE0002;
+	return index;
+}
+
 ReplayIndex twoSources()
 {
 	const auto config = std::make_shared<const CodecConfig>(CodecConfig{0, 0, 0, 1, 0x67, 0x42});
@@ -172,6 +187,8 @@ void requireSame(const ReplayIndex &a, const ReplayIndex &b)
 			CHECK(x.gops[g].size == y.gops[g].size);
 			CHECK(x.gops[g].headerCrc == y.gops[g].headerCrc);
 			CHECK(x.gops[g].run == y.gops[g].run);
+			CHECK(x.gops[g].audioSize == y.gops[g].audioSize);
+			CHECK(x.gops[g].audioHeaderCrc == y.gops[g].audioHeaderCrc);
 		}
 	}
 }
@@ -576,6 +593,186 @@ TEST_CASE("a manifest that lists a byte of a segment in two GOPs is refused")
 		gops[0].size = 8193;
 		CHECK_FALSE(decodes(index));
 	}
+}
+
+TEST_CASE("a manifest gives back which of its GOPs have audio")
+{
+	const ReplayIndex index = withAudio(twoSources());
+	const std::vector<uint8_t> manifest = tapeloop::encodeManifest(index, {});
+	const std::optional<ReplayIndex> read = tapeloop::decodeManifest(manifest);
+	REQUIRE(read);
+	requireSame(*read, index);
+	// The chunk of the audio starts at the next aligned offset after that of the GOP.
+	StoredGop gop;
+	gop.offset = 8192;
+	gop.size = 4096;
+	CHECK(tapeloop::audioOffsetOf(gop) == 12288);
+	gop.size = 4097;
+	CHECK(tapeloop::audioOffsetOf(gop) == 16384);
+
+	ReplayIndex silent = index;
+	for (StoredGop &stored : silent.sources[0].gops) {
+		stored.audioSize = 0;
+		stored.audioHeaderCrc = 0;
+	}
+	std::vector<uint8_t> payload = indexPayloadOf(manifest);
+	const std::vector<uint8_t> without = indexPayloadOf(tapeloop::encodeManifest(silent, {}));
+	// The GOP entries come after the head, two sources and three runs.
+	const size_t gopsAt = 40 + 2 * 48 + 3 * 32;
+	CHECK(getLe(payload, 20, 4) == 1);
+	CHECK(getLe(without, 20, 4) == 0);
+	CHECK(getLe(payload, gopsAt + 32, 4) == 500);
+	CHECK(getLe(payload, gopsAt + 36, 4) == 0xCAFE0001);
+	CHECK(getLe(payload, gopsAt + 40 + 32, 8) == 0);
+	CHECK(getLe(payload, gopsAt + 2 * 40 + 32, 4) == 8192);
+
+	// The entries say which GOPs have audio, whatever the head says.
+	putLe(payload, 20, 4, 0);
+	const std::optional<ReplayIndex> unflagged = tapeloop::decodeManifest(withIndexPayload(manifest, payload));
+	REQUIRE(unflagged);
+	requireSame(*unflagged, index);
+
+	// Nothing else tells a replay with audio from the same one without, so a reader that does
+	// not know of it finds what it knows where it was.
+	for (const size_t entry : {gopsAt, gopsAt + 2 * 40}) {
+		putLe(payload, entry + 32, 8, 0);
+	}
+	CHECK(payload == without);
+
+	// A GOP whose chunk of audio has no size has none, whatever its CRC.
+	putLe(payload, 20, 4, 0xFFFFFFFF);
+	putLe(payload, gopsAt + 36, 4, 0xCAFE0001);
+	const std::optional<ReplayIndex> none = tapeloop::decodeManifest(withIndexPayload(manifest, payload));
+	REQUIRE(none);
+	requireSame(*none, silent);
+}
+
+TEST_CASE("replays are written as version 1.1 and those of 1.0 are read")
+{
+	const std::vector<uint8_t> segment = tapeloop::encodeSegmentHeader({});
+	CHECK(getLe(segment, 8, 2) == 1);
+	CHECK(getLe(segment, 10, 2) == 1);
+	for (const ReplayIndex &index : {twoSources(), withAudio(twoSources())}) {
+		std::vector<uint8_t> manifest = tapeloop::encodeManifest(index, {});
+		const size_t footerAt = manifest.size() - tapeloop::kManifestFooterSize;
+		for (const size_t at : {size_t{0}, footerAt}) {
+			CHECK(getLe(manifest, at + 8, 2) == 1);
+			CHECK(getLe(manifest, at + 10, 2) == 1);
+		}
+		for (const uint64_t minor : {uint64_t{0}, uint64_t{2}}) {
+			for (const size_t at : {size_t{0}, footerAt}) {
+				putLe(manifest, at + 10, 2, minor);
+				putLe(manifest, at + 60, 4,
+				      tapeloop::crc32c(std::span<const uint8_t>(manifest).subspan(at, 60)));
+			}
+			const std::optional<ReplayIndex> read = tapeloop::decodeManifest(manifest);
+			REQUIRE(read);
+			requireSame(*read, index);
+		}
+	}
+}
+
+TEST_CASE("a manifest whose audio cannot be where it says is refused")
+{
+	const auto decodes = [](const ReplayIndex &index) {
+		return tapeloop::decodeManifest(tapeloop::encodeManifest(index, {})).has_value();
+	};
+	ReplayIndex index = withAudio(twoSources());
+	REQUIRE(decodes(index));
+	std::vector<StoredGop> &gops = index.sources[0].gops;
+
+	SECTION("less than a header")
+	{
+		gops[0].audioSize = 32;
+		CHECK(decodes(index));
+		gops[0].audioSize = 31;
+		CHECK_FALSE(decodes(index));
+		gops[0].audioSize = 1;
+		CHECK_FALSE(decodes(index));
+	}
+	SECTION("past the last offset there is")
+	{
+		constexpr uint64_t kLastBlock = std::numeric_limits<uint64_t>::max() - 4095;
+		gops[0].offset = kLastBlock - 4096;
+		gops[0].audioSize = 4095;
+		CHECK(decodes(index));
+		gops[0].audioSize = 4096;
+		CHECK_FALSE(decodes(index));
+		// It would start at 0, right after a GOP that ends where offsets do.
+		gops[0].offset = kLastBlock;
+		gops[0].audioSize = 500;
+		CHECK_FALSE(decodes(index));
+		// Sizes of GOPs that wrap around by themselves and with their padding.
+		gops[0].offset = 4096;
+		for (const uint64_t size : {kLastBlock - 4096, kLastBlock, kLastBlock + 4095}) {
+			gops[0].size = size;
+			CHECK_FALSE(decodes(index));
+		}
+	}
+	SECTION("on the next GOP")
+	{
+		REQUIRE(tapeloop::audioOffsetOf(gops[0]) + 2 * 4096 == gops[1].offset);
+		gops[0].audioSize = 2 * 4096;
+		CHECK(decodes(index));
+		gops[0].audioSize = 2 * 4096 + 1;
+		CHECK_FALSE(decodes(index));
+		// In another segment it is not in the way.
+		gops[1].segment = 1;
+		CHECK(decodes(index));
+	}
+	SECTION("on a GOP of another source")
+	{
+		gops[0].audioSize = 0;
+		StoredGop &other = index.sources[1].gops[0];
+		other.offset = gops[0].offset + 4096;
+		index.sources[1].gops[1].segment = 1;
+		index.sources[1].gops[2].segment = 1;
+		REQUIRE(tapeloop::audioOffsetOf(other) + 4096 == gops[1].offset);
+		other.audioSize = 4097;
+		CHECK(decodes(index));
+		// With one key both read one file.
+		index.sources[1].key = index.sources[0].key;
+		CHECK_FALSE(decodes(index));
+		other.audioSize = 4096;
+		CHECK(decodes(index));
+	}
+}
+
+TEST_CASE("a self-contained replay holds its audio before its index")
+{
+	const Gops gops = makeGops(2, VideoCodec::H264, nullptr);
+	std::vector<uint8_t> file(tapeloop::kManifestIndexOffset, 0);
+	std::vector<ChunkPlace> places;
+	for (const auto &gop : gops) {
+		places.push_back(tapeloop::appendGopChunk(file, 0, *gop));
+		file.resize(file.size() + 2 * tapeloop::kReplayAlignment);
+	}
+	ReplayIndex index;
+	index.sources.push_back(sourceOf("a", gops, places));
+	index.start = index.sources[0].in;
+	index.end = index.sources[0].out;
+	for (StoredGop &gop : index.sources[0].gops) {
+		gop.segment = tapeloop::kOwnFile;
+		gop.audioSize = 2 * tapeloop::kReplayAlignment;
+		gop.audioHeaderCrc = 7;
+	}
+	const auto decode = [&] {
+		std::vector<uint8_t> bytes = file;
+		const std::vector<uint8_t> head = tapeloop::encodeManifestHead(index, {});
+		std::copy(head.begin(), head.end(), bytes.begin());
+		const std::vector<uint8_t> tail = tapeloop::encodeManifestTail(index, file.size());
+		bytes.insert(bytes.end(), tail.begin(), tail.end());
+		return tapeloop::decodeManifest(bytes);
+	};
+	const std::optional<ReplayIndex> read = decode();
+	REQUIRE(read);
+	requireSame(*read, index);
+	index.sources[0].gops[1].audioSize += 1;
+	CHECK_FALSE(decode());
+	index.sources[0].gops[1].audioSize = 0;
+	CHECK(decode());
+	index.sources[0].gops[0].audioSize += 1;
+	CHECK_FALSE(decode());
 }
 
 TEST_CASE("a self-contained replay that lists one of its chunks in two GOPs is refused")

@@ -198,6 +198,26 @@ StoredSource sourceIndexOf(const CaptureSource &source)
 	return stored;
 }
 
+// The audio written with a GOP of the clip: from its first frame to the end of its last one, or
+// of the clip if that ends first. If the next GOP starts later than that, it goes on until
+// then, or what is heard between the two would be written with neither.
+AudioSlice audioOf(const Clip &clip, size_t gop)
+{
+	const std::span<const std::shared_ptr<const Gop>> gops = clip.gops();
+	Nanoseconds end = gops[gop]->endTime();
+	if (gop + 1 < gops.size()) {
+		end = std::max(end, gops[gop + 1]->startTime());
+	}
+	return sliceAudio(clip.audio(), gops[gop]->startTime(), std::min(end, clip.endTime()));
+}
+
+// When this audio ends once it is stored with its GOP. Empty if it has no chunk there, which
+// compares as earlier than any time.
+std::optional<Nanoseconds> storedEndOf(const AudioSlice &audio) noexcept
+{
+	return audioChunkSize(audio) != 0 ? std::optional(audio.endTime) : std::nullopt;
+}
+
 bool hasRun(const std::vector<std::pair<uint32_t, Nanoseconds>> &runs, const std::pair<uint32_t, Nanoseconds> &run)
 {
 	return std::find(runs.begin(), runs.end(), run) != runs.end();
@@ -400,12 +420,16 @@ void ReplayWriter::writeSource(const CaptureSource &source, StoredSource &stored
 	const std::span<const std::shared_ptr<const Gop>> gops = source.clip.gops();
 	for (size_t i = 0; i < gops.size(); ++i) {
 		const GopKey key = gopKeyOf(*gops[i]);
+		const AudioSlice audio = audioOf(source.clip, i);
 		Place place;
-		if (const auto found = state.written.find(key); found != state.written.end()) {
+		// The encoder gives out audio some time after it is heard, so a later capture can
+		// have more of it for the same GOP.
+		if (const auto found = state.written.find(key);
+		    found != state.written.end() && found->second.audioEnd >= storedEndOf(audio)) {
 			place = found->second;
 			++written.gopsShared;
 		} else {
-			place = append(state, source, *gops[i], key);
+			place = append(state, source, *gops[i], key, audio);
 			++written.gopsAppended;
 		}
 		StoredGop &gop = stored.gops[i];
@@ -413,17 +437,20 @@ void ReplayWriter::writeSource(const CaptureSource &source, StoredSource &stored
 		gop.offset = place.offset;
 		gop.size = place.size;
 		gop.headerCrc = place.headerCrc;
+		gop.audioSize = place.audioSize;
+		gop.audioHeaderCrc = place.audioHeaderCrc;
 	}
 	writeBatch(state);
 }
 
 ReplayWriter::Place ReplayWriter::append(SourceState &state, const CaptureSource &source, const Gop &gop,
-					 const GopKey &key)
+					 const GopKey &key, const AudioSlice &audio)
 {
 	const std::pair<uint32_t, Nanoseconds> run{key.runKey, gop.frameDuration()};
 	if (state.open) {
 		const uint64_t end = state.open->end + batch_.size();
-		const uint64_t needed = gopChunkSize(gop) + (hasRun(state.open->runs, run) ? 0 : runChunkSize(gop));
+		const uint64_t needed = gopChunkSize(gop) + audioChunkSize(audio) +
+					(hasRun(state.open->runs, run) ? 0 : runChunkSize(gop));
 		if (end > kReplayAlignment && end + needed > config_.segmentBytes) {
 			writeBatch(state);
 			retire(state);
@@ -435,7 +462,17 @@ ReplayWriter::Place ReplayWriter::append(SourceState &state, const CaptureSource
 		segment.runs.push_back(run);
 	}
 	const ChunkPlace chunk = appendGopChunk(batch_, segment.chunks++, gop);
-	const Place place{segment.sequence, segment.end + chunk.offset, chunk.size, chunk.headerCrc};
+	const ChunkPlace audioChunk = appendAudioChunk(batch_, segment.chunks, key, audio);
+	if (audioChunk.size != 0) {
+		++segment.chunks;
+	}
+	const Place place{segment.sequence,
+			  segment.end + chunk.offset,
+			  chunk.size,
+			  chunk.headerCrc,
+			  static_cast<uint32_t>(audioChunk.size),
+			  audioChunk.headerCrc,
+			  storedEndOf(audio)};
 	batchGops_.emplace_back(key, place);
 	if (batch_.size() >= config_.writeBytes) {
 		writeBatch(state);
@@ -457,7 +494,7 @@ void ReplayWriter::writeBatch(SourceState &state)
 	segment.unflushed = true;
 	appended_ += batch_.size();
 	for (const auto &[key, place] : batchGops_) {
-		state.written.emplace(key, place);
+		state.written.insert_or_assign(key, place);
 	}
 	batch_.clear();
 	batchGops_.clear();

@@ -3,6 +3,7 @@
 
 #include "core/ReplayFormat.hpp"
 
+#include "core/AudioRing.hpp"
 #include "core/Crc32c.hpp"
 #include "core/ReplayNames.hpp"
 
@@ -24,6 +25,8 @@ constexpr size_t kSegmentStringsOffset = 64;
 constexpr size_t kManifestHeaderSize = 64;
 constexpr size_t kGopHeadSize = 32;
 constexpr size_t kPacketEntrySize = 32;
+constexpr size_t kAudioHeadSize = 44;
+constexpr size_t kAudioEntrySize = 16;
 constexpr size_t kRunHeadSize = 24;
 constexpr size_t kIndexHeadSize = 40;
 constexpr size_t kSourceEntrySize = 48;
@@ -35,9 +38,15 @@ constexpr uint16_t kTagRecord = 1;
 // The manifest refers to segments for its GOPs; an exported replay that holds them
 // itself will clear it.
 constexpr uint32_t kFlagSegments = 1;
+// In the head of the index, for a tool that only wants to know whether there is any audio.
+// It is not read: the entries of the GOPs say which have it.
+constexpr uint32_t kIndexHasAudio = 1;
 // The configuration as the encoder gave it (Annex B for H.264 and HEVC).
 constexpr uint32_t kConfigAsGiven = 1;
 constexpr uint16_t kPacketKeyframe = 1;
+constexpr uint16_t kAudioPreroll = 1;
+// What a run of audio takes in memory besides its packets and its configuration, roughly.
+constexpr uint64_t kAudioRunOverhead = 256;
 constexpr uint32_t kNoSource = 0xFFFFFFFF;
 // The longest frame a 32-bit frame rate gives.
 constexpr Nanoseconds kMaxFrameDuration = std::chrono::seconds{std::numeric_limits<int32_t>::max()};
@@ -50,6 +59,7 @@ constexpr uint32_t fourcc(std::string_view text)
 
 constexpr uint32_t kRunChunk = fourcc("RUN ");
 constexpr uint32_t kGopChunk = fourcc("GOP ");
+constexpr uint32_t kAudioChunk = fourcc("AUD ");
 constexpr uint32_t kIndexChunk = fourcc("INDX");
 constexpr uint32_t kTagMagic = fourcc("TPMD");
 
@@ -149,6 +159,21 @@ std::optional<VideoCodec> codecOfNumber(uint32_t number)
 	}
 }
 
+// 2 is kept for 16-bit PCM.
+uint32_t codecNumber(AudioCodec codec)
+{
+	switch (codec) {
+	case AudioCodec::AacLc:
+		return 1;
+	}
+	return 0;
+}
+
+std::optional<AudioCodec> audioCodecOfNumber(uint32_t number)
+{
+	return number == codecNumber(AudioCodec::AacLc) ? std::optional(AudioCodec::AacLc) : std::nullopt;
+}
+
 // Writes the header of the chunk whose payload is already in place at offset + 32, and
 // returns where the chunk is.
 ChunkPlace sealChunk(std::span<uint8_t> bytes, uint64_t offset, uint32_t type, uint32_t sequence, uint64_t payloadSize)
@@ -183,6 +208,26 @@ std::optional<std::span<const uint8_t>> chunkPayload(std::span<const uint8_t> ch
 	return payload;
 }
 
+// The size of the chunk that this header starts, if it is intact, of this type and has this CRC.
+std::optional<uint64_t> chunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc, uint32_t type)
+{
+	if (header.size() < kChunkHeaderSize || get32(header, 0) != type || get32(header, 4) != kChunkHeaderSize ||
+	    get32(header, 28) != headerCrc || crc32c(header.first(28)) != headerCrc) {
+		return std::nullopt;
+	}
+	const uint64_t payloadSize = get64(header, 8);
+	if (payloadSize > std::numeric_limits<uint64_t>::max() - kChunkHeaderSize) {
+		return std::nullopt;
+	}
+	return kChunkHeaderSize + payloadSize;
+}
+
+// The GOP that a chunk of audio says it goes with, from its payload.
+GopKey audioGopKeyAt(std::span<const uint8_t> payload)
+{
+	return {get32(payload, 20), static_cast<int64_t>(get64(payload, 24)), getTime(payload, 32), get32(payload, 40)};
+}
+
 // Makes room for one chunk with this payload size at the end of out, padded.
 uint64_t growForChunk(std::vector<uint8_t> &out, uint64_t payloadSize)
 {
@@ -203,14 +248,68 @@ std::span<const uint8_t> gopBytes(const Gop &gop)
 	return {first.data(), last.offset + last.size - packets.front().offset};
 }
 
-// Whether no byte of a file belongs to two of the GOPs the index lists. The writer
-// appends a GOP to its source's segments once and an export writes each GOP once, so
-// only a made-up index lists a chunk twice, which an export would copy each time. A
-// segment is known by the name ReplayWriter gives its file, since different keys can
+// Where the packet entries of a chunk of audio start in its payload.
+constexpr uint64_t audioEntriesAt(uint64_t configSize)
+{
+	return (kAudioHeadSize + configSize + 7) / 8 * 8;
+}
+
+// The payload of the chunk of this audio, or zero if it has none.
+uint64_t audioPayloadSize(const AudioSlice &audio) noexcept
+{
+	if (audio.empty()) {
+		return 0;
+	}
+	const uint64_t size =
+		audioEntriesAt(audio.run()->config.size()) + kAudioEntrySize * audio.packets.size() + audio.byteSize;
+	return size <= kMaxAudioChunkSize - kChunkHeaderSize ? size : 0;
+}
+
+// The packet of this entry, without the place of its data.
+AudioPacketRecord audioPacketAt(std::span<const uint8_t> entries, size_t index)
+{
+	const std::span<const uint8_t> entry = entries.subspan(kAudioEntrySize * index, kAudioEntrySize);
+	return {.time = getTime(entry, 0),
+		.samples = get16(entry, 12),
+		.preroll = (get16(entry, 14) & kAudioPreroll) != 0,
+		.size = get32(entry, 8)};
+}
+
+// Whether a packet of a slice is of another run than the one before it. Pre-roll is only there
+// for the packet after it, whatever their times.
+bool startsAudioRun(const AudioPacketRecord &previous, const AudioPacketRecord &packet, const AudioFormat &format)
+{
+	if (previous.preroll) {
+		return false;
+	}
+	const Nanoseconds end = endTimeOf(previous, format);
+	const bool goesOn = packet.time == end || packet.time == saturatingAdd(end, Nanoseconds{1});
+	return packet.preroll || !goesOn;
+}
+
+// Whether the chunk with the audio of a GOP ends at this offset of its file or before.
+bool audioEndsBy(const StoredGop &gop, uint64_t end)
+{
+	const uint64_t padding = (kReplayAlignment - gop.size % kReplayAlignment) % kReplayAlignment;
+	// Taken away one by one, since adding them up could wrap around.
+	uint64_t left = end;
+	for (const uint64_t size : {gop.offset, gop.size, padding, uint64_t{gop.audioSize}}) {
+		if (size > left) {
+			return false;
+		}
+		left -= size;
+	}
+	return true;
+}
+
+// Whether no byte of a file belongs to two of the chunks the index lists, be they of GOPs or
+// of their audio. The writer appends each chunk to its source's segments once and an export
+// writes each once, so only a made-up index lists one twice, which an export would copy each
+// time. A segment is known by the name ReplayWriter gives its file, since different keys can
 // make one name. That keeps the bytes of one named file from being listed twice. It
 // counts different names that open one file (letter case, Unicode forms, links) as
 // different files.
-bool gopsApart(const ReplayIndex &index)
+bool chunksApart(const ReplayIndex &index)
 {
 	// Sources whose segments have one name get one number.
 	std::vector<std::pair<std::string, uint32_t>> names;
@@ -237,11 +336,15 @@ bool gopsApart(const ReplayIndex &index)
 		uint64_t size = 0;
 	};
 	std::vector<Place> places;
-	places.reserve(gopCount);
+	places.reserve(2 * gopCount);
 	for (size_t s = 0; s < index.sources.size(); ++s) {
 		for (const StoredGop &gop : index.sources[s].gops) {
 			// The GOPs of a self-contained replay are all in its one file.
-			places.push_back({gop.segment == kOwnFile ? 0 : fileOf[s], gop.segment, gop.offset, gop.size});
+			const uint32_t gopFile = gop.segment == kOwnFile ? 0 : fileOf[s];
+			places.push_back({gopFile, gop.segment, gop.offset, gop.size});
+			if (gop.audioSize != 0) {
+				places.push_back({gopFile, gop.segment, audioOffsetOf(gop), gop.audioSize});
+			}
 		}
 	}
 	std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
@@ -367,6 +470,47 @@ ChunkPlace appendGopChunk(std::vector<uint8_t> &out, uint32_t sequence, const Go
 	return sealChunk(out, offset, kGopChunk, sequence, payloadSize);
 }
 
+ChunkPlace appendAudioChunk(std::vector<uint8_t> &out, uint32_t sequence, const GopKey &gop, const AudioSlice &audio)
+{
+	const uint64_t payloadSize = audioPayloadSize(audio);
+	if (payloadSize == 0) {
+		return {out.size(), 0, 0};
+	}
+	const uint64_t offset = growForChunk(out, payloadSize);
+	const std::span<uint8_t> payload = std::span<uint8_t>(out).subspan(offset + kChunkHeaderSize, payloadSize);
+	const AudioRun &run = *audio.run();
+	put32(payload, 0, codecNumber(run.codec));
+	put32(payload, 4, run.format.sampleRate);
+	put16(payload, 8, static_cast<uint16_t>(run.format.channels));
+	put16(payload, 10, static_cast<uint16_t>(run.format.layout));
+	put32(payload, 12, static_cast<uint32_t>(audio.packets.size()));
+	put32(payload, 16, static_cast<uint32_t>(run.config.size()));
+	put32(payload, 20, gop.runKey);
+	put64(payload, 24, static_cast<uint64_t>(gop.firstPts));
+	putTime(payload, 32, gop.firstTime);
+	put32(payload, 40, gop.packetCount);
+	putBytes(payload, kAudioHeadSize, run.config);
+	uint64_t entryAt = audioEntriesAt(run.config.size());
+	uint64_t dataAt = entryAt + kAudioEntrySize * audio.packets.size();
+	static_assert(kMaxAudioPacketSamples <= std::numeric_limits<uint16_t>::max());
+	for (const EncodedAudioPacket &packet : audio.packets) {
+		putTime(payload, entryAt, packet.time);
+		put32(payload, entryAt + 8, static_cast<uint32_t>(packet.data.size()));
+		put16(payload, entryAt + 12, static_cast<uint16_t>(packet.samples));
+		put16(payload, entryAt + 14, packet.preroll ? kAudioPreroll : 0);
+		entryAt += kAudioEntrySize;
+		putBytes(payload, dataAt, packet.data);
+		dataAt += packet.data.size();
+	}
+	return sealChunk(out, offset, kAudioChunk, sequence, payloadSize);
+}
+
+uint64_t audioChunkSize(const AudioSlice &audio) noexcept
+{
+	const uint64_t payloadSize = audioPayloadSize(audio);
+	return payloadSize == 0 ? 0 : aligned(kChunkHeaderSize + payloadSize);
+}
+
 uint64_t runChunkSize(const Gop &gop) noexcept
 {
 	const CodecConfig *config = gop.codecConfig();
@@ -423,17 +567,92 @@ std::shared_ptr<const Gop> decodeGopChunk(std::span<const uint8_t> chunk, uint32
 	return builder.seal();
 }
 
+std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const uint8_t> chunk, uint32_t headerCrc,
+								const GopKey &gop)
+{
+	if (chunk.size() < kChunkHeaderSize || get32(chunk, 28) != headerCrc ||
+	    get64(chunk, 8) > kMaxAudioChunkSize - kChunkHeaderSize) {
+		return {};
+	}
+	const std::optional<std::span<const uint8_t>> payload = chunkPayload(chunk, kAudioChunk);
+	if (!payload || payload->size() < kAudioHeadSize) {
+		return {};
+	}
+	const std::span<const uint8_t> bytes = *payload;
+	const std::optional<AudioCodec> codec = audioCodecOfNumber(get32(bytes, 0));
+	const AudioFormat format{get32(bytes, 4), get16(bytes, 8), get16(bytes, 10)};
+	const uint64_t count = get32(bytes, 12);
+	const uint64_t configSize = get32(bytes, 16);
+	const uint64_t entriesAt = audioEntriesAt(configSize);
+	if (!codec || !format.valid() || audioGopKeyAt(bytes) != gop || count == 0 || entriesAt > bytes.size() ||
+	    count > (bytes.size() - entriesAt) / kAudioEntrySize) {
+		return {};
+	}
+	const std::span<const uint8_t> config = bytes.subspan(kAudioHeadSize, configSize);
+	const std::span<const uint8_t> entries = bytes.subspan(entriesAt, kAudioEntrySize * count);
+	std::span<const uint8_t> data = bytes.subspan(entriesAt + entries.size());
+
+	std::vector<std::shared_ptr<const AudioBlock>> blocks;
+	AudioBlockBuilder builder;
+	const auto seal = [&] {
+		blocks.push_back(builder.snapshot());
+		builder.clear();
+	};
+	uint64_t runBytes = 0;
+	AudioPacketRecord previous;
+	for (size_t i = 0; i < count; ++i) {
+		const AudioPacketRecord packet = audioPacketAt(entries, i);
+		if (packet.samples == 0 || packet.size == 0 || packet.size > data.size()) {
+			return {};
+		}
+		if (i == 0 || startsAudioRun(previous, packet, format)) {
+			if (i > 0) {
+				seal();
+			}
+			// Each run has a configuration of its own in memory. A chunk that starts one
+			// with every packet would take gigabytes.
+			runBytes += kAudioRunOverhead + configSize;
+			size_t heard = i;
+			while (heard < count && audioPacketAt(entries, heard).preroll) {
+				++heard;
+			}
+			if (runBytes > kMaxAudioChunkSize || heard == count) {
+				return {};
+			}
+			Nanoseconds start = audioPacketAt(entries, heard).time;
+			// A slice has more than one packet of pre-roll only for a run that starts in it.
+			if (heard - i > 1) {
+				start = std::max(start, gop.firstTime);
+			}
+			const bool before = packet.preroll && start < gop.firstTime;
+			builder.setRun(std::make_shared<const AudioRun>(
+					       AudioRun{*codec, format, {config.begin(), config.end()}, start}),
+				       before ? 1 : 0);
+		} else if (packet.time <= previous.time) {
+			return {};
+		} else if (builder.full()) {
+			seal();
+		}
+		builder.append({data.first(packet.size), packet.time, packet.samples, packet.preroll});
+		data = data.subspan(packet.size);
+		previous = packet;
+	}
+	if (!data.empty()) {
+		return {};
+	}
+	seal();
+	return blocks;
+}
+
 std::optional<uint64_t> gopChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc)
 {
-	if (header.size() < kChunkHeaderSize || get32(header, 0) != kGopChunk || get32(header, 4) != kChunkHeaderSize ||
-	    get32(header, 28) != headerCrc || crc32c(header.first(28)) != headerCrc) {
-		return std::nullopt;
-	}
-	const uint64_t payloadSize = get64(header, 8);
-	if (payloadSize > std::numeric_limits<uint64_t>::max() - kChunkHeaderSize) {
-		return std::nullopt;
-	}
-	return kChunkHeaderSize + payloadSize;
+	return chunkSizeFromHeader(header, headerCrc, kGopChunk);
+}
+
+std::optional<uint64_t> audioChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc)
+{
+	const std::optional<uint64_t> size = chunkSizeFromHeader(header, headerCrc, kAudioChunk);
+	return size && *size <= kMaxAudioChunkSize ? size : std::nullopt;
 }
 
 std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart)
@@ -444,6 +663,20 @@ std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart)
 	}
 	const std::span<const uint8_t> head = chunkStart.subspan(kChunkHeaderSize, kGopHeadSize);
 	return GopKey{get32(head, 4), static_cast<int64_t>(get64(head, 16)), getTime(head, 24), get32(head, 0)};
+}
+
+std::optional<GopKey> peekAudioGopKey(std::span<const uint8_t> chunkStart)
+{
+	if (chunkStart.size() < kChunkHeaderSize + kAudioHeadSize || get32(chunkStart, 0) != kAudioChunk ||
+	    crc32c(chunkStart.first(28)) != get32(chunkStart, 28) || get64(chunkStart, 8) < kAudioHeadSize) {
+		return std::nullopt;
+	}
+	return audioGopKeyAt(chunkStart.subspan(kChunkHeaderSize, kAudioHeadSize));
+}
+
+uint64_t audioOffsetOf(const StoredGop &gop) noexcept
+{
+	return gop.offset + aligned(gop.size);
 }
 
 size_t firstFrameOf(const StoredSource &source, size_t gop) noexcept
@@ -627,6 +860,7 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 	uint64_t gopCount = 0;
 	uint64_t frameCount = 0;
 	uint64_t blobSize = 0;
+	bool hasAudio = false;
 	for (const StoredSource &source : index.sources) {
 		if (source.key.size() > 0xFFFF || source.name.size() > 0xFFFF) {
 			throw std::length_error("source key or name too long");
@@ -638,6 +872,8 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 		for (const StoredRun &run : source.runs) {
 			blobSize += run.config ? run.config->size() : 0;
 		}
+		hasAudio = hasAudio || std::any_of(source.gops.begin(), source.gops.end(),
+						   [](const StoredGop &gop) { return gop.audioSize != 0; });
 	}
 	constexpr uint64_t kCountLimit = std::numeric_limits<uint32_t>::max();
 	if (index.sources.size() > kCountLimit || runCount > kCountLimit || gopCount > kCountLimit ||
@@ -660,6 +896,7 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 	put32(payload, 8, static_cast<uint32_t>(gopCount));
 	put32(payload, 12, static_cast<uint32_t>(frameCount));
 	put32(payload, 16, static_cast<uint32_t>(blobSize));
+	put32(payload, 20, hasAudio ? kIndexHasAudio : 0);
 	putTime(payload, 24, index.start);
 	putTime(payload, 32, index.end);
 	uint64_t run = 0;
@@ -706,6 +943,8 @@ std::vector<uint8_t> encodeManifestTail(const ReplayIndex &index, uint64_t index
 			put64(payload, at + 16, stored.size);
 			put32(payload, at + 24, stored.headerCrc);
 			put32(payload, at + 28, stored.run);
+			put32(payload, at + 32, stored.audioSize);
+			put32(payload, at + 36, stored.audioHeaderCrc);
 		}
 		for (const Nanoseconds time : source.frameTimes) {
 			putTime(payload, framesAt + 8 * frame++, time);
@@ -889,6 +1128,14 @@ std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::sp
 				    stored.size > place->offset - stored.offset)) {
 				return std::nullopt;
 			}
+			stored.audioSize = get32(payload, at + 32);
+			if (stored.audioSize != 0) {
+				stored.audioHeaderCrc = get32(payload, at + 36);
+				const uint64_t end = own ? place->offset : std::numeric_limits<uint64_t>::max();
+				if (stored.audioSize < kChunkHeaderSize || !audioEndsBy(stored, end)) {
+					return std::nullopt;
+				}
+			}
 			packets += stored.packetCount;
 			source.gops.push_back(stored);
 		}
@@ -913,7 +1160,8 @@ std::optional<ReplayIndex> decodeManifest(std::span<const uint8_t> head, std::sp
 		}
 		index.sources.push_back(std::move(source));
 	}
-	if (run != runCount || gop != gopCount || frame != frameCount || blobRead != blob.size() || !gopsApart(index)) {
+	if (run != runCount || gop != gopCount || frame != frameCount || blobRead != blob.size() ||
+	    !chunksApart(index)) {
 		return std::nullopt;
 	}
 	return index;

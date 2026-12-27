@@ -58,9 +58,11 @@ target_sources(
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
     core/AudioBlockTests.cpp
+    core/AudioChunkTests.cpp
     core/AudioClockTests.cpp
     core/AudioEncoderTests.cpp
     core/AudioIntakeTests.cpp
+    core/AudioRecording.hpp
     core/AudioRingTests.cpp
     core/AudioRunTests.cpp
     core/AudioSliceTests.cpp
@@ -82,6 +84,7 @@ target_sources(
     core/FakeDecoder.hpp
     core/FifoWatchdog.hpp
     core/FileIoTests.cpp
+    core/GopReaderAudioTests.cpp
     core/GopReaderTests.cpp
     core/GopTests.cpp
     core/HeldFiles.hpp
@@ -100,8 +103,10 @@ target_sources(
     core/ReplaySizeTests.cpp
     core/ReplayStorageTests.cpp
     core/ReplayStoreTests.cpp
+    core/ReplayWriterAudioTests.cpp
     core/ReplayWriterTests.cpp
     core/SourceBufferTests.cpp
+    core/StoredAudioTests.cpp
     core/StoredReplays.hpp
     core/StoreStall.hpp
     core/SyntheticEncoder.hpp
