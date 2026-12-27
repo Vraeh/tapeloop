@@ -82,16 +82,13 @@ function(tapeloop_add_ffmpeg)
   set(prefix "${repository}/.deps/ffmpeg-${key}")
 
   if(NOT EXISTS "${prefix}/configure-line.txt")
-    # Several configures may find it missing at once: one builds, the others wait for it.
-    # The lock's name stays clear of the ffmpeg-* that CI caches.
-    message(STATUS "Building FFmpeg into ${prefix}, or waiting for the configure that is")
-    file(LOCK "${repository}/.deps/build-ffmpeg-${key}.lock" GUARD FUNCTION TIMEOUT 3600)
-  endif()
-  if(NOT EXISTS "${prefix}/configure-line.txt")
+    # Several configures may find it missing at once: the script builds in one of them and
+    # waits in the others. The lock's name stays clear of the ffmpeg-* that CI caches.
+    message(STATUS "Building FFmpeg into ${prefix}, or waiting for a build under way")
     execute_process(
       COMMAND
-        "${CMAKE_COMMAND}" "-DPREFIX=${prefix}" "-DWORK_DIR=${repository}/.deps/ffmpeg-${key}-work" ${toolchain}
-        ${compilers} -P "${script}"
+        "${CMAKE_COMMAND}" "-DPREFIX=${prefix}" "-DWORK_DIR=${repository}/.deps/ffmpeg-${key}-work"
+        "-DLOCK=${repository}/.deps/build-ffmpeg-${key}.lock" ${toolchain} ${compilers} -P "${script}"
       RESULT_VARIABLE result
     )
     if(NOT result EQUAL 0)

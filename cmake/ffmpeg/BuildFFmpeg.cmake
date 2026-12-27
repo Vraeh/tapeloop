@@ -6,6 +6,9 @@
 #
 #   cmake -DPREFIX=<install dir> -DWORK_DIR=<build dir> -P BuildFFmpeg.cmake
 #
+# -DLOCK=<file> is for builds that may start at once: they take turns by that file, and one
+# that finds PREFIX complete when its turn comes builds nothing.
+#
 # Linux and macOS hosts use their shell and make; Windows uses MSVC and the shell, make
 # and nasm of MSYS2 (C:/msys64, or MSYS2_ROOT). nasm is needed everywhere. On Windows,
 # -DVISUAL_STUDIO=<installation>, -DWINDOWS_SDK=<version> and -DVC_TOOLSET=<version>
@@ -158,6 +161,15 @@ foreach(variable IN ITEMS PREFIX WORK_DIR)
     message(FATAL_ERROR "FFmpeg cannot be built under a path with spaces: ${${variable}}")
   endif()
 endforeach()
+
+# Held by this process and not by the configure that started it, which can be killed while a
+# step of this one still runs.
+if(LOCK)
+  file(LOCK "${LOCK}" GUARD PROCESS TIMEOUT 3600)
+  if(EXISTS "${PREFIX}/configure-line.txt")
+    return()
+  endif()
+endif()
 
 file(REMOVE_RECURSE "${WORK_DIR}" "${PREFIX}")
 file(MAKE_DIRECTORY "${WORK_DIR}/build")
@@ -362,7 +374,6 @@ foreach(object IN LISTS objects)
 endforeach()
 list(REMOVE_DUPLICATES used)
 list(LENGTH used used_count)
-message(STATUS "Checked the licenses of the ${used_count} files FFmpeg's build read")
 set(unlisted)
 foreach(path IN LISTS used)
   if(NOT EXISTS "${source}/${path}")
@@ -505,3 +516,5 @@ file(WRITE "${PREFIX}/FFmpeg-THIRD-PARTY.txt" "${third_party}")
 # Written last: ffmpeg.cmake takes the prefix as complete only once this file is there.
 file(WRITE "${PREFIX}/configure-line.txt" "${joined}\n")
 file(REMOVE_RECURSE "${WORK_DIR}")
+# After the marker, as a message can end this script when the configure that reads it is gone.
+message(STATUS "Checked the licenses of the ${used_count} files FFmpeg's build read")
