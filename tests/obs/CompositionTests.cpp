@@ -1135,6 +1135,41 @@ TEST_CASE_METHOD(ObsFixture, "overlays are saved with the collection and loaded 
 	CHECK(got.items[1] == got.items[0]);
 }
 
+TEST_CASE_METHOD(ObsFixture, "every setting of the overlays is saved with the collection and loaded again",
+		 "[obs][composition]")
+{
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSSceneAutoRelease scene = obs_scene_create("Replay scene");
+	QuietHost host;
+	BufferSettings settings;
+	settings.overlays.mode = tapeloop::OverlayMode::Scene;
+	settings.overlays.scene = {obs_source_get_uuid(obs_scene_get_source(scene)), "Replay scene"};
+	settings.overlays.canvas = {640, 360};
+	OverlayItem item = overlayOf(logo);
+	item.visible = false;
+	item.anchor = OverlayAnchor::BottomLeft;
+	item.x = 11;
+	item.y = 22;
+	item.width = 130;
+	item.height = 70;
+	item.fit = OverlayFit::Fill;
+	item.opacity = 35;
+	item.blend = OverlayBlend::Multiply;
+	item.crop = {1, 2, 3, 4};
+	settings.overlays.items = {item};
+
+	const OBSDataAutoRelease collection = obs_data_create();
+	{
+		CaptureManager manager(host);
+		manager.setSettings(settings);
+		manager.save(collection);
+	}
+	CaptureManager loaded(host);
+	loaded.load(collection);
+	CHECK(loaded.settings().overlays == settings.overlays);
+	obs_source_remove(obs_scene_get_source(scene));
+}
+
 TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not saved", "[obs][composition]")
 {
 	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
