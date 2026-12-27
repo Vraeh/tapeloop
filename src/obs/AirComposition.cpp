@@ -811,6 +811,17 @@ void AirComposition::probeDuration()
 		// From now, as it has none until its file is open, however long that took.
 		deadline_ = now + nanoseconds(length) + kEndSlack;
 	} else if (time > 0) {
+		if (stillSince_ == 0) {
+			time_ = time;
+			stillSince_ = now;
+		}
+		if (time == time_) {
+			// A video of a single frame can be over before OBS says it started, and then no end is
+			// still to come. While one plays, its time is when its next frame is due, or later.
+			reprobe_ = now < stillSince_ + nanoseconds(time) + kEndSlack;
+			deadline_ = reprobe_ ? now + kProbeEvery : now;
+			return;
+		}
 		// It plays without a length to go by, so only its end ends it.
 		deadline_ = 0;
 	} else if (now < giveUpAt_) {
@@ -998,7 +1009,9 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 	}
 	// The outro is stopped instead. Started again in the same tick, or with its file still to
 	// open, it says the end of that stop later still, but ahead of its first frame.
-	self.blindEnd_ = true;
+	if (!std::exchange(self.blindEnd_, true)) {
+		self.stillSince_ = 0;
+	}
 	if (!self.cutPending_) {
 		self.probe_ = true;
 	}

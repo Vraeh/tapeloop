@@ -156,6 +156,13 @@ void AsyncMedia::refuse()
 	refusing_ = true;
 }
 
+void AsyncMedia::endBeforeStarted(bool keepsFrame)
+{
+	const std::lock_guard lock(mutex_);
+	endsFirst_ = true;
+	keepsFrame_ = keepsFrame;
+}
+
 void AsyncMedia::delayOpening()
 {
 	const std::lock_guard lock(mutex_);
@@ -300,6 +307,8 @@ void AsyncMedia::start()
 void AsyncMedia::play()
 {
 	obs_source_output_video(source_, nullptr);
+	bool over = false;
+	bool framed = false;
 	{
 		const std::lock_guard lock(mutex_);
 		if (!std::exchange(playing_, true)) {
@@ -307,6 +316,18 @@ void AsyncMedia::play()
 			soundGiven_ = 0;
 		}
 		stoppedEnd_ = stoppedAtTick_ && (opening_ || *stoppedAtTick_ == ticks_);
+		if (endsFirst_) {
+			playing_ = false;
+			stoppedAt_ = os_gettime_ns();
+			over = true;
+			framed = keepsFrame_;
+		}
+	}
+	if (framed) {
+		output(0xffffffff, {});
+	}
+	if (over) {
+		obs_source_media_ended(source_);
 	}
 	obs_source_media_started(source_);
 	playSound();

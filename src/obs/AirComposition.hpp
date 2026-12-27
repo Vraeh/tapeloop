@@ -302,8 +302,9 @@ private:
 	bool probe_ = false;
 	bool ended_ = false;
 	// The outro said it ended with no picture yet, which may be the end of its last stop. It
-	// did end if its time, which was this when it was last asked, stands still.
+	// did end if its time stands still.
 	bool blindEnd_ = false;
+	// The time of the video as it was asked, and since when it stands there.
 	int64_t time_ = 0;
 	uint64_t stillSince_ = 0;
 	obs_source_t *watchedTransition_ = nullptr;

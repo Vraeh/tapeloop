@@ -6822,6 +6822,7 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro that ended with no picture le
 	air.show(AirPhase::Outro);
 	pass();
 	REQUIRE(outro.starts() == 3);
+	CHECK_FALSE(passToEnd(600ms));
 	REQUIRE(outro.finishStopped());
 	for (int i = 0; i < 4; ++i) {
 		pass();
@@ -6875,6 +6876,39 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a video outro of a single frame shows befor
 		air.cut();
 		pass();
 	}
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro over before it said it started gives way", "[obs][sequence][air]")
+{
+	CompositionSetup setup(100ms);
+	AirComposition &air = *setup.air;
+	setup.outro().endBeforeStarted(GENERATE(false, true));
+	air.prepare();
+	SECTION("shown at once") {}
+	SECTION("shown after the replay")
+	{
+		air.show(AirPhase::Source);
+	}
+	air.show(AirPhase::Outro);
+	const auto start = std::chrono::steady_clock::now();
+	CHECK(runUntil([&] { return setup.listener.ends == 1; }));
+	CHECK(std::chrono::steady_clock::now() - start < 5000ms);
+}
+
+TEST_CASE_METHOD(AsyncMediaFixture, "a video outro without a length plays whole with its frames far apart",
+		 "[obs][sequence][air]")
+{
+	CompositionSetup setup;
+	AirComposition &air = *setup.air;
+	AsyncMedia &outro = setup.outro();
+	outro.setFrameTime(5000);
+	air.prepare();
+	air.show(AirPhase::Outro);
+	REQUIRE(runUntil([&] { return outro.starts() == 1; }));
+	REQUIRE(outro.give(kFirstColor));
+	CHECK(holdsFor(3500ms, [&] { return setup.listener.ends == 0; }));
+	REQUIRE(outro.finish());
+	CHECK(runUntil([&] { return setup.listener.ends == 1; }));
 }
 
 TEST_CASE_METHOD(ObsFixture, "a transition to another scene leaves a replay on air", "[obs][sequence][air]")
