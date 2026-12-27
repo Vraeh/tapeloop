@@ -427,12 +427,11 @@ std::vector<ui::OverlaySource> ManagerDockBackend::overlaySources() const
 		if ((type != OBS_SOURCE_TYPE_INPUT && type != OBS_SOURCE_TYPE_SCENE) || obs_source_is_group(source) ||
 		    obs_obj_is_private(source) || obs_source_removed(source) ||
 		    (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) == 0 ||
-		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name || !kept[index] ||
-		    holdsReplayView(source)) {
+		    std::string_view(obs_source_get_id(source)) == kReplayViewId || !uuid || !name || !kept[index]) {
 			continue;
 		}
 		sources.push_back({uuid, name, type == OBS_SOURCE_TYPE_SCENE, obs_source_get_width(source),
-				   obs_source_get_height(source)});
+				   obs_source_get_height(source), holdsReplayView(source)});
 	}
 	std::stable_sort(sources.begin(), sources.end(), [](const ui::OverlaySource &a, const ui::OverlaySource &b) {
 		return lessByName(a.name, b.name);

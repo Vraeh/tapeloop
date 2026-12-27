@@ -90,6 +90,50 @@ bool runUntil(const std::function<bool()> &condition)
 		std::chrono::seconds(10));
 }
 
+constexpr const char *kShowingId = "tapeloop_test_showing";
+
+// An input that shows another source, which it is given and does not own.
+struct Showing {
+	obs_source_t *source = nullptr;
+	obs_source_t *shown = nullptr;
+};
+
+void enumShown(void *data, obs_source_enum_proc_t callback, void *param) noexcept
+{
+	const auto &showing = *static_cast<Showing *>(data);
+	if (showing.shown) {
+		callback(showing.source, showing.shown, param);
+	}
+}
+
+void registerShowing()
+{
+	obs_source_info info = {};
+	info.id = kShowingId;
+	info.type = OBS_SOURCE_TYPE_INPUT;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
+	info.get_name = [](void *) noexcept -> const char * {
+		return "Showing";
+	};
+	info.create = [](obs_data_t *, obs_source_t *source) noexcept -> void * {
+		return new Showing{source, nullptr};
+	};
+	info.destroy = [](void *data) noexcept {
+		delete static_cast<Showing *>(data);
+	};
+	info.get_width = [](void *) noexcept -> uint32_t {
+		return 64;
+	};
+	info.get_height = [](void *) noexcept -> uint32_t {
+		return 36;
+	};
+	info.video_render = [](void *, gs_effect_t *) noexcept {
+	};
+	info.enum_active_sources = enumShown;
+	info.enum_all_sources = enumShown;
+	obs_register_source(&info);
+}
+
 std::vector<std::string> namesOf(const std::vector<tapeloop::ui::DockSource> &sources)
 {
 	std::vector<std::string> names;
@@ -989,7 +1033,7 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the user's scenes and told whi
 	}
 }
 
-TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can show and opens their properties",
+TEST_CASE_METHOD(ObsFixture, "the dock is given the sources for overlays and opens their properties",
 		 "[obs][dock][air]")
 {
 	class Opener final : public tapeloop::obs::PropertiesOpener {
@@ -1033,18 +1077,22 @@ TEST_CASE_METHOD(ObsFixture, "the dock is offered the sources an overlay can sho
 		      {"Board", false, 320, 90},
 		      {"Graphics", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
 		      {"Grouping", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
+		      {"Holding", true, static_cast<uint32_t>(canvas.width), static_cast<uint32_t>(canvas.height)},
 		      {"logo", false, 64, 36}});
 	CHECK(sources[0].uuid == obs_source_get_uuid(board));
 	CHECK(canvas == tapeloop::obs::mainCanvas());
 
 	CHECK(backend.openProperties(obs_source_get_uuid(logo)));
 	CHECK(opener.opened == std::vector<std::string>{"logo"});
+	// A scene with a replay view opens as any other.
+	CHECK(backend.openProperties(obs_source_get_uuid(withView.source())));
+	CHECK(opener.opened == std::vector<std::string>{"logo", "Holding"});
 	CHECK_FALSE(backend.openProperties("9f1c0a7e-0000-4000-8000-000000000009"));
 	CHECK_FALSE(backend.openProperties(""));
 	obs_source_remove(board);
 	CHECK_FALSE(backend.openProperties(obs_source_get_uuid(board)));
-	CHECK(opener.opened.size() == 1);
-	CHECK(backend.overlaySources().size() == 3);
+	CHECK(opener.opened.size() == 2);
+	CHECK(backend.overlaySources().size() == 4);
 	// Without an opener nothing opens.
 	CHECK_FALSE(ManagerDockBackend(manager).openProperties(obs_source_get_uuid(logo)));
 
@@ -1091,9 +1139,10 @@ TEST_CASE_METHOD(ObsFixture, "the dock is not offered a source the user deleted 
 	REQUIRE(backend.toggleRunning());
 }
 
-TEST_CASE_METHOD(ObsFixture, "the dock is not offered a scene with a replay view as an overlay", "[obs][dock][air]")
+TEST_CASE_METHOD(ObsFixture, "the dock is told which sources have a replay view in them", "[obs][dock][air]")
 {
 	tapeloop::obs::registerReplayView("Replay view");
+	registerShowing();
 	const tapeloop::test::UiTasks ui;
 	OfflineHost host;
 	CaptureManager manager(host);
@@ -1112,20 +1161,32 @@ TEST_CASE_METHOD(ObsFixture, "the dock is not offered a scene with a replay view
 	obs_scene_add(nesting, obs_scene_get_source(direct));
 	obs_sceneitem_t *group = obs_scene_add_group(grouping, "Group");
 	obs_sceneitem_group_add_item(group, obs_scene_add(grouping, view));
-	const auto listed = [&backend] {
+	// An input can show a view as well as a scene can.
+	const OBSSourceAutoRelease showing = obs_source_create(kShowingId, "Showing", nullptr, nullptr);
+	static_cast<Showing *>(obs_obj_get_data(showing))->shown = view;
+	obs_scene_add(plain, showing);
+	const auto withView = [&backend] {
 		std::vector<std::string> names;
 		for (const tapeloop::ui::OverlaySource &source : backend.overlaySources()) {
-			names.push_back(source.name);
+			names.push_back(source.name + (source.hasReplayView ? "*" : ""));
 		}
 		return names;
 	};
-	CHECK(listed() == std::vector<std::string>{"Input", "Plain"});
+	// The view itself is none of them.
+	CHECK(withView() ==
+	      std::vector<std::string>{"Direct*", "Grouping*", "Hidden*", "Input", "Nesting*", "Plain*", "Showing*"});
 
-	// It is offered while it holds none.
+	static_cast<Showing *>(obs_obj_get_data(showing))->shown = nullptr;
+	const std::vector<std::string> without{"Direct*",  "Grouping*", "Hidden*", "Input",
+					       "Nesting*", "Plain",     "Showing"};
+	CHECK(withView() == without);
+
+	// It is read each time.
 	obs_sceneitem_t *item = obs_scene_add(plain, view);
-	CHECK(listed() == std::vector<std::string>{"Input"});
+	CHECK(withView() ==
+	      std::vector<std::string>{"Direct*", "Grouping*", "Hidden*", "Input", "Nesting*", "Plain*", "Showing"});
 	obs_sceneitem_remove(item);
-	CHECK(listed() == std::vector<std::string>{"Input", "Plain"});
+	CHECK(withView() == without);
 
 	obs_source_remove(obs_sceneitem_get_source(group));
 	for (obs_scene_t *scene : {plain.Get(), direct.Get(), hidden.Get(), nesting.Get(), grouping.Get()}) {

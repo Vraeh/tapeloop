@@ -50,6 +50,14 @@ protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	struct KnownSource {
+		std::string uuid;
+		bool hasReplayView = false;
+		bool operator==(const KnownSource &) const = default;
+	};
+	static std::vector<KnownSource> knownFrom(const std::vector<OverlaySource> &sources);
+	const KnownSource *findKnownSource(const std::string &uuid) const noexcept;
+
 	void buildScenes();
 	// OBS's scenes and sources can change while the dialog is open.
 	void readScenes();
@@ -82,7 +90,7 @@ private:
 	// The replay scene the settings asked for and OBS did not have when the scene list was
 	// built, which its entry there stands for.
 	OverlayScene missingScene_;
-	std::vector<std::string> knownSources_;
+	std::vector<KnownSource> knownSources_;
 
 	QListWidget *overlays_;
 	QPushButton *add_;

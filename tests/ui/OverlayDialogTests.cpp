@@ -8,6 +8,7 @@
 #include "ui/TapeloopDock.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
@@ -153,6 +154,34 @@ TEST_CASE("the overlay dialog marks an overlay whose source is gone")
 	auto *properties = child<QPushButton>(dialog, "overlayProperties");
 	CHECK_FALSE(properties->isEnabled());
 
+	list->setCurrentRow(1);
+	CHECK(properties->isEnabled());
+	properties->click();
+	CHECK(backend.propertiesOpened == std::vector<std::string>{"uuid-logo"});
+}
+
+TEST_CASE("the overlay dialog tells an overlay with a replay view in it from one that is gone")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	backend.overlayList[1].hasReplayView = true;
+	backend.overlayList.erase(backend.overlayList.begin());
+	const bool visible = GENERATE(true, false);
+	backend.current.overlays.items[1].visible = visible;
+	OverlayDialog dialog(backend, localeText());
+
+	auto *list = child<QListWidget>(dialog, "overlays");
+	CHECK(rows(*list) == QStringList{"Clock (not found)", "Logo (has a Replay View)", "Score"});
+	CHECK(list->item(1)->checkState() == (visible ? Qt::Checked : Qt::Unchecked));
+	// The row says why, and says it to a screen reader too.
+	CHECK(list->item(1)->toolTip().contains("Tapeloop Replay View"));
+	CHECK(list->item(1)->data(Qt::AccessibleDescriptionRole).toString() == list->item(1)->toolTip());
+	CHECK(list->item(0)->toolTip().isEmpty());
+	CHECK(list->item(2)->toolTip().isEmpty());
+
+	// The source is there, so its properties open as any other's.
+	auto *properties = child<QPushButton>(dialog, "overlayProperties");
+	CHECK_FALSE(properties->isEnabled());
 	list->setCurrentRow(1);
 	CHECK(properties->isEnabled());
 	properties->click();
@@ -416,6 +445,26 @@ TEST_CASE("the overlay picker leaves out the scene replays go on air in")
 		CHECK(rows(*child<QListWidget>(*picker, "overlayChoices")) ==
 		      QStringList{"Logo", "Replays (scene)", "Intro (scene)"});
 	}
+}
+
+TEST_CASE("the overlay picker leaves out what has a replay view in it")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	backend.overlayList.insert(backend.overlayList.begin(), {"uuid-board", "Board", true, 0, 0, true});
+	OverlayDialog dialog(backend, localeText());
+
+	QDialog *picker = openPicker(dialog);
+	CHECK(rows(*child<QListWidget>(*picker, "overlayChoices")) == QStringList{"Clock", "Logo", "Score"});
+	// A row picked is the source it names.
+	pick(picker, 2);
+	CHECK(rows(*child<QListWidget>(dialog, "overlays")) == QStringList{"Score", "Clock", "Logo", "Score"});
+
+	backend.overlayList.erase(backend.overlayList.begin() + 1, backend.overlayList.end());
+	picker = openPicker(dialog);
+	CHECK(child<QListWidget>(*picker, "overlayChoices")->count() == 0);
+	CHECK(child<QLabel>(*picker, "overlayChoicesEmpty")->isVisibleTo(picker));
+	CHECK_FALSE(picker->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->isEnabled());
 }
 
 TEST_CASE("the overlay picker says when there is nothing to add")
@@ -803,6 +852,33 @@ TEST_CASE("the overlay dialog follows a source deleted and brought back while it
 	CHECK(backend.settingsChanges == 0);
 }
 
+TEST_CASE("the overlay dialog follows a replay view added to a scene and taken out while it is open")
+{
+	FakeBackend backend;
+	addOverlays(backend);
+	OverlayDialog dialog(backend, localeText());
+	dialog.show();
+	auto *list = child<QListWidget>(dialog, "overlays");
+	auto *properties = child<QPushButton>(dialog, "overlayProperties");
+	list->setCurrentRow(1);
+	REQUIRE(backend.overlayView);
+	const int changes = backend.overlayView->changes;
+
+	backend.overlayList[1].hasReplayView = true;
+	CHECK(QTest::qWaitFor(
+		[list] { return rows(*list) == QStringList{"Clock", "Logo (has a Replay View)", "Score"}; }));
+	CHECK(list->currentRow() == 1);
+	CHECK(properties->isEnabled());
+	// The picture is built again, so that it leaves the overlay out.
+	CHECK(backend.overlayView->changes > changes);
+
+	backend.overlayList[1].hasReplayView = false;
+	CHECK(QTest::qWaitFor([list] { return rows(*list) == QStringList{"Clock", "Logo", "Score"}; }));
+	CHECK(list->currentRow() == 1);
+	CHECK(list->item(1)->toolTip().isEmpty());
+	CHECK(backend.settingsChanges == 0);
+}
+
 TEST_CASE("without the advanced settings the overlay dialog says a scene of the user's goes on air")
 {
 	FakeBackend backend;
@@ -891,6 +967,7 @@ TEST_CASE("every string the overlay dialog asks for is in the locale file")
 	addOverlays(backend);
 	backend.overlayList.push_back({"uuid-intro", "Intro", true, 0, 0});
 	backend.overlayList.erase(backend.overlayList.begin());
+	backend.overlayList.front().hasReplayView = true;
 	while (backend.current.overlays.items.size() < tapeloop::kMaxOverlays) {
 		backend.current.overlays.items.push_back(backend.current.overlays.items.front());
 	}

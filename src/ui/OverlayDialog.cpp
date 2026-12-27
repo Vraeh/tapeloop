@@ -109,9 +109,7 @@ OverlayDialog::OverlayDialog(DockBackend &backend, TextLookup text, QWidget *par
 	// scaled to it, which alone is no change to write.
 	layout_.setCanvas(backend_.canvas());
 	start_ = layout_.settings();
-	for (const OverlaySource &source : backend_.overlaySources()) {
-		knownSources_.push_back(source.uuid);
-	}
+	knownSources_ = knownFrom(backend_.overlaySources());
 	scenes_ = backend_.scenes();
 
 	overlays_->setObjectName("overlays");
@@ -450,13 +448,26 @@ void OverlayDialog::readScenes()
 	showScene();
 }
 
-void OverlayDialog::readSources(const std::vector<OverlaySource> &sources)
+std::vector<OverlayDialog::KnownSource> OverlayDialog::knownFrom(const std::vector<OverlaySource> &sources)
 {
-	std::vector<std::string> known;
+	std::vector<KnownSource> known;
 	known.reserve(sources.size());
 	for (const OverlaySource &source : sources) {
-		known.push_back(source.uuid);
+		known.push_back({source.uuid, source.hasReplayView});
 	}
+	return known;
+}
+
+const OverlayDialog::KnownSource *OverlayDialog::findKnownSource(const std::string &uuid) const noexcept
+{
+	const auto known = std::find_if(knownSources_.begin(), knownSources_.end(),
+					[&](const KnownSource &source) { return source.uuid == uuid; });
+	return known != knownSources_.end() ? &*known : nullptr;
+}
+
+void OverlayDialog::readSources(const std::vector<OverlaySource> &sources)
+{
+	std::vector<KnownSource> known = knownFrom(sources);
 	if (known == knownSources_) {
 		return;
 	}
@@ -472,11 +483,20 @@ void OverlayDialog::showItems()
 		const std::vector<OverlayItem> &items = layout_.items();
 		for (size_t index = items.size(); index-- > 0;) {
 			const OverlayItem &item = items[index];
+			const KnownSource *known = findKnownSource(item.uuid);
+			const bool hasReplayView = known && known->hasReplayView;
 			QString name = QString::fromStdString(item.name);
-			if (std::find(knownSources_.begin(), knownSources_.end(), item.uuid) == knownSources_.end()) {
+			if (!known) {
 				name = text_("Overlays.Missing").arg(name);
+			} else if (hasReplayView) {
+				name = text_("Overlays.HasReplayView").arg(name);
 			}
 			auto *row = new QListWidgetItem(name, overlays_);
+			if (hasReplayView) {
+				const QString reason = text_("Overlays.HasReplayView.Tooltip");
+				row->setToolTip(reason);
+				row->setData(Qt::AccessibleDescriptionRole, reason);
+			}
 			row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
 			row->setCheckState(item.visible ? Qt::Checked : Qt::Unchecked);
 		}
@@ -496,8 +516,7 @@ void OverlayDialog::showSelected()
 	remove_->setEnabled(selected.has_value());
 	moveUp_->setEnabled(selected && *selected + 1 < count);
 	moveDown_->setEnabled(selected && *selected > 0);
-	properties_->setEnabled(selected && std::find(knownSources_.begin(), knownSources_.end(),
-						      layout_.items()[*selected].uuid) != knownSources_.end());
+	properties_->setEnabled(selected && findKnownSource(layout_.items()[*selected].uuid));
 	fields_->setEnabled(selected.has_value());
 	buttons_->button(QDialogButtonBox::Apply)->setEnabled(layout_.settings() != start_);
 	if (!selected) {
@@ -590,6 +609,7 @@ void OverlayDialog::openPicker()
 	const OverlaySettings &settings = layout_.settings();
 	std::vector<OverlaySource> sources = backend_.overlaySources();
 	readSources(sources);
+	std::erase_if(sources, [](const OverlaySource &source) { return source.hasReplayView; });
 	// Overlays go on air only while the replay scene is not there, so that scene as an
 	// overlay would never show.
 	if (settings.mode == OverlayMode::Scene) {
