@@ -2260,7 +2260,7 @@ TEST_CASE_METHOD(ObsFixture, "video goes on when the replay audio cannot be capt
 	const tapeloop::SourceBufferStats before = manager.buffer(captured)->stats();
 
 	const LogCounter failed("Could not start capturing the audio");
-	REQUIRE(obs_reset_audio2(nullptr));
+	REQUIRE(removeAudio());
 	settings.replayAudio = {uuidOf(mic), ""};
 	manager.setSettings(settings);
 	for (int i = 0; i < 3; ++i) {
