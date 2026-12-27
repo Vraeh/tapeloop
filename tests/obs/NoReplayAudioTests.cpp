@@ -343,6 +343,21 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source that goes from OBS is notice
 		CHECK_FALSE(listener.saysIt());
 		CHECK(listener.saysItAfter(found));
 	}
+	SECTION("either of them, heard before the next poll")
+	{
+		const bool same = GENERATE(true, false);
+		CAPTURE(same);
+		mic = same ? OBSSourceAutoRelease(obs_load_source(saved)) : createMic();
+		CHECK(listener.saysIt());
+		AudioFeed feed(mic);
+		const Nanoseconds back = listener.receive(feed);
+		const Nanoseconds found = back + 1ms;
+		listener.setNow(found);
+		CHECK_FALSE(listener.saysIt());
+		listener.manager().poll();
+		CHECK_FALSE(listener.saysIt());
+		CHECK(listener.saysItAfter(same ? back : found));
+	}
 	obs_set_output_source(kChannel, nullptr);
 }
 

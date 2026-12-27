@@ -338,6 +338,17 @@ Timed sendTimed(const CaptureManager &manager, ClickSource &source, int packets)
 	return timed;
 }
 
+// Once a LateAudio has sent what its own thread does, goes on from there until it is on time.
+void takeOver(ClickSource &source)
+{
+	const LateAudio &late = LateAudio::of(source.source());
+	REQUIRE(waitFor([&] { return late.done(); }, 20s));
+	source.setStamp(late.stamp());
+	while (source.stamp() < os_gettime_ns() + kHour) {
+		source.push();
+	}
+}
+
 // How far the clock may be off the program, later if positive.
 struct Error {
 	Nanoseconds least{0};
@@ -599,12 +610,7 @@ TEST_CASE_METHOD(ProgramFixture, "audio is timed right only from the first packe
 		manager.preload(collection);
 	}
 	ClickSource source("Mic", 0, false, LateAudio::kId);
-	const LateAudio &late = LateAudio::of(source.source());
-	REQUIRE(waitFor([&] { return late.done(); }, 20s));
-	source.setStamp(late.stamp());
-	while (source.stamp() < os_gettime_ns() + kHour) {
-		source.push();
-	}
+	takeOver(source);
 
 	manager.load(collection);
 	REQUIRE(manager.manualStart());
@@ -615,8 +621,35 @@ TEST_CASE_METHOD(ProgramFixture, "audio is timed right only from the first packe
 
 	// From the load the clock takes what sets the source's clock apart from a packet that was
 	// on time, and libobs took it from one that was not.
-	const Error allowed =
-		fromCreation ? Error{}
-			     : Error{timed.before.least - late.first().most, timed.before.most - late.first().least};
+	const ClickSource::Lateness first = LateAudio::of(source.source()).first();
+	const Error allowed = fromCreation ? Error{}
+					   : Error{timed.before.least - first.most, timed.before.most - first.least};
 	CHECK(check(program, timed.clicks, 0, kPackets, allowed) == kPackets);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "audio is timed right from a source that begins late after the load",
+		 "[obs][audio][program]")
+{
+	constexpr int kPackets = 5;
+	const bool running = GENERATE(true, false);
+	CAPTURE(running);
+	LateAudio::registerSource();
+	const Program program;
+	IdleHost host;
+	CaptureManager manager(host);
+	manager.load(collectionWithAudio("4f8beeda-0000-4000-8000-000000000001", "Mic"));
+	if (running) {
+		REQUIRE(manager.manualStart());
+	}
+	ClickSource source("Mic", 0, false, LateAudio::kId);
+	takeOver(source);
+	manager.poll();
+	if (!running) {
+		REQUIRE(manager.manualStart());
+	}
+	const std::vector<ClickSource::Click> clicks = sendTimed(manager, source, kPackets).clicks;
+	Pace pace;
+	source.pushSilence(pace);
+	REQUIRE(program.waitFor(clicks.back().value));
+	CHECK(check(program, clicks, 0, kPackets) == kPackets);
 }

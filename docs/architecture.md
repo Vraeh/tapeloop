@@ -137,12 +137,16 @@ time.
 
 By the time the frontend gives a module its settings, the sources of the collection have
 been created and may have sent audio. So the FrontendBridge also has a preload callback,
-which comes with the same data before any of them, and from then until the settings are
-loaded the CaptureManager puts the callback on the chosen source as libobs signals that it
-was created. That signal also comes on threads of other plugins, where it is ignored. The
-source is known by its UUID or, in a duplicated collection, by its name. Loading the
-settings decides as if nothing had been there, and leaves the callback on if it comes to
-the same source. What a source sends before its `create` returns is still missed.
+which comes with the same data before any of them, and the CaptureManager puts the capture
+callback on the chosen source as libobs signals that it was created. It does the same after
+the load, for a source that comes back when its deletion is undone or its audio device is
+enabled again. The source is known by its UUID or, while OBS has none with that UUID, by
+its name. Loading the settings, or the next poll, decides as if nothing had been there, and
+leaves the callback on if it comes to the same source.
+
+Two things are still missed: what a source sends before its `create` returns, and the
+beginning of one that another plugin creates on a thread of its own, where the signal is
+ignored. The load finds that one, or the poll up to a second later.
 
 libobs calls the callback with each packet of the source, on whatever thread the source
 sends its audio from, and with three of the source's mutexes held. So it only asks libobs

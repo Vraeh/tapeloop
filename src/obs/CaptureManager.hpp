@@ -372,11 +372,13 @@ private:
 	void updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source);
 	void releaseAll();
 	void followOutputs();
-	// Has the audio captured be that of the chosen source, or none while no source is chosen
-	// or OBS does not have it. Whether the buffers run changes nothing in the capture, only
-	// whether audio is awaited.
+	// Has the audio captured be that of the chosen source, found again by its name if need
+	// be, or none while no source is chosen or OBS does not have it. Whether the buffers run
+	// changes nothing in the capture, only whether audio is awaited.
 	void followReplayAudio();
 	void stopReplayAudio() noexcept;
+	// Captures a source just created if it is the chosen one. The settings and the wait for
+	// audio are left to followReplayAudio().
 	void followCreated(obs_source_t *source) noexcept;
 	static void handleCreate(void *data, calldata_t *params) noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
@@ -414,8 +416,8 @@ private:
 	AudioCapture audio_;
 	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
-	// The one chosen in the collection being loaded, from preload() until its source is
-	// found or anything else says which source to capture.
+	// The one chosen in the collection being loaded, from preload() until load() or anything
+	// else says which source to capture.
 	std::optional<ReplayAudioSource> loadingAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
