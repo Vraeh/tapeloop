@@ -60,6 +60,7 @@ target_sources(
     core/AudioBlockTests.cpp
     core/AudioClockTests.cpp
     core/AudioEncoderTests.cpp
+    core/AudioFeedTests.cpp
     core/AudioIntakeTests.cpp
     core/AudioRingTests.cpp
     core/AudioRunTests.cpp

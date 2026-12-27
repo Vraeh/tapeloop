@@ -346,6 +346,32 @@ The buffer refuses the packets that the reader of replay files would refuse for 
 `pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
 the next keyframe. Otherwise a replay could play from the buffer and not from disk.
 
+### Keeping the audio
+
+An AudioFeed in core takes the captured audio on to an AudioRing, from which the audio of
+the replays is cut. The AudioRing holds the encoded packets and shares them with the clips,
+as the buffers do their GOPs. Nothing in the plugin uses the two yet.
+
+The feed has the AudioClock time every packet and encodes those that come while it is on.
+Whoever switches it gives the time of the change, and the thread that drains the captured
+audio compares it with the time each packet arrived, so the cut is in the right place
+however long the packets waited. The two threads share a lock only for that, held for a
+few assignments and never while the encoder works.
+
+The encoder works on one run at a time. A run starts with the first audio after the feed is
+switched on, wherever a packet does not go on from the one before it, and after a failure.
+The one before is finished first, so the AudioRing gets what the encoder still held. A run
+is also finished once no audio has come for half a second, or the last moments before a
+source falls silent would stay in the encoder. Audio that goes on after that starts another
+run where the last one ended.
+
+Finishing a run and starting another can cost more than encoding the audio between the two,
+so a source with a hole at every packet would take all of the thread's time. Only ten runs
+start in a row, and after them one every 100 ms. An encoder that fails is left alone for a
+second. Switching the feed on forgets both waits. The audio that comes meanwhile is left
+out, and so is what the AudioRing had for the same time, if the source's audio has moved
+back: the replays are silent there, but never have the wrong audio.
+
 ### The memory budget
 
 All buffers share one budget, by default a quarter of physical memory, which the user

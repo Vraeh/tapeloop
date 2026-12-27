@@ -7,14 +7,14 @@
 
 namespace tapeloop {
 
-void AudioIntake::drain() noexcept
+void AudioIntake::drain(TimedAudioSink *sink) noexcept
 {
 	for (size_t taken = 0; taken < RawAudioRing::kPacketCapacity; ++taken) {
 		const RawAudioPacket *packet = ring_.front();
 		if (packet == nullptr) {
 			return;
 		}
-		take(*packet);
+		take(*packet, sink);
 		ring_.pop();
 	}
 }
@@ -38,7 +38,7 @@ AudioIntakeStats AudioIntake::stats() const noexcept
 	return stats;
 }
 
-void AudioIntake::take(const RawAudioPacket &packet) noexcept
+void AudioIntake::take(const RawAudioPacket &packet, TimedAudioSink *sink) noexcept
 {
 	// The clock gets every packet, because libobs did: also one that has lost its samples.
 	std::optional<TimedAudio> timed = clock_.place(packet.captured);
@@ -49,14 +49,15 @@ void AudioIntake::take(const RawAudioPacket &packet) noexcept
 	if (timed && !packet.samplesLost) {
 		timed->discontinuity = timed->discontinuity || gap_;
 		gap_ = false;
-		// This is the audio with its time, and the ring keeps its samples until the packet
-		// is let go of.
 		frames_.fetch_add(timed->frames, std::memory_order_relaxed);
 		if (timed->discontinuity) {
 			discontinuities_.fetch_add(1, std::memory_order_relaxed);
 		}
 	} else if (packet.captured.frames != 0) {
 		gap_ = true;
+	}
+	if (timed && sink != nullptr) {
+		sink->take(*timed, packet);
 	}
 	lastArrival_.store(packet.captured.arrival.count(), std::memory_order_relaxed);
 	packets_.fetch_add(1, std::memory_order_relaxed);
