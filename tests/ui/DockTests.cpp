@@ -3395,12 +3395,17 @@ void sendKey(QWidget *widget, QEvent::Type type, Qt::Key key, bool repeated = fa
 	QApplication::sendEvent(widget, &event);
 }
 
+void sendButtons(QWidget *widget, QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons down)
+{
+	QMouseEvent event(type, at, widget->mapToGlobal(at), button, down, Qt::NoModifier);
+	QApplication::sendEvent(widget, &event);
+}
+
 // The left button and the pointer, as a mouse has them.
 void sendMouse(QWidget *widget, QEvent::Type type, QPointF at)
 {
-	QMouseEvent event(type, at, widget->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
-			  type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
-	QApplication::sendEvent(widget, &event);
+	sendButtons(widget, type, at, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+		    type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton);
 }
 
 // The middle of the slider's handle.
@@ -3424,10 +3429,10 @@ template<typename Condition> bool eventually(Condition &&condition)
 	return true;
 }
 
-// Long enough for a seek still waiting to be sent.
-void settle()
+// Long enough for a seek still waiting to be sent, unless given longer.
+void settle(std::chrono::milliseconds time = 60ms)
 {
-	const auto end = std::chrono::steady_clock::now() + 60ms;
+	const auto end = std::chrono::steady_clock::now() + time;
 	while (std::chrono::steady_clock::now() < end) {
 		QCoreApplication::processEvents();
 	}
@@ -3642,6 +3647,87 @@ TEST_CASE("the mini player's slider stays with the mouse that holds it")
 		sendKey(position, QEvent::KeyPress, Qt::Key_Right);
 		CHECK(eventually([&] { return !backend.seeks.empty(); }));
 	}
+	SECTION("and hidden it lets go of the mouse")
+	{
+		const QPointF middle = position->rect().center();
+		const QPointF groove(position->width() - 2, position->height() / 2);
+		SECTION("from its handle")
+		{
+			sendMouse(position, QEvent::MouseButtonPress, handleOf(position));
+			sendMouse(position, QEvent::MouseMove, middle);
+		}
+		SECTION("from its groove")
+		{
+			sendMouse(position, QEvent::MouseButtonPress, groove);
+		}
+		dock.hide();
+		CHECK(backend.seeks.size() == 1);
+		backend.seeks.clear();
+		CHECK_FALSE(position->isSliderDown());
+		backend.playerState = {true, true, true, 1000, 2s, 12s};
+		backend.playerState.clip = 1;
+		dock.show();
+		CHECK(position->value() == 2000);
+		// The button may still be down, and Qt pages only after half a second.
+		sendMouse(position, QEvent::MouseMove, middle + QPointF(5, 0));
+		settle(700ms);
+		CHECK(position->value() == 2000);
+		CHECK(backend.seeks.empty());
+	}
+	SECTION("from before the dock has read the clip")
+	{
+		const QPointF middle = position->rect().center();
+		backend.playerState = {true, true, true, 1000, 2s, 12s};
+		backend.playerState.clip = 1;
+		sendMouse(position, QEvent::MouseButtonPress, handleOf(position));
+		sendMouse(position, QEvent::MouseMove, middle);
+		settle();
+		CHECK(backend.seeks.empty());
+		dock.refresh();
+		sendMouse(position, QEvent::MouseMove, middle + QPointF(5, 0));
+		CHECK(eventually([&] { return !backend.seeks.empty(); }));
+		CHECK(backend.seeks ==
+		      std::vector<tapeloop::Nanoseconds>{std::chrono::milliseconds(position->value())});
+	}
+	SECTION("until its button is let go")
+	{
+		sendMouse(position, QEvent::MouseButtonPress, handleOf(position));
+		sendMouse(position, QEvent::MouseButtonRelease, handleOf(position));
+		nextClip();
+		sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+		CHECK(eventually([&] { return !backend.seeks.empty(); }));
+		CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2100ms});
+	}
+	SECTION("whatever another button does")
+	{
+		const QPointF handle = handleOf(position);
+		sendMouse(position, QEvent::MouseButtonPress, handle);
+		SECTION("before the next clip")
+		{
+			sendButtons(position, QEvent::MouseButtonPress, handle, Qt::RightButton,
+				    Qt::LeftButton | Qt::RightButton);
+			sendButtons(position, QEvent::MouseButtonRelease, handle, Qt::RightButton, Qt::LeftButton);
+			nextClip();
+		}
+		SECTION("after it")
+		{
+			nextClip();
+			sendButtons(position, QEvent::MouseButtonPress, handle, Qt::RightButton,
+				    Qt::LeftButton | Qt::RightButton);
+		}
+		sendMouse(position, QEvent::MouseMove, position->rect().center());
+		settle();
+		CHECK(backend.seeks.empty());
+	}
+	SECTION("from the second press of a double click too")
+	{
+		sendMouse(position, QEvent::MouseButtonDblClick, handleOf(position));
+		REQUIRE(position->isSliderDown());
+		nextClip();
+		sendMouse(position, QEvent::MouseMove, position->rect().center());
+		settle();
+		CHECK(backend.seeks.empty());
+	}
 }
 
 TEST_CASE("a key held on the mini player's slider stops at the end of its clip")
@@ -3676,6 +3762,18 @@ TEST_CASE("a key held on the mini player's slider stops at the end of its clip")
 	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
 	CHECK(eventually([&] { return !backend.seeks.empty(); }));
 	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2200ms});
+	backend.seeks.clear();
+
+	// Pressed in the next clip before the dock has read it, it goes on in that one.
+	backend.playerState.clip = 2;
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right);
+	settle();
+	CHECK(backend.seeks.empty());
+	dock.refresh();
+	CHECK(position->value() == 2000);
+	sendKey(position, QEvent::KeyPress, Qt::Key_Right, true);
+	CHECK(eventually([&] { return !backend.seeks.empty(); }));
+	CHECK(backend.seeks == std::vector<tapeloop::Nanoseconds>{2100ms});
 }
 
 TEST_CASE("a drag of the mini player's slider seeks at most once a frame")

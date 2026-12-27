@@ -250,6 +250,13 @@ void MiniPlayer::sendSeek() noexcept
 	});
 }
 
+uint64_t MiniPlayer::playerClip() const noexcept
+{
+	uint64_t clip = shownClip_;
+	guarded([&] { clip = backend_.player().clip; });
+	return clip;
+}
+
 void MiniPlayer::refresh()
 {
 	if (!controls_) {
@@ -318,7 +325,15 @@ void MiniPlayer::hideEvent(QHideEvent *event)
 {
 	QWidget::hideEvent(event);
 	sendSeek();
-	heldClip_.reset();
+	if (heldClip_) {
+		// The release may never come, and would leave the slider down, or paging by itself
+		// from a press on its groove. Only a release has QSlider end its drag.
+		const QPointF at = position_->rect().center();
+		QMouseEvent release(QEvent::MouseButtonRelease, at, position_->mapToGlobal(at), Qt::LeftButton,
+				    Qt::NoButton, Qt::NoModifier);
+		position_->event(&release);
+		heldClip_.reset();
+	}
 	releaseScrub();
 	if (timer_) {
 		timer_->stop();
@@ -332,7 +347,7 @@ bool MiniPlayer::eventFilter(QObject *watched, QEvent *event)
 		if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
 			const auto *mouse = static_cast<QMouseEvent *>(event);
 			if (mouse->buttons() == mouse->button()) {
-				heldClip_ = shownClip_;
+				heldClip_ = playerClip();
 			}
 		} else if (type == QEvent::MouseButtonRelease &&
 			   static_cast<QMouseEvent *>(event)->buttons() == Qt::NoButton) {
@@ -341,7 +356,7 @@ bool MiniPlayer::eventFilter(QObject *watched, QEvent *event)
 			const auto *key = static_cast<QKeyEvent *>(event);
 			if (isSliderKey(key->key())) {
 				if (!key->isAutoRepeat()) {
-					keyClip_ = shownClip_;
+					keyClip_ = playerClip();
 				} else if (keyClip_ && *keyClip_ != shownClip_) {
 					// Held on, End would send one clip after another to its end.
 					return true;

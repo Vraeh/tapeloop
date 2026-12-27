@@ -54,6 +54,8 @@ private:
 	void releaseScrub() noexcept;
 	// Sends the seek still waiting, for the clip the slider shows.
 	void sendSeek() noexcept;
+	// The clip the player holds, which the slider shows only from the next refresh on.
+	uint64_t playerClip() const noexcept;
 
 	DockBackend &backend_;
 	TextLookup text_;
@@ -72,9 +74,9 @@ private:
 	QTimer *seekTimer_ = nullptr;
 	// The clip the slider shows.
 	uint64_t shownClip_ = 0;
-	// The clip the slider showed when the mouse button now down on it was pressed.
+	// The clip the player held when the mouse button now down on the slider was pressed.
 	std::optional<uint64_t> heldClip_;
-	// The clip the slider showed when the last of its keys was pressed.
+	// The clip the player held when the last of the slider's keys was pressed.
 	std::optional<uint64_t> keyClip_;
 };
 
