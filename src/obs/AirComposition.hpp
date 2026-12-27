@@ -308,8 +308,9 @@ private:
 	// The outro said it ended with no picture yet, which may be the end of its last stop. It
 	// did end if its time stands still.
 	bool blindEnd_ = false;
-	// The time of the video as it was asked, and since when it stands there.
+	// In milliseconds, as libobs gives it.
 	int64_t time_ = 0;
+	// os_gettime_ns() time; zero before the video was asked for its time.
 	uint64_t stillSince_ = 0;
 	obs_source_t *watchedTransition_ = nullptr;
 	bool stopped_ = false;

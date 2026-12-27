@@ -67,8 +67,8 @@ public:
 	bool finishStopped();
 	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
 	void refuse();
-	// From now on a play of a single frame is over before it says it started, which as a rule
-	// drops that frame.
+	// The thread of obs-ffmpeg's can be done with a single frame before the start is said, which
+	// as a rule drops that frame.
 	void endBeforeStarted(bool keepsFrame);
 	// Its file is not open until open().
 	void delayOpening();
