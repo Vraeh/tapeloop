@@ -7,7 +7,7 @@
 #include "core/ReplayFormat.hpp"
 #include "core/ReplayWriter.hpp"
 
-#include "FakeAudioEncoder.hpp"
+#include "AudioRecording.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
 
@@ -30,8 +30,6 @@
 
 using tapeloop::AudioBlock;
 using tapeloop::AudioCodec;
-using tapeloop::AudioEncodeStatus;
-using tapeloop::AudioFormat;
 using tapeloop::AudioRing;
 using tapeloop::AudioRun;
 using tapeloop::AudioSlice;
@@ -48,15 +46,14 @@ using tapeloop::StoredGop;
 using tapeloop::StoredSource;
 using tapeloop::WrittenReplay;
 using tapeloop::test::captureOf;
-using tapeloop::test::encodeSilence;
-using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::fileBytes;
 using tapeloop::test::Gops;
+using tapeloop::test::kStereo;
 using tapeloop::test::makeGops;
 using tapeloop::test::readAudioBack;
 using tapeloop::test::readManifest;
+using tapeloop::test::Recording;
 using tapeloop::test::requireReadsBack;
-using tapeloop::test::RingSink;
 using tapeloop::test::sameAudio;
 using tapeloop::test::segmentsOf;
 using tapeloop::test::slice;
@@ -70,45 +67,9 @@ namespace {
 
 using Blocks = std::vector<std::shared_ptr<const AudioBlock>>;
 
-constexpr AudioFormat kStereo{48000, 2, 2};
 // Where the video of these tests starts. Its GOPs last 83 ms, about four packets of audio.
 constexpr int64_t kFirstFrame = 600;
 constexpr Nanoseconds kVideoStart = 10s;
-
-// The audio as it is recorded while captures are taken: its encoder holds the last packets
-// back until it has the samples after them.
-class Recording {
-public:
-	explicit Recording(Nanoseconds start) : start_(start)
-	{
-		REQUIRE(encoder_.start(kStereo, start) == AudioEncodeStatus::Ok);
-		ring_.startRun(encoder_.run());
-	}
-
-	void recordUntil(Nanoseconds time)
-	{
-		const auto frames = static_cast<uint32_t>((time - start_).count() * 48 / 1'000'000 - frames_);
-		REQUIRE(encodeSilence(encoder_, frames, sink_) == AudioEncodeStatus::Ok);
-		REQUIRE(sink_.refused == 0);
-		frames_ += frames;
-	}
-
-	Blocks blocks() const { return ring_.clip(Nanoseconds::min(), Nanoseconds::max()); }
-
-	// The source with the audio there is now, as a capture takes it.
-	CaptureSource addedTo(CaptureSource source) const
-	{
-		source.clip.setAudio(ring_.clip(source.clip.startTime(), source.clip.endTime()));
-		return source;
-	}
-
-private:
-	Nanoseconds start_;
-	FakeAudioEncoder encoder_;
-	AudioRing ring_;
-	RingSink sink_{ring_};
-	int64_t frames_ = 0;
-};
 
 // The audio of a run with this configuration, which starts at the time and lasts 427 ms.
 void record(AudioRing &ring, Nanoseconds start, std::vector<uint8_t> config)

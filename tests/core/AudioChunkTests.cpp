@@ -558,6 +558,48 @@ TEST_CASE("a chunk of audio that is damaged, cut short or not the one meant is r
 	CHECK(tapeloop::decodeAudioChunk(segment, place.headerCrc, tapeloop::gopKeyOf(*gop)).empty());
 	CHECK_FALSE(tapeloop::peekGopKey(chunk));
 	CHECK_FALSE(tapeloop::gopChunkSizeFromHeader(chunk, headerCrc));
+	CHECK_FALSE(tapeloop::peekAudioGopKey(segment));
+	CHECK_FALSE(tapeloop::audioChunkSizeFromHeader(segment, place.headerCrc));
+}
+
+TEST_CASE("the start of a chunk of audio says its size and which GOP it goes with", "[audio]")
+{
+	AudioRing ring;
+	const auto run = runAt(kStart);
+	record(ring, run, wholePackets(*run, 1, 8));
+	const GopKey key = keyAt(kStart);
+	const Chunk written = write(sliceAudio(clipAll(ring), kStart, kStart + 1s), key);
+	const uint32_t headerCrc = written.place.headerCrc;
+	const std::span<const uint8_t> chunk(written.bytes);
+	const auto header = chunk.first(tapeloop::kChunkHeaderSize);
+	const auto start = chunk.first(tapeloop::kChunkHeaderSize + 44);
+
+	CHECK(tapeloop::audioChunkSizeFromHeader(header, headerCrc) == written.place.size);
+	CHECK_FALSE(tapeloop::audioChunkSizeFromHeader(header, headerCrc + 1));
+	CHECK_FALSE(tapeloop::audioChunkSizeFromHeader(header.first(header.size() - 1), headerCrc));
+	CHECK(tapeloop::peekAudioGopKey(start) == key);
+	CHECK_FALSE(tapeloop::peekAudioGopKey(start.first(start.size() - 1)));
+	std::vector<uint8_t> damaged(start.begin(), start.end());
+	damaged[8] ^= 0x01;
+	CHECK_FALSE(tapeloop::audioChunkSizeFromHeader(damaged, headerCrc));
+	CHECK_FALSE(tapeloop::peekAudioGopKey(damaged));
+
+	// Headers that are intact, of chunks that say another size.
+	const auto saying = [&](uint64_t payloadSize) {
+		std::vector<uint8_t> other(start.begin(), start.end());
+		putLe(other, 8, 8, payloadSize);
+		putLe(other, 28, 4, tapeloop::crc32c(std::span<const uint8_t>(other).first(28)));
+		return other;
+	};
+	const auto sizeOf = [](const std::vector<uint8_t> &other) {
+		return tapeloop::audioChunkSizeFromHeader(other, static_cast<uint32_t>(getLe(other, 28, 4)));
+	};
+	const uint64_t most = tapeloop::kMaxAudioChunkSize;
+	CHECK(sizeOf(saying(most - tapeloop::kChunkHeaderSize)) == most);
+	CHECK_FALSE(sizeOf(saying(most - tapeloop::kChunkHeaderSize + 1)));
+	CHECK_FALSE(sizeOf(saying(std::numeric_limits<uint64_t>::max())));
+	CHECK(tapeloop::peekAudioGopKey(saying(44)) == key);
+	CHECK_FALSE(tapeloop::peekAudioGopKey(saying(43)));
 }
 
 TEST_CASE("a chunk of audio that says what cannot be is refused", "[audio]")

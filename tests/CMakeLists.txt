@@ -60,6 +60,7 @@ target_sources(
     core/AudioChunkTests.cpp
     core/AudioClockTests.cpp
     core/AudioEncoderTests.cpp
+    core/AudioRecording.hpp
     core/AudioRingTests.cpp
     core/AudioRunTests.cpp
     core/AudioSliceTests.cpp
@@ -80,6 +81,7 @@ target_sources(
     core/FakeDecoder.hpp
     core/FifoWatchdog.hpp
     core/FileIoTests.cpp
+    core/GopReaderAudioTests.cpp
     core/GopReaderTests.cpp
     core/GopTests.cpp
     core/HeldFiles.hpp

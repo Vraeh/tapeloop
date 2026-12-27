@@ -130,11 +130,16 @@ std::shared_ptr<const Gop> decodeGopChunk(std::span<const uint8_t> chunk, uint32
 // intact, belongs to a GOP chunk and has this CRC. The caller reads kChunkHeaderSize
 // bytes.
 std::optional<uint64_t> gopChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc);
+// The same for a chunk of audio. One that says it takes more than kMaxAudioChunkSize has none.
+std::optional<uint64_t> audioChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc);
 
 // Reads the GOP key of a GOP chunk header and the start of its payload, without checking
 // the payload CRC; the caller reads at least kChunkHeaderSize + 32 bytes. Null when the
 // header fails its CRC or is not a GOP chunk.
 std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart);
+// The same for the GOP that a chunk of audio goes with. The caller reads at least
+// kChunkHeaderSize + 44 bytes.
+std::optional<GopKey> peekAudioGopKey(std::span<const uint8_t> chunkStart);
 
 // The segment of a GOP that a self-contained replay holds in its own file.
 inline constexpr uint32_t kOwnFile = 0xFFFFFFFF;

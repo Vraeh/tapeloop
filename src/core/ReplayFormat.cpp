@@ -208,6 +208,26 @@ std::optional<std::span<const uint8_t>> chunkPayload(std::span<const uint8_t> ch
 	return payload;
 }
 
+// The size of the chunk that this header starts, if it is intact, of this type and has this CRC.
+std::optional<uint64_t> chunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc, uint32_t type)
+{
+	if (header.size() < kChunkHeaderSize || get32(header, 0) != type || get32(header, 4) != kChunkHeaderSize ||
+	    get32(header, 28) != headerCrc || crc32c(header.first(28)) != headerCrc) {
+		return std::nullopt;
+	}
+	const uint64_t payloadSize = get64(header, 8);
+	if (payloadSize > std::numeric_limits<uint64_t>::max() - kChunkHeaderSize) {
+		return std::nullopt;
+	}
+	return kChunkHeaderSize + payloadSize;
+}
+
+// The GOP that a chunk of audio says it goes with, from its payload.
+GopKey audioGopKeyAt(std::span<const uint8_t> payload)
+{
+	return {get32(payload, 20), static_cast<int64_t>(get64(payload, 24)), getTime(payload, 32), get32(payload, 40)};
+}
+
 // Makes room for one chunk with this payload size at the end of out, padded.
 uint64_t growForChunk(std::vector<uint8_t> &out, uint64_t payloadSize)
 {
@@ -563,10 +583,8 @@ std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const 
 	const AudioFormat format{get32(bytes, 4), get16(bytes, 8), get16(bytes, 10)};
 	const uint64_t count = get32(bytes, 12);
 	const uint64_t configSize = get32(bytes, 16);
-	const GopKey key{get32(bytes, 20), static_cast<int64_t>(get64(bytes, 24)), getTime(bytes, 32),
-			 get32(bytes, 40)};
 	const uint64_t entriesAt = audioEntriesAt(configSize);
-	if (!codec || !format.valid() || key != gop || count == 0 || entriesAt > bytes.size() ||
+	if (!codec || !format.valid() || audioGopKeyAt(bytes) != gop || count == 0 || entriesAt > bytes.size() ||
 	    count > (bytes.size() - entriesAt) / kAudioEntrySize) {
 		return {};
 	}
@@ -628,15 +646,13 @@ std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const 
 
 std::optional<uint64_t> gopChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc)
 {
-	if (header.size() < kChunkHeaderSize || get32(header, 0) != kGopChunk || get32(header, 4) != kChunkHeaderSize ||
-	    get32(header, 28) != headerCrc || crc32c(header.first(28)) != headerCrc) {
-		return std::nullopt;
-	}
-	const uint64_t payloadSize = get64(header, 8);
-	if (payloadSize > std::numeric_limits<uint64_t>::max() - kChunkHeaderSize) {
-		return std::nullopt;
-	}
-	return kChunkHeaderSize + payloadSize;
+	return chunkSizeFromHeader(header, headerCrc, kGopChunk);
+}
+
+std::optional<uint64_t> audioChunkSizeFromHeader(std::span<const uint8_t> header, uint32_t headerCrc)
+{
+	const std::optional<uint64_t> size = chunkSizeFromHeader(header, headerCrc, kAudioChunk);
+	return size && *size <= kMaxAudioChunkSize ? size : std::nullopt;
 }
 
 std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart)
@@ -647,6 +663,15 @@ std::optional<GopKey> peekGopKey(std::span<const uint8_t> chunkStart)
 	}
 	const std::span<const uint8_t> head = chunkStart.subspan(kChunkHeaderSize, kGopHeadSize);
 	return GopKey{get32(head, 4), static_cast<int64_t>(get64(head, 16)), getTime(head, 24), get32(head, 0)};
+}
+
+std::optional<GopKey> peekAudioGopKey(std::span<const uint8_t> chunkStart)
+{
+	if (chunkStart.size() < kChunkHeaderSize + kAudioHeadSize || get32(chunkStart, 0) != kAudioChunk ||
+	    crc32c(chunkStart.first(28)) != get32(chunkStart, 28) || get64(chunkStart, 8) < kAudioHeadSize) {
+		return std::nullopt;
+	}
+	return audioGopKeyAt(chunkStart.subspan(kChunkHeaderSize, kAudioHeadSize));
 }
 
 uint64_t audioOffsetOf(const StoredGop &gop) noexcept

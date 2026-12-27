@@ -583,17 +583,21 @@ Each GOP, when it is read:
   time for it. A GOP whose times differ is not the one the index lists, whatever its
   CRCs say.
 
-An AUD chunk, when it is decoded:
+The AUD chunk of a GOP, when it is read:
 
-- the chunk header has type `AUD `, header size 32, a valid CRC equal to the one it was
-  meant to have, and a size within the limit; the payload CRC matches;
+- the chunk header after the GOP's chunk must have type `AUD `, header size 32, a valid
+  CRC equal to the one the index names, and the size the index gives, within the limit
+  and checked against the file before its bytes are read; the payload CRC matches;
 - the codec is 1; the sample rate is between 1 and 2147483647; the speaker layout is one
   of OBS's, with the channel count it has;
-- the run key, first `pts`, first time and packet count are those of the GOP it is read
-  for;
+- the run key, first time and packet count are those the index has for the GOP. It does
+  not list the first `pts`, which is taken as the chunk gives it;
 - the configuration and the packet entries fit; the packet sizes add up to exactly what
   is left; the numbers of packets and of runs are within the limits;
 - after each packet of pre-roll comes one with a later time, so the last one is heard.
+
+The pictures of a GOP and its audio are read apart, so the pictures play when the audio is
+damaged, and the audio when the pictures are.
 
 The bitstreams go to FFmpeg's decoder with the picture size limit above. Before an MP4
 export, each sequence parameter set is checked to hold every field up to the last

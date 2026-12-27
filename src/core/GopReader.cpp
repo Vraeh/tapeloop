@@ -21,6 +21,10 @@
 namespace tapeloop {
 namespace {
 
+constexpr std::string_view kNoFiles = "it has no files yet";
+constexpr std::string_view kNotListed = "its index does not say where they are";
+constexpr std::string_view kNoMemory = "out of memory";
+
 // The index times and cuts the replay by its frame times, so a GOP whose own times differ
 // is not the one it lists, whatever its CRCs say.
 bool matchesIndex(const Gop &gop, const StoredSource &source, size_t index) noexcept
@@ -44,6 +48,14 @@ bool lists(const StoredSource &source, size_t gop) noexcept
 	return gop < source.gops.size() && source.gops[gop].run < source.runs.size();
 }
 
+// The most that the audio of a chunk of this size may take in the cache. With packets of a
+// byte it takes nearly three times its chunk, and the rest is for its runs, which are few but
+// in a chunk made up to have one for each packet.
+uint64_t mostKeptOf(uint64_t chunkSize) noexcept
+{
+	return 3 * chunkSize + 4096;
+}
+
 // The header CRC tells apart chunks at one offset of segments that were written again.
 std::string cacheKey(const std::filesystem::path &segment, const StoredGop &stored)
 {
@@ -57,7 +69,7 @@ std::string cacheKey(const std::filesystem::path &segment, const StoredGop &stor
 
 } // namespace
 
-GopReader::GopReader(size_t cacheBytes) : limit_(cacheBytes) {}
+GopReader::GopReader(size_t cacheBytes, size_t audioCacheBytes) : limit_(cacheBytes), audioLimit_(audioCacheBytes) {}
 
 GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
 			const std::weak_ptr<const Gop> &live) noexcept
@@ -69,17 +81,37 @@ GopRead GopReader::read(const std::filesystem::path &manifest, const StoredSourc
 	// Without a manifest, the segments' paths would be taken as relative to the working
 	// folder.
 	if (manifest.empty()) {
-		return failed(GopFailure::Damaged, "it has no files yet");
+		return failed(GopFailure::Damaged, kNoFiles);
 	}
 	if (!lists(source, gop)) {
-		return failed(GopFailure::Damaged, "its index does not say where they are");
+		return failed(GopFailure::Damaged, kNotListed);
 	}
 	try {
 		return readStored(manifest, source, gop);
 	} catch (const std::bad_alloc &) {
-		return failed(GopFailure::Unavailable, "out of memory");
+		return failed(GopFailure::Unavailable, kNoMemory);
 	} catch (const std::exception &e) {
 		return failed(GopFailure::Unavailable, e.what());
+	}
+}
+
+StoredAudio GopReader::readAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) noexcept
+{
+	if (manifest.empty()) {
+		return audioFailed(GopFailure::Damaged, kNoFiles);
+	}
+	if (!lists(source, gop)) {
+		return audioFailed(GopFailure::Damaged, kNotListed);
+	}
+	if (source.gops[gop].audioSize == 0) {
+		return {};
+	}
+	try {
+		return readStoredAudio(manifest, source, gop);
+	} catch (const std::bad_alloc &) {
+		return audioFailed(GopFailure::Unavailable, kNoMemory);
+	} catch (const std::exception &e) {
+		return audioFailed(GopFailure::Unavailable, e.what());
 	}
 }
 
@@ -131,60 +163,150 @@ GopRead GopReader::readStored(const std::filesystem::path &manifest, const Store
 
 GopRead GopReader::readSegment(const std::filesystem::path &segment, const StoredGop &stored, const StoredRun &run)
 {
+	if (const std::optional<GopFailure> failure =
+		    readChunk(segment, stored.offset, stored.size, stored.headerCrc, gopChunkSizeFromHeader)) {
+		++stats_.failed;
+		return {nullptr, *failure, reason_.c_str()};
+	}
+	std::shared_ptr<const Gop> gop = decodeGopChunk(chunk_, stored.headerCrc, run);
+	if (!gop || gop->packets().size() != stored.packetCount) {
+		return failed(GopFailure::Damaged, utf8FromPath(segment.filename()) + " is damaged");
+	}
+	return {std::move(gop)};
+}
+
+StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop)
+{
+	const StoredGop &stored = source.gops[gop];
+	const size_t first = firstFrameOf(source, gop);
+	if (first >= source.frameTimes.size()) {
+		return audioFailed(GopFailure::Damaged, kNotListed);
+	}
+	const std::filesystem::path segment = segmentPath(manifest, source, stored.segment);
+	const auto damaged = [&] {
+		return audioFailed(GopFailure::Damaged,
+				   "the audio in " + utf8FromPath(segment.filename()) + " is damaged");
+	};
+	AudioEntry entry;
+	entry.place = {.offset = audioOffsetOf(stored),
+		       .size = stored.audioSize,
+		       .headerCrc = stored.audioHeaderCrc,
+		       .runKey = source.runs[stored.run].key,
+		       .packetCount = stored.packetCount,
+		       .firstTime = source.frameTimes[first],
+		       .segment = segment.native()};
+
+	const auto known = std::find_if(audio_.begin(), audio_.end(),
+					[&](const AudioEntry &other) { return other.place == entry.place; });
+	if (known != audio_.end()) {
+		audio_.splice(audio_.begin(), audio_, known);
+		if (!known->blocks) {
+			return damaged();
+		}
+		++stats_.audioCached;
+		return {known->blocks};
+	}
+
+	const std::optional<GopFailure> failure = readChunk(segment, entry.place.offset, entry.place.size,
+							    entry.place.headerCrc, audioChunkSizeFromHeader);
+	if (failure == GopFailure::Unavailable) {
+		++stats_.audioFailed;
+		return {nullptr, failure, reason_.c_str()};
+	}
+	if (!failure) {
+		entry.blocks = decodeAudio(entry.place);
+	}
+	StoredAudio read{entry.blocks};
+	if (read.blocks) {
+		++stats_.audioRead;
+	} else {
+		read = damaged();
+	}
+	rememberAudio(std::move(entry));
+	return read;
+}
+
+std::shared_ptr<const StoredAudio::Blocks> GopReader::decodeAudio(const AudioPlace &place) const
+{
+	// The index does not list the pts of a GOP, so that is taken as the chunk has it.
+	const std::optional<GopKey> key = peekAudioGopKey(chunk_);
+	if (!key || key->runKey != place.runKey || key->packetCount != place.packetCount ||
+	    key->firstTime != place.firstTime) {
+		return nullptr;
+	}
+	StoredAudio::Blocks blocks = decodeAudioChunk(chunk_, place.headerCrc, *key);
+	return blocks.empty() ? nullptr : std::make_shared<const StoredAudio::Blocks>(std::move(blocks));
+}
+
+std::optional<GopFailure> GopReader::readChunk(const std::filesystem::path &segment, uint64_t offset, uint64_t size,
+					       uint32_t headerCrc, SizeFromHeader sizeFromHeader)
+{
 	// The name alone: the folders above it can name the user.
 	const std::string name = utf8FromPath(segment.filename());
+	const auto fails = [&](GopFailure failure, const std::string &reason) {
+		keepReason(reason);
+		return failure;
+	};
 	try {
 		File file(segment, File::Mode::ReadOnly);
 		const uint64_t fileSize = file.size();
-		const auto endsBefore = [&](uint64_t size) {
-			return stored.offset > fileSize || size > fileSize - stored.offset;
+		const auto endsBefore = [&](uint64_t bytes) {
+			return offset > fileSize || bytes > fileSize - offset;
 		};
 		// The size comes from the manifest, and the buffer keeps what it grows to, so it
 		// is taken only when the chunk's own header, which the manifest's CRC names, has
 		// it too, and the chunk lies inside the segment.
 		std::array<uint8_t, kChunkHeaderSize> header{};
 		if (endsBefore(header.size())) {
-			return failed(GopFailure::Damaged, name + " is cut short");
+			return fails(GopFailure::Damaged, name + " is cut short");
 		}
-		if (file.readAt(stored.offset, header) != header.size()) {
-			return failed(GopFailure::Unavailable, name + " gave less than it holds");
+		if (file.readAt(offset, header) != header.size()) {
+			return fails(GopFailure::Unavailable, name + " gave less than it holds");
 		}
-		if (gopChunkSizeFromHeader(header, stored.headerCrc) != stored.size) {
-			return failed(GopFailure::Damaged, name + " is damaged");
+		if (sizeFromHeader(header, headerCrc) != size) {
+			return fails(GopFailure::Damaged, name + " is damaged");
 		}
-		if (endsBefore(stored.size)) {
-			return failed(GopFailure::Damaged, name + " is cut short");
+		if (endsBefore(size)) {
+			return fails(GopFailure::Damaged, name + " is cut short");
 		}
-		const auto chunkSize = static_cast<size_t>(stored.size);
+		const auto chunkSize = static_cast<size_t>(size);
 		if (chunkSize > chunk_.capacity()) {
 			// Growing by itself it could take twice what the largest chunk needs.
 			chunk_.clear();
 			chunk_.reserve(chunkSize);
 		}
 		chunk_.resize(chunkSize);
-		if (file.readAt(stored.offset, chunk_) != chunk_.size()) {
-			return failed(GopFailure::Unavailable, name + " gave less than it holds");
+		if (file.readAt(offset, chunk_) != chunk_.size()) {
+			return fails(GopFailure::Unavailable, name + " gave less than it holds");
 		}
-		std::shared_ptr<const Gop> gop = decodeGopChunk(chunk_, stored.headerCrc, run);
-		if (!gop || gop->packets().size() != stored.packetCount) {
-			return failed(GopFailure::Damaged, name + " is damaged");
-		}
-		return {std::move(gop)};
+		return std::nullopt;
 	} catch (const std::system_error &e) {
-		return failed(GopFailure::Unavailable, name + ": " + e.code().message());
+		return fails(GopFailure::Unavailable, name + ": " + e.code().message());
 	}
 }
 
 GopRead GopReader::failed(GopFailure failure, std::string_view reason) noexcept
 {
 	++stats_.failed;
+	keepReason(reason);
+	return {nullptr, failure, reason_.c_str()};
+}
+
+StoredAudio GopReader::audioFailed(GopFailure failure, std::string_view reason) noexcept
+{
+	++stats_.audioFailed;
+	keepReason(reason);
+	return {nullptr, failure, reason_.c_str()};
+}
+
+void GopReader::keepReason(std::string_view reason) noexcept
+{
 	try {
 		reason_ = reason;
 	} catch (...) {
 		// Short enough for the string's own buffer, so it needs no memory.
-		reason_ = "out of memory";
+		reason_ = kNoMemory;
 	}
-	return {nullptr, failure, reason_.c_str()};
 }
 
 void GopReader::remember(std::string key, std::shared_ptr<const Gop> gop)
@@ -204,6 +326,48 @@ void GopReader::remember(std::string key, std::shared_ptr<const Gop> gop)
 		byKey_.erase(oldest.key);
 		entries_.pop_back();
 	}
+}
+
+void GopReader::rememberAudio(AudioEntry entry) noexcept
+{
+	const size_t size = memoryOf(entry);
+	if (size > audioLimit_ || size > mostKeptOf(entry.place.size)) {
+		return;
+	}
+	try {
+		audio_.push_front(std::move(entry));
+	} catch (const std::bad_alloc &) {
+		// Another read of it goes to the disk again, and that is all.
+		return;
+	}
+	audioBytes_ += size;
+	while (audioBytes_ > audioLimit_) {
+		audioBytes_ -= memoryOf(audio_.back());
+		audio_.pop_back();
+	}
+}
+
+// Somewhat more than it takes, whatever the chunk was.
+size_t GopReader::memoryOf(const AudioEntry &entry) noexcept
+{
+	// A packet has its record and its share of a block. A run has itself and a block that may
+	// not be full.
+	constexpr size_t kPacketBytes = sizeof(AudioPacketRecord) + 8;
+	constexpr size_t kRunBytes = 256;
+	constexpr size_t kEntryBytes = sizeof(AudioEntry) + 128;
+	size_t bytes = kEntryBytes + entry.place.segment.size() * sizeof(std::filesystem::path::value_type);
+	if (!entry.blocks) {
+		return bytes;
+	}
+	const AudioRun *run = nullptr;
+	for (const std::shared_ptr<const AudioBlock> &block : *entry.blocks) {
+		bytes += block->byteSize() + kPacketBytes * block->packets().size();
+		if (run != &block->run()) {
+			run = &block->run();
+			bytes += kRunBytes + run->config.size();
+		}
+	}
+	return bytes;
 }
 
 StoredGops::StoredGops(std::filesystem::path manifest, StoredSource source, std::vector<std::weak_ptr<const Gop>> live,
@@ -309,9 +473,16 @@ uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::wea
 		return a + std::min(b, std::numeric_limits<uint64_t>::max() - a);
 	};
 	uint64_t cached = 0;
+	uint64_t cachedAudio = 0;
 	uint64_t largestRead = 0;
 	uint64_t largestLive = 0;
 	for (size_t i = 0; i < std::max(gops.size(), live.size()); ++i) {
+		// A larger one is not read.
+		if (i < gops.size() && gops[i].audioSize != 0 && gops[i].audioSize <= kMaxAudioChunkSize) {
+			cachedAudio = std::min<uint64_t>(cachedAudio + mostKeptOf(gops[i].audioSize),
+							 kDefaultAudioCacheBytes);
+			largestRead = std::max<uint64_t>(largestRead, gops[i].audioSize);
+		}
 		if (const std::shared_ptr<const Gop> gop = i < live.size() ? live[i].lock() : nullptr) {
 			largestLive = std::max<uint64_t>(largestLive, gop->byteSize());
 			continue;
@@ -320,7 +491,7 @@ uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::wea
 		cached = std::min<uint64_t>(add(cached, size), cacheBytes);
 		largestRead = std::max(largestRead, size);
 	}
-	return add(add(cached, largestRead), largestLive);
+	return add(add(add(cached, cachedAudio), largestRead), largestLive);
 }
 
 } // namespace tapeloop
