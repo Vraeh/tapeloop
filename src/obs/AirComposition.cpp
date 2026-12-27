@@ -170,8 +170,12 @@ void AirComposition::show(AirPhase part)
 		listener_.wentOffAir();
 		return;
 	}
-	if (part == AirPhase::Source && !airedScene_) {
-		airedScene_ = obs_weak_source_get_source(scene_);
+	if (part == AirPhase::Source) {
+		if (!airedScene_) {
+			airedScene_ = obs_weak_source_get_source(scene_);
+		}
+		// One that a way back still shows may have been removed since. The way back holds it
+		// until it ends below.
 		if (airedScene_ && obs_source_removed(airedScene_)) {
 			obs_source_release(airedScene_);
 			airedScene_ = nullptr;

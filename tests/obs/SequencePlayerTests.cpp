@@ -6359,6 +6359,41 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air right after its scene was remo
 	setup.sequence->takeOffAir();
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay put on air right after its scene was removed in a way back stays on air",
+		 "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup;
+	AirSettings air;
+	air.back.duration = 20000ms;
+	setAir(*setup.sequence, air);
+	std::optional<UserScene> user(std::in_place);
+	const OBSWeakSourceAutoRelease scene = obs_source_get_weak_source(user->source());
+	setup.sequence->setOverlays(user->overlays());
+	setup.putOnAir();
+	REQUIRE(setup.sequence->air().partSource(AirPhase::Source) == user->source());
+
+	setup.sequence->takeOffAir();
+	REQUIRE(setup.leaving());
+	obs_source_remove(user->source());
+	waitForFrames();
+	REQUIRE(setup.leaving());
+	setup.putOnAir();
+	CHECK_FALSE(setup.leaving());
+	CHECK(shownName() == "Tapeloop composition");
+	// What the ticks saw go is told only now.
+	UiTasks::run();
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->air().onAir());
+	CHECK(shownName() == "Tapeloop composition");
+
+	// The way back that held the scene is over.
+	user.reset();
+	obs_wait_for_destroy_queue();
+	CHECK(expires(scene));
+	setup.sequence->takeOffAir();
+}
+
 TEST_CASE_METHOD(ObsFixture, "a collection's cleanup lets go of the removed scene a replay was on air in",
 		 "[obs][sequence][air]")
 {
