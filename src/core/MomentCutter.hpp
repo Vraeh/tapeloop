@@ -48,8 +48,7 @@ struct MomentCut {
 // end are the range asked for, not the part the clips cover.
 //
 // Each clip takes from `audio` that of its own span, what the ring still holds of it by then:
-// it is asked after the buffer, and neither waits for the other. Null when no source is chosen
-// for the audio.
+// it is asked after the buffer, and neither waits for the other.
 MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll,
 		    const AudioRing *audio = nullptr);
 

@@ -20,31 +20,52 @@
 #include <system_error>
 #include <vector>
 
+using tapeloop::AudioSlice;
 using tapeloop::ExportFormat;
 using tapeloop::ExportRequest;
 using tapeloop::ExportResult;
 using tapeloop::GopReader;
+using tapeloop::Nanoseconds;
 using tapeloop::ReplayExporter;
 using tapeloop::ReplayIndex;
+using tapeloop::StoredAudio;
+using tapeloop::StoredGop;
 using tapeloop::decode::Mp4Writer;
 using tapeloop::fuzz::FuzzInput;
 using tapeloop::fuzz::require;
+using tapeloop::fuzz::sameAudio;
 using tapeloop::test::TempDirectory;
 
 namespace {
 
-// A replay exported again holds the frames of the one it came from, and all of them read.
-void checkExportedReplay(const std::filesystem::path &exported, const ReplayIndex &original)
+// A replay exported again holds the frames of the one it came from, and all of them read. So
+// does its audio, but that of the GOPs whose own cannot be read is left out.
+void checkExportedReplay(const std::filesystem::path &exported, const std::filesystem::path &manifest,
+			 const ReplayIndex &original)
 {
 	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(exported);
 	require(index && index->sources.size() == original.sources.size());
 	GopReader reader(0);
+	GopReader originalReader(0);
 	for (size_t s = 0; s < index->sources.size(); ++s) {
 		const tapeloop::StoredSource &source = index->sources[s];
 		require(source.frameTimes == original.sources[s].frameTimes && source.in == original.sources[s].in &&
 			source.out == original.sources[s].out);
 		for (size_t gop = 0; gop < source.gops.size(); ++gop) {
-			require(static_cast<bool>(reader.read(exported, source, gop, {})));
+			const StoredGop &stored = source.gops[gop];
+			const auto read = reader.read(exported, source, gop, {});
+			require(static_cast<bool>(read));
+
+			const StoredAudio before = originalReader.readAudio(manifest, original.sources[s], gop);
+			const StoredAudio after = reader.readAudio(exported, source, gop);
+			require(!after.failure);
+			AudioSlice kept;
+			if (before.blocks) {
+				kept = sliceAudio(*before.blocks, read.gop->startTime(), Nanoseconds::max());
+			}
+			require((after.blocks != nullptr) == !kept.empty() && (stored.audioSize > 0) == !kept.empty());
+			require(kept.empty() ||
+				sameAudio(sliceAudio(*after.blocks, read.gop->startTime(), Nanoseconds::max()), kept));
 		}
 	}
 }
@@ -68,7 +89,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	FuzzInput input(data, size);
 	const TempDirectory folder;
 	ExportRequest request;
-	request.manifest = tapeloop::fuzz::writeStoredReplay(input, folder.path());
+	const tapeloop::fuzz::StoredReplay replay = tapeloop::fuzz::writeStoredReplay(input, folder.path());
+	request.manifest = replay.manifest;
 	request.format = input.flag() ? ExportFormat::Replay : ExportFormat::Mp4;
 	const std::optional<ReplayIndex> original = tapeloop::readReplayIndex(request.manifest);
 
@@ -82,8 +104,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	require(results.size() == 1);
 	const ExportResult &result = results.front();
 	require(result.error.empty() || result.files.empty());
-	// What cannot be read cannot be exported.
+	// What cannot be read cannot be exported, and what was not damaged can be copied. An MP4
+	// file also needs bitstreams that the parsers take.
 	require(original || !result.error.empty());
+	require(replay.damaged || request.format != ExportFormat::Replay || result.error.empty());
 
 	std::error_code error;
 	const std::filesystem::path exports = tapeloop::exportFolderOf(request.manifest);
@@ -95,7 +119,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 	if (request.format == ExportFormat::Replay && result.error.empty()) {
 		require(result.files.size() == 1);
-		checkExportedReplay(result.files.front(), *original);
+		checkExportedReplay(result.files.front(), request.manifest, *original);
 	}
 	return 0;
 }

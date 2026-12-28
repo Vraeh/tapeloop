@@ -4,6 +4,7 @@
 #include "../core/LeaseHolder.hpp"
 #include "../core/StoredReplays.hpp"
 #include "../core/TempDirectory.hpp"
+#include "AacAudio.hpp"
 #include "AllocationCounter.hpp"
 #include "AudioFeed.hpp"
 #include "BusyAudio.hpp"
@@ -85,6 +86,7 @@ using tapeloop::test::createBusyAudio;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::HeldStops;
 using tapeloop::test::LogCounter;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::waitFor;
 
@@ -122,6 +124,11 @@ public:
 	int stops = 0;
 	std::function<void()> onStop;
 };
+
+std::unique_ptr<CaptureManager> makeManagerWithAudio(FakeHost &host)
+{
+	return std::make_unique<CaptureManager>(host, nullptr, tapeloop::obs::ViewConditions{}, makeAacEncoder);
+}
 
 // The clock a poll and a capture measure the length of a buffer on.
 tapeloop::Nanoseconds obsClock()
@@ -1651,7 +1658,7 @@ TEST_CASE_METHOD(ObsFixture, "changing how a replay sounds leaves running captur
 	AudioFeed fromMic(mic);
 	const std::string uuid = uuidOf(pattern);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	tapeloop::obs::ManagerDockBackend backend(manager);
 	BufferSettings settings = selecting(uuid);
 	settings.replayAudio = {uuidOf(mic), "Mic"};
@@ -1665,6 +1672,7 @@ TEST_CASE_METHOD(ObsFixture, "changing how a replay sounds leaves running captur
 
 	settings.replayVolumeDb = -12.0;
 	settings.slowMotionAudio = true;
+	settings.replayTracks = 0b100010;
 	backend.setSettings(settings);
 	CHECK(manager.settings() == settings);
 	manager.poll();
@@ -1687,7 +1695,7 @@ TEST_CASE_METHOD(ObsFixture, "changing the replay audio source leaves running ca
 	OBSSourceAutoRelease capture = obs_source_create(tapeloop::test::kToneId, "Capture card", nullptr, nullptr);
 	const std::vector<std::string> captured{uuidOf(first), uuidOf(second)};
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	tapeloop::obs::ManagerDockBackend backend(manager);
 	BufferSettings settings = selecting(captured[0]);
 	settings.sources[captured[1]].selected = true;
@@ -1731,7 +1739,7 @@ TEST_CASE_METHOD(ObsFixture, "one capture of the replay audio goes on while the 
 	const LogCounter named("Capturing the audio of 'Mic'");
 	const LogCounter started("Capturing the audio of");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
 	feed.push();
 	manager.poll();
@@ -1766,7 +1774,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay audio captured is that of the chosen so
 	AudioFeed fromMic(mic);
 	AudioFeed fromDesktop(desktop);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.poll();
 	CHECK_FALSE(manager.replayAudioStats());
 	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
@@ -1817,7 +1825,7 @@ TEST_CASE_METHOD(ObsFixture, "a global audio device switched off and on again is
 	const std::string before = uuidOf(mic);
 	obs_set_output_source(kChannel, mic);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(before, "Mic"));
 	const LogCounter again("Found the replay audio source");
 	const bool running = GENERATE(true, false);
@@ -1860,7 +1868,7 @@ TEST_CASE_METHOD(ObsFixture, "a missing replay audio source is captured once OBS
 	mic = nullptr;
 	obs_wait_for_destroy_queue();
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(uuid, "Mic"));
 	const bool running = GENERATE(true, false);
 	CAPTURE(running);
@@ -1892,7 +1900,7 @@ TEST_CASE_METHOD(ObsFixture, "no audio is captured once its source or the collec
 	OBSSourceAutoRelease mic = createSilence("Mic");
 	AudioFeed feed(mic);
 	FakeHost host;
-	auto manager = std::make_unique<CaptureManager>(host);
+	auto manager = makeManagerWithAudio(host);
 	manager->load(collectionWithAudio(uuidOf(mic), "Mic"));
 	const bool running = GENERATE(true, false);
 	CAPTURE(running);
@@ -1968,7 +1976,7 @@ TEST_CASE_METHOD(ObsFixture, "the replay audio is captured from the creation of 
 	OBSDataAutoRelease collection = collectionWithAudio(saved.uuid, saved.name);
 	const LogCounter started("Capturing the audio of");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collection);
 	OBSSourceAutoRelease other = createSilence("Other");
 	CHECK_FALSE(manager.replayAudioStats());
@@ -1997,7 +2005,7 @@ TEST_CASE_METHOD(ObsFixture, "the UUID goes before the name while a collection l
 	CAPTURE(namedFirst);
 	OBSDataAutoRelease collection = collectionWithAudio(kSavedUuid, "Mic");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collection);
 	OBSSourceAutoRelease named;
 	OBSSourceAutoRelease chosen;
@@ -2027,7 +2035,7 @@ TEST_CASE_METHOD(ObsFixture, "a source without audio is not taken for the replay
 		 "[obs][manager][audio]")
 {
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collectionWithAudio(kGoneUuid, "Mic"));
 	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Mic");
 	CHECK_FALSE(manager.replayAudioStats());
@@ -2037,7 +2045,7 @@ TEST_CASE_METHOD(ObsFixture, "a collection without a replay audio source capture
 		 "[obs][manager][audio]")
 {
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	SECTION("no data")
 	{
 		manager.preload(nullptr);
@@ -2067,7 +2075,7 @@ TEST_CASE_METHOD(ObsFixture, "a source created on another thread is captured onc
 {
 	OBSDataAutoRelease collection = collectionWithAudio(kSavedUuid, "Mic");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collection);
 	OBSSourceAutoRelease mic;
 	std::thread([&] { mic = loadSilence(kSavedUuid, "Mic"); }).join();
@@ -2087,7 +2095,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source created after the load is ca
 	CAPTURE(saved, running);
 	OBSDataAutoRelease collection = collectionWithAudio(saved, "Mic");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collection);
 	manager.load(collection);
 	if (running) {
@@ -2125,7 +2133,7 @@ TEST_CASE_METHOD(ObsFixture, "a source created on another thread after the load 
 	const std::string saved = GENERATE(kSavedUuid, kGoneUuid);
 	CAPTURE(saved);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(saved, "Mic"));
 	OBSSourceAutoRelease mic;
 	std::thread([&] { mic = loadSilence(kSavedUuid, "Mic"); }).join();
@@ -2142,7 +2150,7 @@ TEST_CASE_METHOD(ObsFixture, "a new source does not take the place of the replay
 	const std::string uuid = uuidOf(mic);
 	OBSDataAutoRelease saved = obs_save_source(mic);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.load(collectionWithAudio(uuid, "Mic"));
 	const bool running = GENERATE(true, false);
 	CAPTURE(running);
@@ -2175,7 +2183,7 @@ TEST_CASE_METHOD(ObsFixture, "a source created is not captured once it is no lon
 	CAPTURE(saved);
 	OBSDataAutoRelease collection = collectionWithAudio(saved, "Mic");
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	manager.preload(collection);
 	manager.load(collection);
 	SECTION("another is chosen")
@@ -2207,7 +2215,7 @@ TEST_CASE_METHOD(ObsFixture, "a collection that does not finish loading captures
 {
 	OBSDataAutoRelease collection = collectionWithAudio(kSavedUuid, "Mic");
 	FakeHost host;
-	auto manager = std::make_unique<CaptureManager>(host);
+	auto manager = makeManagerWithAudio(host);
 	manager->preload(collection);
 	const bool came = GENERATE(false, true);
 	CAPTURE(came);
@@ -2259,7 +2267,7 @@ TEST_CASE_METHOD(ObsFixture, "a source that never stops sending goes with its co
 	const std::string uuid = uuidOf(mic);
 	OBSDataAutoRelease saved = obs_save_source(mic);
 	FakeHost host;
-	auto manager = std::make_unique<CaptureManager>(host);
+	auto manager = makeManagerWithAudio(host);
 
 	for (int round = 0; round < 48; ++round) {
 		CAPTURE(round);
@@ -2317,7 +2325,7 @@ TEST_CASE_METHOD(ObsFixture, "a source that never stops sending goes with its co
 		CHECK(waitFor([&] { return !cameraWeak || obs_weak_source_expired(cameraWeak); }, 60s));
 		obs_wait_for_destroy_queue();
 		if (!manager) {
-			manager = std::make_unique<CaptureManager>(host);
+			manager = makeManagerWithAudio(host);
 		}
 	}
 }
@@ -2328,7 +2336,7 @@ TEST_CASE_METHOD(ObsFixture, "video goes on when the replay audio cannot be capt
 	OBSSourceAutoRelease mic = createSilence("Mic");
 	const std::string captured = uuidOf(camera);
 	FakeHost host;
-	CaptureManager manager(host);
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
 	BufferSettings settings = selecting(captured);
 	settings.startWithOutputs = false;
 	manager.setSettings(settings);
@@ -3969,22 +3977,30 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	BufferSettings settings;
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
+	settings.replayTracks = 0b100010;
 	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
 	CHECK(obs_data_get_double(data, "replay_volume_db") == -4.5);
 	CHECK(obs_data_get_bool(data, "slow_motion_audio"));
+	CHECK(obs_data_get_int(data, "replay_tracks") == 0b100010);
 	CHECK(loaded(data) == settings);
 	obs_data_set_int(data, "replay_volume_db", 6);
 	CHECK(loaded(data).replayVolumeDb == 6.0);
 	obs_data_set_double(data, "replay_volume_db", std::numeric_limits<double>::infinity());
 	CHECK(loaded(data).replayVolumeDb == 12.0);
+	obs_data_set_int(data, "replay_tracks", 0);
+	CHECK(loaded(data).replayTracks == 0);
 
 	// What cannot be read, and settings saved before these.
 	const BufferSettings defaults;
 	obs_data_set_string(data, "replay_volume_db", "loud");
 	obs_data_set_string(data, "slow_motion_audio", "yes");
+	obs_data_set_string(data, "replay_tracks", "none");
+	CHECK(loaded(data) == defaults);
+	obs_data_set_double(data, "replay_tracks", 2.0);
 	CHECK(loaded(data) == defaults);
 	obs_data_erase(data, "replay_volume_db");
 	obs_data_erase(data, "slow_motion_audio");
+	obs_data_erase(data, "replay_tracks");
 	CHECK(loaded(data) == defaults);
 }
 

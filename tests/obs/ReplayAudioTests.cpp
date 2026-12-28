@@ -1,32 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
-#include "FakeClipAudio.hpp"
-#include "FakeDecoder.hpp"
+#include "../core/FakeAudioEncoder.hpp"
+#include "../core/HeldFiles.hpp"
+#include "AacAudio.hpp"
+#include "AudioFeed.hpp"
+#include "BusyAudio.hpp"
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
-#include "ProgramScenes.hpp"
-#include "StoredReplays.hpp"
-#include "TempDirectory.hpp"
 #include "TestPattern.hpp"
-#include "UiTasks.hpp"
 #include "ViewComputer.hpp"
 
-#include "core/BufferSettings.hpp"
-#include "core/CapturedAudio.hpp"
-#include "core/FileIo.hpp"
-#include "core/GopSource.hpp"
-#include "core/ReplayLibrary.hpp"
-#include "core/ReplayPlayerState.hpp"
-#include "core/ReplayStore.hpp"
-#include "core/ReplayWriter.hpp"
-#include "obs/AirAudio.hpp"
-#include "obs/AirComposition.hpp"
+#include "core/AudioEncoder.hpp"
+#include "core/AudioFeed.hpp"
+#include "core/AudioIntake.hpp"
+#include "core/AudioRing.hpp"
+#include "core/AudioSlice.hpp"
+#include "core/BufferBudget.hpp"
+#include "core/EncoderPolicy.hpp"
+#include "core/MomentCutter.hpp"
+#include "obs/AudioCapture.hpp"
 #include "obs/CaptureManager.hpp"
-#include "obs/ProgramMuter.hpp"
-#include "obs/ReplayPlayer.hpp"
-#include "obs/ReplaySource.hpp"
-#include "obs/SequencePlayer.hpp"
+#include "obs/ManagerDockBackend.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -38,13 +33,16 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <functional>
+#include <iterator>
+#include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <string>
@@ -53,1656 +51,1418 @@
 #include <vector>
 
 using namespace std::chrono_literals;
-using tapeloop::AirAudioMode;
-using tapeloop::AirMedia;
-using tapeloop::AirMediaKind;
-using tapeloop::AirPhase;
-using tapeloop::AirSettings;
-using tapeloop::AirSilence;
 using tapeloop::AudioBlock;
+using tapeloop::AudioEncoder;
+using tapeloop::AudioEncodeStatus;
+using tapeloop::AudioFeedStats;
 using tapeloop::AudioFormat;
-using tapeloop::AudioRead;
+using tapeloop::AudioIntakeStats;
+using tapeloop::AudioRing;
+using tapeloop::AudioRingStats;
+using tapeloop::AudioSlice;
 using tapeloop::BufferSettings;
-using tapeloop::CaptureSource;
-using tapeloop::Clip;
-using tapeloop::ClipGops;
-using tapeloop::DecodedFrame;
-using tapeloop::DecodeStatus;
-using tapeloop::framesToTime;
-using tapeloop::GopRead;
-using tapeloop::GopSource;
+using tapeloop::EncodedAudioPacket;
+using tapeloop::kNoAudioAfter;
+using tapeloop::MomentCut;
+using tapeloop::MomentSource;
 using tapeloop::Nanoseconds;
-using tapeloop::ReplayLibrary;
-using tapeloop::ReplayStore;
-using tapeloop::VideoCodec;
-using tapeloop::decode::Picture;
-using tapeloop::obs::AirAudio;
+using tapeloop::ReplayState;
+using tapeloop::SourceBuffer;
+using tapeloop::obs::AudioCapture;
 using tapeloop::obs::CaptureManager;
-using tapeloop::obs::createReplaySource;
-using tapeloop::obs::kAirChannel;
-using tapeloop::obs::makeGpuPictures;
-using tapeloop::obs::PlayerState;
-using tapeloop::obs::ProgramMuter;
-using tapeloop::obs::putOnAirWithAudio;
-using tapeloop::obs::registerReplaySource;
-using tapeloop::obs::ReplayPlayer;
-using tapeloop::obs::replayPlayer;
-using tapeloop::obs::SequencePlayer;
-using tapeloop::test::captureOf;
-using tapeloop::test::FakeAudioDecoder;
-using tapeloop::test::FakeClipAudio;
-using tapeloop::test::Gops;
+using tapeloop::obs::CaptureState;
+using tapeloop::obs::ManagerDockBackend;
+using tapeloop::test::AudioFeed;
+using tapeloop::test::collectionWithAudio;
+using tapeloop::test::createBusyAudio;
+using tapeloop::test::createTestPattern;
+using tapeloop::test::DecodedPart;
+using tapeloop::test::DecodedSamples;
+using tapeloop::test::decodeSlice;
+using tapeloop::test::FakeAudioEncoder;
+using tapeloop::test::HeldWrites;
 using tapeloop::test::IdleHost;
-using tapeloop::test::kSilenceId;
-using tapeloop::test::kToneId;
 using tapeloop::test::LogCounter;
-using tapeloop::test::makeGops;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
-using tapeloop::test::OnChannel;
-using tapeloop::test::quadTime;
-using tapeloop::test::registerFade;
-using tapeloop::test::Sound;
-using tapeloop::test::sourceOf;
-using tapeloop::test::TempDirectory;
-using tapeloop::test::UiTasks;
+using tapeloop::test::sliceOf;
+using tapeloop::test::tone;
+using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
+using tapeloop::ui::DockReplayAudio;
 
 namespace {
 
-// Two channels, as the program: the gain of a frame, and its number.
-constexpr AudioFormat kStereo{48'000, 2, 2};
-constexpr int64_t kSecond = 48'000;
-constexpr size_t kGopsPerSecond = 60 / static_cast<size_t>(tapeloop::test::kGopLength);
-// How far apart the numbers of the frames of two sources are, which tells whose sound is heard.
-// OBS limits its mix to full scale, which leaves room for some 170 seconds at the tests' gain.
-constexpr int64_t kSourceFrames = 20 * kSecond;
+constexpr AudioFormat kStereo{48000, 2, 2};
+constexpr uint64_t kPacketFrames = 480;
 
-// The gain the tests play with, and what a sound is below only in a fade.
-constexpr float kGain = 0.5f;
-constexpr float kLoud = 0.4f;
-// A fade of 10 ms changes less than this from one sample to the next, and a cut far more.
-constexpr float kStep = 0.02f;
-
-// How far a sample may be from the place of the playhead: libobs starts a source at a whole
-// sample, the player corrects nothing below a tenth of a millisecond, and the numbers of the
-// frames lose some precision in libobs' resampler.
-constexpr Nanoseconds kApart = 250us;
-
-// The pictures do not matter, only that there are some.
-class StillPictures final : public tapeloop::decode::PictureDecoder {
-public:
-	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
-	{
-		return decoder_.open(codec, config);
-	}
-	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
-	{
-		return decoder_.send(data, pts, dts);
-	}
-	DecodeStatus receive(DecodedFrame &frame) noexcept override { return decoder_.receive(frame); }
-	DecodeStatus flush() noexcept override { return decoder_.flush(); }
-	void reset() noexcept override { decoder_.reset(); }
-	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
-	void close() noexcept override { decoder_.close(); }
-
-	std::optional<Picture> picture(const DecodedFrame &) const noexcept override
-	{
-		Picture picture{.width = 16, .height = 16};
-		picture.planes = {bytes_.data(), bytes_.data(), bytes_.data()};
-		picture.strides = {16, 8, 8};
-		return picture;
-	}
-
-private:
-	std::array<uint8_t, 256> bytes_{};
-	tapeloop::test::FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
-};
-
-void registerWithAudio()
-{
-	registerReplaySource([](bool) { return std::make_unique<StillPictures>(); }, std::nullopt, makeGpuPictures,
-			     [] { return std::make_unique<FakeAudioDecoder>(); });
-}
-
-// The pictures and the audio of a clip that starts at zero.
-class SoundClip final : public GopSource {
-public:
-	explicit SoundClip(int64_t seconds) : pictures_(clipOf(seconds))
-	{
-		audio_.addRun(0, seconds * kSecond, kStereo);
-	}
-
-	size_t gopCount() const noexcept override { return pictures_.gopCount(); }
-	size_t packetCount(size_t gop) const noexcept override { return pictures_.packetCount(gop); }
-	tapeloop::FrameLocation locate(Nanoseconds t) const noexcept override { return pictures_.locate(t); }
-	std::vector<Nanoseconds> frameTimes() const override { return pictures_.frameTimes(); }
-	GopRead read(size_t gop) noexcept override { return pictures_.read(gop); }
-	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override { return audio_.readAudio(from, to); }
-
-private:
-	static Clip clipOf(int64_t seconds)
-	{
-		const auto gops = makeGops(static_cast<size_t>(seconds) * kGopsPerSecond);
-		return Clip(gops, gops.front()->startTime(), gops.back()->lastTime());
-	}
-
-	ClipGops pictures_;
-	FakeClipAudio audio_{0ns};
-};
-
-// Where a player's playhead was at each frame of OBS's.
-class Playhead {
-public:
-	struct Tick {
-		Nanoseconds video{0};
-		PlayerState state;
-	};
-
-	explicit Playhead(const ReplayPlayer &player) : player_(player)
-	{
-		obs_add_main_render_callback(onRender, this);
-	}
-	~Playhead() { obs_remove_main_render_callback(onRender, this); }
-	Playhead(const Playhead &) = delete;
-	Playhead &operator=(const Playhead &) = delete;
-
-	std::vector<Tick> ticks() const
-	{
-		const std::lock_guard lock(mutex_);
-		return ticks_;
-	}
-	// The time of the last frame, once there have been some more.
-	Nanoseconds pass(size_t frames) const
-	{
-		const size_t before = ticks().size();
-		REQUIRE(waitFor([&] { return ticks().size() >= before + frames; }, 30s));
-		return ticks().back().video;
-	}
-	Nanoseconds passTime(Nanoseconds time) const
-	{
-		return pass(static_cast<size_t>(time.count() / static_cast<int64_t>(obs_get_frame_interval_ns())));
-	}
-
-private:
-	static void onRender(void *param, uint32_t, uint32_t)
-	{
-		auto *playhead = static_cast<Playhead *>(param);
-		const Nanoseconds video(static_cast<int64_t>(obs_get_video_frame_time()));
-		const PlayerState state = playhead->player_.state();
-		const std::lock_guard lock(playhead->mutex_);
-		playhead->ticks_.push_back({video, state});
-	}
-
-	const ReplayPlayer &player_;
-	mutable std::mutex mutex_;
-	std::vector<Tick> ticks_;
-};
-
-// What a track of the program plays, sample by sample.
-class Program {
-public:
-	struct Sample {
-		Nanoseconds time{0};
-		Sound sound;
-	};
-
-	explicit Program(size_t track = 0) : track_(track)
-	{
-		obs_audio_info audio = {};
-		REQUIRE(obs_get_audio_info(&audio));
-		rate_ = audio.samples_per_sec;
-		obs_add_raw_audio_callback(track_, nullptr, onAudio, this);
-	}
-	~Program() { obs_remove_raw_audio_callback(track_, onAudio, this); }
-	Program(const Program &) = delete;
-	Program &operator=(const Program &) = delete;
-
-	// Every sample until a time, once it has played.
-	std::vector<Sample> until(Nanoseconds time) const
-	{
-		REQUIRE(waitFor([&] { return end() >= time; }, 30s));
-		std::vector<Sample> samples = copy();
-		std::erase_if(samples, [time](const Sample &sample) { return sample.time >= time; });
-		return samples;
-	}
-	// The first loud sample from a time on.
-	Nanoseconds waitForSound(Nanoseconds from) const
-	{
-		std::optional<Nanoseconds> first;
-		REQUIRE(waitFor(
-			[&] {
-				const std::lock_guard lock(mutex_);
-				const auto found = std::ranges::find_if(samples_, [from](const Sample &sample) {
-					return sample.time >= from && sample.sound.gain > kLoud;
-				});
-				first = found == samples_.end() ? std::nullopt : std::optional(found->time);
-				return first.has_value();
-			},
-			30s));
-		return *first;
-	}
-	// The gain of the loudest sample of [from, to).
-	float loudest(Nanoseconds from, Nanoseconds to) const
-	{
-		float gain = 0.0f;
-		for (const Sample &sample : until(to)) {
-			gain = sample.time >= from ? std::max(gain, sample.sound.gain) : gain;
-		}
-		return gain;
-	}
-	// The longest stretch of [from, to) without a sound.
-	Nanoseconds longestSilence(Nanoseconds from, Nanoseconds to) const
-	{
-		Nanoseconds longest{0};
-		Nanoseconds last = from;
-		for (const Sample &sample : until(to)) {
-			if (sample.time >= from && sample.sound.gain > 0.0f) {
-				longest = std::max(longest, sample.time - last);
-				last = sample.time;
-			}
-		}
-		return std::max(longest, to - last);
-	}
-
-private:
-	static void onAudio(void *param, size_t, audio_data *audio)
-	{
-		auto *program = static_cast<Program *>(param);
-		const Nanoseconds time(static_cast<int64_t>(audio->timestamp));
-		const auto *gains = reinterpret_cast<const float *>(audio->data[0]);
-		const auto *frames = reinterpret_cast<const float *>(audio->data[1]);
-		const std::lock_guard lock(program->mutex_);
-		for (uint32_t i = 0; i < audio->frames; ++i) {
-			program->samples_.push_back(
-				{time + framesToTime(i, program->rate_), Sound::of(gains[i], frames[i], 0.0f)});
-		}
-	}
-
-	Nanoseconds end() const
-	{
-		const std::lock_guard lock(mutex_);
-		return samples_.empty() ? 0ns : samples_.back().time;
-	}
-	std::vector<Sample> copy() const
-	{
-		const std::lock_guard lock(mutex_);
-		return samples_;
-	}
-
-	const size_t track_;
-	mutable std::mutex mutex_;
-	std::vector<Sample> samples_;
-	uint32_t rate_ = 0;
-};
-
-// What the program played against the playhead. OBS leaves out frames when the machine is
-// busy, and the audio pushed for one frame runs out before the third after it: what was
-// missing around such a hole is told apart from what is wrong.
-class Judged {
-public:
-	Judged(std::vector<Program::Sample> samples, std::vector<Playhead::Tick> ticks)
-		: samples_(std::move(samples)),
-		  ticks_(std::move(ticks)),
-		  interval_(static_cast<int64_t>(obs_get_frame_interval_ns()))
-	{
-	}
-
-	// The loud samples that no tick had the playhead on. The audio of a tick is pushed two
-	// frames ahead, so one that the playhead has just left may still play.
-	int64_t misplaced() const
-	{
-		int64_t count = 0;
-		for (const Program::Sample &sample : samples_) {
-			if (sample.sound.gain < kLoud) {
-				continue;
-			}
-			bool placed = false;
-			for (size_t tick = tickAt(sample.time); !placed; --tick) {
-				const Playhead::Tick &at = ticks_[tick];
-				if (sample.time - at.video > ahead()) {
-					break;
-				}
-				if (at.state.playing && !at.state.ended) {
-					const Nanoseconds place =
-						at.state.position + (sample.time - at.video) * at.state.rate / 1000;
-					const Nanoseconds heard = quadTime(sample.sound.frame % kSourceFrames);
-					placed = std::chrono::abs(heard - place) <= kApart;
-				}
-				if (tick == 0) {
-					break;
-				}
-			}
-			count += placed ? 0 : 1;
-		}
-		return count;
-	}
-
-	// The samples of [from, to) that are not loud.
-	int64_t missing(Nanoseconds from, Nanoseconds to) const
-	{
-		return std::ranges::count_if(samples_, [&](const Program::Sample &sample) {
-			return sample.time >= from && sample.time < to && sample.sound.gain < kLoud &&
-			       !inHole(sample.time);
-		});
-	}
-	// How often the sound came or went without a fade.
-	int64_t cuts() const
-	{
-		int64_t count = 0;
-		for (size_t i = 1; i < samples_.size(); ++i) {
-			const float step = samples_[i].sound.gain - samples_[i - 1].sound.gain;
-			count += std::abs(step) > kStep && !inHole(samples_[i].time) ? 1 : 0;
-		}
-		return count;
-	}
-	int64_t heard(Nanoseconds from, Nanoseconds to) const
-	{
-		return std::ranges::count_if(samples_, [&](const Program::Sample &sample) {
-			return sample.time >= from && sample.time < to && sample.sound.gain > 1e-4f;
-		});
-	}
-	// The sources that are heard, as SoundReplay numbers them.
-	std::set<int64_t> sources() const
-	{
-		std::set<int64_t> heard;
-		for (const Program::Sample &sample : samples_) {
-			if (sample.sound.gain > kLoud) {
-				heard.insert(sample.sound.frame / kSourceFrames);
-			}
-		}
-		return heard;
-	}
-
-private:
-	// How long after a tick its audio may still play, with its fade.
-	Nanoseconds ahead() const { return 2 * interval_ + 12ms; }
-	size_t tickAt(Nanoseconds time) const
-	{
-		const auto after = std::ranges::upper_bound(ticks_, time, {}, &Playhead::Tick::video);
-		return after == ticks_.begin() ? 0 : static_cast<size_t>(after - ticks_.begin()) - 1;
-	}
-	bool inHole(Nanoseconds time) const
-	{
-		for (size_t tick = 1; tick < ticks_.size(); ++tick) {
-			const Nanoseconds last = ticks_[tick - 1].video;
-			const Nanoseconds next = ticks_[tick].video;
-			if (next - last > interval_ * 3 / 2 && time >= last + 2 * interval_ && time <= next + ahead()) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	std::vector<Program::Sample> samples_;
-	std::vector<Playhead::Tick> ticks_;
-	Nanoseconds interval_;
-};
-
-// OBS with its fixed audio buffering: what a busy machine pushes late, by up to this, still
-// plays at its time.
-constexpr uint32_t kBufferingMs = 2000;
-
-struct HeldBack : ObsFixture {
-	HeldBack()
-	{
-		const obs_audio_info2 audio = {kStereo.sampleRate, SPEAKERS_STEREO, kBufferingMs, true};
-		REQUIRE(obs_reset_audio2(&audio));
-		registerWithAudio();
-	}
-};
-
-// Runs once on OBS's graphics thread, at the start of a frame.
-void onNextTick(const std::function<void()> &run)
-{
-	struct Once {
-		const std::function<void()> &run;
-		std::atomic<bool> done{false};
-	} once{run};
-	const auto tick = [](void *param, float) {
-		auto *next = static_cast<Once *>(param);
-		if (!next->done) {
-			next->run();
-			next->done = true;
-		}
-	};
-	obs_add_tick_callback(tick, &once);
-	const bool done = waitFor([&] { return once.done.load(); }, 30s);
-	obs_remove_tick_callback(tick, &once);
-	REQUIRE(done);
-}
-
-// The replay's source in the first channel, from its construction.
-class OnAir {
-public:
-	explicit OnAir(int64_t seconds)
-	{
-		REQUIRE(source);
-		REQUIRE(player);
-		REQUIRE(player->load(std::make_unique<SoundClip>(seconds)) != 0);
-		obs_set_output_source(0, source);
-	}
-	~OnAir() { obs_set_output_source(0, nullptr); }
-	OnAir(const OnAir &) = delete;
-	OnAir &operator=(const OnAir &) = delete;
-
-	const OBSSourceAutoRelease source{createReplaySource("replay")};
-	ReplayPlayer *const player = replayPlayer(source);
-};
-
-// The audio of a source with this number, which starts with its pictures, at zero.
-std::vector<std::shared_ptr<const AudioBlock>> soundOf(int64_t number, int64_t seconds)
-{
-	const int64_t first = number * kSourceFrames;
-	FakeClipAudio audio(-quadTime(first));
-	audio.addRun(first, first + seconds * kSecond, kStereo);
-	return audio.blocks();
-}
-
-// A replay just captured, each of its sources with audio, all of it still in the buffers. Its
-// first source has the number given, and those after it the next ones.
-class SoundReplay {
-public:
-	SoundReplay(ReplayLibrary &library, const std::vector<std::string> &keys, int64_t seconds, int64_t number = 0)
-	{
-		std::vector<CaptureSource> sources;
-		for (const std::string &key : keys) {
-			gops_.push_back(makeGops(static_cast<size_t>(seconds) * kGopsPerSecond));
-			audio_.push_back(soundOf(number++, seconds));
-			sources.push_back(sourceOf(key, gops_.back()));
-			sources.back().clip.setAudio(audio_.back());
-		}
-		id_ = library.addCaptured(captureOf("unused", std::move(sources)), "Broadcast");
-		REQUIRE(id_ != 0);
-	}
-
-	uint64_t id() const noexcept { return id_; }
-
-private:
-	std::vector<Gops> gops_;
-	std::vector<std::vector<std::shared_ptr<const AudioBlock>>> audio_;
-	uint64_t id_ = 0;
-};
-
-struct AirSound : HeldBack {
-	AirSound() = default;
-	~AirSound()
-	{
-		sequence.reset();
-		obs_wait_for_destroy_queue();
-	}
-	AirSound(const AirSound &) = delete;
-	AirSound &operator=(const AirSound &) = delete;
-
-	bool waitForPhase(AirPhase phase) const
-	{
-		return waitFor(
-			[&] {
-				UiTasks::run();
-				return sequence->state().phase() == phase;
-			},
-			30s);
-	}
-
-	bool waitForShown(AirPhase phase) const
-	{
-		return waitFor(
-			[&] {
-				UiTasks::run();
-				return sequence->air().shown() == phase;
-			},
-			30s);
-	}
-	// An image, which the stand-in of OBS's source for them never reads.
-	AirMedia image(std::chrono::milliseconds time) const
-	{
-		const std::filesystem::path path = folder.path() / "image.png";
-		std::ofstream(path) << "unread";
-		return {AirMediaKind::Image, path.string(), time};
-	}
-	void setAir(const AirMedia &intro, const AirMedia &outro)
-	{
-		AirSettings settings;
-		settings.intro = intro;
-		settings.outro = outro;
-		sequence->setAir(settings);
-		REQUIRE(waitFor(
-			[&] {
-				UiTasks::run();
-				return sequence->air().hasIntro() == intro.present() &&
-				       sequence->air().hasOutro() == outro.present();
-			},
-			30s));
-	}
-
-	const TempDirectory folder;
-	const UiTasks ui;
-	ReplayLibrary library;
-	ReplayStore store;
-	std::optional<SequencePlayer> sequence{std::in_place, library, store};
-};
-
-// Plays nothing, and notes whether the replay was said to have audio.
-class AskedAudio final : public AirAudio {
-public:
-	AirSilence missing(bool inReplay) const noexcept override
-	{
-		told = inReplay;
-		return AirSilence::NotInReplay;
-	}
-	void play() noexcept override {}
-
-	mutable std::optional<bool> told;
-};
-
-// A busy machine leaves pauses in the tone of the stand-ins, and none as long as this.
-constexpr Nanoseconds kPause = 250ms;
-constexpr float kIntroLevel = 0.25f;
-constexpr float kOutroLevel = 0.125f;
-
-// Replays put on air as the dock does it, over a program with a sound of its own. The program,
-// the intro and the outro each have a track, and the replays the first one, so that they can
-// be told apart.
-struct WholeAiring : AirSound {
-	static constexpr size_t kProgramTrack = 1;
-	static constexpr size_t kIntroTrack = 2;
-	static constexpr size_t kOutroTrack = 3;
-	// What OBS mixes of an intro or an outro ends this long before it leaves the air, since it
-	// buffers all that and then only plays what is still on the channel.
-	static constexpr Nanoseconds kLost = std::chrono::milliseconds(kBufferingMs) + 100ms;
-
-	WholeAiring()
-	{
-		REQUIRE(desktop);
-		obs_source_set_audio_mixers(desktop, 1U << kProgramTrack);
-		obs_source_set_volume(mic, kGain);
-		settings.replayAudio.uuid = obs_source_get_uuid(mic);
-		manager.setSettings(settings);
-	}
-	~WholeAiring()
-	{
-		sequence.reset();
-		obs_wait_for_destroy_queue();
-	}
-	WholeAiring(const WholeAiring &) = delete;
-	WholeAiring &operator=(const WholeAiring &) = delete;
-
-	// Finds these replays on disk, the first one the oldest, with audio or without.
-	void load(const std::vector<bool> &withAudio, int64_t seconds = 10)
-	{
-		const std::filesystem::path broadcast =
-			tapeloop::pathFromUtf8(host.recordingFolder()) / "Tapeloop" / "views 2026-10-09 21-00";
-		int64_t number = 0;
-		for (const bool sounds : withAudio) {
-			// One writer would store the pictures they share once, with the audio of the first.
-			tapeloop::ReplayWriter writer;
-			const Gops gops = makeGops(static_cast<size_t>(seconds) * kGopsPerSecond);
-			CaptureSource source = sourceOf("a", gops);
-			const auto audio = soundOf(number, sounds ? seconds : 0);
-			source.clip.setAudio(audio);
-			tapeloop::ReplayCapture capture = captureOf(broadcast, {source}, std::to_string(number));
-			capture.capturedAtUtc += number * 1'000'000'000;
-			writer.write(capture);
-			++number;
-		}
-		manager.loadLibrary();
-		manager.finishWrites();
-		REQUIRE(manager.library().list().size() == withAudio.size());
-		sequence.emplace(manager.library(), manager.store());
-		sequence->setMuter(&muter);
-		obs_source_set_audio_mixers(sequence->source(), 1);
-	}
-	// Reads one of them, as picking it in the dock does.
-	void pick(size_t number)
-	{
-		const std::vector<uint64_t> ids = manager.library().list();
-		REQUIRE(manager.pickReplay(ids[ids.size() - 1 - number]));
-		REQUIRE(waitFor(
-			[&] {
-				UiTasks::run();
-				sequence->cueCurrent();
-				return sequence->cuedReplay() == manager.library().current();
-			},
-			30s));
-	}
-	// The same while another one is on air, which only has it read.
-	void readAhead(size_t number)
-	{
-		const std::vector<uint64_t> ids = manager.library().list();
-		REQUIRE(manager.pickReplay(ids[ids.size() - 1 - number]));
-		sequence->cueCurrent();
-		pass(500ms);
-	}
-	// Has the first replay end, its sound still to be mixed, once it played for a while.
-	void endWithSound(const Program &replay)
-	{
-		replay.waitForSound(0ns);
-		readAhead(1);
-		sequence->takeOffAir();
-		REQUIRE(sequence->state().phase() == AirPhase::Live);
-		REQUIRE(sequence->air().shown() == AirPhase::Source);
-	}
-	void setMode(AirAudioMode mode)
-	{
-		settings.airAudioMode = mode;
-		manager.setSettings(settings);
-	}
-
-	AirMedia video(const char *name) const
-	{
-		const std::filesystem::path path = folder.path() / name;
-		std::ofstream(path) << "unread";
-		return {AirMediaKind::Video, path.string(), 20000ms};
-	}
-	// An intro that never says it started, as one whose disk hangs.
-	void setStuckIntro()
-	{
-		setAir(video("intro"), {});
-		obs_source_t *intro = sequence->air().partSource(AirPhase::Intro);
-		const OBSDataAutoRelease stuck = obs_data_create();
-		obs_data_set_bool(stuck, "restart_on_activate", false);
-		obs_data_set_int(stuck, "duration_ms", 60000);
-		obs_source_update(intro, stuck);
-		// The update waits for a tick, and until then the video would say it started.
-		REQUIRE(waitFor([&] { return obs_source_media_get_duration(intro) == 60000; }, 30s));
-	}
-	void setVideos()
-	{
-		setAir(video("intro"), video("outro"));
-		giveSound(AirPhase::Intro, kIntroTrack, kIntroLevel);
-		giveSound(AirPhase::Outro, kOutroTrack, kOutroLevel);
-	}
-
-	static Nanoseconds now() { return Nanoseconds(static_cast<int64_t>(os_gettime_ns())); }
-	// Lets the program go on for a while, and says when that ended.
-	static Nanoseconds pass(Nanoseconds time)
-	{
-		const Nanoseconds end = now() + time;
-		REQUIRE(waitFor(
-			[end] {
-				UiTasks::run();
-				return now() >= end;
-			},
-			30s));
-		return now();
-	}
-	Nanoseconds waitForOffAir() const
-	{
-		REQUIRE(waitFor(
-			[&] {
-				UiTasks::run();
-				return !sequence->air().onAir();
-			},
-			30s));
-		return now();
-	}
-
+struct ReplayAudio : ObsFixture {
 	IdleHost host;
-	const OBSSourceAutoRelease mic = obs_source_create(kSilenceId, "Mic", nullptr, nullptr);
-	const OBSSourceAutoRelease desktop = obs_source_create(kToneId, "Desktop", nullptr, nullptr);
-	const OnChannel desktopChannel{3, desktop};
-	ProgramMuter muter{kAirChannel, [] {
-			   }};
-	BufferSettings settings;
-	CaptureManager manager{host};
+	CaptureManager manager{host, {}, {}, makeAacEncoder};
 
-private:
-	void giveSound(AirPhase part, size_t track, float level) const
-	{
-		obs_source_t *media = sequence->air().partSource(part);
-		REQUIRE(media);
-		obs_source_set_audio_mixers(media, 1U << track);
-		const OBSDataAutoRelease tone = obs_data_create();
-		obs_data_set_double(tone, "tone_level", level);
-		obs_source_update(media, tone);
-	}
+	const AudioRing &ring() const { return manager.replayAudio(); }
+	uint64_t received() const { return manager.replayAudioStats().value_or(AudioIntakeStats{}).packets; }
 };
 
-// How many samples of two tracks sound at once.
-int64_t together(const std::vector<Program::Sample> &one, const std::vector<Program::Sample> &other)
+Nanoseconds obsClock()
 {
-	int64_t count = 0;
-	auto at = other.begin();
-	for (const Program::Sample &sample : one) {
-		at = std::find_if(at, other.end(),
-				  [&](const Program::Sample &next) { return next.time >= sample.time; });
-		if (at == other.end()) {
-			break;
-		}
-		count += at->time == sample.time && sample.sound.gain > 0.0f && at->sound.gain > 0.0f ? 1 : 0;
-	}
-	return count;
+	return Nanoseconds(static_cast<int64_t>(os_gettime_ns()));
 }
+
+std::string uuidOf(obs_source_t *source)
+{
+	return obs_source_get_uuid(source);
+}
+
+OBSSourceAutoRelease createSilence(const char *name)
+{
+	return obs_source_create(tapeloop::test::kSilenceId, name, nullptr, nullptr);
+}
+
+void choose(CaptureManager &manager, obs_source_t *source)
+{
+	BufferSettings settings = manager.settings();
+	settings.replayAudio = {};
+	if (source) {
+		settings.replayAudio = {uuidOf(source), obs_source_get_name(source)};
+	}
+	manager.setSettings(settings);
+}
+
+void select(CaptureManager &manager, obs_source_t *source, Nanoseconds length)
+{
+	BufferSettings settings = manager.settings();
+	settings.sources[uuidOf(source)].selected = true;
+	settings.sources[uuidOf(source)].length = length;
+	manager.setSettings(settings);
+}
+
+uint64_t heardFrames(const AudioRing &ring)
+{
+	const AudioSlice slice = sliceOf(ring);
+	uint64_t frames = 0;
+	for (const EncodedAudioPacket &packet : slice.packets) {
+		frames += packet.preroll ? 0 : packet.samples;
+	}
+	return frames;
+}
+
+// The audio of a run ends a moment after the buffers do, and what was lost is logged then.
+bool waitForLines(CaptureManager &manager, const LogCounter &counter, int lines)
+{
+	return waitFor(
+		       [&] {
+			       manager.poll();
+			       return counter.lines >= lines;
+		       },
+		       20s) &&
+	       counter.lines == lines;
+}
+
+// The thread that encodes takes a moment to get to the last of it.
+bool waitForPackets(const AudioRing &ring, uint64_t packets)
+{
+	return waitFor([&] { return heardFrames(ring) >= packets * kPacketFrames; }, 60s) &&
+	       heardFrames(ring) == packets * kPacketFrames;
+}
+
+double power(std::span<const float> samples)
+{
+	double sum = 0.0;
+	for (const float sample : samples) {
+		sum += double{sample} * sample;
+	}
+	return samples.empty() ? 0.0 : sum / static_cast<double>(samples.size());
+}
+
+// What is left of the power of the program once what was decoded is taken away, each sample
+// where its time puts it, and then all of them this many samples later.
+double errorPower(const std::vector<float> &program, Nanoseconds start, const DecodedSamples &decoded, size_t channel,
+		  int64_t shift)
+{
+	std::vector<float> left = program;
+	size_t next = 0;
+	for (const DecodedPart &part : decoded.parts) {
+		const double offset = std::chrono::duration<double>(part.time - start).count();
+		const int64_t first = std::llround(offset * part.format.sampleRate) + shift;
+		for (int64_t i = 0; i < part.frames; ++i, ++next) {
+			if (first + i >= 0 && first + i < static_cast<int64_t>(left.size())) {
+				left[static_cast<size_t>(first + i)] -= decoded.planes[channel][next];
+			}
+		}
+	}
+	return power(left);
+}
+
+// A device that sends a steady tone on the OBS clock.
+class PacedTone {
+public:
+	static constexpr double kAmplitude = 0.5;
+
+	explicit PacedTone(obs_source_t *source) : thread_([this, source] { send(source); }) {}
+	~PacedTone()
+	{
+		done_ = true;
+		thread_.join();
+	}
+	PacedTone(const PacedTone &) = delete;
+	PacedTone &operator=(const PacedTone &) = delete;
+
+private:
+	// Each packet comes this long before its time. One that libobs still lacks when it needs
+	// it leaves a gap in the program.
+	static constexpr Nanoseconds kAhead = 400ms;
+
+	void send(obs_source_t *source)
+	{
+		AudioFeed feed(source, kStereo, kAhead);
+		// Whole cycles, so that the packets are all alike.
+		const std::vector<float> samples = tone(1000.0, kAmplitude, kStereo.sampleRate, feed.frames());
+		std::copy(samples.begin(), samples.end(), feed.samples().begin());
+		while (!done_) {
+			feed.push();
+			os_sleepto_ns(feed.stamp() - static_cast<uint64_t>(kAhead.count()));
+		}
+	}
+
+	std::atomic<bool> done_{false};
+	std::thread thread_;
+};
+
+// FFmpeg's encoder, which asks before every call and fails if the answer is not Ok.
+class WatchedEncoder final : public AudioEncoder {
+public:
+	using Watch = std::function<AudioEncodeStatus()>;
+
+	explicit WatchedEncoder(Watch watch) : watch_(std::move(watch)), encoder_(makeAacEncoder()) {}
+
+	AudioEncodeStatus start(const AudioFormat &format, Nanoseconds time) noexcept override
+	{
+		return answer([&] { return encoder_->start(format, time); });
+	}
+	std::shared_ptr<const tapeloop::AudioRun> run() const noexcept override
+	{
+		return failed_ ? nullptr : encoder_->run();
+	}
+	AudioEncodeStatus encode(std::span<const float *const> planes, uint32_t frames,
+				 tapeloop::AudioPacketSink &sink) noexcept override
+	{
+		return answer([&] { return encoder_->encode(planes, frames, sink); });
+	}
+	AudioEncodeStatus finish(tapeloop::AudioPacketSink &sink) noexcept override
+	{
+		return answer([&] { return encoder_->finish(sink); });
+	}
+
+private:
+	AudioEncodeStatus answer(const std::function<AudioEncodeStatus()> &call)
+	{
+		const AudioEncodeStatus watched = watch_();
+		const AudioEncodeStatus status = watched == AudioEncodeStatus::Ok ? call() : watched;
+		failed_ = status != AudioEncodeStatus::Ok;
+		return status;
+	}
+
+	Watch watch_;
+	std::unique_ptr<AudioEncoder> encoder_;
+	bool failed_ = false;
+};
+
+// FFmpeg's encoder with every packet empty, which the ring takes none of.
+class HollowEncoder final : public AudioEncoder {
+public:
+	AudioEncodeStatus start(const AudioFormat &format, Nanoseconds time) noexcept override
+	{
+		return encoder_->start(format, time);
+	}
+	std::shared_ptr<const tapeloop::AudioRun> run() const noexcept override { return encoder_->run(); }
+	AudioEncodeStatus encode(std::span<const float *const> planes, uint32_t frames,
+				 tapeloop::AudioPacketSink &sink) noexcept override
+	{
+		HollowSink hollow(sink);
+		return encoder_->encode(planes, frames, hollow);
+	}
+	AudioEncodeStatus finish(tapeloop::AudioPacketSink &sink) noexcept override
+	{
+		HollowSink hollow(sink);
+		return encoder_->finish(hollow);
+	}
+
+private:
+	class HollowSink final : public tapeloop::AudioPacketSink {
+	public:
+		explicit HollowSink(tapeloop::AudioPacketSink &sink) : sink_(sink) {}
+		void take(const EncodedAudioPacket &packet) noexcept override
+		{
+			EncodedAudioPacket hollow = packet;
+			hollow.data = {};
+			sink_.take(hollow);
+		}
+
+	private:
+		tapeloop::AudioPacketSink &sink_;
+	};
+
+	std::unique_ptr<AudioEncoder> encoder_ = makeAacEncoder();
+};
+
+AudioCapture::EncoderFactory watchedBy(WatchedEncoder::Watch watch)
+{
+	return [watch = std::move(watch)] {
+		return std::make_unique<WatchedEncoder>(watch);
+	};
+}
+
+// Holds whoever comes to it while it is closed, though not for ever.
+class Gate {
+public:
+	void close()
+	{
+		const std::lock_guard lock(mutex_);
+		closed_ = true;
+	}
+	void open()
+	{
+		{
+			const std::lock_guard lock(mutex_);
+			closed_ = false;
+		}
+		changed_.notify_all();
+	}
+	void pass()
+	{
+		std::unique_lock lock(mutex_);
+		held_ = closed_;
+		changed_.wait_for(lock, 20s, [this] { return !closed_; });
+		held_ = false;
+	}
+	bool holds() const
+	{
+		const std::lock_guard lock(mutex_);
+		return held_;
+	}
+
+private:
+	mutable std::mutex mutex_;
+	std::condition_variable changed_;
+	bool closed_ = false;
+	bool held_ = false;
+};
+
+std::thread::id threadOf(obs_task_type type)
+{
+	std::thread::id id;
+	obs_queue_task(
+		type, [](void *param) { *static_cast<std::thread::id *>(param) = std::this_thread::get_id(); }, &id,
+		true);
+	return id;
+}
+
+// The replay audio as the dock hears of it, of a manager whose clock and encoder the test
+// sets.
+struct ShownAudio : ObsFixture {
+	IdleHost host;
+	ViewComputer computer;
+	Gate gate;
+	std::atomic<bool> failing{false};
+	CaptureManager manager{host, {}, computer.conditions(), watchedBy([this] {
+				       gate.pass();
+				       return failing ? AudioEncodeStatus::Failed : AudioEncodeStatus::Ok;
+			       })};
+	ManagerDockBackend backend{manager};
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed feed{mic};
+
+	ShownAudio()
+	{
+		computer.now = obsClock();
+		load();
+	}
+
+	void load() { manager.load(collectionWithAudio(uuidOf(mic), "Mic")); }
+	DockReplayAudio shown() const { return backend.replayAudio(); }
+	AudioFeedStats fed() const { return manager.replayAudioFeedStats().value_or(AudioFeedStats{}); }
+	uint64_t dropped() const { return manager.replayAudioStats().value_or(AudioIntakeStats{}).losses.total(); }
+
+	// An encoder that failed is only tried again a second later.
+	void keep()
+	{
+		failing = false;
+		const uint64_t before = fed().packets;
+		REQUIRE(waitFor(
+			[&] {
+				feed.push();
+				return fed().packets > before;
+			},
+			60s));
+	}
+	void lose()
+	{
+		failing = true;
+		const uint64_t before = fed().framesLeftOut;
+		feed.push(10);
+		// More, if some of what keep() sent is still on its way.
+		REQUIRE(waitFor([&] { return fed().framesLeftOut >= before + 10 * kPacketFrames; }, 60s));
+	}
+	// More than there is room for while the encoder does not go on.
+	void drop()
+	{
+		const uint64_t before = dropped();
+		feed.push(300);
+		REQUIRE(dropped() > before);
+	}
+	void holdEncoder()
+	{
+		gate.close();
+		feed.push(10);
+		REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
+	}
+};
 
 } // namespace
 
-TEST_CASE_METHOD(HeldBack, "the program plays the audio of a replay at the playhead", "[obs][replay][audio]")
+TEST_CASE_METHOD(ReplayAudio, "the replay audio is kept at the time it was heard", "[obs][manager][audio]")
 {
-	const OnAir air(20);
-	const Program program;
-	const Playhead playhead(*air.player);
-	ReplayPlayer &player = *air.player;
+	const bool muted = GENERATE(false, true);
+	CAPTURE(muted);
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	obs_source_set_muted(mic, muted);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	REQUIRE(manager.manualStart());
 
-	player.startAudio(kGain, true);
-	player.play();
-	const Nanoseconds first = program.waitForSound(0ns);
-	const Nanoseconds paused = playhead.passTime(500ms);
-	player.pause();
-	// Long enough for libobs to take what follows for a jump of the source's clock.
-	const Nanoseconds still = playhead.passTime(2500ms);
+	// Two tones that begin and end in the silence, which only match themselves in one place.
+	std::vector<float> program(kStereo.sampleRate * 14 / 10);
+	const std::vector<float> low = tone(700.0, 0.3, kStereo.sampleRate, kStereo.sampleRate);
+	const std::vector<float> high = tone(3100.0, 0.2, kStereo.sampleRate, kStereo.sampleRate);
+	for (size_t i = 0; i < low.size(); ++i) {
+		program[kStereo.sampleRate / 5 + i] = low[i] + high[i];
+	}
+	AudioFeed feed(mic);
+	const Nanoseconds start(static_cast<int64_t>(feed.stamp()));
+	for (size_t at = 0; at < program.size(); at += kPacketFrames) {
+		std::copy_n(program.begin() + static_cast<ptrdiff_t>(at), kPacketFrames, feed.samples().begin());
+		feed.push();
+	}
+	REQUIRE(manager.manualStop());
+	REQUIRE(waitForPackets(ring(), program.size() / kPacketFrames));
 
-	player.play();
-	const Nanoseconds again = program.waitForSound(still);
-	const Nanoseconds blink = playhead.passTime(300ms);
-	// Too short for the audio to stop.
-	player.pause();
-	playhead.pass(1);
-	player.play();
-	const Nanoseconds afterBlink = program.waitForSound(playhead.pass(4));
-	const Nanoseconds slowed = playhead.passTime(500ms);
-	player.setRate(500);
-	const Nanoseconds slow = program.waitForSound(playhead.pass(5));
-	const Nanoseconds seeking = playhead.passTime(500ms);
-	player.seek(player.state().end - 700ms);
-	player.setRate(1000);
-	REQUIRE(waitFor([&] { return player.state().ended; }, 30s));
-	const Nanoseconds ended = playhead.pass(4);
-	const Nanoseconds last = playhead.passTime(300ms);
-
-	const Judged played(program.until(last), playhead.ticks());
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	CHECK(played.missing(first, paused) == 0);
-	CHECK(played.heard(paused + 150ms, still) == 0);
-	CHECK(played.missing(again, blink) == 0);
-	CHECK(played.missing(afterBlink, slowed) == 0);
-	CHECK(played.missing(slow, seeking) == 0);
-	CHECK(played.heard(ended, last) == 0);
+	const DecodedSamples decoded = decodeSlice(sliceOf(ring()));
+	REQUIRE(decoded.planes.size() == kStereo.channels);
+	for (size_t channel = 0; channel < decoded.planes.size(); ++channel) {
+		CAPTURE(channel);
+		REQUIRE(decoded.planes[channel].size() == program.size());
+		double error = std::numeric_limits<double>::max();
+		// libobs starts a source up to a sample before its time.
+		for (const int64_t shift : {-1, 0, 1}) {
+			error = std::min(error, errorPower(program, start, decoded, channel, shift));
+		}
+		CHECK(error < 0.01 * power(program));
+	}
+	CHECK(manager.replayAudioFeedStats()->framesLeftOut == 0);
 }
 
-TEST_CASE_METHOD(ObsFixture, "a replay's audio never delays the program", "[obs][replay][audio]")
+TEST_CASE_METHOD(ReplayAudio, "the replay audio kept stays until its collection goes", "[obs][manager][audio]")
 {
-	// The audio is pushed a frame before it is due, less what libobs mixes at once. The first
-	// audio later than that has libobs hold the whole program back until it is restarted. A
-	// frame this long lets a busy machine be late by almost a quarter of a second.
-	REQUIRE(resetCanvas({640, 360, 4}) == OBS_VIDEO_SUCCESS);
-	registerWithAudio();
-	const LogCounter delays("of audio buffering, total audio buffering is now");
-	const OnAir air(20);
-	const Program program;
-	const Playhead playhead(*air.player);
-	ReplayPlayer &player = *air.player;
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	AudioFeed feed(mic);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	// Before the buffers start nothing is kept, and after they stop nothing is added.
+	feed.push(10);
+	REQUIRE(manager.manualStart());
+	feed.push(50);
+	REQUIRE(manager.manualStop());
+	feed.push(10);
+	REQUIRE(waitFor([&] { return received() == 70; }, 60s));
+	REQUIRE(waitForPackets(ring(), 50));
+	const AudioSlice kept = sliceOf(ring());
+	const auto unchanged = [&] {
+		const AudioSlice now = sliceOf(ring());
+		return now.endTime == kept.endTime && now.blocks.front() == kept.blocks.front() &&
+		       heardFrames(ring()) == 50 * kPacketFrames;
+	};
 
-	player.startAudio(kGain, true);
-	player.play();
-	program.waitForSound(0ns);
-	player.pause();
-	// As long as libobs takes to forget where the audio was.
-	const Nanoseconds still = playhead.passTime(2500ms);
-	player.setRate(500);
-	player.play();
-	program.waitForSound(still);
-	player.seek(player.state().end - 400ms);
-	player.setRate(1000);
-	REQUIRE(waitFor([&] { return player.state().ended; }, 30s));
+	choose(manager, other);
+	AudioFeed(other).push(10);
+	REQUIRE(waitFor([&] { return received() == 80; }, 60s));
+	CHECK(unchanged());
+	choose(manager, nullptr);
+	REQUIRE(manager.manualStart());
+	feed.push(10);
+	AudioFeed(other).push(10);
+	CHECK(unchanged());
+	CHECK_FALSE(manager.replayAudioFeedStats());
 
-	const Judged played(program.until(playhead.pass(3)), playhead.ticks());
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	CHECK(delays.lines == 0);
+	SECTION("the collection is closed")
+	{
+		manager.onSceneCollectionCleanup();
+	}
+	SECTION("OBS exits")
+	{
+		manager.onExit();
+	}
+	CHECK(ring().stats().packetCount == 0);
+	CHECK(ring().stats().blockCount == 0);
 }
 
-TEST_CASE_METHOD(ObsFixture, "a replay that sounds again in a late frame plays at the playhead", "[obs][replay][audio]")
+TEST_CASE_METHOD(ReplayAudio, "every source chosen while the buffers run is kept in its turn", "[obs][manager][audio]")
 {
-	// As above, frames so long that only this test makes one late.
-	REQUIRE(resetCanvas({640, 360, 4}) == OBS_VIDEO_SUCCESS);
-	registerWithAudio();
-	const LogCounter delays("of audio buffering, total audio buffering is now");
-	const OnAir air(20);
-	const Program program;
-	const Playhead playhead(*air.player);
-	ReplayPlayer &player = *air.player;
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	manager.load(collectionWithAudio("", ""));
+	REQUIRE(manager.manualStart());
+	choose(manager, mic);
+	AudioFeed feed(mic);
+	feed.push(20);
+	const uint64_t next = feed.stamp();
+	choose(manager, other);
+	// Still sent, but no longer the one chosen.
+	feed.push(20);
+	AudioFeed otherFeed(other);
+	otherFeed.setStamp(next);
+	otherFeed.push(30);
+	// The last of it is not lost with the choice, nor is it waited for afterwards.
+	choose(manager, nullptr);
+	CHECK(heardFrames(ring()) == 50 * kPacketFrames);
+	CHECK(ring().stats().runs == 2);
+	CHECK_FALSE(manager.replayAudioStats());
+}
 
-	player.startAudio(kGain);
-	player.play();
-	program.waitForSound(0ns);
-	// The audio of a tick starts a frame after it. Less than 70 ms later than that, libobs does not
-	// look at the time of what follows. The others leave out more audio together than a sound that
-	// starts late may.
-	for (const Nanoseconds late : {40ms, 150ms, 150ms}) {
-		player.pause();
-		const Nanoseconds still = playhead.passTime(2500ms);
-		const Nanoseconds held = Nanoseconds(static_cast<int64_t>(obs_get_frame_interval_ns())) + late;
-		onNextTick([&] {
-			player.play();
-			std::this_thread::sleep_for(held);
+TEST_CASE_METHOD(ReplayAudio, "the replay audio reaches the end of a source that falls silent", "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	REQUIRE(manager.manualStart());
+	AudioFeed feed(mic);
+	// Nothing comes after it, and the buffers go on.
+	feed.push(50);
+	CHECK(waitForPackets(ring(), 50));
+	feed.push(30);
+	CHECK(waitForPackets(ring(), 80));
+	CHECK(manager.replayAudioStats()->discontinuities == 1);
+	CHECK(manager.replayAudioFeedStats()->framesLeftOut == 0);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "a replay cut after a second start has the audio of a source without holes",
+		 "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	const PacedTone device(mic);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, camera, 10s);
+	const auto hasVideo = [&](size_t gops) {
+		const SourceBuffer *buffer = manager.buffer(uuidOf(camera));
+		return buffer && buffer->stats().gopCount >= gops;
+	};
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasVideo(2) && ring().stats().packetCount > 10; }, 60s));
+	REQUIRE(manager.manualStop());
+	std::this_thread::sleep_for(200ms);
+
+	const Nanoseconds again = obsClock();
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return hasVideo(3); }, 60s));
+	const SourceBuffer &buffer = *manager.buffer(uuidOf(camera));
+	const Nanoseconds videoUntil = buffer.stats().newestTime;
+	REQUIRE(waitFor([&] { return ring().stats().newestTime > videoUntil; }, 60s));
+	// One clock over both, so nothing but the start asked for another run.
+	CHECK(manager.replayAudioStats()->discontinuities == 1);
+	CHECK(ring().stats().runs == 2);
+
+	const std::array sources{MomentSource{uuidOf(camera), buffer}};
+	const MomentCut cut = cutMoment(sources, obsClock(), 10s, &ring());
+	REQUIRE(cut.moment.clips.size() == 1);
+	const tapeloop::Clip &clip = cut.moment.clips.front().clip;
+	const std::vector<std::shared_ptr<const AudioBlock>> blocks(clip.audio().begin(), clip.audio().end());
+	const AudioSlice slice = tapeloop::sliceAudio(blocks, clip.startTime(), clip.endTime());
+	REQUIRE(slice.run());
+	// The packets that were waiting when it was switched on came before.
+	CHECK(slice.run()->start > again - 50ms);
+	const DecodedSamples decoded = decodeSlice(slice);
+	const std::vector<float> &heard = decoded.planes.front();
+	REQUIRE(heard.size() > kStereo.sampleRate / 2);
+	const double expected = PacedTone::kAmplitude * PacedTone::kAmplitude / 2;
+	CHECK(std::abs(power(std::span(heard).last(kStereo.sampleRate / 4)) / expected - 1.0) < 0.05);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "the replay audio goes with the video of its time", "[obs][manager][audio]")
+{
+	// Well over what the ring keeps on its own.
+	constexpr Nanoseconds kLength = 8s;
+	const OBSSourceAutoRelease patterns[] = {createTestPattern(320, 180, "Camera 1"),
+						 createTestPattern(320, 180, "Camera 2"),
+						 createTestPattern(320, 180, "Camera 3")};
+	std::map<std::string, obs_source_t *> cameras;
+	for (const OBSSourceAutoRelease &pattern : patterns) {
+		cameras.emplace(uuidOf(pattern), pattern);
+	}
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	// The one that holds the most is neither the first of them nor the last.
+	const std::string longest = std::next(cameras.begin())->first;
+	for (const auto &[uuid, camera] : cameras) {
+		select(manager, camera, uuid == longest ? kLength : 1s);
+	}
+	REQUIRE(manager.manualStart());
+	const SourceBuffer &buffer = *manager.buffer(longest);
+	REQUIRE(waitFor([&] { return buffer.stats().gopCount != 0; }, 60s));
+	AudioFeed(mic).push(100);
+	REQUIRE(waitFor([&] { return buffer.stats().gopCount > 3; }, 60s));
+	REQUIRE(manager.manualStop());
+	REQUIRE(waitForPackets(ring(), 100));
+
+	// It stays as long as any video that was with it, although nothing is captured.
+	const Nanoseconds oldest = buffer.stats().oldestTime;
+	while (obsClock() < oldest + kLength) {
+		manager.poll();
+		REQUIRE(heardFrames(ring()) == 100 * kPacketFrames);
+		std::this_thread::sleep_for(50ms);
+	}
+	CHECK(waitFor(
+		[&] {
+			manager.poll();
+			return ring().stats().packetCount == 0;
+		},
+		60s));
+
+	REQUIRE(manager.manualStart());
+	AudioFeed(mic).push(20);
+	REQUIRE(manager.manualStop());
+	CHECK(waitForPackets(ring(), 20));
+}
+
+TEST_CASE_METHOD(ObsFixture, "the replay audio is encoded on no thread of OBS", "[obs][manager][audio]")
+{
+	std::mutex mutex;
+	std::set<std::thread::id> encoding;
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, watchedBy([&] {
+				       const std::lock_guard lock(mutex);
+				       encoding.insert(std::this_thread::get_id());
+				       return AudioEncodeStatus::Ok;
+			       }));
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	std::set<std::thread::id> others{std::this_thread::get_id(), threadOf(OBS_TASK_GRAPHICS),
+					 threadOf(OBS_TASK_AUDIO), threadOf(OBS_TASK_DESTROY)};
+	REQUIRE(others.size() == 4);
+	const auto send = [&](obs_source_t *source) {
+		std::thread device([&] {
+			AudioFeed(source).push(20);
+			const std::lock_guard lock(mutex);
+			others.insert(std::this_thread::get_id());
 		});
-		const Nanoseconds again = program.waitForSound(still);
-		const Nanoseconds last = playhead.passTime(1s);
-
-		const Judged played(program.until(last), playhead.ticks());
-		CHECK(played.misplaced() == 0);
-		CHECK(played.missing(again, last) == 0);
-		CHECK(delays.lines == 0);
-	}
-}
-
-TEST_CASE_METHOD(HeldBack, "a replay sounds where every frame comes late", "[obs][replay][audio]")
-{
-	// So fast that the audio of a frame is a single chunk: none of it is in time.
-	REQUIRE(resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
-	const OnAir air(20);
-	const Program program;
-	const Playhead playhead(*air.player);
-	ReplayPlayer &player = *air.player;
-	// Before the replay's own tick, so that its audio is never pushed before it is due.
-	const auto holdUp = [](void *, float) {
-		std::this_thread::sleep_for(Nanoseconds(static_cast<int64_t>(obs_get_frame_interval_ns())) * 3 / 2);
+		device.join();
+		manager.poll();
 	};
-	obs_add_tick_callback(holdUp, nullptr);
 
-	player.startAudio(kGain);
-	player.play();
-	program.waitForSound(0ns);
-	player.pause();
-	const Nanoseconds still = program.until(playhead.pass(4) + 2500ms).back().time;
-	player.play();
-	const Nanoseconds again = program.waitForSound(still);
-	const std::vector<Program::Sample> samples = program.until(again + 1s);
-	obs_remove_tick_callback(holdUp, nullptr);
-
-	CHECK(Judged(samples, playhead.ticks()).misplaced() == 0);
+	REQUIRE(manager.manualStart());
+	send(mic);
+	choose(manager, other);
+	send(other);
+	REQUIRE(manager.manualStop());
+	REQUIRE(manager.manualStart());
+	send(other);
+	choose(manager, nullptr);
+	choose(manager, mic);
+	send(mic);
+	manager.onSceneCollectionCleanup();
+	// The thread that goes with the choice of none, and the one of the next choice, which can
+	// have its number.
+	CHECK(encoding.size() >= 1);
+	CHECK(encoding.size() <= 2);
+	for (const std::thread::id id : others) {
+		CHECK(encoding.count(id) == 0);
+	}
 }
 
-TEST_CASE_METHOD(HeldBack, "OBS keeps a replay's source to the plugin", "[obs][replay][audio]")
+TEST_CASE_METHOD(ObsFixture, "nothing waits for the replay audio being encoded", "[obs][manager][audio]")
 {
-	// What the frontend's mixer listens to for the sources it lists.
-	int listed = 0;
-	const auto list = [](void *param, calldata_t *) {
-		++*static_cast<int *>(param);
-	};
-	signal_handler_t *signals = obs_get_signal_handler();
-	for (const char *signal : {"source_create", "source_activate", "source_audio_activate"}) {
-		signal_handler_connect(signals, signal, list, &listed);
-	}
-	{
-		const OnAir air(10);
-		REQUIRE(waitFor([&] { return obs_source_active(air.source); }, 30s));
-		obs_source_t *source = air.source;
-		CHECK((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0);
-		CHECK(obs_source_audio_active(source));
-		CHECK(obs_source_get_volume(source) == 1.0f);
-		CHECK_FALSE(obs_source_muted(source));
-		CHECK(obs_source_get_audio_mixers(source) == 0xff);
-		CHECK(obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_NONE);
+	Gate gate;
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, watchedBy([&] {
+				       gate.pass();
+				       return AudioEncodeStatus::Ok;
+			       }));
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, camera, 10s);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 1; }, 60s));
+	AudioFeed feed(mic);
+	feed.push(20);
+	REQUIRE(waitFor([&] { return manager.replayAudio().stats().packetCount != 0; }, 60s));
 
-		int hotkeys = 0;
-		obs_enum_hotkeys(
-			[](void *param, obs_hotkey_id, obs_hotkey_t *hotkey) {
-				*static_cast<int *>(param) += obs_hotkey_get_registerer_type(hotkey) ==
-							      OBS_HOTKEY_REGISTERER_SOURCE;
-				return true;
-			},
-			&hotkeys);
-		CHECK(hotkeys == 0);
-	}
-	for (const char *signal : {"source_create", "source_activate", "source_audio_activate"}) {
-		signal_handler_disconnect(signals, signal, list, &listed);
-	}
-	CHECK(listed == 0);
+	gate.close();
+	feed.push(20);
+	REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
+	// The device goes on, and so does the UI: each of these runs on it.
+	feed.push(20);
+	manager.poll();
+	CHECK(manager.captureReplay() != 0);
+	CHECK(manager.replayAudioStats());
+	CHECK(manager.replayAudioFeedStats());
+	REQUIRE(manager.manualStop());
+	choose(manager, other);
+	AudioFeed(other).push(20);
+	REQUIRE(manager.manualStart());
+	choose(manager, mic);
+	manager.poll();
+	CHECK(gate.holds());
+	gate.open();
 }
 
-TEST_CASE_METHOD(HeldBack, "a replay plays on when the rate of OBS's audio changes", "[obs][replay][audio]")
+TEST_CASE_METHOD(ReplayAudio, "a collection closed while its audio is encoded leaves none of it",
+		 "[obs][manager][audio]")
 {
-	constexpr uint32_t kSlowRate = 8000;
-	const OnAir air(20);
-	const Playhead playhead(*air.player);
-	ReplayPlayer &player = *air.player;
-	player.startAudio(kGain);
-	player.play();
-	{
-		const Program program;
-		program.waitForSound(0ns);
-		player.stopAudio();
-		REQUIRE(waitFor([&] { return player.audioEnd().has_value(); }, 30s));
-		// What a source holds when OBS's audio is reset plays at the new rate.
-		program.until(*player.audioEnd() + 100ms);
-	}
+	tapeloop::test::registerBusyAudio();
+	OBSSourceAutoRelease busy = createBusyAudio("Busy");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	for (int round = 0; round < 12; ++round) {
+		CAPTURE(round);
+		manager.load(collectionWithAudio(uuidOf(busy), "Busy"));
+		REQUIRE(manager.manualStart());
+		REQUIRE(waitFor([&] { return ring().stats().packetCount != 0; }, 60s));
+		std::this_thread::sleep_for(std::chrono::microseconds(round * 1379 % 23000));
+		manager.onSceneCollectionCleanup();
+		REQUIRE(ring().stats().packetCount == 0);
 
-	onNextTick([] {
-		const obs_audio_info2 audio = {kSlowRate, SPEAKERS_STEREO, kBufferingMs, true};
-		CHECK(obs_reset_audio2(&audio));
+		manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+		REQUIRE(manager.manualStart());
+		AudioFeed(mic).push(10);
+		REQUIRE(manager.manualStop());
+		REQUIRE(waitForPackets(ring(), 10));
+		CHECK(ring().stats().runs == 1);
+		manager.onSceneCollectionCleanup();
+	}
+}
+
+TEST_CASE_METHOD(ReplayAudio, "a collection closes however loud its audio is", "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	REQUIRE(manager.manualStart());
+	AudioFeed feed(mic);
+	std::minstd_rand random;
+	for (int packet = 0; packet < 20; ++packet) {
+		for (float &sample : feed.samples()) {
+			sample = random() % 2 == 0 ? 1e7f : -1e7f;
+		}
+		feed.push();
+	}
+	REQUIRE(waitFor([&] { return received() > 5; }, 60s));
+	manager.onSceneCollectionCleanup();
+	CHECK(ring().stats().packetCount == 0);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "a replay has its audio until it is written", "[obs][manager][audio][replay]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, camera, 10s);
+	REQUIRE(manager.manualStart());
+	std::optional<PacedTone> device(std::in_place, mic);
+	REQUIRE(waitFor(
+		[&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 3 && ring().stats().blockCount > 2; },
+		60s));
+	// The last one full, so not a copy of the one being filled.
+	std::vector<std::shared_ptr<const AudioBlock>> blocks = ring().clip(Nanoseconds::min(), Nanoseconds::max());
+	const std::weak_ptr<const AudioBlock> block = blocks[blocks.size() - 2];
+	blocks.clear();
+
+	const HeldWrites held;
+	REQUIRE(manager.captureReplay() != 0);
+	device.reset();
+	manager.onSceneCollectionCleanup();
+	CHECK(ring().stats().packetCount == 0);
+	CHECK_FALSE(block.expired());
+	HeldWrites::letGo();
+	CHECK(waitFor(
+		[&] {
+			manager.poll();
+			return block.expired();
+		},
+		60s));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture waiting is not dropped for audio that would stay in memory",
+		 "[obs][manager][audio][replay]")
+{
+	// Large enough for the audio to take far more than the video.
+	constexpr size_t kPacketSize = 64 * 1024;
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, [] {
+		auto encoder = std::make_unique<FakeAudioEncoder>();
+		encoder->packetSize = kPacketSize;
+		return encoder;
 	});
-	const Program program;
-	const Nanoseconds reset = playhead.pass(1);
-	// libobs goes on converting what a source declares as before to the rate OBS had, so the
-	// next audio has to come at another one.
-	player.setRate(500);
-	player.startAudio(kGain, true);
-	program.waitForSound(reset);
-	player.stopAudio();
-	REQUIRE(waitFor([&] { return player.audioEnd().has_value(); }, 30s));
-	const Nanoseconds end = *player.audioEnd();
-	std::vector<Program::Sample> samples = program.until(end);
-	std::erase_if(samples, [reset](const Program::Sample &sample) { return sample.time < reset; });
-	// libobs mixes this many at once and drops the last of a source that do not fill them, so
-	// that much silence follows the fade, at the rate of OBS's audio.
-	const auto last = std::ranges::find_if(samples.rbegin(), samples.rend(),
-					       [](const Program::Sample &sample) { return sample.sound.gain > 1e-3f; });
-	REQUIRE(last != samples.rend());
-	CHECK(end - last->time >= framesToTime(AUDIO_OUTPUT_FRAMES, kSlowRate));
-	CHECK(Judged(std::move(samples), playhead.ticks()).cuts() == 0);
-}
+	OBSSourceAutoRelease first = createTestPattern(320, 180, "First");
+	OBSSourceAutoRelease second = createTestPattern(320, 180, "Second");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, first, 30s);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(first))->stats().gopCount != 0; }, 60s));
+	const HeldWrites held;
+	REQUIRE(manager.captureReplay() != 0);
 
-TEST_CASE_METHOD(ObsFixture, "a replay plays its pictures while OBS has no audio", "[obs][replay][audio]")
-{
-	REQUIRE(removeAudio());
-	registerWithAudio();
-	const OnAir air(10);
-	const Playhead playhead(*air.player);
-	air.player->startAudio(kGain);
-	air.player->play();
-	playhead.passTime(500ms);
-	CHECK(air.player->state().drawn);
-	air.player->stopAudio();
-	REQUIRE(waitFor([&] { return air.player->audioEnd().has_value(); }, 30s));
-	CHECK(*air.player->audioEnd() == Nanoseconds::min());
-}
-
-TEST_CASE_METHOD(AirSound, "a replay just marked plays the audio of each source", "[obs][replay][audio][air]")
-{
-	const SoundReplay older(library, {"a", "b"}, 4);
-	const SoundReplay current(library, {"a", "b"}, 4, 2);
-	const bool cued = GENERATE(false, true);
-	CAPTURE(cued);
-	if (cued) {
-		sequence->cueCurrent();
-		REQUIRE(waitFor([&] { return sequence->player()->state().loaded; }, 30s));
+	AudioFeed feed(mic);
+	for (uint64_t packets = 100; packets <= 200; packets += 100) {
+		feed.push(100);
+		REQUIRE(waitForPackets(manager.replayAudio(), packets));
 	}
-	const Program program;
-	const Playhead playhead(*sequence->player());
+	const AudioRingStats audio = manager.replayAudio().stats();
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(first))->stats().newestTime > audio.newestTime; }, 60s));
+	const uint64_t waiting = manager.captureReplay();
+	REQUIRE(waiting != 0);
 
-	REQUIRE(sequence->putOnAir(cued ? current.id() : older.id()));
-	sequence->player()->startAudio(kGain);
-	REQUIRE(waitForPhase(AirPhase::Live));
-
-	const Judged played(program.until(playhead.pass(3)), playhead.ticks());
-	CHECK(played.sources() == (cued ? std::set<int64_t>{2, 3} : std::set<int64_t>{0, 1}));
-	CHECK(played.misplaced() == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "the audio of a replay counts as memory to play it", "[obs][replay][audio][air]")
-{
-	const SoundReplay replay(library, {"a"}, 4);
-	sequence->cueCurrent();
-	const uint64_t silent = sequence->playbackBytes();
-	REQUIRE(silent > 0);
-
-	ReplayPlayer &player = *sequence->player();
-	player.startAudio(kGain);
-	REQUIRE(waitFor([&] { return player.audioBytes() > 0; }, 30s));
-	CHECK(sequence->playbackBytes() == silent + player.audioBytes());
-
-	player.stopAudio();
-	sequence->setEntries({{"a", false}});
-	REQUIRE(waitFor([&] { return player.audioBytes() == 0; }, 30s));
-	CHECK(sequence->playbackBytes() == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "a replay on air plays its audio through its sources and speeds",
-		 "[obs][replay][audio][air]")
-{
-	const SoundReplay replay(library, {"a", "b"}, 4);
-	const Program program;
-	ReplayPlayer &player = *sequence->player();
-	const Playhead playhead(player);
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain, true);
-	program.waitForSound(0ns);
-	player.setRate(500);
-	const Nanoseconds second = [&] {
-		REQUIRE(waitFor(
-			[&] {
-				UiTasks::run();
-				return sequence->state().source() == "b";
-			},
-			30s));
-		return playhead.pass(2);
-	}();
-	const Nanoseconds slow = program.waitForSound(second);
-	const Nanoseconds off = playhead.passTime(500ms);
-	sequence->stopAudio();
-	const Nanoseconds still = playhead.passTime(500ms);
-	sequence->startAudio(kGain, true);
-	const Nanoseconds again = program.waitForSound(still);
-	const Nanoseconds last = playhead.passTime(500ms);
-
-	const Judged played(program.until(last), playhead.ticks());
-	CHECK(played.sources() == std::set<int64_t>{0, 1});
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	CHECK(played.missing(slow, off) == 0);
-	CHECK(played.heard(off + 150ms, still) == 0);
-	CHECK(played.missing(again, last) == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "a replay is silent until its audio is asked for", "[obs][replay][audio][air]")
-{
-	const SoundReplay replay(library, {"a"}, 4);
-	const SoundReplay next(library, {"a"}, 10, 1);
-	const Program program;
-	ReplayPlayer &player = *sequence->player();
-	const Playhead playhead(player);
-	sequence->cueCurrent();
-	REQUIRE(waitFor([&] { return player.state().loaded; }, 30s));
-
-	// A cue can play, off air.
-	sequence->startAudio(kGain);
-	player.play();
-	const Nanoseconds cued = playhead.passTime(500ms);
-	CHECK(player.audioBytes() == 0);
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain);
-	const Nanoseconds first = program.waitForSound(cued);
-	sequence->takeOffAir();
-	REQUIRE(waitForShown(AirPhase::Live));
-	sequence->startAudio(kGain);
-	const Nanoseconds off = playhead.passTime(500ms);
-	REQUIRE(sequence->putOnAir(next.id()));
-	const Nanoseconds last = playhead.passTime(1s);
-	// OBS drops what it has not mixed when a replay leaves the program.
-	const Judged played(program.until(last), playhead.ticks());
-	REQUIRE(sequence->state().phase() == AirPhase::Source);
-	sequence->takeOffAir();
-	CHECK(sequence->air().shown() == AirPhase::Live);
-
-	CHECK(played.sources() == std::set<int64_t>{0});
-	CHECK(played.heard(0ns, cued) == 0);
-	CHECK(played.heard(first, off) > 0);
-	CHECK(played.heard(off, last) == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "a replay is heard from its start after an intro", "[obs][replay][audio][air]")
-{
-	setAir(image(60000ms), {});
-	const SoundReplay replay(library, {"a"}, 4);
-	const Program program;
-	const Playhead playhead(*sequence->player());
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain);
-	const Nanoseconds intro = playhead.passTime(1s);
-	REQUIRE(sequence->air().shown() == AirPhase::Intro);
-	sequence->skip();
-	const Nanoseconds first = program.waitForSound(0ns);
-	const Nanoseconds last = playhead.passTime(500ms);
-
-	const std::vector<Program::Sample> samples = program.until(last);
-	const auto start = std::ranges::find(samples, first, &Program::Sample::time);
-	REQUIRE(start != samples.end());
-	CHECK(start->sound.frame < framesToTime(1, 4) / framesToTime(1, kStereo.sampleRate));
-	const Judged played(samples, playhead.ticks());
-	CHECK(played.heard(0ns, intro) == 0);
-	CHECK(played.missing(first, last) == 0);
-	CHECK(played.cuts() == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "the audio of a replay ends before it leaves the air", "[obs][replay][audio][air]")
-{
-	enum class End { TakenOff, Skipped, SkippedTwice, PlayedOut, Hidden };
-	const End end = GENERATE(End::TakenOff, End::Skipped, End::SkippedTwice, End::PlayedOut, End::Hidden);
-	const bool outro = GENERATE(false, true);
-	CAPTURE(static_cast<int>(end), outro);
-	setAir({}, outro ? image(60000ms) : AirMedia());
-	const SoundReplay replay(library, {"a"}, 4);
-	const SoundReplay current(library, {"a", "b"}, 1);
-	const Program program;
-	const Playhead playhead(*sequence->player());
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain);
-	const Nanoseconds first = program.waitForSound(0ns);
-	switch (end) {
-	case End::TakenOff:
-		sequence->takeOffAir();
-		break;
-	case End::Skipped:
-		sequence->skip();
-		break;
-	case End::SkippedTwice:
-		sequence->skip();
-		sequence->skip();
-		break;
-	case End::PlayedOut:
-		break;
-	case End::Hidden:
-		sequence->setEntries({{"a", false}});
-		break;
-	}
-	const AirPhase next = outro && end != End::SkippedTwice ? AirPhase::Outro : AirPhase::Live;
-	REQUIRE(waitForPhase(next));
-	CHECK(sequence->air().shown() == AirPhase::Source);
-	sequence->cueCurrent();
-	CHECK(sequence->cuedReplay() == 0);
-	CHECK(sequence->replaySources().size() == 1);
-	const Nanoseconds ended = playhead.pass(1);
-	REQUIRE(waitForShown(next));
-	const Nanoseconds left = playhead.pass(1);
-	// Once its audio is mixed, and not for having waited long enough.
-	CHECK(left - ended < std::chrono::milliseconds(kBufferingMs) + 1500ms);
-
-	const Judged played(program.until(left), playhead.ticks());
-	CHECK(played.heard(first, left) > 0);
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	if (next == AirPhase::Live && end != End::Hidden) {
-		CHECK(sequence->cuedReplay() == current.id());
-	}
-}
-
-TEST_CASE_METHOD(AirSound, "a replay that loses the air does not wait for its audio", "[obs][replay][audio][air]")
-{
-	enum class Loss { Black, Closed, Channel };
-	const Loss loss = GENERATE(Loss::Black, Loss::Closed, Loss::Channel);
-	const bool waiting = GENERATE(false, true);
-	CAPTURE(static_cast<int>(loss), waiting);
-	const SoundReplay replay(library, {"a"}, 10);
-	const Playhead playhead(*sequence->player());
-	{
-		const Program program;
-		REQUIRE(sequence->putOnAir(replay.id()));
-		sequence->startAudio(kGain);
-		program.waitForSound(0ns);
-	}
-	if (waiting) {
-		sequence->takeOffAir();
-		REQUIRE(sequence->air().shown() == AirPhase::Source);
-	}
-
-	const Nanoseconds before = playhead.pass(1);
-	const OBSSourceAutoRelease other = obs_source_create_private("color_source", "other", nullptr);
-	switch (loss) {
-	case Loss::Black:
-		sequence->programWentBlack();
-		CHECK(sequence->air().shown() == AirPhase::Live);
-		break;
-	case Loss::Closed:
-		sequence->close();
-		CHECK(sequence->air().shown() == AirPhase::Live);
-		break;
-	case Loss::Channel:
-		obs_set_output_source(kAirChannel, other);
-		break;
-	}
-	REQUIRE(waitForShown(AirPhase::Live));
-	CHECK(playhead.pass(1) - before < 1s);
-	CHECK(sequence->state().phase() == AirPhase::Live);
-	obs_set_output_source(kAirChannel, nullptr);
-	if (loss == Loss::Closed) {
-		return;
-	}
-	CHECK(sequence->cuedReplay() == replay.id());
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	const Program program;
-	// Past the fade of what played until the loss.
-	const Nanoseconds again = playhead.passTime(200ms);
-	const Nanoseconds last = playhead.passTime(1s);
-	CHECK(Judged(program.until(last), playhead.ticks()).heard(again, last) == 0);
-}
-
-TEST_CASE_METHOD(AirSound, "a replay put on air follows the audio of the one before", "[obs][replay][audio][air]")
-{
-	const bool intro = GENERATE(false, true);
-	const bool silent = GENERATE(false, true);
-	CAPTURE(intro, silent);
-	setAir(intro ? image(500ms) : AirMedia(), {});
-	const SoundReplay replay(library, {"a"}, 10);
-	const SoundReplay next(library, {"a"}, 10, 1);
-	const Program program;
-	ReplayPlayer &player = *sequence->player();
-	const Playhead playhead(player);
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain);
-	REQUIRE(waitForShown(AirPhase::Source));
-	program.waitForSound(0ns);
-	sequence->takeOffAir();
-	REQUIRE(sequence->air().shown() == AirPhase::Source);
-
-	REQUIRE(sequence->putOnAir(next.id()));
-	sequence->startAudio(kGain, true);
-	if (silent) {
-		sequence->stopAudio();
-	}
-	CHECK(sequence->air().shown() == AirPhase::Source);
-	CHECK(sequence->state().phase() == (intro ? AirPhase::Intro : AirPhase::Source));
-	if (intro) {
-		REQUIRE(waitForShown(AirPhase::Intro));
-		REQUIRE(waitForShown(AirPhase::Source));
-	}
-	player.setRate(500);
-	const Nanoseconds last = playhead.passTime(1500ms);
-	REQUIRE(sequence->state().phase() == AirPhase::Source);
-
-	const Judged played(program.until(last), playhead.ticks());
-	CHECK(played.sources() == (silent ? std::set<int64_t>{0} : std::set<int64_t>{0, 1}));
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	CHECK((played.heard(last - 500ms, last) > 0) == !silent);
-}
-
-TEST_CASE_METHOD(AirSound, "audio asked for while another replay ends is for one airing", "[obs][replay][audio][air]")
-{
-	enum class Then { Shown, Skipped, TakenOff };
-	const Then then = GENERATE(Then::Shown, Then::Skipped, Then::TakenOff);
-	CAPTURE(static_cast<int>(then));
-	setAir(image(60000ms), {});
-	const SoundReplay replay(library, {"a"}, 10);
-	const SoundReplay next(library, {"a"}, 10, 1);
-	const Program program;
-	const Playhead playhead(*sequence->player());
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->skip();
-	sequence->startAudio(kGain);
-	program.waitForSound(0ns);
-	sequence->takeOffAir();
-	REQUIRE(sequence->putOnAir(next.id()));
-	sequence->startAudio(then == Then::Shown ? kGain / 2 : kGain);
-	REQUIRE(sequence->air().shown() == AirPhase::Source);
-	switch (then) {
-	case Then::Shown:
-		REQUIRE(waitForShown(AirPhase::Intro));
-		sequence->startAudio(kGain);
-		sequence->skip();
-		break;
-	case Then::Skipped:
-		sequence->skip();
-		break;
-	case Then::TakenOff:
-		sequence->takeOffAir();
-		REQUIRE(waitForShown(AirPhase::Live));
-		REQUIRE(sequence->putOnAir(next.id()));
-		sequence->skip();
-		break;
-	}
-	const Nanoseconds last = playhead.passTime(1500ms);
-	REQUIRE(sequence->state().phase() == AirPhase::Source);
-
-	const Judged played(program.until(last), playhead.ticks());
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	if (then == Then::TakenOff) {
-		CHECK(played.sources() == std::set<int64_t>{0});
-		CHECK(played.heard(last - 500ms, last) == 0);
-	} else {
-		CHECK(played.sources() == std::set<int64_t>{0, 1});
-		CHECK(played.missing(last - 500ms, last) == 0);
-	}
-}
-
-TEST_CASE_METHOD(AirSound, "a replay has audio when a source it shows has some", "[obs][replay][audio][air]")
-{
-	enum class Kind { InTheSecond, InOneNotShown, Dropped };
-	const Kind kind = GENERATE(Kind::InTheSecond, Kind::InOneNotShown, Kind::Dropped);
-	CAPTURE(static_cast<int>(kind));
-	const Gops gops = makeGops(4 * kGopsPerSecond);
-	std::vector<std::shared_ptr<const AudioBlock>> sound = soundOf(0, 4);
-	const uint64_t replay = [&] {
-		CaptureSource sounding = sourceOf("b", gops);
-		sounding.clip.setAudio(sound);
-		return library.addCaptured(captureOf("unused", {sourceOf("a", gops), std::move(sounding)}),
-					   "Broadcast");
-	}();
-	if (kind == Kind::Dropped) {
-		sound.clear();
-	}
-	sequence->setEntries({{"a", true}, {"b", kind != Kind::InOneNotShown}});
-
-	AskedAudio audio;
-	REQUIRE(sequence->putOnAirWithAudio(replay, AirAudioMode::MuteProgram, audio));
-	CHECK(audio.told == (kind == Kind::InTheSecond));
-}
-
-TEST_CASE_METHOD(WholeAiring, "a replay is heard in place of the program or over it, between its intro and its outro",
-		 "[obs][replay][audio][air][mute]")
-{
-	enum class Kind { MuteAndFade, MuteAndCut, Over };
-	const Kind kind = GENERATE(Kind::MuteAndFade, Kind::MuteAndCut, Kind::Over);
-	CAPTURE(static_cast<int>(kind));
-	if (kind != Kind::MuteAndCut) {
-		registerFade();
-	}
-	setMode(kind == Kind::Over ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram);
-	load({true});
-	setVideos();
-	pick(0);
-	const Program program(kProgramTrack);
-	const Program intro(kIntroTrack);
-	const Program replay;
-	const Program outro(kOutroTrack);
-	const Playhead playhead(*sequence->player());
-
-	const Nanoseconds live = now();
-	const Nanoseconds before = pass(300ms);
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	CHECK(sequence->airSilence() == AirSilence::None);
-	const Nanoseconds onAir = now();
-	const Nanoseconds introEnd = pass(kLost + 600ms);
-	REQUIRE(sequence->air().shown() == AirPhase::Intro);
-	sequence->skip();
-	const Nanoseconds first = replay.waitForSound(0ns);
-	const Nanoseconds replayEnd = pass(500ms);
-	sequence->skip();
-	REQUIRE(waitForShown(AirPhase::Outro));
-	const Nanoseconds outroStart = now();
-	const Nanoseconds outroEnd = pass(kLost + 600ms);
-	sequence->skip();
-	const Nanoseconds off = waitForOffAir();
-	const Nanoseconds end = pass(300ms);
-
-	const float own = program.loudest(live, before);
-	CHECK(own > kLoud);
-	if (kind == Kind::Over) {
-		CHECK(program.longestSilence(live, end) < kPause);
-	} else {
-		CHECK(program.loudest(onAir, outroEnd) == 0.0f);
-	}
-	CHECK(program.loudest(off, end) == own);
-
-	CHECK(intro.loudest(onAir, introEnd - kLost) == kIntroLevel);
-	CHECK(intro.loudest(introEnd, end) == 0.0f);
-	CHECK(outro.loudest(live, outroStart) == 0.0f);
-	CHECK(outro.loudest(outroStart, outroEnd - kLost) == kOutroLevel);
-
-	const std::vector<Program::Sample> samples = replay.until(end);
-	const auto start = std::ranges::find(samples, first, &Program::Sample::time);
-	REQUIRE(start != samples.end());
-	CHECK(start->sound.frame < kSecond / 4);
-	CHECK(std::abs(replay.loudest(live, end) - kGain) < 0.001f);
-	const Judged played(samples, playhead.ticks());
-	CHECK(played.heard(live, introEnd) == 0);
-	CHECK(played.missing(first, replayEnd) == 0);
-	CHECK(played.heard(outroStart, end) == 0);
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-}
-
-TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the program as it is",
-		 "[obs][replay][audio][air][mute]")
-{
-	enum class Kind { PutOnAir, NoSource, NoAudio };
-	const Kind kind = GENERATE(Kind::PutOnAir, Kind::NoSource, Kind::NoAudio);
-	CAPTURE(static_cast<int>(kind));
-	if (kind == Kind::NoSource) {
-		settings.replayAudio = {};
-	}
-	setMode(AirAudioMode::MuteProgram);
-	load({kind != Kind::NoAudio});
-	pick(0);
-	const Program program(kProgramTrack);
-	const Program replay;
-
-	const Nanoseconds live = now();
-	pass(300ms);
-	if (kind == Kind::PutOnAir) {
-		REQUIRE(sequence->putOnAir(manager.library().current()));
-	} else {
-		REQUIRE(putOnAirWithAudio(manager, *sequence));
-	}
-	const AirSilence silence = kind == Kind::PutOnAir   ? AirSilence::None
-				   : kind == Kind::NoSource ? AirSilence::NoAudioSource
-							    : AirSilence::NotInReplay;
-	CHECK(sequence->airSilence() == silence);
-	pass(700ms);
-	CHECK(sequence->air().shown() == AirPhase::Source);
-	sequence->takeOffAir();
-	waitForOffAir();
-	const Nanoseconds end = pass(300ms);
-
-	CHECK(replay.loudest(live, end) == 0.0f);
-	CHECK(program.longestSilence(live, end) < kPause);
-}
-
-TEST_CASE_METHOD(WholeAiring, "what the dock chooses for the sound of a replay is for that one only",
-		 "[obs][replay][audio][air][mute]")
-{
-	const bool usuallyMutes = GENERATE(true, false);
-	CAPTURE(usuallyMutes);
-	setMode(usuallyMutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver);
-	load({true, true});
-	const Program program(kProgramTrack);
-	const Program replay;
-	const Playhead playhead(*sequence->player());
-
-	sequence->chooseAirAudio(usuallyMutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram);
-	for (const bool mutes : {!usuallyMutes, usuallyMutes}) {
-		CAPTURE(mutes);
-		pick(mutes == usuallyMutes ? 1 : 0);
-		REQUIRE(putOnAirWithAudio(manager, *sequence));
-		const Nanoseconds onAir = now();
-		replay.waitForSound(onAir);
-		const Nanoseconds end = pass(500ms);
-		sequence->takeOffAir();
-		waitForOffAir();
-
-		if (mutes) {
-			CHECK(program.loudest(onAir, end) == 0.0f);
-		} else {
-			CHECK(program.longestSilence(onAir, end) < kPause);
+	// What dropping it would free: its video, and its copy of the block being filled.
+	uint64_t alone = kPacketSize * tapeloop::kAudioBlockPackets;
+	for (const auto &live : manager.library().find(waiting)->live) {
+		for (const auto &gop : live) {
+			alone += gop.lock()->byteSize();
 		}
 	}
-	const Judged played(replay.until(now()), playhead.ticks());
-	CHECK(played.sources() == std::set<int64_t>{0, 1});
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-}
-
-TEST_CASE_METHOD(WholeAiring, "a replay on air is heard in slow motion only when the settings say so",
-		 "[obs][replay][audio][air]")
-{
-	settings.slowMotionAudio = GENERATE(false, true);
-	CAPTURE(settings.slowMotionAudio);
+	REQUIRE(audio.bytes > 2 * alone);
+	BufferSettings settings = manager.settings();
+	settings.sources.clear();
+	settings.sources[uuidOf(second)].selected = true;
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	settings.bufferMemoryMiB = static_cast<int64_t>((4 * alone + kMiB - 1) / kMiB);
 	manager.setSettings(settings);
-	load({true});
-	pick(0);
-	const Program replay;
-
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	replay.waitForSound(0ns);
-	sequence->player()->setRate(500);
-	const Nanoseconds slow = pass(300ms);
-	const Nanoseconds end = pass(500ms);
-
-	CHECK((replay.loudest(slow, end) > kLoud) == settings.slowMotionAudio);
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(second))->stats().gopCount != 0; }, 60s));
+	REQUIRE(manager.replayAudio().stats().bytes == audio.bytes);
+	REQUIRE(manager.captureReplay() != 0);
+	CHECK_FALSE(manager.writesDropped());
+	HeldWrites::letGo();
+	manager.finishWrites();
+	CHECK(manager.library().find(waiting)->state == ReplayState::Stored);
+	REQUIRE(manager.manualStop());
 }
 
-TEST_CASE_METHOD(WholeAiring, "the program comes back once the sound of the replay is over",
-		 "[obs][replay][audio][air][mute]")
+TEST_CASE_METHOD(ObsFixture, "the replay audio takes its part of the memory budget", "[obs][manager][audio]")
 {
-	enum class End { Skipped, TakenOff, PlayedOut, Lost };
-	const End end = GENERATE(End::Skipped, End::TakenOff, End::PlayedOut, End::Lost);
-	CAPTURE(static_cast<int>(end));
-	registerFade();
-	load({true}, end == End::PlayedOut ? 2 : 10);
-	pick(0);
-	const Program program(kProgramTrack);
-	const Program replay;
-	const OBSSourceAutoRelease other = obs_source_create_private("color_source", "other", nullptr);
-
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	const Nanoseconds onAir = now();
-	replay.waitForSound(0ns);
-	switch (end) {
-	case End::Skipped:
-		sequence->skip();
-		break;
-	case End::TakenOff:
-		sequence->takeOffAir();
-		break;
-	case End::PlayedOut:
-		break;
-	case End::Lost:
-		obs_set_output_source(kAirChannel, other);
-		break;
+	const bool surround = GENERATE(false, true);
+	CAPTURE(surround);
+	if (surround) {
+		const obs_audio_info2 audio = {48000, SPEAKERS_7POINT1, 0, false};
+		REQUIRE(obs_reset_audio2(&audio));
 	}
-	const Nanoseconds off = waitForOffAir();
-	const Nanoseconds last = pass(500ms);
-	obs_set_output_source(kAirChannel, nullptr);
+	const auto audioNeed = [&](Nanoseconds length) {
+		return tapeloop::audioByteNeed(tapeloop::replayAudioBitrateKbps(surround ? 8 : 2), length);
+	};
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, makeAacEncoder);
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease second = createTestPattern(320, 180, "Second");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	BufferSettings settings;
+	settings.startWithOutputs = false;
+	settings.replayEncoder = "obs_x264";
+	settings.sources[uuidOf(camera)].selected = true;
+	// Not selected, so its length does not matter.
+	settings.sources[uuidOf(second)].length = 300s;
+	settings.length = 60s;
+	manager.setSettings(settings);
+	const uint64_t video = manager.memoryNeeded();
+	choose(manager, mic);
+	CHECK(manager.memoryNeeded() == video + tapeloop::nominalReplayBytes(audioNeed(60s)));
 
-	CHECK(sequence->state().phase() == AirPhase::Live);
-	CHECK(program.longestSilence(off, last) < kPause);
-	CHECK(program.longestSilence(onAir, last) > 500ms);
-	CHECK(replay.loudest(off, last) == 0.0f);
-	CHECK(together(replay.until(last), program.until(last)) == 0);
+	REQUIRE(manager.manualStart());
+	const SourceBuffer &buffer = *manager.buffer(uuidOf(camera));
+	const size_t videoNeed = buffer.byteBudget();
+	// Of this, the audio takes what it needs and the video has the rest.
+	constexpr uint64_t kBudget = 4u << 20;
+	settings = manager.settings();
+	settings.bufferMemoryMiB = kBudget >> 20;
+	manager.setSettings(settings);
+	const uint64_t rest = kBudget - std::min<uint64_t>(audioNeed(60s), kBudget);
+	CHECK(buffer.byteBudget() == std::min<uint64_t>(rest, videoNeed));
+	choose(manager, nullptr);
+	CHECK(manager.memoryNeeded() == video);
+	CHECK(buffer.byteBudget() == std::min<uint64_t>(kBudget, videoNeed));
+
+	// Running, it keeps the length it started with, and the audio is for that one.
+	settings = manager.settings();
+	settings.length = 120s;
+	manager.setSettings(settings);
+	choose(manager, mic);
+	CHECK(manager.memoryNeeded() == video + tapeloop::nominalReplayBytes(audioNeed(60s)));
+	REQUIRE(manager.manualStop());
+	const uint64_t longer = manager.memoryNeeded();
+	choose(manager, nullptr);
+	CHECK(longer - manager.memoryNeeded() == tapeloop::nominalReplayBytes(audioNeed(120s)));
 }
 
-TEST_CASE_METHOD(WholeAiring, "a replay sounds from its first picture after an intro that never starts",
-		 "[obs][replay][audio][air][mute]")
+TEST_CASE_METHOD(ReplayAudio, "the replay audio keeps its part of the budget while OBS lacks its source",
+		 "[obs][manager][audio]")
 {
-	load({true});
-	setStuckIntro();
-	pick(0);
-	const Program program(kProgramTrack);
-	const Program replay;
-	const Playhead playhead(*sequence->player());
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	BufferSettings settings;
+	settings.startWithOutputs = false;
+	settings.replayEncoder = "obs_x264";
+	settings.bufferMemoryMiB = 4;
+	settings.length = 60s;
+	manager.setSettings(settings);
+	// There is no video for it to go with.
+	choose(manager, mic);
+	CHECK(manager.memoryNeeded() == 0);
 
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	const Nanoseconds onAir = now();
-	REQUIRE(waitForShown(AirPhase::Source));
-	const Nanoseconds waited = now() - onAir;
-	CHECK(waited > 1900ms);
-	CHECK(waited < 4500ms);
-	const Nanoseconds first = replay.waitForSound(0ns);
-	const Nanoseconds end = pass(1s);
-
-	const std::vector<Program::Sample> samples = replay.until(end);
-	const auto start = std::ranges::find(samples, first, &Program::Sample::time);
-	REQUIRE(start != samples.end());
-	CHECK(start->sound.frame < kSecond / 4);
-	const Judged played(samples, playhead.ticks());
-	CHECK(played.heard(onAir, onAir + 1900ms) == 0);
-	CHECK(played.misplaced() == 0);
-	CHECK(played.cuts() == 0);
-	CHECK(program.loudest(onAir, end) == 0.0f);
+	settings = manager.settings();
+	settings.sources[uuidOf(camera)].selected = true;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	const SourceBuffer &buffer = *manager.buffer(uuidOf(camera));
+	const uint64_t needed = manager.memoryNeeded();
+	const size_t budget = buffer.byteBudget();
+	obs_source_remove(mic);
+	mic = nullptr;
+	manager.poll();
+	CHECK(manager.memoryNeeded() == needed);
+	CHECK(buffer.byteBudget() == budget);
+	choose(manager, nullptr);
+	CHECK(manager.memoryNeeded() < needed);
+	CHECK(buffer.byteBudget() > budget);
 }
 
-TEST_CASE_METHOD(WholeAiring, "a replay put on air as another ends mutes the program or gives it back",
-		 "[obs][replay][audio][air][mute]")
+TEST_CASE_METHOD(ObsFixture, "replay audio that could not be kept is logged once the buffers stop",
+		 "[obs][manager][audio]")
 {
-	enum class Next { Silent, NoAudio, Over, Mutes };
-	const Next next = GENERATE(Next::Silent, Next::NoAudio, Next::Over, Next::Mutes);
-	CAPTURE(static_cast<int>(next));
-	load({true, next != Next::NoAudio});
-	pick(0);
-	const Program program(kProgramTrack);
-	const Program replay;
+	std::atomic<bool> failing{true};
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, watchedBy([&] {
+				       return failing ? AudioEncodeStatus::OutOfMemory : AudioEncodeStatus::Ok;
+			       }));
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed feed(mic);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	LogCounter lost("could not be kept");
+	const auto leftOut = [&] {
+		return manager.replayAudioFeedStats().value_or(AudioFeedStats{}).framesLeftOut;
+	};
 
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	const Nanoseconds onAir = now();
-	endWithSound(replay);
-	if (next == Next::Silent) {
-		REQUIRE(sequence->putOnAir(manager.library().current()));
-	} else {
-		setMode(next == Next::Over ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram);
-		REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(manager.manualStart());
+	for (uint64_t round = 1; round <= 3; ++round) {
+		feed.push(10);
+		REQUIRE(waitFor([&] { return leftOut() == round * 10 * kPacketFrames; }, 60s));
 	}
-	const Nanoseconds taken = now();
-	REQUIRE(sequence->air().shown() == AirPhase::Source);
-	const Nanoseconds end = pass(std::chrono::milliseconds(kBufferingMs) + 1s);
-	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	manager.poll();
+	CHECK(lost.lines == 0);
+	REQUIRE(manager.manualStop());
+	CHECK(waitForLines(manager, lost, 1));
+	CHECK(lost.lastHolds("0.3 s"));
+	CHECK(lost.lastHolds("out of memory"));
 
-	if (next == Next::Mutes) {
-		CHECK(program.loudest(onAir, end) == 0.0f);
-	} else {
-		CHECK(program.longestSilence(taken, end) < kPause);
+	// Each run of the buffers has what was lost in it.
+	failing = false;
+	REQUIRE(manager.manualStart());
+	feed.push(10);
+	REQUIRE(manager.manualStop());
+	REQUIRE(waitForPackets(manager.replayAudio(), 10));
+	manager.poll();
+	failing = true;
+	REQUIRE(manager.manualStart());
+	CHECK(lost.lines == 1);
+	feed.push(10);
+	const bool stopped = GENERATE(false, true);
+	CAPTURE(stopped);
+	if (stopped) {
+		REQUIRE(manager.manualStop());
 	}
-	CHECK((replay.loudest(end - 500ms, end) > kLoud) == (next == Next::Over || next == Next::Mutes));
-}
-
-TEST_CASE_METHOD(WholeAiring, "a silent replay gives its intro all its time to start after one with sound",
-		 "[obs][replay][audio][air]")
-{
-	load({true, true});
-	setStuckIntro();
-	pick(0);
-	const Program replay;
-	REQUIRE(putOnAirWithAudio(manager, *sequence));
-	sequence->skip();
-	endWithSound(replay);
-	REQUIRE(sequence->putOnAir(manager.library().current()));
-	REQUIRE(sequence->air().shown() == AirPhase::Source);
-
-	REQUIRE(waitForShown(AirPhase::Intro));
-	pass(4s);
-	CHECK(sequence->air().shown() == AirPhase::Intro);
-	CHECK(waitForShown(AirPhase::Source));
-}
-
-TEST_CASE_METHOD(AirSound, "a replay leaves the air when its audio never ends", "[obs][replay][audio][air]")
-{
-	const SoundReplay replay(library, {"a"}, 20);
+	SECTION("nothing is chosen any more")
 	{
-		const Program program;
-		REQUIRE(sequence->putOnAir(replay.id()));
-		sequence->startAudio(kGain);
-		program.waitForSound(0ns);
+		choose(manager, nullptr);
 	}
-	REQUIRE(removeAudio());
-	sequence->takeOffAir();
-	CHECK(sequence->air().shown() == AirPhase::Source);
-	CHECK(waitForShown(AirPhase::Live));
+	SECTION("the collection is closed")
+	{
+		manager.onSceneCollectionCleanup();
+	}
+	CHECK(lost.lines == 2);
+	CHECK(lost.lastHolds("0.1 s"));
+
+	failing = false;
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	REQUIRE(manager.manualStart());
+	feed.push(10);
+	manager.onSceneCollectionCleanup();
+	CHECK(lost.lines == 2);
 }
 
-TEST_CASE_METHOD(AirSound, "a replay plays at the level it went on air with", "[obs][replay][audio][air]")
+TEST_CASE_METHOD(ObsFixture, "replay audio lost after the buffers stop is logged with its run", "[obs][manager][audio]")
 {
-	const SoundReplay replay(library, {"a"}, 10);
-	const OBSSourceAutoRelease mic = obs_source_create(kSilenceId, "Mic", nullptr, nullptr);
+	Gate gate;
+	std::atomic<bool> failing{false};
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, watchedBy([&] {
+				       gate.pass();
+				       return failing ? AudioEncodeStatus::Failed : AudioEncodeStatus::Ok;
+			       }));
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	const LogCounter lost("could not be kept");
+	REQUIRE(manager.manualStart());
+	gate.close();
+	AudioFeed feed(mic);
+	feed.push(10);
+	REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
+	REQUIRE(manager.manualStop());
+	// Nothing is known to be lost yet, and it is not taken for all there was.
+	manager.poll();
+	CHECK(lost.lines == 0);
+	failing = true;
+	gate.open();
+	CHECK(waitForLines(manager, lost, 1));
+	CHECK(lost.lastHolds("failed 1 times"));
+	CHECK(lost.lastHolds("encoding error"));
+
+	failing = false;
+	REQUIRE(manager.manualStart());
+	feed.push(10);
+	manager.onSceneCollectionCleanup();
+	CHECK(lost.lines == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "replay audio lost before a second start is logged with what is lost after it",
+		 "[obs][manager][audio]")
+{
+	Gate gate;
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, watchedBy([&] {
+				       gate.pass();
+				       return AudioEncodeStatus::Ok;
+			       }));
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	const LogCounter gaps("The replay audio has gaps");
+	const LogCounter notKept("could not be kept");
+	const auto lost = [&] {
+		return manager.replayAudioStats().value_or(AudioIntakeStats{}).losses.total();
+	};
+	REQUIRE(manager.manualStart());
+	gate.close();
+	AudioFeed feed(mic);
+	// More than there is room for while the encoder does not go on.
+	feed.push(300);
+	const uint64_t before = lost();
+	REQUIRE(before != 0);
+	REQUIRE(manager.manualStop());
+	feed.push(10);
+	const uint64_t between = lost() - before;
+	REQUIRE(manager.manualStart());
+	manager.poll();
+	CHECK(gaps.lines == 0);
+	feed.push(20);
+	REQUIRE(lost() > before + between);
+	gate.open();
+
+	// Once the thread is done with all of it the second run still goes on.
+	const Nanoseconds opened = obsClock();
+	REQUIRE(waitFor(
+		[&] {
+			feed.push();
+			return manager.replayAudioStats()->lastArrival > opened;
+		},
+		60s));
+	std::this_thread::sleep_for(50ms);
+	manager.poll();
+	CHECK(gaps.lines == 0);
+	const std::string packets = ": " + std::to_string(lost() - between) + " packets";
+	REQUIRE(manager.manualStop());
+	CHECK(waitForLines(manager, gaps, 1));
+	CHECK(gaps.lastHolds(packets.c_str()));
+	CHECK(notKept.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "replay audio that the encoder gave but could not be stored is logged",
+		 "[obs][manager][audio]")
+{
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, [] { return std::make_unique<HollowEncoder>(); });
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	LogCounter lost("could not be kept");
+	REQUIRE(manager.manualStart());
+	AudioFeed(mic).push(10);
+	REQUIRE(waitFor([&] { return manager.replayAudioFeedStats()->refused != 0; }, 60s));
+	manager.onSceneCollectionCleanup();
+	CHECK(lost.lines == 1);
+	CHECK(lost.lastHolds("could not be stored"));
+	CHECK(lost.lastHolds("no error"));
+	CHECK(manager.replayAudio().stats().packetCount == 0);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "replay audio with too many gaps to keep it all is logged", "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	LogCounter lost("could not be kept");
+	REQUIRE(manager.manualStart());
+	AudioFeed feed(mic);
+	for (int i = 0; i < 20; ++i) {
+		feed.push();
+		feed.setStamp(feed.stamp() + 75'000'000);
+	}
+	REQUIRE(manager.manualStop());
+	CHECK(waitForLines(manager, lost, 1));
+	CHECK(lost.lastHolds("too many gaps"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "without an encoder there is video and no replay audio", "[obs][manager][audio]")
+{
 	IdleHost host;
 	CaptureManager manager(host);
-	BufferSettings settings;
-	settings.replayAudio.uuid = obs_source_get_uuid(mic);
-	// Twice as loud.
-	settings.replayVolumeDb = 6.0206;
-	manager.setSettings(settings);
-	obs_source_set_volume(mic, kGain / 2);
-	const Program program;
-	ReplayPlayer &player = *sequence->player();
-	const Playhead playhead(player);
-	const auto loudest = [&](Nanoseconds from, Nanoseconds to) {
-		float gain = 0.0f;
-		for (const Program::Sample &sample : program.until(to)) {
-			gain = sample.time >= from ? std::max(gain, sample.sound.gain) : gain;
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	LogCounter failed("Could not start capturing the audio of");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, camera, 10s);
+	CHECK(failed.lines == 0);
+	REQUIRE(manager.manualStart());
+	AudioFeed(mic).push(10);
+	manager.poll();
+	manager.poll();
+	CHECK(failed.lines == 1);
+	CHECK_FALSE(manager.replayAudioStats());
+	CHECK(manager.replayAudio().stats().packetCount == 0);
+	CHECK(manager.status(uuidOf(camera)).stats.state == CaptureState::Running);
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 1; }, 60s));
+	CHECK(manager.captureReplay() != 0);
+}
+
+TEST_CASE_METHOD(ReplayAudio, "the dock has the figures of the replay audio kept", "[obs][dock][audio]")
+{
+	ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	OBSSourceAutoRelease other = createSilence("Other");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	CHECK(backend.replayAudio().buffered == 0ns);
+	CHECK(backend.replayAudio().bytes == 0);
+
+	REQUIRE(manager.manualStart());
+	AudioFeed feed(mic);
+	feed.push(100);
+	REQUIRE(manager.manualStop());
+	REQUIRE(waitForPackets(ring(), 100));
+	const AudioSlice slice = sliceOf(ring());
+	uint64_t bytes = 0;
+	for (const EncodedAudioPacket &packet : slice.packets) {
+		bytes += packet.data.size();
+	}
+	const DockReplayAudio shown = backend.replayAudio();
+	CHECK(shown.buffered > 950ms);
+	CHECK(shown.buffered < 1050ms);
+	CHECK(shown.buffered == slice.packets.back().time - slice.packets.front().time);
+	CHECK(bytes != 0);
+	CHECK(shown.bytes == bytes);
+
+	// Nothing of this is a loss: a stop, what is sent until the next start, another source.
+	feed.push(10);
+	manager.poll();
+	REQUIRE(manager.manualStart());
+	feed.push(50);
+	manager.poll();
+	choose(manager, other);
+	AudioFeed otherFeed(other);
+	otherFeed.setStamp(feed.stamp());
+	otherFeed.push(50);
+	REQUIRE(waitFor([&] { return received() == 210; }, 60s));
+	manager.poll();
+	CHECK(backend.replayAudio().bytes > bytes);
+	CHECK_FALSE(backend.replayAudio().gaps);
+	CHECK_FALSE(backend.replayAudio().notKept);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the dock hears of lost replay audio while the buffers hold that time",
+		 "[obs][dock][audio]")
+{
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	CHECK_FALSE(shown().gaps);
+	const Nanoseconds oldest = manager.replayAudio().stats().oldestTime;
+	computer.now = oldest;
+
+	SECTION("and not of audio that has left them")
+	{
+		const bool held = GENERATE(false, true);
+		CAPTURE(held);
+		computer.now = held ? oldest : oldest - 1ns;
+		lose();
+		manager.poll();
+		CHECK(shown().gaps == held);
+	}
+	SECTION("lost before the encoder had it")
+	{
+		holdEncoder();
+		drop();
+		manager.poll();
+		CHECK(shown().gaps);
+		gate.open();
+	}
+	SECTION("lost just before a stop, and after the next start")
+	{
+		lose();
+		REQUIRE(manager.manualStop());
+		CHECK(shown().gaps);
+		REQUIRE(manager.manualStart());
+		manager.poll();
+		CHECK(shown().gaps);
+	}
+	SECTION("heard before a stop, and lost after it")
+	{
+		const bool polled = GENERATE(false, true);
+		CAPTURE(polled);
+		holdEncoder();
+		feed.push(50);
+		failing = true;
+		REQUIRE(manager.manualStop());
+		CHECK_FALSE(shown().gaps);
+		gate.open();
+		REQUIRE(waitFor([&] { return fed().framesLeftOut >= 50 * kPacketFrames; }, 60s));
+		if (polled) {
+			manager.poll();
+			CHECK(shown().gaps);
 		}
-		return gain;
+		REQUIRE(manager.manualStart());
+		CHECK(shown().gaps);
+	}
+	SECTION("lost just before another source is chosen")
+	{
+		lose();
+		OBSSourceAutoRelease other = createSilence("Other");
+		choose(manager, other);
+		CHECK(shown().gaps);
+	}
+	SECTION("lost just before none is chosen, until the same one is again")
+	{
+		lose();
+		choose(manager, nullptr);
+		CHECK(shown().gaps);
+		choose(manager, mic);
+		manager.poll();
+		CHECK(shown().gaps);
+	}
+	SECTION("lost while the choice of none waits for the encoder")
+	{
+		holdEncoder();
+		feed.push(50);
+		failing = true;
+		std::thread opener([this] {
+			os_sleep_ms(200);
+			gate.open();
+		});
+		choose(manager, nullptr);
+		opener.join();
+		CHECK(shown().gaps);
+	}
+	SECTION("lost with the end of a run that nothing comes after")
+	{
+		// The encoder is asked for the end once nothing has come for half a second.
+		const Nanoseconds before = obsClock();
+		feed.push();
+		REQUIRE(waitFor([&] { return manager.replayAudioStats()->lastArrival > before; }, 60s));
+		std::this_thread::sleep_for(50ms);
+		failing = true;
+		REQUIRE(waitFor([&] { return fed().encoderFailures != 0; }, 60s));
+		manager.poll();
+		CHECK(fed().framesLeftOut == 0);
+		CHECK(shown().gaps);
+	}
+	SECTION("lost by a new capture, though less than by the one before")
+	{
+		// The first packet only primes a decoder, and does not stay when another run comes.
+		keep();
+		computer.now = oldest - 1ns;
+		lose();
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+		choose(manager, nullptr);
+		computer.now = oldest;
+		// Before the manager first looks at what the new one has lost.
+		bool lost = false;
+		const LogCounter capturing("Capturing the audio of", [&] {
+			feed.push();
+			lost = waitFor([&] { return fed().framesLeftOut != 0; }, 60s);
+		});
+		choose(manager, mic);
+		REQUIRE(lost);
+		CHECK(shown().gaps);
+	}
+	SECTION("not what was lost while they were stopped")
+	{
+		holdEncoder();
+		REQUIRE(manager.manualStop());
+		drop();
+		manager.poll();
+		REQUIRE(manager.manualStart());
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+		gate.open();
+	}
+	SECTION("not in another collection")
+	{
+		computer.now += 1h;
+		lose();
+		manager.poll();
+		CHECK(shown().gaps);
+		manager.onSceneCollectionCleanup();
+		CHECK_FALSE(shown().gaps);
+		load();
+		REQUIRE(manager.manualStart());
+		keep();
+		manager.poll();
+		CHECK_FALSE(shown().gaps);
+	}
+}
+
+TEST_CASE_METHOD(ShownAudio, "the sync offset moves the losses of the replay audio with it", "[obs][dock][audio]")
+{
+	const Nanoseconds offset = GENERATE(Nanoseconds{1s}, Nanoseconds{-900ms});
+	CAPTURE(offset.count());
+	obs_source_set_sync_offset(mic, offset.count());
+	const Nanoseconds sent(static_cast<int64_t>(feed.stamp()));
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	const Nanoseconds oldest = manager.replayAudio().stats().oldestTime;
+	REQUIRE(oldest > sent + offset - 100ms);
+	REQUIRE(oldest < sent + offset + 100ms);
+
+	const bool held = GENERATE(false, true);
+	const bool noneChosen = GENERATE(false, true);
+	CAPTURE(held, noneChosen);
+	computer.now = oldest - offset - (held ? 0ns : 1ns);
+	lose();
+	if (noneChosen) {
+		choose(manager, nullptr);
+	} else {
+		manager.poll();
+	}
+	CHECK(shown().gaps == held);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the replay audio lost before a new sync offset keeps its time", "[obs][dock][audio]")
+{
+	const bool lostBefore = GENERATE(false, true);
+	CAPTURE(lostBefore);
+	const Nanoseconds before = lostBefore ? 1s : 0s;
+	obs_source_set_sync_offset(mic, before.count());
+	REQUIRE(manager.manualStart());
+	keep();
+	manager.poll();
+	computer.now = manager.replayAudio().stats().oldestTime - 1s;
+
+	if (lostBefore) {
+		lose();
+		obs_source_set_sync_offset(mic, 0);
+	} else {
+		obs_source_set_sync_offset(mic, Nanoseconds{1s}.count());
+		lose();
+	}
+	manager.poll();
+	CHECK(shown().gaps);
+}
+
+TEST_CASE_METHOD(ShownAudio, "the dock hears that no replay audio can be kept", "[obs][dock][audio]")
+{
+	REQUIRE(manager.manualStart());
+	lose();
+	manager.poll();
+	CHECK_FALSE(shown().notKept);
+	computer.now += kNoAudioAfter - 1ns;
+	lose();
+	manager.poll();
+	CHECK_FALSE(shown().notKept);
+
+	SECTION("once none was for long enough")
+	{
+		computer.now += 1ns;
+		lose();
+		manager.poll();
+		CHECK(shown().notKept);
+		CHECK_FALSE(shown().gaps);
+
+		SECTION("until some is")
+		{
+			keep();
+			manager.poll();
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until the buffers stop")
+		{
+			REQUIRE(manager.manualStop());
+			CHECK_FALSE(shown().notKept);
+			REQUIRE(manager.manualStart());
+			lose();
+			manager.poll();
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until another source is chosen")
+		{
+			OBSSourceAutoRelease other = createSilence("Other");
+			choose(manager, other);
+			CHECK_FALSE(shown().notKept);
+		}
+		SECTION("until none is chosen")
+		{
+			choose(manager, nullptr);
+			CHECK_FALSE(shown().notKept);
+		}
+	}
+	SECTION("whatever becomes of the sync offset meanwhile")
+	{
+		const bool longEnough = GENERATE(false, true);
+		CAPTURE(longEnough);
+		const Nanoseconds change = longEnough ? -10s : 10s;
+		obs_source_set_sync_offset(mic, change.count());
+		computer.now += longEnough ? 1ns : 0ns;
+		lose();
+		manager.poll();
+		CHECK(shown().notKept == longEnough);
+	}
+	SECTION("not when some was kept in between")
+	{
+		keep();
+		manager.poll();
+		computer.now += 1ns;
+		lose();
+		manager.poll();
+		CHECK_FALSE(shown().notKept);
+	}
+	SECTION("not while nothing more comes")
+	{
+		computer.now += 1ns;
+		manager.poll();
+		CHECK_FALSE(shown().notKept);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock hears that no replay audio can be stored", "[obs][dock][audio]")
+{
+	IdleHost host;
+	ViewComputer computer;
+	CaptureManager manager(host, {}, computer.conditions(), [] { return std::make_unique<HollowEncoder>(); });
+	const ManagerDockBackend backend(manager);
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed feed(mic);
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	const auto refuse = [&] {
+		const uint64_t before = manager.replayAudioFeedStats().value_or(AudioFeedStats{}).refused;
+		feed.push(10);
+		REQUIRE(waitFor([&] { return manager.replayAudioFeedStats()->refused > before; }, 60s));
+		manager.poll();
 	};
-
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(manager.replayLevel());
-	const Nanoseconds first = program.waitForSound(0ns);
-	playhead.passTime(200ms);
-	obs_source_set_volume(mic, 1.0f);
-	settings.replayVolumeDb = -3.0;
-	settings.slowMotionAudio = true;
-	manager.setSettings(settings);
-	const Nanoseconds slowed = playhead.passTime(500ms);
-	player.setRate(500);
-	const Nanoseconds slow = playhead.passTime(500ms);
-	const Judged played(program.until(slow), playhead.ticks());
-	CHECK(played.missing(first, slowed) == 0);
-	CHECK(std::abs(loudest(first, slowed) - kGain) < 0.001f);
-	CHECK(played.heard(slowed + 150ms, slow) == 0);
-
-	// The next time, at the new level and in slow motion too.
-	sequence->takeOffAir();
-	REQUIRE(waitForShown(AirPhase::Live));
-	const Nanoseconds off = playhead.pass(4);
-	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(manager.replayLevel());
-	player.setRate(500);
-	const Nanoseconds again = program.waitForSound(off);
-	const Nanoseconds last = playhead.passTime(300ms);
-	CHECK(std::abs(loudest(again, last) - 0.7079f) < 0.001f);
+	REQUIRE(manager.manualStart());
+	refuse();
+	CHECK_FALSE(backend.replayAudio().notKept);
+	computer.now += kNoAudioAfter;
+	refuse();
+	REQUIRE(manager.replayAudioFeedStats()->framesLeftOut == 0);
+	CHECK(backend.replayAudio().notKept);
 }

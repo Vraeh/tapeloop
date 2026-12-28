@@ -1337,7 +1337,9 @@ TEST_CASE("AudioWindow keeps its memory and what it holds for the same format an
 	{
 		const tapeloop::test::AllocationCounter counter;
 		REQUIRE(window.prepare(kStereo, 1s));
-		CHECK(counter.count() == 0);
+		if (tapeloop::test::kExactAllocationCounts) {
+			CHECK(counter.count() == 0);
+		}
 		CHECK(covered(window, tick) == FrameRange{0, 10'000 - kFade});
 	}
 	SECTION("another length")

@@ -7,10 +7,12 @@
 #include "../core/SyntheticEncoder.hpp"
 #include "FuzzInput.hpp"
 #include "ReplayDamage.hpp"
+#include "StoredAudio.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,20 +20,26 @@
 #include <utility>
 #include <vector>
 
+using tapeloop::AudioSlice;
 using tapeloop::ChunkPlace;
 using tapeloop::CodecConfig;
 using tapeloop::Gop;
 using tapeloop::GopBuilder;
+using tapeloop::GopKey;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayIndex;
 using tapeloop::StoredRun;
 using tapeloop::StoredSource;
 using tapeloop::VideoCodec;
+using tapeloop::fuzz::AudioBlocks;
 using tapeloop::fuzz::damage;
 using tapeloop::fuzz::FuzzInput;
+using tapeloop::fuzz::readAudioBlocks;
 using tapeloop::fuzz::require;
+using tapeloop::fuzz::requireSound;
 using tapeloop::fuzz::resealChunk;
 using tapeloop::fuzz::resealManifest;
+using tapeloop::fuzz::sameAudio;
 using tapeloop::test::SyntheticEncoder;
 
 namespace {
@@ -94,7 +102,8 @@ bool sameIndex(const ReplayIndex &a, const ReplayIndex &b)
 			const tapeloop::StoredGop &p = x.gops[g];
 			const tapeloop::StoredGop &q = y.gops[g];
 			if (p.segment != q.segment || p.packetCount != q.packetCount || p.offset != q.offset ||
-			    p.size != q.size || p.headerCrc != q.headerCrc || p.run != q.run) {
+			    p.size != q.size || p.headerCrc != q.headerCrc || p.run != q.run ||
+			    p.audioSize != q.audioSize || p.audioHeaderCrc != q.audioHeaderCrc) {
 				return false;
 			}
 		}
@@ -120,24 +129,40 @@ std::vector<uint8_t> encodeAgain(const ReplayIndex &index, std::span<const uint8
 	return file;
 }
 
-// No two GOPs share a byte of one file: the replay's own, or a segment of one sequence
-// whose name both sources' keys make.
-void requireGopsApart(const ReplayIndex &index)
+// No two chunks, of GOPs or of their audio, share a byte of one file: the replay's own, whose
+// size this is, or a segment of one sequence whose name both sources' keys make.
+void requireChunksApart(const ReplayIndex &index, uint64_t fileSize)
 {
+	struct Chunk {
+		size_t source = 0;
+		uint32_t segment = 0;
+		uint64_t offset = 0;
+		uint64_t size = 0;
+	};
 	std::vector<std::string> names;
-	std::vector<std::pair<size_t, const tapeloop::StoredGop *>> gops;
+	std::vector<Chunk> chunks;
 	for (size_t s = 0; s < index.sources.size(); ++s) {
 		names.push_back(tapeloop::safeFileName(index.sources[s].key));
 		for (const tapeloop::StoredGop &gop : index.sources[s].gops) {
-			gops.emplace_back(s, &gop);
+			const uint64_t end = gop.segment == tapeloop::kOwnFile ? fileSize
+									       : std::numeric_limits<uint64_t>::max();
+			chunks.push_back({s, gop.segment, gop.offset, gop.size});
+			if (gop.audioSize > 0) {
+				// Found from the end of the GOP's chunk, so neither may wrap around.
+				const uint64_t offset = tapeloop::audioOffsetOf(gop);
+				require(gop.size <= end - gop.offset && offset > gop.offset && offset <= end &&
+					gop.audioSize <= end - offset);
+				chunks.push_back({s, gop.segment, offset, gop.audioSize});
+			}
 		}
 	}
-	for (size_t i = 0; i < gops.size(); ++i) {
-		for (size_t j = i + 1; j < gops.size(); ++j) {
-			const tapeloop::StoredGop &a = *gops[i].second;
-			const tapeloop::StoredGop &b = *gops[j].second;
+	for (size_t i = 0; i < chunks.size(); ++i) {
+		const Chunk &a = chunks[i];
+		require(a.segment != tapeloop::kOwnFile || (a.offset <= fileSize && a.size <= fileSize - a.offset));
+		for (size_t j = i + 1; j < chunks.size(); ++j) {
+			const Chunk &b = chunks[j];
 			if (a.segment != b.segment ||
-			    (a.segment != tapeloop::kOwnFile && names[gops[i].first] != names[gops[j].first])) {
+			    (a.segment != tapeloop::kOwnFile && names[a.source] != names[b.source])) {
 				continue;
 			}
 			require(a.offset <= b.offset ? b.offset - a.offset >= a.size : a.offset - b.offset >= b.size);
@@ -145,24 +170,24 @@ void requireGopsApart(const ReplayIndex &index)
 	}
 }
 
-// What decodes lists no byte of a file for two GOPs, and encodes again to a file that
+// What decodes lists no byte of a file for two chunks, and encodes again to a file that
 // decodes the same. That file is no larger than the original, or some part of the original
 // was decoded more than once.
 void requireEncodesAgain(const ReplayIndex &index, std::span<const uint8_t> original)
 {
-	requireGopsApart(index);
+	requireChunksApart(index, original.size());
 	const std::vector<uint8_t> file = encodeAgain(index, original);
 	require(file.size() <= original.size());
 	const std::optional<ReplayIndex> again = tapeloop::decodeManifest(file);
 	require(again && sameIndex(*again, index));
 }
 
-// A manifest of real GOP chunks, or a self-contained replay holding them, damaged a
-// little: it either decodes to what was written or is refused, and every GOP it lists
-// reads back or is refused. Resealed, the damage passes the CRCs: the file is then
-// refused or decodes to an index of its own, and the GOPs at the places it gives are read
-// the way the reader reads them.
-void writtenThenDamaged(FuzzInput &input)
+// A manifest of real GOP chunks, some with their audio after them, or a self-contained replay
+// holding them, damaged a little: it either decodes to what was written or is refused, and
+// every GOP it lists and the audio of each read back or are refused. Resealed, the damage
+// passes the CRCs: the file is then refused or decodes to an index of its own, and the chunks
+// at the places it gives are read the way the reader reads them.
+void writtenThenDamaged(FuzzInput &input, bool withAudio)
 {
 	const bool reseal = input.flag();
 	const bool own = input.flag();
@@ -171,21 +196,34 @@ void writtenThenDamaged(FuzzInput &input)
 	index.capturedAtClock = Nanoseconds{static_cast<int64_t>(input.u64() >> 1)};
 	// A self-contained replay's chunks start after its tag slots.
 	std::vector<uint8_t> segment(own ? tapeloop::kManifestIndexOffset : tapeloop::kReplayAlignment, 0);
+	// The GOPs of every source and the audio of each, in the order of the index.
+	std::vector<GopKey> keys;
+	std::vector<AudioSlice> slices;
 	int64_t frame = 0;
 	for (int sources = 1 + input.byte() % 3; sources > 0; --sources) {
 		StoredSource source;
 		source.key = std::to_string(sources);
 		for (int runs = 1 + input.byte() % 2; runs > 0; --runs) {
-			for (const std::shared_ptr<const Gop> &gop : readGops(input, frame)) {
+			const std::vector<std::shared_ptr<const Gop>> gops = readGops(input, frame);
+			AudioBlocks audio;
+			if (withAudio) {
+				audio = readAudioBlocks(input, gops.front()->startTime(), gops.back()->endTime());
+			}
+			for (const std::shared_ptr<const Gop> &gop : gops) {
 				const StoredRun run = runOf(*gop);
 				if (source.runs.empty() || source.runs.back().key != run.key) {
 					source.runs.push_back(run);
 				}
 				const ChunkPlace place = tapeloop::appendGopChunk(segment, 0, *gop);
+				keys.push_back(tapeloop::gopKeyOf(*gop));
+				slices.push_back(sliceAudio(audio, *gop));
+				const ChunkPlace audioPlace =
+					tapeloop::appendAudioChunk(segment, 0, keys.back(), slices.back());
 				source.gops.push_back({own ? tapeloop::kOwnFile : 0,
 						       static_cast<uint32_t>(gop->packets().size()), place.offset,
 						       place.size, place.headerCrc,
-						       static_cast<uint32_t>(source.runs.size() - 1)});
+						       static_cast<uint32_t>(source.runs.size() - 1),
+						       static_cast<uint32_t>(audioPlace.size), audioPlace.headerCrc});
 				for (const tapeloop::PacketRecord &packet : gop->packets()) {
 					source.frameTimes.push_back(packet.time);
 				}
@@ -224,8 +262,10 @@ void writtenThenDamaged(FuzzInput &input)
 	std::vector<uint8_t> &chunks = own ? manifest : segment;
 	damage(input, chunks);
 	const ReplayIndex &placed = read && reseal ? *read : index;
+	size_t number = 0;
 	for (const StoredSource &source : placed.sources) {
 		for (const tapeloop::StoredGop &stored : source.gops) {
+			const size_t g = number++;
 			if (stored.offset > chunks.size() || stored.size > chunks.size() - stored.offset) {
 				continue;
 			}
@@ -238,6 +278,21 @@ void writtenThenDamaged(FuzzInput &input)
 			}
 			(void)tapeloop::peekGopKey(chunk);
 			(void)tapeloop::gopChunkSizeFromHeader(chunk, headerCrc);
+
+			const uint64_t audioAt = tapeloop::audioOffsetOf(stored);
+			if (stored.audioSize == 0 || audioAt > chunks.size() ||
+			    stored.audioSize > chunks.size() - audioAt) {
+				continue;
+			}
+			const std::span<uint8_t> audioChunk =
+				std::span<uint8_t>(chunks).subspan(audioAt, stored.audioSize);
+			const uint32_t audioCrc = reseal ? resealChunk(audioChunk) : stored.audioHeaderCrc;
+			const GopKey key = reseal ? tapeloop::peekAudioGopKey(audioChunk).value_or(GopKey{}) : keys[g];
+			const AudioBlocks audio = tapeloop::decodeAudioChunk(audioChunk, audioCrc, key);
+			requireSound(audio);
+			if (!audio.empty() && !reseal) {
+				require(sameAudio(sliceAudio(audio, key.firstTime, Nanoseconds::max()), slices[g]));
+			}
 		}
 	}
 }
@@ -247,7 +302,8 @@ void writtenThenDamaged(FuzzInput &input)
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	FuzzInput input(data, size);
-	switch (input.byte() % 4) {
+	const uint8_t kind = input.byte();
+	switch (kind % 4) {
 	case 0: {
 		const std::span<const uint8_t> bytes = input.bytes(size);
 		if (const std::optional<ReplayIndex> index = tapeloop::decodeManifest(bytes)) {
@@ -271,7 +327,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		break;
 	}
 	default:
-		writtenThenDamaged(input);
+		writtenThenDamaged(input, (kind & 4) != 0);
 		break;
 	}
 	return 0;

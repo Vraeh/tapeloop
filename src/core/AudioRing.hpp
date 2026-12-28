@@ -90,6 +90,9 @@ public:
 	// so they can have packets that no slice needs.
 	std::vector<std::shared_ptr<const AudioBlock>> clip(Nanoseconds from, Nanoseconds to) const;
 
+	// False for the copy that clip() gives of the block being filled.
+	bool holds(const AudioBlock &block) const;
+
 	AudioRingStats stats() const;
 
 	// Lets go of the audio that no GOP can need, given the earliestStart of the buffers and
@@ -112,8 +115,8 @@ public:
 
 	// Drops every packet and the counters. A run that is open stays open and goes on: its
 	// next packet has the index it would have had. After a packet that was refused or lost
-	// the ring still waits for another run. If it throws, nothing has changed.
-	void clear();
+	// the ring still waits for another run. It allocates nothing.
+	void clear() noexcept;
 
 private:
 	void sealLocked();

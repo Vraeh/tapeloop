@@ -71,17 +71,17 @@ public:
 	// Works until it is told that there is nothing to do.
 	AudioFill rest()
 	{
-		for (int works = 0; works < 10'000; ++works) {
-			const AudioFill fill = filler.work();
+		AudioFill fill{.again = Again::Now};
+		for (int works = 0; works < 10'000 && fill.again == Again::Now; ++works) {
+			fill = filler.work();
 			if (fill.problem != Problem::None) {
 				problems.push_back(fill.problem);
 			}
-			if (fill.again != Again::Now) {
-				return fill;
-			}
 		}
-		FAIL("It never rests");
-		return {};
+		if (fill.again == Again::Now) {
+			FAIL("It never rests");
+		}
+		return fill;
 	}
 
 	std::vector<Sound> read(FrameRange range)

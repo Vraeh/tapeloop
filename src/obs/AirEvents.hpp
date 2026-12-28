@@ -32,9 +32,9 @@ enum class AirEvent {
 void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter);
 
 // Gives back the program that a crash left muted, and then loads the settings of the scene
-// collection into the manager, and into the sequence the memory for decoded frames, the way
-// a replay goes on air and the dock's list. The settings can fail to load; the program is
-// given back all the same.
+// collection into the manager, and into the sequence the memory for decoded frames, the audio
+// tracks, the way a replay goes on air and the dock's list. The settings can fail to load;
+// the program is given back all the same.
 void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter);
 
 // Saves what is muted and the settings of the manager. If the settings fail to save, what is

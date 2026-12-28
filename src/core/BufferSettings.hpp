@@ -40,6 +40,9 @@ inline constexpr std::chrono::milliseconds kDefaultImageTime{3000};
 inline constexpr double kMinReplayVolumeDb = -96.0;
 inline constexpr double kMaxReplayVolumeDb = 12.0;
 
+// OBS's six audio tracks, a bit for each.
+inline constexpr uint32_t kAllReplayTracks = 0x3F;
+
 // What a replay plays its audio with. The gain is linear, and zero is silence.
 struct ReplayLevel {
 	float gain = 0.0f;
@@ -138,6 +141,9 @@ struct BufferSettings {
 	// On top of the fader of the source replay audio comes from.
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
+	// The tracks of OBS's audio a replay plays on, as kAllReplayTracks has them. With none
+	// it is not heard anywhere.
+	uint32_t replayTracks = kAllReplayTracks;
 	std::map<std::string, SourceSettings> sources;
 	// The order the dock lists sources in and whether a replay shows each, by UUID.
 	// Sources it leaves out come after them, shown, by name.
@@ -216,6 +222,7 @@ struct SavedSettings {
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
+	int64_t replayTracks = kAllReplayTracks;
 	std::vector<SavedSource> sources;
 	std::vector<SavedSequenceEntry> sequence;
 	SavedMedia intro;

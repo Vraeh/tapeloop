@@ -77,6 +77,9 @@ public:
 			player_->setCacheSize(mib);
 		}
 	}
+	// The tracks of OBS's audio that replays play on, as kAllReplayTracks has them. On air it
+	// counts from the next audio OBS mixes, what it already waits to mix included.
+	void setAudioTracks(uint32_t tracks) noexcept { obs_source_set_audio_mixers(source_, tracks); }
 	// How the next replay goes on air and back, as AirComposition's setSettings() says.
 	void setAir(const AirSettings &settings) { air_.setSettings(settings); }
 	// The user's transitions; null, or one that outlives the sequence player.

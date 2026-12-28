@@ -146,11 +146,13 @@
         "decode-planner-fuzz",
         "replay-player-fuzz",
         "replay-format-fuzz",
+        "audio-chunk-fuzz",
         "parameter-sets-fuzz",
         "mute-journal-fuzz",
         "audio-clock-fuzz",
         "replay-decode-fuzz",
-        "replay-export-fuzz"
+        "replay-export-fuzz",
+        "audio-decode-fuzz"
       ]
     },
     {

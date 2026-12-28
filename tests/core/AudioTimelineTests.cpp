@@ -1160,6 +1160,24 @@ TEST_CASE("AudioTimeline starts again at the next tick and never goes back in ti
 	CHECK(std::abs(first.gain - fadeLevel(0, kFade)) < 1e-6);
 }
 
+TEST_CASE("AudioTimeline starts at the next tick after one with the clip just over")
+{
+	NumberedPcm pcm(kStereo);
+	Recorder recorder;
+	AudioTimeline timeline;
+	AudioTick tick = playingTick(pcm);
+	// The first frame would be the one past the last.
+	tick.position = tick.clipEnd - tick.interval;
+	timeline.tick(tick, recorder);
+	REQUIRE(recorder.chunks.empty());
+
+	playFor(tick, tick.interval);
+	tick.position = tick.clipStart;
+	timeline.tick(tick, recorder);
+	REQUIRE_FALSE(recorder.chunks.empty());
+	CHECK(recorder.chunks.front().time == tick.videoTime + tick.interval);
+}
+
 TEST_CASE("AudioTimeline pushes nothing behind a tick that comes after its audio ran out")
 {
 	NumberedPcm pcm(kStereo);

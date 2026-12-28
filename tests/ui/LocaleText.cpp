@@ -18,8 +18,9 @@ std::map<std::string, QString> localeStrings()
 		    line.back() != '"') {
 			continue;
 		}
+		// As libobs reads a line break.
 		strings[line.substr(0, equals)] =
-			QString::fromStdString(line.substr(equals + 2, line.size() - equals - 3));
+			QString::fromStdString(line.substr(equals + 2, line.size() - equals - 3)).replace("\\n", "\n");
 	}
 	return strings;
 }

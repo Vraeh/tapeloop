@@ -42,6 +42,7 @@
 #include <QSpinBox>
 #include <QStyle>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionFrame>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -83,6 +84,7 @@ using tapeloop::ui::AudioSourceChoice;
 using tapeloop::ui::DockMutedSource;
 using tapeloop::ui::DockSource;
 using tapeloop::ui::PlayerControl;
+using tapeloop::ui::ReplaySound;
 using tapeloop::ui::SourceState;
 using tapeloop::ui::TapeloopDock;
 
@@ -123,6 +125,47 @@ public:
 private:
 	const QString before_ = QApplication::style()->name();
 };
+
+// The style sheet of the whole application, as OBS sets its theme, until the end of a test.
+class ApplicationStyleSheet {
+public:
+	explicit ApplicationStyleSheet(const QString &sheet) { qApp->setStyleSheet(sheet); }
+	~ApplicationStyleSheet() { qApp->setStyleSheet({}); }
+	ApplicationStyleSheet(const ApplicationStyleSheet &) = delete;
+	ApplicationStyleSheet &operator=(const ApplicationStyleSheet &) = delete;
+};
+
+// The room OBS's own theme gives a control with the largest font and spacing it offers.
+constexpr auto kThemeMeasures = R"(
+QWidget { font-size: 12pt; }
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { height: 28px; padding: 5px 9px; border: 1px solid; }
+QPushButton { height: 28px; padding: 5px 18px; border: 1px solid; }
+QComboBox, QSpinBox, QDoubleSpinBox, QPushButton, QCheckBox { margin-top: 2px; margin-bottom: 2px; }
+QGroupBox { padding-top: 38px; padding-bottom: 5px; margin-bottom: 4px; }
+QGroupBox::title { subcontrol-origin: margin; }
+)";
+
+// The same font with the spacing the theme starts with.
+constexpr auto kThemeNormalSpacing = R"(
+QWidget { font-size: 12pt; }
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { height: 26px; padding: 4px 8px; border: 1px solid; }
+QPushButton { height: 26px; padding: 4px 16px; border: 1px solid; }
+QComboBox, QSpinBox, QDoubleSpinBox, QPushButton, QCheckBox { margin-top: 2px; margin-bottom: 2px; }
+QGroupBox { padding-top: 34px; padding-bottom: 4px; margin-bottom: 4px; }
+QGroupBox::title { subcontrol-origin: margin; }
+)";
+
+// The texts as in a language that needs 1.4 times as many letters.
+tapeloop::ui::TextLookup longerText()
+{
+	return [text = localeText()](const char *key) {
+		QStringList lines = text(key).split('\n');
+		for (QString &line : lines) {
+			line += QString(line.size() * 2 / 5, 'e');
+		}
+		return lines.join('\n');
+	};
+}
 
 // The dialog has no Q_OBJECT, so it is found as a QDialog.
 tapeloop::ui::SourceSettingsDialog *sourceDialog(const QWidget &dock)
@@ -2220,38 +2263,59 @@ TEST_CASE("every control of the on-air settings dialog is reached with the keybo
 	AirSettings current;
 	current.intro.kind = AirMediaKind::Image;
 	current.outro.kind = AirMediaKind::Image;
-	const AirSettingsDialog dialog(current, {}, localeText(), {});
+	AirSettingsDialog dialog(current, {}, localeText(), {{}, {}, true, {}, true});
+	dialog.show();
+	QCoreApplication::processEvents();
 	QStringList order;
+	std::vector<const QWidget *> controls;
 	QWidget *widget = child<QComboBox>(dialog, "introKind");
 	const QWidget *first = widget;
 	do {
 		if ((widget->focusPolicy() & Qt::TabFocus) != 0 && !widget->objectName().isEmpty() &&
 		    !widget->objectName().startsWith("qt_")) {
 			order.append(widget->objectName());
+			controls.push_back(widget);
 		}
 		widget = widget->nextInFocusChain();
 	} while (widget != first);
-	CHECK(order == QStringList{"introKind", "introFile", "introBrowse", "introImageTime", "introTransition",
-				   "introDuration", "outroKind", "outroFile", "outroBrowse", "outroImageTime",
-				   "outroTransition", "outroDuration", "replayAudioSource", "replayAudioMode"});
+	CHECK(order == QStringList{"introKind",         "introFile",       "introBrowse",     "introImageTime",
+				   "introTransition",   "introDuration",   "outroKind",       "outroFile",
+				   "outroBrowse",       "outroImageTime",  "outroTransition", "outroDuration",
+				   "replayAudioSource", "replayAudioMode", "replayVolume",    "slowMotionAudio",
+				   "replayTrack1",      "replayTrack2",    "replayTrack3",    "replayTrack4",
+				   "replayTrack5",      "replayTrack6"});
+
+	// And it is the order they are read in, box by box.
+	for (size_t i = 1; i < controls.size(); ++i) {
+		if (controls[i]->parentWidget() != controls[i - 1]->parentWidget()) {
+			continue;
+		}
+		CAPTURE(controls[i]->objectName());
+		const QRect before = controls[i - 1]->geometry();
+		const QRect after = controls[i]->geometry();
+		CHECK((after.top() > before.bottom() || after.left() > before.right()));
+	}
 }
 
 TEST_CASE("every label of the on-air settings dialog names its control")
 {
-	const AirSettingsDialog dialog({}, {}, localeText(), {});
+	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, {}, true});
 	QStringList named;
+	QStringList notes;
 	for (const QLabel *label : dialog.findChildren<QLabel *>()) {
-		if (label->objectName() == "replayAudioModeNote") {
-			continue;
+		if (label->buddy()) {
+			named.append(label->text() + " " + label->buddy()->objectName());
+		} else {
+			notes.append(label->objectName());
 		}
-		REQUIRE(label->buddy());
-		named.append(label->text() + " " + label->buddy()->objectName());
 	}
 	named.sort();
-	CHECK(named == QStringList{"File introFile", "File outroFile", "Image time introImageTime",
-				   "Image time outroImageTime", "Intro introKind", "Outro outroKind",
-				   "Replay audio from replayAudioSource", "Transition introTransition",
+	CHECK(named == QStringList{"Audio tracks replayTrack1", "File introFile", "File outroFile",
+				   "Image time introImageTime", "Image time outroImageTime", "Intro introKind",
+				   "Outro outroKind", "Replay audio from replayAudioSource",
+				   "Replay volume replayVolume", "Transition introTransition",
 				   "Transition outroTransition", "With audio replayAudioMode"});
+	CHECK(notes == QStringList{"replayAudioModeNote", "slowMotionPitch", "noReplayTracks"});
 }
 
 TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
@@ -2297,6 +2361,7 @@ TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
 TEST_CASE("the on-air settings button writes only what the dialog changed")
 {
 	FakeBackend backend;
+	backend.collections = 1;
 	backend.transitionNames = {"Swipe"};
 	backend.current.air.back.name = "Gone";
 	TapeloopDock dock(backend, localeText());
@@ -2360,6 +2425,32 @@ TEST_CASE("on-air settings opened under another scene collection are dropped")
 	CHECK(backend.settingsChanges == 0);
 	CHECK(backend.current.air.into.name == "Other");
 	CHECK(backend.current.air.into.duration == 300ms);
+}
+
+TEST_CASE("on-air settings are dropped under another scene collection with the same settings")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+
+	SECTION("with a transition changed")
+	{
+		child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+	}
+	SECTION("with a replay audio source picked")
+	{
+		child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(1);
+	}
+	SECTION("with the volume changed")
+	{
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-20.0);
+	}
+	++backend.collections;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
 }
 
 TEST_CASE("the on-air settings write the rest of the settings as they are now")
@@ -2463,6 +2554,21 @@ TEST_CASE("a long name of an audio source does not widen the on-air settings dia
 	CHECK(dialog.chosenAudio() == current);
 }
 
+namespace {
+
+// Whether the closed list shows its entry to the end, where the mark of a missing one is.
+bool showsAsMissing(const QComboBox &combo)
+{
+	QStyleOptionComboBox option;
+	option.initFrom(&combo);
+	const QRect field =
+		combo.style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, &combo);
+	const QString shown = combo.currentText();
+	return shown.endsWith("(not found)") && field.width() > combo.fontMetrics().horizontalAdvance(shown);
+}
+
+} // namespace
+
 TEST_CASE("the closed list shows that an audio source OBS named is missing")
 {
 	const auto *const styleName = GENERATE("Fusion", "Windows");
@@ -2474,15 +2580,25 @@ TEST_CASE("the closed list shows that an audio source OBS named is missing")
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
 	dialog.resize(dialog.sizeHint());
 	dialog.show();
-	// Half of a screen 1280 points wide.
-	CHECK(dialog.width() <= 640);
+	CHECK(dialog.width() == AirSettingsDialog({}, {}, localeText(), {}).sizeHint().width());
+	CHECK(showsAsMissing(*combo));
+}
 
-	QStyleOptionComboBox option;
-	option.initFrom(combo);
-	const QRect field =
-		combo->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
-	REQUIRE(combo->currentText().endsWith("(not found)"));
-	CHECK(field.width() > combo->fontMetrics().horizontalAdvance(combo->currentText()));
+TEST_CASE("the closed list shows that a transition is missing")
+{
+	const auto *const styleName = GENERATE("Fusion", "Windows");
+	const std::string name = GENERATE("Fade to Color", "Replay Stinger", "Stinger to replay");
+	CAPTURE(styleName, name);
+	const ApplicationStyle style(styleName);
+	const ApplicationStyleSheet sheet(GENERATE("", kThemeMeasures));
+	AirSettings air;
+	air.into.name = name;
+	air.back.name = name;
+	AirSettingsDialog dialog(air, {"Cut"}, localeText(), {});
+	dialog.resize(dialog.sizeHint());
+	dialog.show();
+	CHECK(showsAsMissing(*child<QComboBox>(dialog, "introTransition")));
+	CHECK(showsAsMissing(*child<QComboBox>(dialog, "outroTransition")));
 }
 
 TEST_CASE("the list of audio sources has the whole current entry as its tooltip")
@@ -2516,20 +2632,85 @@ TEST_CASE("the list of audio sources has the whole current entry as its tooltip"
 	CHECK(child<QComboBox>(unlisted, "replayAudioSource")->toolTip().isEmpty());
 }
 
-TEST_CASE("the opened list of audio sources is wide enough for their names")
+TEST_CASE("a long name of a transition does not widen the on-air settings dialog")
+{
+	const std::string longest(170, 'W');
+	const AirSettingsDialog plain({}, {}, localeText(), {});
+	AirSettings current;
+	current.into.name = longest;
+	current.back.name = longest;
+	const AirSettingsDialog dialog(current, {"Cut"}, localeText(), {});
+	CHECK(dialog.minimumSizeHint().width() == plain.minimumSizeHint().width());
+	CHECK(dialog.sizeHint().width() == plain.sizeHint().width());
+	CHECK(dialog.chosen() == current);
+
+	// What the closed list cuts is in its tooltip.
+	for (const char *name : {"introTransition", "outroTransition"}) {
+		CAPTURE(name);
+		auto *combo = child<QComboBox>(dialog, name);
+		CHECK(combo->accessibleDescription().toStdString() == longest + " (not found)");
+		QTextDocument tip;
+		tip.setHtml(combo->toolTip());
+		CHECK(tip.toPlainText().remove(QChar(0x200B)).toStdString() == longest + " (not found)");
+		combo->setCurrentIndex(1);
+		CHECK(combo->accessibleDescription() == "Cut");
+		tip.setHtml(combo->toolTip());
+		CHECK(tip.toPlainText() == "Cut");
+	}
+}
+
+TEST_CASE("the on-air settings dialog fits a small screen in OBS's theme")
+{
+	const bool longer = GENERATE(false, true);
+	const bool supported = GENERATE(true, false);
+	const bool advanced = GENERATE(false, true);
+	const auto *const measures = GENERATE(kThemeMeasures, kThemeNormalSpacing);
+	CAPTURE(longer, supported, advanced, measures);
+	const ApplicationStyle style("Fusion");
+	const ApplicationStyleSheet sheet(measures);
+	AirSettings current;
+	current.intro = {AirMediaKind::Video, "C:/Users/Club/Videos/Intro replay 2026.webm"};
+	AirSettingsDialog dialog(current, {}, longer ? longerText() : localeText(),
+				 {{}, {}, supported, {0.0, false, 0}, advanced});
+	dialog.show();
+	QCoreApplication::processEvents();
+	// A screen 1280 points wide and 720 high, less the taskbar, the title bar and the frame.
+	CHECK(dialog.width() <= 1260);
+	CHECK(dialog.height() <= 640);
+	const auto *over = child<QLabel>(dialog, "replayAudioModeNote");
+	CHECK(over->width() >= over->sizeHint().width());
+	CHECK(over->height() >= over->sizeHint().height());
+	const auto *note = child<QLabel>(dialog, "noReplayTracks");
+	CHECK(note->isVisible() == supported);
+	CHECK((!supported || note->width() >= note->sizeHint().width()));
+	CHECK((!supported || note->height() >= note->sizeHint().height()));
+	// The end of the path is what the box shows, and it has the name of the file.
+	const auto *file = child<QLineEdit>(dialog, "introFile");
+	QStyleOptionFrame option;
+	option.initFrom(file);
+	const QRect shown = file->style()->subElementRect(QStyle::SE_LineEditContents, &option, file);
+	CHECK(shown.width() > file->fontMetrics().horizontalAdvance("Intro replay 2026.webm"));
+}
+
+TEST_CASE("the opened lists of names in the on-air settings dialog are wide enough")
 {
 	// OBS sets Fusion on Linux only. "Windows" does not widen the list by itself, and neither
 	// do the styles Qt has on Windows.
 	const auto *const styleName = GENERATE("Fusion", "Windows");
 	CAPTURE(styleName);
 	const ApplicationStyle style(styleName);
-	const int length = GENERATE(80, 170);
+	// Of the screen's width, in percent. The first leaves room for the scroll bar and the frame.
+	const int share = GENERATE(94, 150);
+	const int length = QGuiApplication::primaryScreen()->geometry().width() * share /
+			   QFontMetrics(QApplication::font()).horizontalAdvance(QString(100, 'x'));
 	const std::string name(static_cast<size_t>(length), 'x');
 	// Enough of them for a scroll bar, with the long one out of view.
 	std::vector<AudioSourceChoice> sources(30, {"uuid-mic", "Mic"});
 	sources.push_back({"uuid-long", name});
-	AirSettingsDialog dialog({}, {}, localeText(), {{}, sources});
-	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	std::vector<std::string> transitions(30, "Cut");
+	transitions.push_back(name);
+	AirSettingsDialog dialog({}, transitions, localeText(), {{}, sources});
+	auto *combo = child<QComboBox>(dialog, GENERATE("replayAudioSource", "introTransition", "outroTransition"));
 	dialog.resize(dialog.minimumSizeHint());
 	dialog.show();
 	const int needed = combo->fontMetrics().horizontalAdvance(QString::fromStdString(name));
@@ -2539,7 +2720,7 @@ TEST_CASE("the opened list of audio sources is wide enough for their names")
 	const QRect opened = combo->view()->window()->geometry();
 	CHECK(opened.left() >= screen.left());
 	CHECK(opened.right() <= screen.right());
-	if (needed < screen.width()) {
+	if (share < 100) {
 		CHECK(combo->view()->viewport()->width() > needed);
 	} else {
 		CHECK(opened.width() == screen.width());
@@ -2627,17 +2808,139 @@ TEST_CASE("the list of audio sources says that a source has no name")
 	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", blank});
 }
 
+TEST_CASE("the on-air settings dialog starts from a replay volume of 0 dB and no slow motion sound")
+{
+	const AirSettingsDialog dialog({}, {}, localeText(), {});
+	auto *volume = child<QDoubleSpinBox>(dialog, "replayVolume");
+	CHECK(volume->text() == "0.0 dB");
+	CHECK(volume->minimum() == -96.0);
+	CHECK(volume->maximum() == 12.0);
+	CHECK(volume->singleStep() == 0.5);
+	auto *slowMotion = child<QCheckBox>(dialog, "slowMotionAudio");
+	CHECK_FALSE(slowMotion->isChecked());
+	CHECK(slowMotion->text() == "Sound in slow motion");
+	CHECK(child<QLabel>(dialog, "slowMotionPitch")->text() == "It sounds lower in pitch.");
+	CHECK(dialog.chosenSound() == ReplaySound{});
+
+	volume->setValue(-6.5);
+	CHECK(dialog.chosenSound() == ReplaySound{-6.5, false, 0x3F});
+	slowMotion->setChecked(true);
+	CHECK(dialog.chosenSound() == ReplaySound{-6.5, true, 0x3F});
+	volume->setValue(volume->minimum());
+	CHECK(volume->text() == "Silence");
+	CHECK(dialog.chosenSound().volumeDb == -96.0);
+}
+
+TEST_CASE("the on-air settings dialog gives back a replay volume finer than its box shows")
+{
+	const auto [saved, shown] = GENERATE(table<double, const char *>(
+		{{-7.26, "-7.3 dB"}, {0.04, "0.0 dB"}, {-95.98, "Silence"}, {11.96, "12.0 dB"}}));
+	CAPTURE(saved);
+	const ReplaySound sound{saved, true, 0x15};
+	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, sound, true});
+	auto *volume = child<QDoubleSpinBox>(dialog, "replayVolume");
+	CHECK(volume->text() == shown);
+	CHECK(dialog.chosenSound() == sound);
+	child<QCheckBox>(dialog, "slowMotionAudio")->setChecked(false);
+	CHECK(dialog.chosenSound() == ReplaySound{saved, false, 0x15});
+	volume->setValue(1.5);
+	CHECK(dialog.chosenSound() == ReplaySound{1.5, false, 0x15});
+}
+
+TEST_CASE("the on-air settings dialog shows the audio tracks only with the advanced settings")
+{
+	const ReplaySound sound{0.0, false, 0x22};
+	const AirSettingsDialog simple({}, {}, localeText(), {{}, {}, true, sound});
+	CHECK_FALSE(simple.findChild<QCheckBox *>("replayTrack1"));
+	CHECK(simple.chosenSound() == sound);
+
+	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, sound, true});
+	CHECK(dialog.chosenSound() == sound);
+	uint32_t expected = sound.tracks;
+	for (int i = 0; i < 6; ++i) {
+		CAPTURE(i);
+		const QString number = QString::number(i + 1);
+		auto *track = child<QCheckBox>(dialog, ("replayTrack" + number).toUtf8().constData());
+		CHECK(track->text() == number);
+		CHECK(track->accessibleName() == "Track " + number);
+		CHECK(track->isChecked() == (i == 1 || i == 5));
+		track->toggle();
+		expected ^= 1U << i;
+		CHECK(dialog.chosenSound() == ReplaySound{0.0, false, expected});
+	}
+	CHECK_FALSE(dialog.findChild<QCheckBox *>("replayTrack7"));
+}
+
+TEST_CASE("the on-air settings dialog says that a replay on no audio track is not heard")
+{
+	SECTION("with the tracks shown")
+	{
+		AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, {0.0, false, 0x04}, true});
+		auto *note = child<QLabel>(dialog, "noReplayTracks");
+		auto *third = child<QCheckBox>(dialog, "replayTrack3");
+		dialog.show();
+		CHECK_FALSE(note->isVisible());
+		third->setChecked(false);
+		CHECK(note->isVisible());
+		CHECK(note->text() == "No track is chosen, so replays will not be heard.");
+		CHECK(dialog.chosenSound().tracks == 0);
+		child<QCheckBox>(dialog, "replayTrack6")->setChecked(true);
+		CHECK_FALSE(note->isVisible());
+	}
+	SECTION("with the tracks hidden")
+	{
+		AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, {0.0, false, 0}});
+		auto *note = child<QLabel>(dialog, "noReplayTracks");
+		dialog.show();
+		CHECK(note->isVisible());
+		CHECK(note->text() == "No track is chosen, so replays will not be heard.\n"
+				      "Turn on Advanced settings in the dock to choose the tracks here.");
+		CHECK(dialog.chosenSound().tracks == 0);
+	}
+	SECTION("but not where there is no replay audio at all")
+	{
+		AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, false, {0.0, false, 0}, true});
+		dialog.show();
+		CHECK_FALSE(child<QLabel>(dialog, "noReplayTracks")->isVisible());
+	}
+}
+
+TEST_CASE("the on-air settings dialog says how a replay sounds to a screen reader and in tooltips")
+{
+	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, {}, true});
+	const auto *slowMotion = child<QCheckBox>(dialog, "slowMotionAudio");
+	CHECK(slowMotion->accessibleDescription() == "It sounds lower in pitch. " + slowMotion->toolTip());
+	CHECK(slowMotion->toolTip().endsWith("A change applies from the next replay put on air."));
+	CHECK(child<QDoubleSpinBox>(dialog, "replayVolume")
+		      ->toolTip()
+		      .endsWith("A change applies from the next replay put on air."));
+	for (const char *track : {"replayTrack1", "replayTrack6"}) {
+		CHECK(child<QCheckBox>(dialog, track)->toolTip().endsWith("A change applies at once, on air too."));
+	}
+}
+
 TEST_CASE("the on-air settings dialog disables replay audio where there is none and says why")
 {
 	const ReplayAudioSource mic{"uuid-mic", "Mic/Aux"};
-	const AirSettingsDialog dialog({}, {}, localeText(), {mic, {{"uuid-mic", "Mic/Aux"}}, false});
+	const ReplaySound sound{-3.0, true, 0x05, AirAudioMode::PlayOver};
+	const AirSettingsDialog dialog({}, {}, localeText(), {mic, {{"uuid-mic", "Mic/Aux"}}, false, sound, true});
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
 	CHECK_FALSE(combo->isEnabled());
 	CHECK(combo->currentText() == "Mic/Aux");
 	CHECK(child<QLabel>(dialog, "replayAudioReason")->text() == "Replay audio is not available on this system.");
 	CHECK(dialog.chosenAudio() == mic);
+	CHECK_FALSE(child<QDoubleSpinBox>(dialog, "replayVolume")->isEnabled());
+	CHECK_FALSE(child<QCheckBox>(dialog, "slowMotionAudio")->isEnabled());
+	CHECK_FALSE(child<QLabel>(dialog, "slowMotionPitch")->isEnabled());
+	for (const char *track :
+	     {"replayTrack1", "replayTrack2", "replayTrack3", "replayTrack4", "replayTrack5", "replayTrack6"}) {
+		CHECK_FALSE(child<QCheckBox>(dialog, track)->isEnabled());
+	}
+	CHECK(dialog.chosenSound() == sound);
+	CHECK(child<QLabel>(dialog, "replayAudioReason")->isEnabled());
 	CHECK(child<QComboBox>(dialog, "introKind")->isEnabled());
 	CHECK_FALSE(child<QComboBox>(dialog, "replayAudioMode")->isEnabled());
+	CHECK_FALSE(child<QLabel>(dialog, "replayAudioModeNote")->isEnabled());
 }
 
 TEST_CASE("the on-air settings dialog offers what an airing with audio does to the program")
@@ -2648,18 +2951,19 @@ TEST_CASE("the on-air settings dialog offers what an airing with audio does to t
 	CHECK(combo->itemText(0) == "Mute the program");
 	CHECK(combo->itemText(1) == "Play over the program");
 	CHECK(combo->currentIndex() == 0);
-	CHECK(usual.chosenAudioMode() == AirAudioMode::MuteProgram);
+	CHECK(usual.chosenSound().mode == AirAudioMode::MuteProgram);
 	combo->setCurrentIndex(1);
-	CHECK(usual.chosenAudioMode() == AirAudioMode::PlayOver);
+	CHECK(usual.chosenSound().mode == AirAudioMode::PlayOver);
 
 	const auto *note = child<QLabel>(usual, "replayAudioModeNote");
-	CHECK(note->text() == "Over the program, the match sound plays twice when the chosen source is in "
-			      "the program too.");
-	CHECK(combo->accessibleDescription() == note->text());
+	CHECK(note->text() == "Over the program, the match sound plays twice\n"
+			      "when the chosen source is in the program too.");
+	CHECK(combo->accessibleDescription() == "Over the program, the match sound plays twice when the chosen "
+						"source is in the program too.");
 
-	const AirSettingsDialog over({}, {}, localeText(), {{}, {}, true, AirAudioMode::PlayOver});
+	const AirSettingsDialog over({}, {}, localeText(), {{}, {}, true, {0.0, false, 0x3F, AirAudioMode::PlayOver}});
 	CHECK(child<QComboBox>(over, "replayAudioMode")->currentText() == "Play over the program");
-	CHECK(over.chosenAudioMode() == AirAudioMode::PlayOver);
+	CHECK(over.chosenSound().mode == AirAudioMode::PlayOver);
 }
 
 TEST_CASE("the on-air settings button writes the usual choice of an airing with audio")
@@ -2754,6 +3058,137 @@ TEST_CASE("the on-air settings button writes the replay audio source only when i
 	CHECK_FALSE(child<QComboBox>(*airDialog(dock), "replayAudioSource")->isEnabled());
 }
 
+TEST_CASE("the on-air settings button writes how a replay sounds only when it changed")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	backend.current.replayVolumeDb = -7.26;
+	backend.current.slowMotionAudio = true;
+	backend.current.replayTracks = 0x22;
+	backend.current.length = 77s;
+	TapeloopDock dock(backend, localeText());
+	const auto edit = [&](const auto &change) {
+		child<QPushButton>(dock, "airSettings")->click();
+		AirSettingsDialog *dialog = airDialog(dock);
+		REQUIRE(dialog);
+		change(*dialog);
+		dialog->accept();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	};
+	const auto sound = [&] {
+		return ReplaySound{backend.current.replayVolumeDb, backend.current.slowMotionAudio,
+				   backend.current.replayTracks};
+	};
+
+	edit([](AirSettingsDialog &dialog) { CHECK_FALSE(dialog.findChild<QCheckBox *>("replayTrack1")); });
+	CHECK(backend.settingsChanges == 0);
+
+	edit([](AirSettingsDialog &dialog) { child<QCheckBox>(dialog, "slowMotionAudio")->setChecked(false); });
+	CHECK(backend.settingsChanges == 1);
+	CHECK(sound() == ReplaySound{-7.26, false, 0x22});
+
+	edit([](AirSettingsDialog &dialog) { child<QDoubleSpinBox>(dialog, "replayVolume")->setValue(3.5); });
+	CHECK(backend.settingsChanges == 2);
+	CHECK(sound() == ReplaySound{3.5, false, 0x22});
+
+	backend.current.showAdvanced = true;
+	edit([](AirSettingsDialog &dialog) { child<QCheckBox>(dialog, "replayTrack2")->setChecked(false); });
+	CHECK(backend.settingsChanges == 3);
+	CHECK(sound() == ReplaySound{3.5, false, 0x20});
+
+	// With a source picked too, still one write.
+	edit([](AirSettingsDialog &dialog) {
+		child<QComboBox>(dialog, "replayAudioSource")->setCurrentIndex(1);
+		child<QDoubleSpinBox>(dialog, "replayVolume")->setValue(0.0);
+	});
+	CHECK(backend.settingsChanges == 4);
+	CHECK(sound() == ReplaySound{0.0, false, 0x20});
+	CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
+	CHECK(backend.current.air == AirSettings{});
+	CHECK(backend.current.length == 77s);
+}
+
+TEST_CASE("each control of the replay audio settings changes only its own setting")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.length = 77s;
+	backend.current.showAdvanced = GENERATE(false, true);
+	backend.current.replayAudio = {"uuid-camera", "Camera 1"};
+	backend.current.airAudioMode = AirAudioMode::PlayOver;
+	backend.current.replayVolumeDb = -7.26;
+	backend.current.slowMotionAudio = true;
+	backend.current.replayTracks = 0x22;
+	backend.current.air.intro = {AirMediaKind::Video, "/videos/intro.webm"};
+	backend.current.air.back.duration = 900ms;
+	BufferSettings expected = backend.current;
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+
+	SECTION("the audio source")
+	{
+		child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(1);
+		expected.replayAudio = {"uuid-mic", "Mic/Aux"};
+	}
+	SECTION("what the program's audio does")
+	{
+		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(0);
+		expected.airAudioMode = AirAudioMode::MuteProgram;
+	}
+	SECTION("the volume")
+	{
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(3.5);
+		expected.replayVolumeDb = 3.5;
+	}
+	SECTION("the sound in slow motion")
+	{
+		child<QCheckBox>(*dialog, "slowMotionAudio")->setChecked(false);
+		expected.slowMotionAudio = false;
+	}
+	SECTION("a track, where they are shown")
+	{
+		if (!expected.showAdvanced) {
+			return;
+		}
+		child<QCheckBox>(*dialog, "replayTrack1")->setChecked(true);
+		expected.replayTracks = 0x23;
+	}
+	SECTION("the intro and the rest of going on air")
+	{
+		child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+		expected.air.into.duration = 2000ms;
+	}
+	dialog->accept();
+	CHECK(backend.settingsChanges == 1);
+	CHECK(backend.current == expected);
+}
+
+TEST_CASE("the replay audio settings opened under another scene collection are dropped as one")
+{
+	FakeBackend backend;
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+
+	SECTION("what the program's audio does, over another volume")
+	{
+		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(1);
+		backend.current.replayVolumeDb = -3.0;
+	}
+	SECTION("the volume, over another choice for the program's audio")
+	{
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(3.5);
+		backend.current.airAudioMode = AirAudioMode::PlayOver;
+	}
+	const BufferSettings expected = backend.current;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.current == expected);
+}
+
 TEST_CASE("the audio sources can change while the on-air settings are open")
 {
 	FakeBackend backend;
@@ -2775,6 +3210,15 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Commentary"});
 		CHECK(backend.current.air.into.duration == 2000ms);
 	}
+	SECTION("a renamed source keeps its new name with the volume changed")
+	{
+		backend.audioChoices[0].name = "Commentary";
+		backend.current.replayAudio.name = "Commentary";
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-3.0);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Commentary"});
+		CHECK(backend.current.replayVolumeDb == -3.0);
+	}
 	SECTION("a picked source is taken with the rest")
 	{
 		combo->setCurrentIndex(2);
@@ -2791,6 +3235,17 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK(backend.settingsChanges == 1);
 		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
 		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("a picked source that is gone does not take the volume with it")
+	{
+		child<QSpinBox>(*dialog, "introDuration")->setValue(300);
+		combo->setCurrentIndex(2);
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-3.0);
+		backend.audioChoices.pop_back();
+		dialog->accept();
+		CHECK(backend.settingsChanges == 1);
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
+		CHECK(backend.current.replayVolumeDb == -3.0);
 	}
 	SECTION("nothing is written when all that changed is a source that is gone")
 	{
@@ -2815,16 +3270,111 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK(backend.settingsChanges == 0);
 		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
 	}
-	SECTION("another scene collection's choice is left alone")
+	SECTION("how a replay sounds in another scene collection is left alone")
 	{
-		backend.audioChoices = {{"uuid-other", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
-		backend.current.replayAudio = {"uuid-other", "Mic/Aux"};
-		combo->setCurrentIndex(2);
+		child<QCheckBox>(*dialog, "slowMotionAudio")->setChecked(true);
+		SECTION("with another volume")
+		{
+			backend.current.replayVolumeDb = -12.0;
+		}
+		SECTION("with other tracks")
+		{
+			backend.current.replayTracks = 0x01;
+		}
+		const BufferSettings other = backend.current;
 		dialog->accept();
 		CHECK(backend.settingsChanges == 0);
-		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-other", "Mic/Aux"});
+		CHECK(backend.current.replayVolumeDb == other.replayVolumeDb);
+		CHECK_FALSE(backend.current.slowMotionAudio);
+		CHECK(backend.current.replayTracks == other.replayTracks);
 		CHECK(backend.current.air == AirSettings{});
 	}
+}
+
+TEST_CASE("the on-air settings are kept when the replay audio device came back under another UUID")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	auto *combo = child<QComboBox>(*dialog, "replayAudioSource");
+	auto *duration = child<QSpinBox>(*dialog, "introDuration");
+
+	backend.audioChoices[0].uuid = "uuid-back";
+	backend.current.replayAudio.uuid = "uuid-back";
+
+	SECTION("the device stays as it is now")
+	{
+		duration->setValue(2000);
+		dialog->accept();
+		CHECK(backend.settingsChanges == 1);
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-back", "Mic/Aux"});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("another source picked is taken")
+	{
+		duration->setValue(2000);
+		combo->setCurrentIndex(2);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-camera", "Camera 1"});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("picking none is taken")
+	{
+		duration->setValue(2000);
+		combo->setCurrentIndex(0);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("nothing is written when nothing changed in the dialog")
+	{
+		dialog->accept();
+		CHECK(backend.settingsChanges == 0);
+	}
+}
+
+TEST_CASE("another scene collection does not get the on-air settings of the last one")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+	child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(2);
+
+	SECTION("with devices of the same names")
+	{
+		++backend.collections;
+		backend.audioChoices[0].uuid = "uuid-other";
+		backend.current.replayAudio.uuid = "uuid-other";
+	}
+	SECTION("with the same settings")
+	{
+		++backend.collections;
+	}
+	SECTION("once the dock shows it")
+	{
+		++backend.collections;
+		dock.refresh();
+	}
+	SECTION("nor does the last one when it is opened again")
+	{
+		backend.collections += 2;
+	}
+	const ReplayAudioSource now = backend.current.replayAudio;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.current.replayAudio == now);
+	CHECK(backend.current.air == AirSettings{});
 }
 
 TEST_CASE("every control of the dock is reached with the keyboard in order")
@@ -2912,8 +3462,13 @@ TEST_CASE("every string the dock asks for is in the locale file")
 	REQUIRE(sourceDialog(dock));
 	// A transition picked earlier that OBS no longer has is the one string shown only then.
 	backend.current.air.into.name = "Gone";
+	// Without tracks for the replays, which the dialog says in words of its own in each mode.
+	backend.current.replayTracks = 0;
 	child<QPushButton>(dock, "airSettings")->click();
 	REQUIRE(airDialog(dock));
+	backend.current.showAdvanced = true;
+	child<QPushButton>(dock, "airSettings")->click();
+	REQUIRE(dock.findChild<QCheckBox *>("replayTrack1"));
 	backend.isRunning = true;
 	dock.refresh();
 	backend.memory = 0;
@@ -3533,6 +4088,14 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 		dock.resize(380, 520);
 		CHECK(dock.grab().save(out.filePath("dock-running.png")));
 	}
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio = {.buffered = 58'300ms, .bytes = 1'160'000, .gaps = true, .notKept = true};
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.resize(380, 520);
+		CHECK(dock.grab().save(out.filePath("dock-replay-audio.png")));
+	}
+	backend.current.replayAudio = {};
 	backend.shown[1].missing = true;
 	{
 		TapeloopDock dock(backend, localeText());
@@ -3575,6 +4138,16 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 	AirSettingsDialog noAudio({}, {}, localeText(), {{}, {}, false});
 	noAudio.adjustSize();
 	CHECK(noAudio.grab().save(out.filePath("dock-air-settings-no-audio.png")));
+
+	const ReplayAudioSource desktop{"uuid-desktop", "Desktop Audio"};
+	AirSettingsDialog tracks({}, {}, localeText(),
+				 {desktop, {{desktop.uuid, desktop.name}}, true, {-3.0, true, 0x03}, true});
+	tracks.adjustSize();
+	CHECK(tracks.grab().save(out.filePath("dock-air-settings-tracks.png")));
+	AirSettingsDialog noTracks({}, {}, localeText(),
+				   {desktop, {{desktop.uuid, desktop.name}}, true, {-96.0, false, 0}, true});
+	noTracks.adjustSize();
+	CHECK(noTracks.grab().save(out.filePath("dock-air-settings-no-tracks.png")));
 
 	AirSettings air;
 	air.intro.kind = AirMediaKind::Image;
@@ -3628,6 +4201,9 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 		child<QPushButton>(dock, "airSettings")->click();
 		auto *dialog = airDialog(dock);
 		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(1);
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-3.0);
+		child<QCheckBox>(*dialog, "slowMotionAudio")->setChecked(true);
+		child<QCheckBox>(*dialog, "replayTrack1")->setChecked(false);
 		dialog->accept();
 	}));
 }
@@ -3929,7 +4505,20 @@ TEST_CASE("the choice for the next replay with audio follows the settings until 
 	backend.current.airAudioMode = AirAudioMode::MuteProgram;
 	dock.refresh();
 	CHECK(choice->currentText() == "Mute the program");
+	const auto setUsual = [&](int mode) {
+		child<QPushButton>(dock, "airSettings")->click();
+		AirSettingsDialog *dialog = airDialog(dock);
+		REQUIRE(dialog);
+		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(mode);
+		dialog->accept();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	};
+	setUsual(1);
+	CHECK(choice->currentText() == "Play over the program");
+	setUsual(0);
+	CHECK(choice->currentText() == "Mute the program");
 	CHECK(backend.nextAudioChoices == 0);
+	backend.settingsChanges = 0;
 
 	QTest::keyClick(choice, Qt::Key_Down);
 	CHECK(choice->currentText() == "Play over the program");
@@ -4809,7 +5398,10 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 	TapeloopDock dock(backend, localeText());
 	dock.show();
 	const int width = dock.minimumSizeHint().width();
-	backend.noAudioReceived = true;
+	const bool received = GENERATE(false, true);
+	CAPTURE(received);
+	backend.noAudioReceived = !received;
+	backend.audio.notKept = received;
 	const auto shown = [&](const std::string &name) {
 		backend.current.replayAudio.name = name;
 		dock.refresh();
@@ -4822,8 +5414,8 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 		// Without the places a long name can wrap at.
 		return text->text().remove(QChar(0x200B));
 	};
-	const auto saying = [](const QString &name) {
-		return localeText()("Dock.Air.NoAudioReceived").arg(name);
+	const auto saying = [&](const QString &name) {
+		return localeText()(received ? "Dock.Air.AudioNotKept" : "Dock.Air.NoAudioReceived").arg(name);
 	};
 	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
 
@@ -4833,6 +5425,140 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 	const std::string longest(tapeloop::ui::kLongestName, 'W');
 	CHECK(shown(longest) == saying(QString::fromStdString(longest)));
 	CHECK(shown(longest + "W") == saying(QString::fromStdString(longest) + QChar(0x2026)));
+}
+
+TEST_CASE("the dock shows how much replay audio the buffers hold")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio.buffered = 58'340ms;
+	backend.audio.bytes = 1'160'000;
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 520);
+	dock.show();
+	const auto *line = child<QLabel>(dock, "replayAudio");
+	CHECK_FALSE(line->isVisible());
+	const int width = dock.minimumSizeHint().width();
+
+	backend.isRunning = true;
+	dock.refresh();
+	CHECK(line->isVisible());
+	CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB");
+	CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+	CHECK(dock.minimumSizeHint().width() == width);
+
+	SECTION("below the sources and the note of one of them")
+	{
+		const QLayout *layout = dock.layout();
+		CHECK(layout->indexOf(line) == layout->indexOf(child<QLabel>(dock, "sourceNote")) + 1);
+	}
+	SECTION("with each refresh")
+	{
+		backend.audio.buffered = 0s;
+		backend.audio.bytes = 0;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 0.0 s, 0.0 MB");
+	}
+	SECTION("and that some of it was lost, while it holds that time")
+	{
+		backend.audio.gaps = true;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB, with gaps");
+		// On more lines, a narrow dock shows all of it.
+		CHECK(line->heightForWidth(120) > line->heightForWidth(1000));
+		CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+		CHECK(dock.minimumSizeHint().width() == width);
+		backend.audio.gaps = false;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB");
+	}
+	SECTION("until they stop")
+	{
+		backend.isRunning = false;
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+	SECTION("not when no source is chosen")
+	{
+		backend.current.replayAudio = {};
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+}
+
+TEST_CASE("without a replay audio source the dock has the size it had")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 2);
+	backend.isRunning = true;
+	backend.audio = {.buffered = 30s, .bytes = 600'000, .gaps = true, .notKept = true};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *line = child<QLabel>(dock, "replayAudio");
+	CHECK_FALSE(line->isVisible());
+	CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+	const QSize size = dock.minimumSizeHint();
+	dock.layout()->removeWidget(line);
+	CHECK(dock.minimumSizeHint() == size);
+}
+
+TEST_CASE("the dock says that the replay audio cannot be kept")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.isRunning = true;
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio = {.buffered = 58'340ms, .bytes = 1'160'000, .gaps = true};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *note = child<QWidget>(dock, "noReplayAudio");
+	const auto *text = child<QLabel>(dock, "noReplayAudioText");
+	CHECK_FALSE(note->isVisible());
+
+	backend.audio.notKept = true;
+	dock.refresh();
+	CHECK(note->isVisible());
+	const QString said = "The audio from Mic/Aux, the replay audio source, cannot be kept, so replays are left "
+			     "without it. Their video is not affected.";
+	CHECK(text->text() == said);
+	CHECK(child<QLabel>(dock, "noReplayAudioIcon")->isVisible());
+	CHECK(child<QLabel>(dock, "replayAudio")->text() == "Replay audio: 58.3 s, 1.2 MB, with gaps");
+
+	SECTION("not when none is received either")
+	{
+		backend.noAudioReceived = true;
+		dock.refresh();
+		CHECK(text->text().startsWith("No audio received from Mic/Aux, "));
+		backend.noAudioReceived = false;
+		dock.refresh();
+		CHECK(text->text() == said);
+	}
+	SECTION("until some is kept")
+	{
+		backend.audio.notKept = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK(text->text().isEmpty());
+	}
+	SECTION("not when no source is chosen")
+	{
+		backend.current.replayAudio = {};
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
 }
 
 TEST_CASE("the dock says which intro or outro could not be played")

@@ -7,6 +7,7 @@
 #include "obs/AirEvents.hpp"
 
 #ifdef TAPELOOP_FFMPEG
+#include "decode/AacEncoder.hpp"
 #include "decode/Mp4Writer.hpp"
 #endif
 
@@ -23,12 +24,23 @@
 namespace tapeloop::obs {
 namespace {
 
-// MP4 needs the plugin's FFmpeg, which macOS does not have yet.
+// MP4 and AAC need the plugin's FFmpeg, which macOS does not have yet.
 ReplayExporter::WriterFactory mp4Writers()
 {
 #ifdef TAPELOOP_FFMPEG
 	return [] {
 		return std::make_unique<decode::Mp4Writer>();
+	};
+#else
+	return {};
+#endif
+}
+
+AudioCapture::EncoderFactory aacEncoders()
+{
+#ifdef TAPELOOP_FFMPEG
+	return [] {
+		return std::make_unique<decode::AacEncoder>();
 	};
 #else
 	return {};
@@ -69,7 +81,8 @@ void runTask(void *param) noexcept
 } // namespace
 
 FrontendBridge::FrontendBridge()
-	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers())),
+	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers(), ViewConditions{},
+						    aacEncoders())),
 	  muter_(kAirChannel, [this] { requestSave(); }),
 	  sequence_(std::make_unique<SequencePlayer>(manager_->library(), manager_->store())),
 	  // A hotkey pressed now runs on a later pass of the UI thread, once all of this is

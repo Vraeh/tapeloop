@@ -103,6 +103,17 @@ libFuzzer writes new inputs into the first directory it is given, so keep the co
 corpus second. To reproduce a crash from the `fuzz-crashes` artifact of a CI run, pass
 the file instead of the directories.
 
+CI also writes replays with the checkout and reads them back with the core of an older
+commit, because the builds that people have must play the replays of newer ones for as
+long as the major version of the format stays the same. The programs are in
+`tests/compat`. To run it locally, with Ninja and the commit that the `old-reader` job
+of `.github/workflows/run-tests.yaml` checks out:
+
+```
+git worktree add ../tapeloop-older <commit>
+.github/scripts/check-old-reader ../tapeloop-older
+```
+
 The libobs glue is tested in `tests/obs` against a real libobs running headless: the
 OBS sources pinned in `buildspec.json`, built without the frontend or the plugin set,
 plus OBS's obs-x264 plugin, rendering with Mesa's software OpenGL under Xvfb. Building

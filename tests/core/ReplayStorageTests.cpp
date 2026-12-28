@@ -6,10 +6,12 @@
 
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
+#include "core/ReplayNames.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/SourceBuffer.hpp"
 
 #include "AllocationCounter.hpp"
+#include "AudioRecording.hpp"
 #include "StoredReplays.hpp"
 #include "SyntheticEncoder.hpp"
 #include "TempDirectory.hpp"
@@ -35,6 +37,7 @@
 #ifndef _WIN32
 #include <csignal>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -130,6 +133,19 @@ bool nextReport(int reports)
 	return got == 1;
 }
 
+// Kills this process at the first write that would take a file past this size, with the
+// bytes up to it written.
+void dieAtFileSize(uint64_t size)
+{
+	const rlimit limit{static_cast<rlim_t>(size), static_cast<rlim_t>(size)};
+	const auto die = [](int) {
+		::kill(::getpid(), SIGKILL);
+	};
+	if (std::signal(SIGXFSZ, die) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+		::_exit(4);
+	}
+}
+
 // The last two GOPs of the replay's first source are in different segments.
 bool endsAcrossSegments(const fs::path &manifest)
 {
@@ -140,6 +156,91 @@ bool endsAcrossSegments(const fs::path &manifest)
 	const auto &gops = index->sources.front().gops;
 	return gops[gops.size() - 2].segment != gops.back().segment;
 }
+
+// What each capture takes: three sources over a window of ten GOPs that moves two at a time,
+// with the audio there was by then. The encoder still held the end of the last GOP's.
+std::vector<std::vector<CaptureSource>> sourcesWithAudio(const Gops &gops)
+{
+	tapeloop::test::Recording audio(gops.front()->startTime());
+	std::vector<std::vector<CaptureSource>> captures;
+	for (size_t first = 0; first + 10 <= gops.size(); first += 2) {
+		const Gops window = slice(gops, first, first + 10);
+		audio.recordUntil(window.back()->endTime());
+		std::vector<CaptureSource> &sources = captures.emplace_back();
+		for (size_t source = 0; source < 3; ++source) {
+			sources.push_back(
+				audio.addedTo(tapeloop::test::sourceOf("source-" + std::to_string(source), window)));
+		}
+	}
+	return captures;
+}
+
+tapeloop::AudioSlice soundOf(const Clip &clip)
+{
+	return tapeloop::sliceAudio(clip.audio(), clip.startTime(), clip.endTime());
+}
+
+// Every GOP reads back whole, and so does all the sound its capture had.
+bool readsBackWithSound(const fs::path &manifest, const std::vector<CaptureSource> &sources)
+{
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	if (!index || index->sources.size() != sources.size()) {
+		return false;
+	}
+	for (size_t i = 0; i < sources.size(); ++i) {
+		const Clip &clip = sources[i].clip;
+		tapeloop::StoredGops stored(manifest, index->sources[i], {});
+		const tapeloop::AudioRead read = stored.readAudio(clip.startTime(), clip.endTime());
+		if (read.unavailable || read.damaged || !tapeloop::test::sameAudio(read.slice, soundOf(clip))) {
+			return false;
+		}
+	}
+	return readsBackWhole(manifest);
+}
+
+// The first source's last GOP in one replay is in another place in the next, which has two
+// more after it.
+bool storesLastGopAgain(const fs::path &manifest, const fs::path &next)
+{
+	const std::optional<ReplayIndex> before = tapeloop::readReplayIndex(manifest);
+	const std::optional<ReplayIndex> after = tapeloop::readReplayIndex(next);
+	if (!before || !after) {
+		return false;
+	}
+	const tapeloop::StoredGop &old = before->sources.at(0).gops.at(9);
+	const tapeloop::StoredGop &again = after->sources.at(0).gops.at(7);
+	return old.segment != again.segment || old.offset != again.offset;
+}
+
+// Sizes at which the first segment of the first source ends right before the audio of a GOP,
+// and inside it, for each GOP the second and the third capture store there. A writer puts
+// the same captures in the same places every time.
+std::vector<uint64_t> sizesAtAudio(const std::vector<std::vector<CaptureSource>> &captures,
+				   const ReplayWriterConfig &config, std::mt19937 &random)
+{
+	TempDirectory dir;
+	ReplayWriter writer(config);
+	const auto write = [&](size_t i) {
+		return writer.write(captureOf(dir.path(), captures[i], "replay " + std::to_string(i)));
+	};
+	const tapeloop::WrittenReplay first = write(0);
+	const StoredSource &source = first.index.sources.front();
+	const uint32_t segment = source.gops.front().segment;
+	const fs::path path = tapeloop::segmentPath(first.manifest, source, segment);
+	std::vector<uint64_t> sizes;
+	for (size_t i = 1; i <= 2; ++i) {
+		const uint64_t before = fs::file_size(path);
+		const tapeloop::WrittenReplay written = write(i);
+		for (const tapeloop::StoredGop &gop : written.index.sources.front().gops) {
+			if (gop.segment == segment && gop.offset >= before) {
+				const uint64_t audio = tapeloop::audioOffsetOf(gop);
+				sizes.push_back(audio);
+				sizes.push_back(audio + 1 + random() % (gop.audioSize - 1));
+			}
+		}
+	}
+	return sizes;
+}
 #endif
 
 } // namespace
@@ -147,47 +248,68 @@ bool endsAcrossSegments(const fs::path &manifest)
 #ifndef _WIN32
 TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 {
-	// Captures of three sources over a window of ten GOPs that moves two GOPs at a time,
-	// so each appends some GOPs and finds the others on disk. The parent kills the child
-	// at a random moment and reads back every replay the child had reported.
+	// Each capture appends some GOPs with their audio and finds the others on disk, except
+	// the last of the capture before, stored again now that it has all of its audio. The
+	// parent kills the child at a random moment and reads back every replay the child had
+	// reported.
 	//
 	// The parent waits for the child to report some captures and then for a share of the
 	// time a capture took, so that the moment of the kill follows the speed of the machine.
 	// The seed fixes both numbers of each round. It does not fix the instruction the kill
 	// lands on, which still depends on timing.
+	//
+	// Few of those kills land in the audio, so the child ends the last rounds itself, once a
+	// segment has reached a size chosen for that.
 	if (tapeloop::test::kThreadSanitizer) {
 		SKIP("a crash of the writer is no data race, and the thread sanitizer can fail after a fork");
 	}
 	// Small GOPs, since under ASan reading replays back takes most of the test's time. A
-	// segment takes thirteen, an odd number, so that the third capture ends one segment and
-	// starts the next.
+	// segment takes fifteen with their audio. The first capture stores ten and the others
+	// three each, so the third ends one segment and starts the next.
 	const Gops gops = encode(200, 2500, 560);
-	constexpr size_t kCaptures = 95;
-	constexpr int kRounds = 40;
+	const std::vector<std::vector<CaptureSource>> captures = sourcesWithAudio(gops);
+	for (const std::vector<CaptureSource> &sources : captures) {
+		REQUIRE_FALSE(soundOf(sources.front().clip).packets.empty());
+	}
+	// The last one is for the writer that comes after the crash.
+	const size_t kCaptures = captures.size() - 1;
+	constexpr size_t kRandomRounds = 30;
 	const uint32_t seed = std::random_device{}();
 	CAPTURE(seed);
 	std::mt19937 random(seed);
 	ReplayWriterConfig config;
-	config.segmentBytes = size_t{272} << 10;
+	config.segmentBytes = size_t{552} << 10;
 	config.writeBytes = size_t{64} << 10;
+	const std::vector<uint64_t> chosenSizes = sizesAtAudio(captures, config, random);
+	REQUIRE(chosenSizes.size() == 2 * 5);
+	const size_t rounds = kRandomRounds + chosenSizes.size();
 	// The first capture creates the folder and writes all of its GOPs, so it takes longer.
 	std::chrono::steady_clock::duration firstTook{};
 	std::chrono::steady_clock::duration laterTook{};
-	int cutRounds = 0;
+	size_t cutRounds = 0;
+	size_t cutAtAudio = 0;
 	bool capturedAcrossSegments = false;
-	for (int round = 0; round < kRounds; ++round) {
+	bool storedAgain = false;
+	for (size_t round = 0; round < rounds; ++round) {
+		const uint64_t chosenSize = round < kRandomRounds ? 0 : chosenSizes[round - kRandomRounds];
 		// One round in ten is aimed at its first capture, and one round goes deeper than
 		// the others, past more changes of segment.
 		size_t waitFor = 1 + random() % 4;
-		if (round % 10 == 9) {
+		auto permille = static_cast<int>(random() % 1000);
+		if (chosenSize != 0) {
+			waitFor = kCaptures;
+			permille = 0;
+		} else if (round % 10 == 9) {
 			waitFor = 0;
-		} else if (round == kRounds / 2) {
+		} else if (round == kRandomRounds / 2) {
 			waitFor = 16 + random() % 8;
 		}
-		const auto permille = static_cast<int>(random() % 1000);
-		CAPTURE(round, waitFor, permille);
+		CAPTURE(round, waitFor, permille, chosenSize);
 		TempDirectory dir;
 		const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
+		const auto replayPath = [&folder](size_t i) {
+			return folder / ("replay " + std::to_string(i) + ".tplp");
+		};
 		int finished[2] = {-1, -1};
 		REQUIRE(::pipe(finished) == 0);
 		auto last = std::chrono::steady_clock::now();
@@ -195,11 +317,13 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 		REQUIRE(child >= 0);
 		if (child == 0) {
 			::close(finished[0]);
+			if (chosenSize != 0) {
+				dieAtFileSize(chosenSize);
+			}
 			try {
 				ReplayWriter writer(config);
 				for (size_t i = 0; i < kCaptures; ++i) {
-					writer.write(captureOfSources(folder, slice(gops, 2 * i, 2 * i + 10), 3,
-								      "replay " + std::to_string(i)));
+					writer.write(captureOf(folder, captures[i], "replay " + std::to_string(i)));
 					const auto done = static_cast<unsigned char>(i);
 					if (::write(finished[1], &done, 1) != 1) {
 						::_exit(3);
@@ -233,23 +357,29 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			++reported;
 		}
 		::close(finished[0]);
-		if (killed && reported > 0 && reported < kCaptures) {
+		if (chosenSize != 0) {
+			const fs::path segment = folder / "data" / tapeloop::segmentFileName("source-0", 1);
+			if (killed && fs::file_size(segment) == chosenSize) {
+				++cutAtAudio;
+			}
+		} else if (killed && reported > 0 && reported < kCaptures) {
 			++cutRounds;
 		}
 
 		for (size_t i = 0; i < reported; ++i) {
 			CAPTURE(i);
-			const fs::path manifest = folder / ("replay " + std::to_string(i) + ".tplp");
-			CHECK(readsBackWhole(manifest));
-			// Every capture but the first appends two GOPs to each source.
+			const fs::path manifest = replayPath(i);
+			CHECK(readsBackWithSound(manifest, captures[i]));
+			// Every capture but the first appends three GOPs to each source.
 			capturedAcrossSegments = capturedAcrossSegments || (i > 0 && endsAcrossSegments(manifest));
+			storedAgain = storedAgain || (i > 0 && storesLastGopAgain(replayPath(i - 1), manifest));
 		}
 		// What the crash left is a half written manifest at most, and every manifest there
 		// is whole, the one the child had not reported yet included. The scan only looks
 		// for the segments, so that one is read back too.
-		const fs::path unreported = folder / ("replay " + std::to_string(reported) + ".tplp");
+		const fs::path unreported = replayPath(reported);
 		if (fs::exists(unreported)) {
-			CHECK(readsBackWhole(unreported));
+			CHECK(readsBackWithSound(unreported, captures[reported]));
 		}
 		const tapeloop::ReplayScan scan = tapeloop::scanReplays(dir.path());
 		CHECK(scan.removed.size() <= 1);
@@ -261,16 +391,17 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 		}
 		// OBS starting again writes on next to what the crash left.
 		ReplayWriter after(config);
-		const tapeloop::WrittenReplay next =
-			after.write(captureOfSources(folder, slice(gops, 190, 200), 3, "after"));
-		CHECK(readsBackWhole(next.manifest));
+		const tapeloop::WrittenReplay next = after.write(captureOf(folder, captures.back(), "after"));
+		CHECK(readsBackWithSound(next.manifest, captures.back()));
 		for (size_t i = 0; i < reported; ++i) {
-			CHECK(readsBackWhole(folder / ("replay " + std::to_string(i) + ".tplp")));
+			CHECK(readsBackWithSound(replayPath(i), captures[i]));
 		}
 	}
 	// A round that ends with nothing reported, or with everything, says little about a crash.
-	CHECK(cutRounds > kRounds / 2);
+	CHECK(cutRounds > kRandomRounds / 2);
+	CHECK(cutAtAudio == chosenSizes.size());
 	CHECK(capturedAcrossSegments);
+	CHECK(storedAgain);
 }
 #endif
 

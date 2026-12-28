@@ -333,15 +333,22 @@ another.
 ## Replay audio
 
 Replays have no sound yet. You can already choose the source it will come from. This
-version listens to it from then on, to know when its audio plays in the program, and
-checks that some comes while the buffers run. It keeps none of it, and nothing you hear
-changes.
+version listens to it from then on, to know when its audio plays in the program. While the
+buffers run, it keeps that audio compressed in memory, beside the video of the same time,
+and checks that some comes. It saves none of it, and nothing you hear changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
 have audio, by name. It starts at "None", and until you pick a source the dock says "No
 replay audio source is chosen in the on-air settings." You can change it at any time:
 the buffers keep running and keep what they hold.
+
+While the buffers run, a line below the list of sources says how much of that audio they
+hold, as "Replay audio: %1 s, %2 MB". The seconds go from the oldest audio to the newest,
+so a pause of the source in between counts too. The line ends in "with gaps" while some of
+the audio of that time was lost. If audio comes but none can be kept for 5 seconds, the dock
+says so too. The video is not affected, and the log says what happened once the buffers
+stop.
 
 If nothing comes from the source for 5 seconds while the buffers run, the dock says "No
 audio received from" and its name, until audio comes. That can be normal: a media source
@@ -351,8 +358,18 @@ it. See "On air" in [troubleshooting](troubleshooting.md#on-air).
 If the source you chose is no longer in OBS, Tapeloop takes the one with audio that has
 the same name, as when you disable an audio device and enable it again. If there is none,
 it keeps the choice, the list shows it as "(not found)" and the dock says that no audio is
-received from it while the buffers run. On macOS the list is disabled and the dock shows
-neither message.
+received from it while the buffers run.
+
+How replays will be heard is set below the list. None of it restarts the buffers:
+
+| Setting | What it does |
+|---|---|
+| Replay volume | How much louder or quieter a replay is than its source in OBS's mixer, 0 dB by default. It goes up to 12 dB, and -96 dB is silence. A change applies from the next replay put on air. |
+| Sound in slow motion | Off by default, so a replay is silent in slow motion. With it on, slow motion sounds lower in pitch, and is still silent below 25% speed. Reverse and speeds above 1x are always silent. A change applies from the next replay put on air. |
+| Audio tracks | Shown only with "Advanced settings" on in the dock. The audio tracks of OBS a replay is heard on, all six by default. With none chosen, replays will not be heard. A change applies at once, on air too. |
+
+On macOS all of these settings are disabled, and the dock shows nothing about the replay
+audio.
 
 ## Export
 
@@ -384,6 +401,8 @@ replays are listed when the buffers next start.
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 | Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
 
+It also shows the audio tracks of a replay in "On-air settings...": see "Replay audio".
+
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The
 selected sources need about %1 MiB for their buffer lengths, more than the %2 MiB the
@@ -396,8 +415,12 @@ moment of its video at first and, as the video leaves the buffers and has to be 
 from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. The
 buffers share the rest, so the dock can show less than you set, and says that the
 current replay takes part of it. The buffers always keep at least half of the memory you
-set. A replay that needs more than the other half still plays, and then the total goes
-over it.
+set, together with the replay audio. A replay that needs more than the other half still
+plays, and then the total goes over it.
+
+Once you choose a source in "Replay audio from", its audio takes part of that memory too:
+about 2 MB for each minute of the longest buffer length in stereo, and up to 6 MB in 7.1.
+The memory the dock says the sources need includes it.
 
 The total can also go over the memory you set while replays wait for a slow disk. The
 older ones take at most a quarter of that memory on top. The one being written, the

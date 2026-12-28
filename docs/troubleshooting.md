@@ -275,7 +275,7 @@ A source that restarts when it becomes active:
   range` appears when you capture. The last number counts sources with no footage
   in the range.
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
-- `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
+- `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs written, %zu on
   disk already` confirms the replay is on disk.
 - `[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s`, right
   after the line above, on macOS and Linux only: the replay is saved and plays as any
@@ -434,6 +434,17 @@ Dock messages:
   in the audio mixer. If it does and the message stays, look in the log for the `Could not
   start capturing the audio` line below. The message goes when audio comes, and when the
   buffers stop. Replays have no sound yet, so nothing else is affected.
+- "The audio from %1, the replay audio source, cannot be kept, so replays are left without
+  it. Their video is not affected." Audio comes, but for 5 seconds none of it could be
+  compressed or stored. A pause of the source between two losses counts in the 5 seconds,
+  so after one the message can show at once. Tapeloop keeps trying, and the message goes as
+  soon as some is kept, or when the buffers stop. The log has the reason just after they
+  stop, in the line `could not be kept` or the one about gaps, both below. During a match
+  there is no need to stop them for it.
+- "Replay audio: %1 s, %2 MB, with gaps" Some of the audio of the time the buffers hold was
+  lost. "with gaps" goes when that part is too old for them. The same log lines say how
+  much was lost: `could not be kept` in seconds, and the one about gaps in packets, most of
+  them of 10 to 20 ms. If it stays or comes back, send the log.
 - "Another source is on the replay's channel, so the replay did not go on air."
   Log: `Another source is on the replay's channel, so replay %llu cannot go on air`.
   Something else uses the output channel the replay needs. See "Putting a replay on
@@ -487,9 +498,18 @@ Log lines:
   that audio, and Tapeloop tries again every second without logging it again until they
   stop. If the message about no audio stays in the dock, send the log.
 - `[tapeloop] The replay audio has gaps: %llu packets of it were dropped`: the computer
-  was too busy to take all the audio in time. The line comes when the buffers stop, or the
-  capture ends before. Replays have no sound yet, so nothing is missing from them. If it
-  comes back, send the log.
+  was too busy to take all the audio in time. The line comes just after the buffers stop,
+  or when the capture ends. Replays have no sound yet, so you hear nothing missing from
+  them. If it comes back, send the log.
+- `[tapeloop] %.1f s of the replay audio could not be kept: the encoder failed %llu times
+  (%s), and %llu parts could not be stored`: the audio came, but some of it could not be
+  compressed or stored, and is left out. The video of the replays is not affected. If parts
+  could not be stored, or it says "out of memory", the computer was short of memory: close
+  other programs or set less memory for buffers. Otherwise, send the log. The line comes
+  just after the buffers stop, or when the capture ends.
+- `[tapeloop] %.1f s of the replay audio could not be kept: the source sends it with too
+  many gaps`: the audio of the source stops and starts more than ten times a second, and
+  Tapeloop leaves some of it out. Look at the device or the program the audio comes from.
 - `[tapeloop] OBS has no transition named %s, so the replay fades`: the transition
   you chose in the on-air settings is gone from OBS. The settings list it as "%1 (not
   found)".

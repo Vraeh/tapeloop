@@ -10,6 +10,7 @@
 #include "obs/ProgramMuter.hpp"
 #include "obs/ReplaySource.hpp"
 
+#include <media-io/audio-io.h>
 #include <util/base.h>
 #include <util/platform.h>
 
@@ -22,6 +23,9 @@
 #include <utility>
 
 namespace tapeloop::obs {
+
+static_assert(kAllReplayTracks == (1U << MAX_AUDIO_MIXES) - 1);
+
 namespace {
 
 // How much longer than OBS buffers its audio the end of a replay's sound may take, before the

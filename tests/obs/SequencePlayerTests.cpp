@@ -1055,15 +1055,7 @@ void pickEdited(AirSetup &setup, const std::vector<std::string> &keys,
 
 // A store whose jobs a capture before the test's holds up, as a disk that falls behind.
 struct HeldStore {
-	explicit HeldStore(const TempDirectory &folder)
-	{
-		{
-			Gops gops = makeGops(2, 5000);
-			gops.back() = stall.hold(gops.back());
-			store.write(captureOf(folder.path(), {sourceOf("b", gops)}, "held"));
-		}
-		stall.waitReached();
-	}
+	explicit HeldStore(const TempDirectory &folder) { stall.stop(store, folder.path()); }
 
 	tapeloop::ReplayStore store;
 	tapeloop::test::StoreStall stall;
@@ -3014,6 +3006,40 @@ TEST_CASE_METHOD(ObsFixture, "the size set for the decoded cache reaches the cli
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "the tracks set for the replays reach the sequence's source", "[obs][sequence][audio]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	EventHost host;
+	CaptureManager manager(host);
+	ReplayLibrary library;
+	SequencePlayer sequence(library, manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const auto tracks = [&] {
+		return obs_source_get_audio_mixers(sequence.source()) & tapeloop::kAllReplayTracks;
+	};
+	CHECK(tracks() == 0b111111);
+
+	tapeloop::BufferSettings settings = backend.settings();
+	settings.replayTracks = 0b100010;
+	backend.setSettings(settings);
+	CHECK(tracks() == 0b100010);
+	const OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	settings.replayTracks = 0;
+	backend.setSettings(settings);
+	CHECK(tracks() == 0);
+
+	// The next collection starts from every track until it loads its own.
+	ProgramMuter muter(kAirChannel, [] {});
+	handleAirEvent(AirEvent::CollectionChanging, sequence, manager, muter);
+	handleAirEvent(AirEvent::CollectionCleanup, sequence, manager, muter);
+	CHECK(tracks() == 0b111111);
+	handleAirEvent(AirEvent::CollectionChanged, sequence, manager, muter);
+	tapeloop::obs::loadCollection(collection, sequence, manager, muter);
+	CHECK(tracks() == 0b100010);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay put on air while written plays its next sources from its files",
 		 "[obs][sequence]")
 {
@@ -3143,7 +3169,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay on air plays on from the captures waiting
 	gops.clear();
 	REQUIRE(sequence->replayPlaying() == id);
 	const std::vector<uint64_t> keep{onAir};
-	CHECK(held.store.dropWaiting(0, {}, keep) == 1);
+	CHECK(held.store.dropWaiting(0, {}, nullptr, keep) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	CHECK(dropped[0].ticket == other);
@@ -3180,7 +3206,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped plays from the bu
 	const uint64_t id = library.addCaptured(capture, "Broadcast");
 	const uint64_t ticket = held.store.write(std::move(capture), library.find(id)->files);
 	held.store.write(captureOf(folder.path(), {sourceOf("c", makeGops(2, 9000))}, "newer"));
-	REQUIRE(held.store.dropWaiting(0, {}) == 1);
+	REQUIRE(held.store.dropWaiting(0, {}, nullptr) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	CHECK(dropped[0].ticket == ticket);
@@ -3323,7 +3349,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay whose write was dropped cannot be read on
 	const uint64_t id = library.addCaptured(capture, "Broadcast");
 	held.store.write(std::move(capture), library.find(id)->files);
 	held.store.write(captureOf(folder.path(), {sourceOf("c", makeGops(2, 9000))}, "newer"));
-	REQUIRE(held.store.dropWaiting(0, {}) == 1);
+	REQUIRE(held.store.dropWaiting(0, {}, nullptr) == 1);
 	const std::vector<tapeloop::StoreResult> dropped = held.store.poll();
 	REQUIRE(dropped.size() == 1);
 	REQUIRE(library.notSaved(id, dropped[0].error));

@@ -4,6 +4,7 @@
 #include "ui/AirSettingsDialog.hpp"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -21,7 +22,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstddef>
 
 namespace tapeloop::ui {
 namespace {
@@ -37,6 +40,9 @@ constexpr auto kImagePatterns = "*.bmp *.tga *.png *.jpeg *.jpg *.gif *.psd *.we
 constexpr int kDurationStep = 50;
 // Shows the names OBS gives its audio sources, marked as not found, to the end.
 constexpr int kAudioSourceWidth = 40;
+// Shows the names of OBS's own transitions, marked as not found, to the end. The box of the file, above
+// it, gets its width from it too.
+constexpr int kTransitionWidth = 22;
 
 // Opens as wide as its entries, up to the screen. Qt does that by itself only in some styles,
 // and not in the ones of Windows.
@@ -93,6 +99,23 @@ QString toolTipOf(const QString &shown)
 			       : "<p style=\"white-space: pre-wrap\">" + breakLongWords(shown).toHtmlEscaped() + "</p>";
 }
 
+// For a list of names of any length, once it is filled: one long name must not widen the dialog
+// past the screen.
+void keepWidth(QComboBox &list, int characters)
+{
+	list.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	list.setMinimumContentsLength(characters);
+	// The closed list cuts a longer name, and with it the mark of a missing one.
+	const auto follow = [&list] {
+		const QString shown = list.currentText();
+		list.setToolTip(toolTipOf(shown));
+		// Or a screen reader gets the tooltip, with its markup.
+		list.setAccessibleDescription(shown);
+	};
+	follow();
+	QObject::connect(&list, &QComboBox::currentIndexChanged, &list, follow);
+}
+
 } // namespace
 
 AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,
@@ -106,10 +129,13 @@ AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vect
 	setWindowTitle(text("AirSettings.Title"));
 
 	auto *layout = new QVBoxLayout(this);
-	layout->addWidget(addPart(intro_, QStringLiteral("intro"), text("AirSettings.OnAir"), text("AirSettings.Intro"),
-				  current.intro, current.into, transitions, text));
-	layout->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
-				  text("AirSettings.Outro"), current.outro, current.back, transitions, text));
+	// Side by side, or with OBS's theme the dialog is higher than a small screen.
+	auto *parts = new QHBoxLayout;
+	layout->addLayout(parts);
+	parts->addWidget(addPart(intro_, QStringLiteral("intro"), text("AirSettings.OnAir"), text("AirSettings.Intro"),
+				 current.intro, current.into, transitions, text));
+	parts->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
+				 text("AirSettings.Outro"), current.outro, current.back, transitions, text));
 	layout->addWidget(addReplayAudio(audio, text));
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -146,9 +172,10 @@ QGroupBox *AirSettingsDialog::addPart(Part &part, const QString &name, const QSt
 	part.savedImageTime = media.imageTime;
 	part.shownImageTime = std::chrono::milliseconds(std::lround(part.imageTime->value() * 1000));
 
-	part.transition = new QComboBox(box);
+	part.transition = new WideList(box);
 	part.transition->setObjectName(name + "Transition");
 	addTransitions(*part.transition, transition.name, transitions, text);
+	keepWidth(*part.transition, kTransitionWidth);
 
 	part.duration = new QSpinBox(box);
 	part.duration->setObjectName(name + "Duration");
@@ -198,9 +225,6 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	auto *box = new QGroupBox(text("AirSettings.ReplayAudio"), this);
 	audioSource_ = new WideList(box);
 	audioSource_->setObjectName("replayAudioSource");
-	// Any input can be here, so one long name must not widen the dialog past the screen.
-	audioSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	audioSource_->setMinimumContentsLength(kAudioSourceWidth);
 	audioSource_->addItem(text("AirSettings.None"), QString());
 	for (const AudioSourceChoice &source : audio.sources) {
 		const QString name = cutName(shownSourceName(source.name, text));
@@ -212,38 +236,111 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	audioSources_ = audio.sources;
 	currentAudio_ = audio.current;
 	currentAudioIndex_ = audioSource_->currentIndex();
-	// The closed list cuts a longer name, and with it the mark of a missing source.
-	const auto followSource = [this] {
-		const QString shown = audioSource_->currentText();
-		audioSource_->setToolTip(toolTipOf(shown));
-		// Or a screen reader gets the tooltip, with its markup.
-		audioSource_->setAccessibleDescription(shown);
-	};
-	followSource();
-	connect(audioSource_, &QComboBox::currentIndexChanged, this, followSource);
+	keepWidth(*audioSource_, kAudioSourceWidth);
 
 	audioMode_ = new QComboBox(box);
 	audioMode_->setObjectName("replayAudioMode");
 	audioMode_->addItem(text("AirSettings.MuteProgram"), static_cast<int>(AirAudioMode::MuteProgram));
 	audioMode_->addItem(text("AirSettings.PlayOver"), static_cast<int>(AirAudioMode::PlayOver));
-	audioMode_->setCurrentIndex(audioMode_->findData(static_cast<int>(audio.mode)));
+	audioMode_->setCurrentIndex(audioMode_->findData(static_cast<int>(audio.sound.mode)));
 	audioMode_->setEnabled(audio.supported);
+	// Two lines by its text. Qt opens a window no higher than two thirds of the screen, and
+	// then cuts a label that wraps.
 	auto *note = new QLabel(text("AirSettings.PlayOverNote"), box);
 	note->setObjectName("replayAudioModeNote");
 	note->setTextFormat(Qt::PlainText);
-	note->setWordWrap(true);
-	audioMode_->setAccessibleDescription(note->text());
+	note->setEnabled(audio.supported);
+	audioMode_->setAccessibleDescription(note->text().replace('\n', ' '));
+	// Beside the list, or with OBS's theme the dialog is higher than a small screen.
+	auto *mode = new QHBoxLayout;
+	mode->addWidget(audioMode_);
+	mode->addWidget(note, 1);
+	auto *modeLabel = new QLabel(text("AirSettings.WithAudio"), box);
+	modeLabel->setBuddy(audioMode_);
 
 	auto *form = new QFormLayout(box);
 	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);
-	form->addRow(text("AirSettings.WithAudio"), audioMode_);
-	form->addRow(QString(), note);
+	form->addRow(modeLabel, mode);
+	addSound(*form, audio, text);
 	if (!audio.supported) {
 		auto *reason = new QLabel(text("AirSettings.NoReplayAudio"), box);
 		reason->setObjectName("replayAudioReason");
 		form->addRow(reason);
 	}
 	return box;
+}
+
+void AirSettingsDialog::addSound(QFormLayout &form, const ReplayAudioOptions &audio, const TextLookup &text)
+{
+	currentSound_ = audio.sound;
+
+	volume_ = new QDoubleSpinBox(this);
+	volume_->setObjectName("replayVolume");
+	volume_->setDecimals(1);
+	volume_->setSingleStep(0.5);
+	volume_->setRange(kMinReplayVolumeDb, kMaxReplayVolumeDb);
+	volume_->setSuffix(text("AirSettings.DecibelsSuffix"));
+	volume_->setSpecialValueText(text("AirSettings.Silence"));
+	volume_->setToolTip(text("AirSettings.ReplayVolume.Tooltip"));
+	volume_->setValue(audio.sound.volumeDb);
+	volume_->setEnabled(audio.supported);
+	shownVolume_ = volume_->value();
+
+	slowMotion_ = new QCheckBox(text("AirSettings.SlowMotionAudio"), this);
+	slowMotion_->setObjectName("slowMotionAudio");
+	slowMotion_->setToolTip(text("AirSettings.SlowMotionAudio.Tooltip"));
+	slowMotion_->setChecked(audio.sound.slowMotion);
+	slowMotion_->setEnabled(audio.supported);
+	auto *pitch = new QLabel(text("AirSettings.SlowMotionAudio.Pitch"), this);
+	pitch->setObjectName("slowMotionPitch");
+	pitch->setEnabled(audio.supported);
+	// A screen reader does not come to the line by itself, and gets the tooltip only
+	// where there is no description.
+	slowMotion_->setAccessibleDescription(pitch->text() + ' ' + slowMotion_->toolTip());
+
+	form.addRow(text("AirSettings.ReplayVolume"), volume_);
+	auto *slowMotionRow = new QHBoxLayout;
+	slowMotionRow->addWidget(slowMotion_);
+	slowMotionRow->addWidget(pitch, 1);
+	form.addRow(slowMotionRow);
+	if (audio.showTracks) {
+		addTracks(form, audio.supported, text);
+	}
+
+	QString unheard = text("AirSettings.NoTracks");
+	if (!audio.showTracks) {
+		unheard += '\n' + text("AirSettings.NoTracks.Hidden");
+	}
+	auto *noTracks = new QLabel(unheard, this);
+	noTracks->setObjectName("noReplayTracks");
+	form.addRow(noTracks);
+	const auto followTracks = [this, noTracks, supported = audio.supported] {
+		noTracks->setVisible(supported && chosenSound().tracks == 0);
+	};
+	followTracks();
+	for (const QCheckBox *track : tracks_) {
+		connect(track, &QCheckBox::toggled, this, followTracks);
+	}
+}
+
+void AirSettingsDialog::addTracks(QFormLayout &form, bool enabled, const TextLookup &text)
+{
+	auto *row = new QHBoxLayout;
+	for (int i = 0; i < std::popcount(kAllReplayTracks); ++i) {
+		const QString number = QString::number(i + 1);
+		auto *track = new QCheckBox(number, this);
+		track->setObjectName("replayTrack" + number);
+		track->setAccessibleName(text("AirSettings.AudioTrack").arg(number));
+		track->setToolTip(text("AirSettings.AudioTracks.Tooltip"));
+		track->setChecked(((currentSound_.tracks >> i) & 1U) != 0);
+		track->setEnabled(enabled);
+		row->addWidget(track);
+		tracks_.push_back(track);
+	}
+	row->addStretch(1);
+	auto *label = new QLabel(text("AirSettings.AudioTracks"), this);
+	label->setBuddy(tracks_.front());
+	form.addRow(label, row);
 }
 
 void AirSettingsDialog::browse(const Part &part)
@@ -307,9 +404,19 @@ ReplayAudioSource AirSettingsDialog::chosenAudio() const
 	return {source.uuid, source.name};
 }
 
-AirAudioMode AirSettingsDialog::chosenAudioMode() const
+ReplaySound AirSettingsDialog::chosenSound() const
 {
-	return static_cast<AirAudioMode>(audioMode_->currentData().toInt());
+	ReplaySound sound = currentSound_;
+	if (volume_->value() != shownVolume_) {
+		sound.volumeDb = volume_->value();
+	}
+	sound.slowMotion = slowMotion_->isChecked();
+	for (size_t i = 0; i < tracks_.size(); ++i) {
+		const uint32_t track = 1U << i;
+		sound.tracks = tracks_[i]->isChecked() ? sound.tracks | track : sound.tracks & ~track;
+	}
+	sound.mode = static_cast<AirAudioMode>(audioMode_->currentData().toInt());
+	return sound;
 }
 
 } // namespace tapeloop::ui

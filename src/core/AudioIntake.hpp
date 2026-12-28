@@ -39,6 +39,22 @@ constexpr bool noAudioReceived(Nanoseconds now, Nanoseconds since, std::optional
 	return saturatingSub(now, std::max(since, lastArrival.value_or(since))) >= kNoAudioAfter;
 }
 
+// Called on the thread that drains the AudioIntake.
+class TimedAudioSink {
+public:
+	TimedAudioSink() = default;
+	virtual ~TimedAudioSink() = default;
+
+	TimedAudioSink(const TimedAudioSink &) = delete;
+	TimedAudioSink &operator=(const TimedAudioSink &) = delete;
+	TimedAudioSink(TimedAudioSink &&) = delete;
+	TimedAudioSink &operator=(TimedAudioSink &&) = delete;
+
+	// Packets that have lost their samples come too. The samples of the others can be copied
+	// from the ring, but only during the call.
+	virtual void take(const TimedAudio &audio, const RawAudioPacket &packet) noexcept = 0;
+};
+
 // Takes captured audio out of its ring and gives it its times. Each ring needs a clock of
 // its own, which tells sources and lost packets apart by the numbers that ring gives.
 class AudioIntake {
@@ -57,13 +73,13 @@ public:
 
 	// Takes all that was in the ring before the call, and no more than it can hold, so that it
 	// returns even if packets come faster than it takes them. From one thread at a time.
-	void drain() noexcept;
+	void drain(TimedAudioSink *sink = nullptr) noexcept;
 
 	// From any thread. While another one drains, the numbers are not all from the same moment.
 	AudioIntakeStats stats() const noexcept;
 
 private:
-	void take(const RawAudioPacket &packet) noexcept;
+	void take(const RawAudioPacket &packet, TimedAudioSink *sink) noexcept;
 
 	RawAudioRing ring_;
 	AudioClock clock_;

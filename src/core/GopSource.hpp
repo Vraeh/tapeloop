@@ -50,9 +50,8 @@ public:
 	// The times of the frames between the in and out points, sorted.
 	virtual std::vector<Nanoseconds> frameTimes() const = 0;
 	virtual GopRead read(size_t gop) noexcept = 0;
-	// The audio heard in [from, to), none by default. What a source gives for a span that goes
-	// past the end of the out frame, or starts before the first frame, is its own affair: it
-	// can have some audio from there too.
+	// The audio heard in [from, to), none by default. Outside the clip a source may give some
+	// or none, so the caller cuts the span to it.
 	virtual AudioRead readAudio(Nanoseconds, Nanoseconds) noexcept { return {}; }
 	// Whether a read of the GOP needs no file. A planner that leaves files alone after
 	// reads that failed asks before it holds one back; no is always a safe answer.

@@ -50,7 +50,7 @@ struct Replay {
 	// Per source of the index and per GOP, the buffer's own GOP until the buffer lets go of
 	// it. Empty for a replay found on disk.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live;
-	// Per source as live, the blocks of its audio, until it lets go of live.
+	// Per source, as live, and let go of with it.
 	std::vector<std::vector<LiveAudioBlock>> liveAudio;
 	// For a replay captured since OBS started, until it lets go of live: where its files
 	// are, set by the store as soon as they are written, for the sources playing it to

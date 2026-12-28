@@ -3,6 +3,7 @@
 
 #include "obs/ManagerDockBackend.hpp"
 
+#include "core/AudioRing.hpp"
 #include "core/BroadcastGroups.hpp"
 #include "core/FileIo.hpp"
 #include "obs/ObsEncoders.hpp"
@@ -181,6 +182,15 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 	return sources;
 }
 
+ui::DockReplayAudio ManagerDockBackend::replayAudio() const
+{
+	const AudioRingStats held = manager_.replayAudio().stats();
+	return {.buffered = held.newestTime - held.oldestTime,
+		.bytes = held.bytes,
+		.gaps = manager_.replayAudioHasGaps(),
+		.notKept = manager_.replayAudioNotKept()};
+}
+
 uint64_t ManagerDockBackend::captureReplay()
 {
 	const uint64_t id = manager_.captureReplay();
@@ -255,6 +265,7 @@ void ManagerDockBackend::setSettings(const BufferSettings &settings)
 	manager_.setSettings(settings);
 	if (sequence_) {
 		sequence_->setDecodedCache(manager_.settings().decodedCacheMiB);
+		sequence_->setAudioTracks(manager_.settings().replayTracks);
 		sequence_->setAir(manager_.settings().air);
 	}
 }

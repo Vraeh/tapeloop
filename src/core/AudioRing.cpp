@@ -147,6 +147,12 @@ std::vector<std::shared_ptr<const AudioBlock>> AudioRing::clip(Nanoseconds from,
 	return blocks;
 }
 
+bool AudioRing::holds(const AudioBlock &block) const
+{
+	std::lock_guard lock(mutex_);
+	return std::any_of(blocks_.begin(), blocks_.end(), [&block](const auto &held) { return held.get() == &block; });
+}
+
 AudioRingStats AudioRing::stats() const
 {
 	std::lock_guard lock(mutex_);
@@ -222,16 +228,25 @@ bool AudioRing::evictOldest(Nanoseconds from) noexcept
 	return true;
 }
 
-void AudioRing::clear()
+void AudioRing::clear() noexcept
 {
-	// Released after unlocking, so freeing the memory does not hold up the audio thread.
-	std::deque<std::shared_ptr<const AudioBlock>> released;
-	std::vector<uint8_t> releasedBytes;
-	std::lock_guard lock(mutex_);
-	released.swap(blocks_);
-	releasedBytes = builder_.release();
-	refusedPackets_ = 0;
-	runs_ = 0;
+	// The blocks go as in evict(), and whoever reads the ring meanwhile finds what evict()
+	// could have left. The counters go with the last of them.
+	bool cleared = false;
+	while (!cleared) {
+		std::shared_ptr<const AudioBlock> released;
+		std::vector<uint8_t> releasedBytes;
+		std::lock_guard lock(mutex_);
+		if (!blocks_.empty()) {
+			released = std::move(blocks_.front());
+			blocks_.pop_front();
+			continue;
+		}
+		releasedBytes = builder_.release();
+		refusedPackets_ = 0;
+		runs_ = 0;
+		cleared = true;
+	}
 }
 
 const AudioPacketRecord *AudioRing::packetAfterLocked(size_t block) const noexcept

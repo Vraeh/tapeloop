@@ -29,6 +29,7 @@ public:
 	std::vector<tapeloop::ui::AudioSourceChoice> audioChoices;
 	bool audioSupported = true;
 	bool noAudioReceived = false;
+	tapeloop::ui::DockReplayAudio audio;
 	bool isRunning = false;
 	bool manualEnabled = true;
 	int toggles = 0;
@@ -139,6 +140,7 @@ public:
 	std::vector<tapeloop::ui::AudioSourceChoice> audioSources() const override { return audioChoices; }
 	bool replayAudioSupported() const override { return audioSupported; }
 	bool noReplayAudioReceived() const override { return noAudioReceived; }
+	tapeloop::ui::DockReplayAudio replayAudio() const override { return audio; }
 
 	bool running() const override { return isRunning; }
 	bool manualControlEnabled() const override { return manualEnabled; }
