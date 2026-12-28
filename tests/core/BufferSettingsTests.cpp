@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -33,6 +34,8 @@ TEST_CASE("buffer settings start from the defaults")
 	CHECK(settings.resolution.mode == ResolutionMode::Canvas);
 	CHECK(settings.startWithOutputs);
 	CHECK_FALSE(settings.forceH264);
+	CHECK(settings.replayVolumeDb == 0.0);
+	CHECK_FALSE(settings.slowMotionAudio);
 	CHECK(settings.selectedSources().empty());
 }
 
@@ -87,6 +90,8 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.playerGeometry = "AdnQywADAAA=";
 	settings.bufferMemoryMiB = 2048;
 	settings.decodedCacheMiB = 1024;
+	settings.replayVolumeDb = -4.5;
+	settings.slowMotionAudio = true;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
 	settings.sources["c"] = {true, std::nullopt, std::nullopt, std::nullopt};
@@ -259,6 +264,62 @@ TEST_CASE("loaded settings are brought back into range")
 	CHECK(tapeloop::loadSettings(saved)->length == 300s);
 	saved.lengthSeconds = INT64_MIN;
 	CHECK(tapeloop::loadSettings(saved)->length == 10s);
+}
+
+TEST_CASE("a replay volume is brought back into range")
+{
+	constexpr double kInfinity = std::numeric_limits<double>::infinity();
+	const auto loaded = [](double db) {
+		SavedSettings saved;
+		saved.replayVolumeDb = db;
+		return tapeloop::loadSettings(saved)->replayVolumeDb;
+	};
+	CHECK(loaded(-96.0) == -96.0);
+	CHECK(loaded(-96.1) == -96.0);
+	CHECK(loaded(-kInfinity) == -96.0);
+	CHECK(loaded(12.0) == 12.0);
+	CHECK(loaded(12.1) == 12.0);
+	CHECK(loaded(kInfinity) == 12.0);
+	CHECK(loaded(std::numeric_limits<double>::quiet_NaN()) == 0.0);
+}
+
+TEST_CASE("a replay plays at the fader of its source times the replay volume")
+{
+	BufferSettings settings;
+	const auto gain = [&](double db, float fader) {
+		settings.replayVolumeDb = db;
+		return settings.replayLevel(fader).gain;
+	};
+	const auto isAbout = [](float value, double expected) {
+		return std::abs(static_cast<double>(value) - expected) < 1e-5;
+	};
+	CHECK(gain(0.0, 1.0f) == 1.0f);
+	CHECK(gain(0.0, 0.25f) == 0.25f);
+	CHECK(isAbout(gain(-6.0, 1.0f), 0.501187));
+	CHECK(isAbout(gain(6.0, 0.25f), 0.498816));
+	CHECK(isAbout(gain(-6.0, 0.501187f), 0.251189));
+	// The advanced audio properties of OBS raise a source above full scale.
+	CHECK(isAbout(gain(12.0, 2.0f), 7.962143));
+
+	// Silent at the bottom, as OBS's faders, and just above it only very low.
+	CHECK(gain(-96.0, 1.0f) == 0.0f);
+	CHECK(gain(-95.9, 1.0f) > 0.0f);
+
+	constexpr float kMost = std::numeric_limits<float>::max();
+	constexpr float kInfinity = std::numeric_limits<float>::infinity();
+	for (const float fader : {0.0f, -1.0f, -kInfinity, kInfinity, std::numeric_limits<float>::quiet_NaN()}) {
+		CAPTURE(fader);
+		CHECK(gain(0.0, fader) == 0.0f);
+		CHECK(gain(-96.0, fader) == 0.0f);
+	}
+	CHECK(gain(12.0, kMost) == 0.0f);
+	// A volume that was never loaded is bounded as well.
+	CHECK(gain(200.0, 1.0f) == gain(12.0, 1.0f));
+	CHECK(gain(std::numeric_limits<double>::quiet_NaN(), 1.0f) == 1.0f);
+
+	CHECK_FALSE(settings.replayLevel(1.0f).slowMotion);
+	settings.slowMotionAudio = true;
+	CHECK(settings.replayLevel(1.0f).slowMotion);
 }
 
 TEST_CASE("a replay goes on air with a fade and no intro or outro by default")

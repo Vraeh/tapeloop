@@ -7,6 +7,7 @@
 #include "ObsFixture.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
+#include "TestPattern.hpp"
 #include "UiTasks.hpp"
 
 #include "core/BufferSettings.hpp"
@@ -17,6 +18,7 @@
 #include "core/ReplayStore.hpp"
 #include "core/ReplayWriter.hpp"
 #include "obs/AirComposition.hpp"
+#include "obs/CaptureManager.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -52,6 +54,7 @@ using tapeloop::AirSettings;
 using tapeloop::AudioBlock;
 using tapeloop::AudioFormat;
 using tapeloop::AudioRead;
+using tapeloop::BufferSettings;
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::ClipGops;
@@ -65,6 +68,7 @@ using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
+using tapeloop::obs::CaptureManager;
 using tapeloop::obs::createReplaySource;
 using tapeloop::obs::kAirChannel;
 using tapeloop::obs::makeGpuPictures;
@@ -77,6 +81,7 @@ using tapeloop::test::captureOf;
 using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeClipAudio;
 using tapeloop::test::Gops;
+using tapeloop::test::kSilenceId;
 using tapeloop::test::LogCounter;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
@@ -531,6 +536,18 @@ struct AirSound : HeldBack {
 	ReplayLibrary library;
 	ReplayStore store;
 	std::optional<SequencePlayer> sequence{std::in_place, library, store};
+};
+
+// A frontend with nothing running, for a manager that only has its settings.
+class IdleHost final : public tapeloop::obs::CaptureHost {
+public:
+	bool streamingActive() const override { return false; }
+	bool recordingActive() const override { return false; }
+	void requestSave() override {}
+	std::string recordingFolder() const override { return {}; }
+	std::string sceneCollectionName() const override { return "Tests"; }
+	void buffersStopped() override {}
+	uint64_t replayPlaying() const override { return 0; }
 };
 
 } // namespace
@@ -1116,4 +1133,55 @@ TEST_CASE_METHOD(AirSound, "a replay leaves the air when its audio never ends", 
 	sequence->takeOffAir();
 	CHECK(sequence->air().shown() == AirPhase::Source);
 	CHECK(waitForShown(AirPhase::Live));
+}
+
+TEST_CASE_METHOD(AirSound, "a replay plays at the level it went on air with", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 10);
+	const OBSSourceAutoRelease mic = obs_source_create(kSilenceId, "Mic", nullptr, nullptr);
+	IdleHost host;
+	CaptureManager manager(host);
+	BufferSettings settings;
+	settings.replayAudio.uuid = obs_source_get_uuid(mic);
+	// Twice as loud.
+	settings.replayVolumeDb = 6.0206;
+	manager.setSettings(settings);
+	obs_source_set_volume(mic, kGain / 2);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+	const auto loudest = [&](Nanoseconds from, Nanoseconds to) {
+		float gain = 0.0f;
+		for (const Program::Sample &sample : program.until(to)) {
+			gain = sample.time >= from ? std::max(gain, sample.sound.gain) : gain;
+		}
+		return gain;
+	};
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(manager.replayLevel());
+	const Nanoseconds first = program.waitForSound(0ns);
+	playhead.passTime(200ms);
+	obs_source_set_volume(mic, 1.0f);
+	settings.replayVolumeDb = -3.0;
+	settings.slowMotionAudio = true;
+	manager.setSettings(settings);
+	const Nanoseconds slowed = playhead.passTime(500ms);
+	player.setRate(500);
+	const Nanoseconds slow = playhead.passTime(500ms);
+	const Judged played(program.until(slow), playhead.ticks());
+	CHECK(played.missing(first, slowed) == 0);
+	CHECK(std::abs(loudest(first, slowed) - kGain) < 0.001f);
+	CHECK(played.heard(slowed + 150ms, slow) == 0);
+
+	// The next time, at the new level and in slow motion too.
+	sequence->takeOffAir();
+	REQUIRE(waitForShown(AirPhase::Live));
+	const Nanoseconds off = playhead.pass(4);
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(manager.replayLevel());
+	player.setRate(500);
+	const Nanoseconds again = program.waitForSound(off);
+	const Nanoseconds last = playhead.passTime(300ms);
+	CHECK(std::abs(loudest(again, last) - 0.7079f) < 0.001f);
 }

@@ -45,6 +45,7 @@
 #include <future>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1609,6 +1610,78 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source is not carried into another 
 		CHECK(savedAudio(manager) == ReplayAudioSource{"theirs", ""});
 	}
 	CHECK(manager.settings().replayAudio == ReplayAudioSource{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay plays at the fader of its audio source as it stands", "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	FakeHost host;
+	CaptureManager manager(host);
+	BufferSettings settings;
+	settings.replayVolumeDb = 6.0;
+	manager.setSettings(settings);
+	const float volume = settings.replayLevel(1.0f).gain;
+	CHECK(manager.replayLevel().gain == volume);
+	CHECK_FALSE(manager.replayLevel().slowMotion);
+
+	settings.replayAudio.uuid = uuidOf(mic);
+	settings.slowMotionAudio = true;
+	manager.setSettings(settings);
+	CHECK(manager.replayLevel().gain == volume);
+	CHECK(manager.replayLevel().slowMotion);
+	const float half = obs_db_to_mul(-6.0f);
+	obs_source_set_volume(mic, half);
+	CHECK(manager.replayLevel().gain == half * volume);
+	obs_source_set_muted(mic, true);
+	CHECK(manager.replayLevel().gain == half * volume);
+	for (const float silent : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()}) {
+		CAPTURE(silent);
+		obs_source_set_volume(mic, silent);
+		CHECK(manager.replayLevel().gain == 0.0f);
+	}
+
+	// Removed from OBS while something else still holds it, and then gone.
+	obs_source_remove(mic);
+	CHECK(manager.replayLevel().gain == volume);
+	settings.replayAudio.uuid = kGoneUuid;
+	manager.setSettings(settings);
+	CHECK(manager.replayLevel().gain == volume);
+}
+
+TEST_CASE_METHOD(ObsFixture, "changing how a replay sounds leaves running captures as they are",
+		 "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease pattern = createTestPattern(320, 180, "Pattern");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	AudioFeed fromMic(mic);
+	const std::string uuid = uuidOf(pattern);
+	FakeHost host;
+	CaptureManager manager(host);
+	tapeloop::obs::ManagerDockBackend backend(manager);
+	BufferSettings settings = selecting(uuid);
+	settings.replayAudio = {uuidOf(mic), "Mic"};
+	backend.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	fromMic.push(2);
+	REQUIRE(countsAudio(manager, 2));
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, 2); }, 60s));
+	const std::shared_ptr<const tapeloop::Gop> oldest = manager.buffer(uuid)->clip(60s).gops().front();
+	const tapeloop::SourceBufferStats before = manager.buffer(uuid)->stats();
+
+	settings.replayVolumeDb = -12.0;
+	settings.slowMotionAudio = true;
+	backend.setSettings(settings);
+	CHECK(manager.settings() == settings);
+	manager.poll();
+	CHECK(manager.status(uuid).stats.state == CaptureState::Running);
+	fromMic.push();
+	REQUIRE(countsAudio(manager, 3));
+	CHECK(manager.replayAudioStats()->runs == 1);
+	REQUIRE(waitFor([&] { return hasGops(manager, uuid, before.gopCount + 1); }, 60s));
+	CHECK(manager.buffer(uuid)->clip(60s).gops().front() == oldest);
+	// A capture that restarts and keeps its buffer shows as one of these.
+	CHECK(manager.buffer(uuid)->stats().discontinuities == before.discontinuities);
+	REQUIRE(manager.manualStop());
 }
 
 TEST_CASE_METHOD(ObsFixture, "changing the replay audio source leaves running captures as they are", "[obs][manager]")
@@ -3545,6 +3618,33 @@ TEST_CASE("the size of the decoded cache is saved with the settings", "[obs][man
 	// Settings saved before it keep the size every player had.
 	obs_data_erase(data, "decoded_cache_mib");
 	CHECK(tapeloop::loadSettings(readSettingsData(data))->decodedCacheMiB == 512);
+}
+
+TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][manager]")
+{
+	const auto loaded = [](obs_data_t *data) {
+		return tapeloop::loadSettings(readSettingsData(data)).value();
+	};
+	BufferSettings settings;
+	settings.replayVolumeDb = -4.5;
+	settings.slowMotionAudio = true;
+	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
+	CHECK(obs_data_get_double(data, "replay_volume_db") == -4.5);
+	CHECK(obs_data_get_bool(data, "slow_motion_audio"));
+	CHECK(loaded(data) == settings);
+	obs_data_set_int(data, "replay_volume_db", 6);
+	CHECK(loaded(data).replayVolumeDb == 6.0);
+	obs_data_set_double(data, "replay_volume_db", std::numeric_limits<double>::infinity());
+	CHECK(loaded(data).replayVolumeDb == 12.0);
+
+	// What cannot be read, and settings saved before these.
+	const BufferSettings defaults;
+	obs_data_set_string(data, "replay_volume_db", "loud");
+	obs_data_set_string(data, "slow_motion_audio", "yes");
+	CHECK(loaded(data) == defaults);
+	obs_data_erase(data, "replay_volume_db");
+	obs_data_erase(data, "slow_motion_audio");
+	CHECK(loaded(data) == defaults);
 }
 
 TEST_CASE("the mini player settings are saved with the settings", "[obs][manager]")

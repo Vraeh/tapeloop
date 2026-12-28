@@ -199,6 +199,10 @@ public:
 	// Whether the buffers run and nothing has come for kNoAudioAfter from the source chosen
 	// for the replay audio: also when OBS does not have it, or its audio cannot be captured.
 	bool noReplayAudioReceived() const;
+	// For the audio of a replay that goes on air now: the fader in OBS of the source chosen for
+	// it, muted or not, and the replay volume. The volume alone while none is chosen or OBS does
+	// not have it.
+	ReplayLevel replayLevel() const noexcept;
 
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer

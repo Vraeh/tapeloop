@@ -1300,6 +1300,14 @@ bool CaptureManager::noReplayAudioReceived() const
 	return noAudioReceived(conditions_.now(), awaitedAudio_->since, stats ? stats->lastArrival : std::nullopt);
 }
 
+ReplayLevel CaptureManager::replayLevel() const noexcept
+{
+	OBSSourceAutoRelease source = sourceByUuid(settings_.replayAudio.uuid);
+	// A source removed from OBS is still found while something holds it.
+	const bool gone = !source || obs_source_removed(source);
+	return settings_.replayLevel(gone ? 1.0f : obs_source_get_volume(source));
+}
+
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept
 {
 	// The signal can come inside libobs's own source enumeration on the UI thread, where

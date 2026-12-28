@@ -444,6 +444,11 @@ nothing changes its volume. libobs plays the first audio of a source that gave i
 over two seconds as it comes instead of at its time, so the source leads it in with
 silence.
 
+The level is applied to the samples before OBS gets them. It is the fader of the source the
+replay audio comes from, as it stands when the replay goes on air, times the replay volume
+of the settings. Muting that source does not count, as it may be muted just to hear the
+replay. When OBS does not have the source, only the replay volume counts.
+
 ### The GPU path and its fallback
 
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
