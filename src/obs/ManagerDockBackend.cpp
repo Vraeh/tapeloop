@@ -296,6 +296,42 @@ ui::DockPlayer ManagerDockBackend::player() const
 	return shown;
 }
 
+void ManagerDockBackend::putOnAir()
+{
+	if (sequence_) {
+		runHotkey(HotkeyAction::PutOnAir, true, manager_, *sequence_);
+	}
+}
+
+void ManagerDockBackend::putOnAirWithAudio()
+{
+	if (sequence_) {
+		runHotkey(HotkeyAction::PutOnAirWithAudio, true, manager_, *sequence_);
+	}
+}
+
+void ManagerDockBackend::takeOffAir()
+{
+	if (sequence_) {
+		runHotkey(HotkeyAction::TakeOffAir, true, manager_, *sequence_);
+	}
+}
+
+AirAudioMode ManagerDockBackend::nextAirAudio() const
+{
+	const AirAudioMode usual = manager_.settings().airAudioMode;
+	return sequence_ ? sequence_->airAudio(usual) : usual;
+}
+
+void ManagerDockBackend::chooseNextAirAudio(AirAudioMode mode)
+{
+	// Closed, the sequence has forgotten the choices of the scene collection that goes, and
+	// one made now would be for the next.
+	if (sequence_ && !sequence_->closed()) {
+		sequence_->chooseAirAudio(mode);
+	}
+}
+
 void ManagerDockBackend::controlPlayer(ui::PlayerControl control, bool pressed)
 {
 	if (!sequence_) {

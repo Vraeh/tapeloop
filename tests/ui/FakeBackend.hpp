@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,6 +61,11 @@ public:
 	// The rows of the sources the dock asked to move, and of the ones whose places they take.
 	std::vector<std::pair<size_t, size_t>> moves;
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
+	tapeloop::AirSilence silence = tapeloop::AirSilence::None;
+	// Each press of the three buttons that put a replay on air and take it off.
+	std::vector<std::string> airings;
+	std::optional<tapeloop::AirAudioMode> nextAudio;
+	int nextAudioChoices = 0;
 	std::string introMissing;
 	std::string outroMissing;
 	std::string introUnplayable;
@@ -218,7 +224,24 @@ public:
 		return true;
 	}
 	std::vector<tapeloop::ui::DockExport> exports() const override { return exportList; }
+	void putOnAir() override { airings.emplace_back("on air"); }
+	void putOnAirWithAudio() override
+	{
+		airings.emplace_back("on air with audio");
+		// As a replay that plays its audio.
+		if (refusal == tapeloop::AirRefusal::None && silence == tapeloop::AirSilence::None) {
+			nextAudio.reset();
+		}
+	}
+	void takeOffAir() override { airings.emplace_back("off air"); }
 	tapeloop::AirRefusal airRefusal() const override { return refusal; }
+	tapeloop::AirSilence airSilence() const override { return silence; }
+	tapeloop::AirAudioMode nextAirAudio() const override { return nextAudio.value_or(current.airAudioMode); }
+	void chooseNextAirAudio(tapeloop::AirAudioMode mode) override
+	{
+		++nextAudioChoices;
+		nextAudio = mode;
+	}
 	std::string missingIntro() const override { return introMissing; }
 	std::string missingOutro() const override { return outroMissing; }
 	std::string unplayableIntro() const override { return introUnplayable; }

@@ -253,8 +253,9 @@ key by default, so none works until you give it one.
 | Tapeloop: Newer replay | Selects the next newer replay. |
 | Tapeloop: Older replay | Selects the next older replay. |
 
-Putting a replay on air and taking it off have no dock button, only a hotkey. The
-player buttons work on the replay cued or on air, as the hotkeys do.
+The dock's "Put on air", "Put on air with audio" and "Take off air" buttons do the same
+as their hotkeys. The player buttons work on the replay cued or on air, as the hotkeys
+do.
 
 ## Putting a replay on air
 

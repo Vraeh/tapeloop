@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -110,6 +111,23 @@ const char *fallbackNote(DecodeFallback fallback)
 	case DecodeFallback::NotDecodedOnGpu:
 		return "Dock.Player.Fallback.NotDecodedOnGpu";
 	case DecodeFallback::None:
+		break;
+	}
+	return nullptr;
+}
+
+const char *silenceText(AirSilence silence)
+{
+	switch (silence) {
+	case AirSilence::NoAudioSource:
+		return "Dock.Air.SilentNoSource";
+	case AirSilence::NotInReplay:
+		return "Dock.Air.SilentReplay";
+	case AirSilence::SceneMode:
+		return "Dock.Air.SilentScene";
+	case AirSilence::Unsupported:
+		return "Dock.Air.SilentSystem";
+	case AirSilence::None:
 		break;
 	}
 	return nullptr;
@@ -353,6 +371,10 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  tagFilter_(new TagFilter(this)),
 	  deleteTag_(new QPushButton(text_("Dock.DeleteTag"), this)),
 	  replays_(new ReplayList(this)),
+	  putOnAir_(new QPushButton(text_("Dock.PutOnAir"), this)),
+	  putOnAirWithAudio_(new QPushButton(text_("Dock.PutOnAirWithAudio"), this)),
+	  nextAirAudio_(new QComboBox(this)),
+	  takeOffAir_(new QPushButton(text_("Dock.TakeOffAir"), this)),
 	  tagName_(new QLineEdit(this)),
 	  addTag_(new QPushButton(text_("Dock.AddTag"), this)),
 	  removeTag_(new QPushButton(text_("Dock.RemoveTag"), this)),
@@ -453,6 +475,17 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	replays_->setObjectName("replays");
 	replays_->setToolTip(text_("Dock.Replays.Tooltip"));
 	replays_->setSelectionMode(QAbstractItemView::SingleSelection);
+	putOnAir_->setObjectName("putOnAir");
+	putOnAir_->setToolTip(text_("Dock.PutOnAir.Tooltip"));
+	putOnAirWithAudio_->setObjectName("putOnAirWithAudio");
+	putOnAirWithAudio_->setToolTip(text_("Dock.PutOnAirWithAudio.Tooltip"));
+	nextAirAudio_->setObjectName("nextAirAudio");
+	nextAirAudio_->setAccessibleName(text_("Dock.NextAirAudio.Name"));
+	nextAirAudio_->setToolTip(text_("Dock.NextAirAudio.Tooltip"));
+	nextAirAudio_->addItem(text_("AirSettings.MuteProgram"), static_cast<int>(AirAudioMode::MuteProgram));
+	nextAirAudio_->addItem(text_("AirSettings.PlayOver"), static_cast<int>(AirAudioMode::PlayOver));
+	takeOffAir_->setObjectName("takeOffAir");
+	takeOffAir_->setToolTip(text_("Dock.TakeOffAir.Tooltip"));
 	tagFilter_->setObjectName("tagFilter");
 	tagFilter_->setToolTip(text_("Dock.TagFilter.Tooltip"));
 	tagFilter_->addItem(text_("Dock.TagFilter.All"), QString());
@@ -513,8 +546,9 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	followsOutputs_->hide();
 
 	auto *wheelGuard = new WheelGuard(this);
-	for (QWidget *setting : std::initializer_list<QWidget *>{length_, resolution_, playerPlace_, playerShows_,
-								 replayEncoder_, bufferMemory_, decodedCache_}) {
+	for (QWidget *setting :
+	     std::initializer_list<QWidget *>{length_, resolution_, playerPlace_, playerShows_, replayEncoder_,
+					      bufferMemory_, decodedCache_, nextAirAudio_}) {
 		wheelGuard->guard(*setting);
 	}
 
@@ -555,6 +589,12 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	filtering->addWidget(deleteTag_);
 	layout->addLayout(filtering);
 	layout->addWidget(replays_, 1);
+	auto *airing = new QGridLayout;
+	airing->addWidget(putOnAir_, 0, 0);
+	airing->addWidget(putOnAirWithAudio_, 0, 1);
+	airing->addWidget(takeOffAir_, 1, 0);
+	airing->addWidget(nextAirAudio_, 1, 1);
+	layout->addLayout(airing);
 	auto *tagging = new QHBoxLayout;
 	tagging->addWidget(tagName_, 1);
 	tagging->addWidget(addTag_);
@@ -672,6 +712,24 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 		guarded([this] { backend_.captureReplay(); });
 		refresh();
 	});
+	connect(putOnAir_, &QPushButton::clicked, this, [this] {
+		guarded([this] { backend_.putOnAir(); });
+		refresh();
+	});
+	connect(putOnAirWithAudio_, &QPushButton::clicked, this, [this] {
+		guarded([this] { backend_.putOnAirWithAudio(); });
+		refresh();
+	});
+	connect(takeOffAir_, &QPushButton::clicked, this, [this] {
+		guarded([this] { backend_.takeOffAir(); });
+		refresh();
+	});
+	connect(nextAirAudio_, &QComboBox::currentIndexChanged, this, [this] {
+		guarded([this] {
+			backend_.chooseNextAirAudio(static_cast<AirAudioMode>(nextAirAudio_->currentData().toInt()));
+		});
+		refresh();
+	});
 	connect(tagFilter_, &QComboBox::currentIndexChanged, this, [this] {
 		// A filter chosen after a capture the list has not shown yet is the user's choice
 		// over that capture.
@@ -786,6 +844,7 @@ void TapeloopDock::refresh()
 	// What the operator acts on during a match comes first.
 	refreshPart(Part::StartStop, [this] { updateStartStop(); });
 	refreshPart(Part::AirStatus, [this] { updateAirStatus(); });
+	refreshPart(Part::NextAirAudio, [this] { updateNextAirAudio(); });
 	refreshPart(Part::MutedForReplay, [this] { updateMutedForReplay(); });
 	refreshPart(Part::Sources, [this] {
 		const std::vector<DockSource> sources = backend_.sources();
@@ -869,6 +928,8 @@ const char *TapeloopDock::partName(Part part)
 		return "the start and stop button";
 	case Part::AirStatus:
 		return "the air status";
+	case Part::NextAirAudio:
+		return "the audio of the next airing";
 	case Part::MutedForReplay:
 		return "the sources muted for the replay";
 	case Part::Sources:
@@ -1389,6 +1450,8 @@ void TapeloopDock::updateReplays()
 	// would pick that replay.
 	replays_->setCurrentIndex(listed ? replays_->model()->index(static_cast<int>(shown - shownReplays_.begin()), 0)
 					 : QModelIndex());
+	putOnAir_->setEnabled(listed);
+	putOnAirWithAudio_->setEnabled(listed);
 	addTag_->setEnabled(listed);
 	removeTag_->setEnabled(listed);
 	tagName_->setEnabled(listed);
@@ -1535,6 +1598,13 @@ void TapeloopDock::updateAirStatus()
 		lines << text_("Dock.Air.NotReady");
 		break;
 	}
+	// A replay that turns out after its intro to have nothing to show gets both, and only
+	// the refusal is true of it.
+	if (lines.isEmpty()) {
+		if (const char *silence = silenceText(backend_.airSilence())) {
+			lines << text_(silence);
+		}
+	}
 	const auto fileName = [](const std::string &path) {
 		return QFileInfo(shownName(path)).fileName();
 	};
@@ -1559,6 +1629,13 @@ void TapeloopDock::updateAirStatus()
 	if (airStatus_->text() != text) {
 		airStatus_->setText(text);
 	}
+}
+
+void TapeloopDock::updateNextAirAudio()
+{
+	const QSignalBlocker block(nextAirAudio_);
+	nextAirAudio_->setCurrentIndex(nextAirAudio_->findData(static_cast<int>(backend_.nextAirAudio())));
+	nextAirAudio_->setEnabled(backend_.replayAudioSupported());
 }
 
 void TapeloopDock::updateMutedForReplay()

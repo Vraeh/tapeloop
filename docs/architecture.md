@@ -540,27 +540,29 @@ missing. If another source takes the channel, the composition leaves it and goes
 
 AirAudio puts the current replay on air with its audio. It asks whether the replay has
 audio to play before it mutes anything: with none, the replay goes on air as any other
-and the reason is kept. Whether the program is muted or the replay plays over it is a
-setting, "With audio" in the on-air settings dialog, which the operator can change for
-one replay only. No replay is written with audio yet, so today this mutes nothing. An
-intro or outro that does not open gives way after two seconds in a replay with audio,
-and after five otherwise. The intro is already on air when the replay is asked, so its
-wait is shortened then.
+and the dock says why, where it says why a replay did not go on air. Whether the program
+is muted or the replay plays over it is a setting, "With audio" in the on-air settings
+dialog, which the operator can change for one replay only in the list under the dock's
+"Put on air with audio" button. The SequencePlayer holds that choice, which is never
+saved, until a replay goes on air with its audio or the scene collection goes. The
+dock's buttons run the actions of the hotkeys. No replay is written with audio yet, so
+today this mutes nothing. An intro or outro that does not open gives way after two
+seconds in a replay with audio, and after five otherwise. The intro is already on air
+when the replay is asked, so its wait is shortened then.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases
 with `MIX_AUDIO`, whose sound goes there too. OBS does not list private canvases, so one
-of those that mixes audio is still heard. Nothing in the dock asks for such a replay
-yet, only a hotkey. Until it is over the muter looks at the program again when a
-transition of the main canvas starts or stops, when the scene, studio mode or another
-channel of those canvases changes, when a canvas is made, when a public source goes live,
-and once a second for what none of these tells, like a source given a track. It mutes
-what has come to sound meanwhile. The AirComposition says when the program
-returns, as the way back starts or as the replay is cut for any reason, and the muter
-then gives back what it muted, but for what someone else muted or unmuted meanwhile and
-for what it was asked to leave muted. That goes by source, with its private copies, and
-holds until the end of the replay, unless it is taken back or the user mutes or unmutes
-the source in OBS first.
+of those that mixes audio is still heard. Until it is over the muter looks at the
+program again when a transition of the main canvas starts or stops, when the scene,
+studio mode or another channel of those canvases changes, when a canvas is made, when a
+public source goes live, and once a second for what none of these tells, like a source
+given a track. It mutes what has come to sound meanwhile. The AirComposition says when
+the program returns, as the way back starts or as the replay is cut for any reason, and
+the muter then gives back what it muted, but for what someone else muted or unmuted
+meanwhile and for what it was asked to leave muted. That goes by source, with its
+private copies, and holds until the end of the replay, unless it is taken back or the
+user mutes or unmutes the source in OBS first.
 
 OBS saves the sources muted here as muted, so the scene collection says which ones are to
 be given back, under `tapeloop_muted`, and loading it gives back what a crash left muted.

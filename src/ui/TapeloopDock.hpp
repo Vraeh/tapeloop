@@ -64,6 +64,7 @@ private:
 	enum class Part {
 		StartStop,
 		AirStatus,
+		NextAirAudio,
 		MutedForReplay,
 		Sources,
 		Settings,
@@ -75,7 +76,7 @@ private:
 		Exports,
 		DecodeNote
 	};
-	static constexpr size_t kPartCount = 12;
+	static constexpr size_t kPartCount = 13;
 
 	// Logs a failure once, until the part has worked again.
 	template<typename Update> void refreshPart(Part part, Update &&update) noexcept;
@@ -90,6 +91,7 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
+	void updateNextAirAudio();
 	void updateMutedForReplay();
 	// Says that no source is chosen, or that no audio comes from the one that is.
 	void updateReplayAudio(const ReplayAudioSource &chosen);
@@ -153,6 +155,10 @@ private:
 	QComboBox *tagFilter_;
 	QPushButton *deleteTag_;
 	QListWidget *replays_;
+	QPushButton *putOnAir_;
+	QPushButton *putOnAirWithAudio_;
+	QComboBox *nextAirAudio_;
+	QPushButton *takeOffAir_;
 	QLineEdit *tagName_;
 	QPushButton *addTag_;
 	QPushButton *removeTag_;

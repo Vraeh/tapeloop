@@ -55,7 +55,13 @@ public:
 	uint64_t currentReplay() const override { return manager_.library().current(); }
 	uint64_t lastCapture() const override { return manager_.library().lastCaptured(); }
 	void pickReplay(uint64_t id) override;
+	void putOnAir() override;
+	void putOnAirWithAudio() override;
+	void takeOffAir() override;
 	AirRefusal airRefusal() const override { return sequence_ ? sequence_->airRefusal() : AirRefusal::None; }
+	AirSilence airSilence() const override { return sequence_ ? sequence_->airSilence() : AirSilence::None; }
+	AirAudioMode nextAirAudio() const override;
+	void chooseNextAirAudio(AirAudioMode mode) override;
 	std::string missingIntro() const override
 	{
 		return sequence_ ? sequence_->air().missingIntro() : std::string();

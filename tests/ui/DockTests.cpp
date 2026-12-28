@@ -66,6 +66,7 @@ using tapeloop::AirAudioMode;
 using tapeloop::AirMediaKind;
 using tapeloop::AirRefusal;
 using tapeloop::AirSettings;
+using tapeloop::AirSilence;
 using tapeloop::BufferSettings;
 using tapeloop::PlayerPlace;
 using tapeloop::PlayerShows;
@@ -145,6 +146,8 @@ public:
 	bool runningFails = false;
 	bool mutedFails = false;
 	bool markFails = false;
+	bool nextAudioFails = false;
+	bool airFails = false;
 	bool logFails = false;
 
 	std::vector<DockSource> sources() const override
@@ -186,6 +189,31 @@ public:
 	{
 		failIf(markFails);
 		FakeBackend::leaveMuted(uuid, leave);
+	}
+	AirAudioMode nextAirAudio() const override
+	{
+		failIf(nextAudioFails);
+		return FakeBackend::nextAirAudio();
+	}
+	void chooseNextAirAudio(AirAudioMode mode) override
+	{
+		failIf(airFails);
+		FakeBackend::chooseNextAirAudio(mode);
+	}
+	void putOnAir() override
+	{
+		failIf(airFails);
+		FakeBackend::putOnAir();
+	}
+	void putOnAirWithAudio() override
+	{
+		failIf(airFails);
+		FakeBackend::putOnAirWithAudio();
+	}
+	void takeOffAir() override
+	{
+		failIf(airFails);
+		FakeBackend::takeOffAir();
 	}
 	void log(const std::string &message) override
 	{
@@ -480,7 +508,8 @@ TEST_CASE("a wheel over a setting of the dock changes it only once it has the fo
 	TapeloopDock dock(backend, localeText());
 	dock.show();
 	// Every one the dock has, so that a setting added later is covered too. The filter of
-	// the replay list is not a setting.
+	// the replay list is not a setting. The choice for the next replay is not saved, but a
+	// wheel is no more meant for it.
 	std::vector<QWidget *> settings;
 	for (auto *box : dock.findChildren<QAbstractSpinBox *>()) {
 		settings.push_back(box);
@@ -508,18 +537,19 @@ TEST_CASE("a wheel over a setting of the dock changes it only once it has the fo
 		child<QPushButton>(dock, "captureReplay")->setFocus();
 		QApplication::processEvents();
 		backend.settingsChanges = 0;
+		backend.nextAudioChoices = 0;
 		// Both ways: at an end of its range a setting takes only one.
 		turnWheel(setting, 120);
 		turnWheel(setting, -120);
 		CHECK_FALSE(setting->hasFocus());
-		CHECK(backend.settingsChanges == 0);
+		CHECK(backend.settingsChanges + backend.nextAudioChoices == 0);
 
 		setting->setFocus();
 		QApplication::processEvents();
 		REQUIRE(setting->hasFocus());
 		turnWheel(setting, 120);
 		turnWheel(setting, -120);
-		CHECK(backend.settingsChanges > 0);
+		CHECK(backend.settingsChanges + backend.nextAudioChoices > 0);
 	}
 }
 
@@ -2831,13 +2861,14 @@ TEST_CASE("every control of the dock is reached with the keyboard in order")
 		}
 		widget = widget->nextInFocusChain();
 	} while (widget != first);
-	CHECK(order == QStringList{"sources",          "sourceSettings", "length",        "resolution",
-				   "startWithOutputs", "activateOffAir", "playerPlace",   "playerShows",
-				   "advanced",         "replayEncoder",  "otherAdapters", "forceH264",
-				   "bufferMemory",     "decodedCache",   "airSettings",   "startStop",
-				   "captureReplay",    "tagFilter",      "deleteTag",     "replays",
-				   "tagName",          "addTag",         "removeTag",     "exportMp4",
-				   "exportReplay",     "showPlayer",     "leaveMuted"});
+	CHECK(order ==
+	      QStringList{"sources",        "sourceSettings",    "length",       "resolution",   "startWithOutputs",
+			  "activateOffAir", "playerPlace",       "playerShows",  "advanced",     "replayEncoder",
+			  "otherAdapters",  "forceH264",         "bufferMemory", "decodedCache", "airSettings",
+			  "startStop",      "captureReplay",     "tagFilter",    "deleteTag",    "replays",
+			  "putOnAir",       "putOnAirWithAudio", "nextAirAudio", "takeOffAir",   "tagName",
+			  "addTag",         "removeTag",         "exportMp4",    "exportReplay", "showPlayer",
+			  "leaveMuted"});
 
 	for (const QWidget *control : dock.findChildren<QWidget *>()) {
 		if (!partOfQt(control) &&
@@ -2934,6 +2965,10 @@ TEST_CASE("a part of the dock that fails leaves the others following the backend
 	SECTION("the sources muted for the replay")
 	{
 		backend.mutedFails = true;
+	}
+	SECTION("the choice for the next replay with audio")
+	{
+		backend.nextAudioFails = true;
 	}
 
 	backend.isRunning = true;
@@ -3042,6 +3077,8 @@ TEST_CASE("refreshing the dock changes nothing")
 	dock.refresh();
 	dock.refresh();
 	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.nextAudioChoices == 0);
+	CHECK(backend.airings.empty());
 	CHECK(child<QComboBox>(dock, "playerPlace")->currentIndex() == 1);
 	CHECK(child<QComboBox>(dock, "playerShows")->currentIndex() == 1);
 	CHECK(backend.seeks.empty());
@@ -3774,6 +3811,271 @@ TEST_CASE("the dock says why a replay did not go on air")
 	CHECK(status->text().isEmpty());
 }
 
+TEST_CASE("the dock says why a replay went on air without its audio")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *status = child<QLabel>(dock, "airStatus");
+	const std::pair<AirSilence, const char *> reasons[] = {
+		{AirSilence::NoAudioSource,
+		 "No replay audio source was chosen, so the replay went on air without audio."},
+		{AirSilence::NotInReplay, "That replay has no audio, so it went on air without it."},
+		{AirSilence::SceneMode,
+		 "That replay was taken in scene mode, which has no audio, so it went on air without it."},
+		{AirSilence::Unsupported,
+		 "Replay audio is not available on this system, so the replay went on air without it."},
+	};
+	// The hotkey tells the dock nothing, so the line comes with the next refresh.
+	for (const auto &[silence, line] : reasons) {
+		CAPTURE(line);
+		backend.silence = silence;
+		dock.refresh();
+		CHECK(status->isVisible());
+		CHECK(status->text() == line);
+	}
+
+	// A replay found after its intro to have nothing to show was not on air at all.
+	backend.refusal = AirRefusal::CannotPlay;
+	dock.refresh();
+	CHECK(status->text() == localeText()("Dock.Air.CannotPlay"));
+
+	backend.refusal = AirRefusal::None;
+	backend.silence = AirSilence::None;
+	dock.refresh();
+	CHECK_FALSE(status->isVisible());
+	CHECK(status->text().isEmpty());
+}
+
+TEST_CASE("the dock's buttons put the replay on air and take it off")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *status = child<QLabel>(dock, "airStatus");
+
+	QTest::mouseClick(child<QPushButton>(dock, "putOnAir"), Qt::LeftButton);
+	CHECK(backend.airings == std::vector<std::string>{"on air"});
+	CHECK_FALSE(status->isVisible());
+	QTest::mouseClick(child<QPushButton>(dock, "takeOffAir"), Qt::LeftButton);
+	CHECK(backend.airings == std::vector<std::string>{"on air", "off air"});
+	backend.airings.clear();
+
+	// What came of a press is told at once.
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	child<QPushButton>(dock, "putOnAir")->click();
+	CHECK(status->text() == localeText()("Dock.Air.AlreadyOnAir"));
+	backend.refusal = AirRefusal::NotReady;
+	child<QPushButton>(dock, "putOnAirWithAudio")->click();
+	CHECK(status->text() == localeText()("Dock.Air.NotReady"));
+	backend.refusal = AirRefusal::None;
+	backend.silence = AirSilence::NoAudioSource;
+	child<QPushButton>(dock, "putOnAirWithAudio")->click();
+	CHECK(status->text() == localeText()("Dock.Air.SilentNoSource"));
+	backend.silence = AirSilence::None;
+	child<QPushButton>(dock, "takeOffAir")->click();
+	CHECK_FALSE(status->isVisible());
+	CHECK(backend.airings ==
+	      std::vector<std::string>{"on air", "on air with audio", "on air with audio", "off air"});
+	CHECK(backend.settingsChanges == 0);
+}
+
+TEST_CASE("the dock puts on air only a replay its list shows")
+{
+	FakeBackend backend;
+	addSources(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *plain = child<QPushButton>(dock, "putOnAir");
+	const auto *withAudio = child<QPushButton>(dock, "putOnAirWithAudio");
+	const auto *off = child<QPushButton>(dock, "takeOffAir");
+	CHECK_FALSE(plain->isEnabled());
+	CHECK_FALSE(withAudio->isEnabled());
+	CHECK(off->isEnabled());
+
+	backend.captureReplay();
+	backend.captureReplay();
+	backend.tags = {"goal"};
+	dock.refresh();
+	CHECK(plain->isEnabled());
+	CHECK(withAudio->isEnabled());
+
+	// The current one has no such tag, so nothing on screen says which one would go on air.
+	backend.captured[0].tags = {"goal"};
+	backend.captured[1].tags.clear();
+	backend.picked = backend.captured[1].id;
+	auto *filter = child<QComboBox>(dock, "tagFilter");
+	filter->setCurrentIndex(filter->findData("goal"));
+	REQUIRE(child<QListWidget>(dock, "replays")->count() == 1);
+	REQUIRE(child<QListWidget>(dock, "replays")->currentRow() == -1);
+	CHECK_FALSE(plain->isEnabled());
+	CHECK_FALSE(withAudio->isEnabled());
+	CHECK(off->isEnabled());
+}
+
+TEST_CASE("the choice for the next replay with audio follows the settings until it is made")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	backend.current.airAudioMode = AirAudioMode::PlayOver;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *choice = child<QComboBox>(dock, "nextAirAudio");
+	CHECK(choice->currentText() == "Play over the program");
+	backend.current.airAudioMode = AirAudioMode::MuteProgram;
+	dock.refresh();
+	CHECK(choice->currentText() == "Mute the program");
+	CHECK(backend.nextAudioChoices == 0);
+
+	QTest::keyClick(choice, Qt::Key_Down);
+	CHECK(choice->currentText() == "Play over the program");
+	CHECK(backend.nextAudio == AirAudioMode::PlayOver);
+	CHECK(backend.nextAudioChoices == 1);
+	CHECK(backend.settingsChanges == 0);
+	dock.refresh();
+	CHECK(choice->currentText() == "Play over the program");
+
+	SECTION("one with its audio goes back to the settings at once")
+	{
+		child<QPushButton>(dock, "putOnAirWithAudio")->click();
+		CHECK(choice->currentText() == "Mute the program");
+	}
+	SECTION("a refused one keeps it")
+	{
+		backend.refusal = AirRefusal::ChannelBusy;
+		child<QPushButton>(dock, "putOnAirWithAudio")->click();
+		CHECK(choice->currentText() == "Play over the program");
+	}
+	SECTION("one that went without its audio keeps it")
+	{
+		backend.silence = AirSilence::NotInReplay;
+		child<QPushButton>(dock, "putOnAirWithAudio")->click();
+		CHECK(choice->currentText() == "Play over the program");
+	}
+	SECTION("one put on air by its hotkey goes back with the next refresh")
+	{
+		backend.nextAudio.reset();
+		dock.refresh();
+		CHECK(choice->currentText() == "Mute the program");
+	}
+	// Going back is not a choice.
+	CHECK(backend.nextAudioChoices == 1);
+}
+
+TEST_CASE("a choice for the next replay that is not taken is not shown as made")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.airFails = true;
+	TapeloopDock dock(backend, localeText());
+	auto *choice = child<QComboBox>(dock, "nextAirAudio");
+	choice->setCurrentIndex(1);
+	CHECK(choice->currentText() == "Mute the program");
+}
+
+TEST_CASE("a press on air that fails leaves the dock working")
+{
+	FailingBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	backend.airFails = true;
+	const char *name = GENERATE("putOnAir", "putOnAirWithAudio", "takeOffAir");
+	backend.isRunning = true;
+	child<QPushButton>(dock, name)->click();
+	CHECK(backend.airings.empty());
+	CHECK(child<QPushButton>(dock, "startStop")->text() == localeText()("Dock.Stop"));
+}
+
+TEST_CASE("the choice for the next replay is off where there is no replay audio")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	backend.audioSupported = false;
+	const TapeloopDock dock(backend, localeText());
+	CHECK_FALSE(child<QComboBox>(dock, "nextAirAudio")->isEnabled());
+	// The press says why there is none.
+	CHECK(child<QPushButton>(dock, "putOnAirWithAudio")->isEnabled());
+
+	backend.audioSupported = true;
+	const TapeloopDock other(backend, localeText());
+	CHECK(child<QComboBox>(other, "nextAirAudio")->isEnabled());
+}
+
+TEST_CASE("the controls that put a replay on air have names and keep the focus")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto [name, spoken] = GENERATE(table<const char *, const char *>({
+		{"putOnAir", "Put on air"},
+		{"putOnAirWithAudio", "Put on air with audio"},
+		{"nextAirAudio", "With audio, for the next replay only"},
+		{"takeOffAir", "Take off air"},
+	}));
+	CAPTURE(name);
+	auto *control = child<QWidget>(dock, name);
+	const auto *button = qobject_cast<const QPushButton *>(control);
+	CHECK((button ? button->text() : control->accessibleName()) == spoken);
+	CHECK_FALSE(control->toolTip().isEmpty());
+
+	control->setFocus();
+	backend.nextAudio = AirAudioMode::PlayOver;
+	dock.refresh();
+	CHECK(dock.focusWidget() == control);
+	if (button) {
+		QTest::keyClick(control, Qt::Key_Space);
+		CHECK(backend.airings.size() == 1);
+	}
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	backend.nextAudio.reset();
+	dock.refresh();
+	QApplication::processEvents();
+	CHECK(dock.focusWidget() == control);
+}
+
+TEST_CASE("a low and narrow dock shows whole what puts a replay on air")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	backend.current.playerPlace = GENERATE(PlayerPlace::Dock, PlayerPlace::Window);
+	backend.silence = AirSilence::SceneMode;
+	QWidget mainWindow;
+	TapeloopDock dock(backend, localeText(), &mainWindow);
+	dock.show();
+	dock.refresh();
+	const auto settle = [] {
+		for (int pass = 0; pass < 4; ++pass) {
+			QApplication::processEvents();
+		}
+	};
+	settle();
+	dock.resize(dock.minimumSizeHint());
+	settle();
+	for (const char *name : {"putOnAir", "putOnAirWithAudio", "nextAirAudio", "takeOffAir"}) {
+		CAPTURE(name);
+		const auto *control = child<QWidget>(dock, name);
+		CHECK(control->width() >= control->minimumSizeHint().width());
+		CHECK(control->height() >= control->minimumSizeHint().height());
+		CHECK(dock.rect().contains(QRect(control->mapTo(&dock, QPoint()), control->size())));
+	}
+	const auto *status = child<QLabel>(dock, "airStatus");
+	CHECK(status->height() >= status->heightForWidth(status->width()));
+	const auto *withAudio = child<QPushButton>(dock, "putOnAirWithAudio");
+	const auto *choice = child<QComboBox>(dock, "nextAirAudio");
+	CHECK(choice->x() == withAudio->x());
+	CHECK(choice->y() > withAudio->y());
+}
+
 TEST_CASE("the dock says why replays are decoded on the CPU")
 {
 	using tapeloop::DecodeFallback;
@@ -4061,7 +4363,7 @@ TEST_CASE("Tab goes through the muted sources in the order they are shown in")
 	}
 	dock.refresh();
 	QApplication::processEvents();
-	child<QListWidget>(dock, "replays")->setFocus();
+	child<QPushButton>(dock, "takeOffAir")->setFocus();
 	for (size_t row = 0; row < backend.muted.size(); ++row) {
 		CAPTURE(row);
 		QTest::keyClick(dock.focusWidget(), Qt::Key_Tab);

@@ -45,13 +45,16 @@
 #include <utility>
 #include <vector>
 
+using tapeloop::AirAudioMode;
 using tapeloop::AirMediaKind;
 using tapeloop::AirPhase;
 using tapeloop::AirRefusal;
+using tapeloop::AirSilence;
 using tapeloop::BufferSettings;
 using tapeloop::obs::CaptureManager;
 using tapeloop::SequenceEntry;
 using tapeloop::ViewMemoryGate;
+using tapeloop::obs::kReplayAudioSupported;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::SequencePlayer;
@@ -622,6 +625,93 @@ TEST_CASE_METHOD(ObsFixture, "why a replay did not go on air reaches the dock", 
 	CHECK(backend.airRefusal() == AirRefusal::Damaged);
 	// Without a sequence nothing goes on air, so nothing is refused.
 	CHECK(ManagerDockBackend(manager).airRefusal() == AirRefusal::None);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock's buttons put the current replay on air as their hotkeys do", "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	const tapeloop::test::Gops gops = tapeloop::test::makeGops(120);
+	storeReplay(host, "goal", 0, {tapeloop::test::sourceOf("a", gops)});
+	CaptureManager manager(host);
+	manager.loadLibrary();
+	manager.finishWrites();
+	std::optional<SequencePlayer> sequence(std::in_place, manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &*sequence);
+	sequence->cueCurrent();
+	const uint64_t replay = backend.currentReplay();
+	REQUIRE(replay != 0);
+	REQUIRE(runUntil([&] { return sequence->cuedReplay() == replay; }));
+	backend.chooseNextAirAudio(AirAudioMode::PlayOver);
+
+	const bool withAudio = GENERATE(false, true);
+	const auto press = [&] {
+		if (withAudio) {
+			backend.putOnAirWithAudio();
+		} else {
+			backend.putOnAir();
+		}
+	};
+	press();
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->replayPlaying() == replay);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	// Without a source chosen there is no audio to play, which only one of them asks for.
+	const AirSilence none = kReplayAudioSupported ? AirSilence::NoAudioSource : AirSilence::Unsupported;
+	CHECK(backend.airSilence() == (withAudio ? none : AirSilence::None));
+	press();
+	CHECK(backend.airRefusal() == AirRefusal::AlreadyOnAir);
+	CHECK(backend.nextAirAudio() == AirAudioMode::PlayOver);
+
+	backend.takeOffAir();
+	CHECK(sequence->state().phase() == AirPhase::Live);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	sequence.reset();
+	obs_wait_for_destroy_queue();
+}
+
+TEST_CASE_METHOD(ObsFixture, "the choice for the next replay with audio stays in its scene collection",
+		 "[obs][dock][air]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	CHECK(backend.nextAirAudio() == AirAudioMode::MuteProgram);
+	BufferSettings settings = backend.settings();
+	settings.airAudioMode = AirAudioMode::PlayOver;
+	backend.setSettings(settings);
+	CHECK(backend.nextAirAudio() == AirAudioMode::PlayOver);
+	host.saves = 0;
+
+	backend.chooseNextAirAudio(AirAudioMode::MuteProgram);
+	CHECK(backend.nextAirAudio() == AirAudioMode::MuteProgram);
+	CHECK(backend.settings().airAudioMode == AirAudioMode::PlayOver);
+	CHECK(host.saves == 0);
+
+	sequence.close();
+	CHECK(backend.nextAirAudio() == AirAudioMode::PlayOver);
+	// The dock can still be used while the next collection loads.
+	backend.chooseNextAirAudio(AirAudioMode::MuteProgram);
+	sequence.open();
+	CHECK(backend.nextAirAudio() == AirAudioMode::PlayOver);
+}
+
+TEST_CASE_METHOD(ObsFixture, "without a sequence the dock's buttons put nothing on air", "[obs][dock][air]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	backend.putOnAir();
+	backend.putOnAirWithAudio();
+	backend.takeOffAir();
+	backend.chooseNextAirAudio(AirAudioMode::PlayOver);
+	CHECK(backend.airRefusal() == AirRefusal::None);
+	CHECK(backend.airSilence() == AirSilence::None);
+	CHECK(backend.nextAirAudio() == AirAudioMode::MuteProgram);
 }
 
 TEST_CASE_METHOD(ObsFixture, "what is muted for a replay reaches the dock sorted by name", "[obs][dock][mute]")
