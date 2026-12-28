@@ -40,16 +40,24 @@ struct ChunkFile {
 	uint32_t chunks = 0;
 };
 
+inline ChunkFile startSegment(const StoredSource &source, size_t sequence)
+{
+	return {encodeSegmentHeader({{}, static_cast<uint32_t>(sequence), source.key, {}})};
+}
+
 struct WrittenSource {
 	StoredSource source;
+	// In the order of their numbers, which start at 0. None if the chunks went elsewhere.
+	std::vector<ChunkFile> segments;
 	// All of it. The files have what is heard from the first frame to the end of the last.
 	AudioBlocks audio;
 };
 
 // The runs, GOPs and frames of a source from the input, and audio if it is to have any, their
-// chunks appended to the file the source's GOPs go to. Packets of video hold the input's bytes
-// as they are, so that whatever reads them gets the input's own bitstreams.
-inline WrittenSource readSource(FuzzInput &input, size_t number, bool own, bool withAudio, ChunkFile &file)
+// chunks appended to the self-contained replay given, or to segments of the source's own: a
+// single one, unless the input is to choose where each GOP goes. Packets of video hold the
+// input's bytes as they are, so that whatever reads them gets the input's own bitstreams.
+inline WrittenSource readSource(FuzzInput &input, size_t number, bool withAudio, bool choosePlaces, ChunkFile *own)
 {
 	StoredSource source;
 	source.key = std::to_string(number);
@@ -99,27 +107,44 @@ inline WrittenSource readSource(FuzzInput &input, size_t number, bool own, bool 
 	if (withAudio) {
 		audio = readAudioBlocks(input, source.frameTimes.front(), end);
 	}
+	std::vector<ChunkFile> segments;
+	if (!own) {
+		segments.push_back(startSegment(source, 0));
+	}
 	for (size_t g = 0; g < gops.size(); ++g) {
+		const uint8_t places = choosePlaces ? input.byte() : uint8_t{0};
+		const bool newSegment = !own && g > 0 && (places & 1) != 0;
+		if (newSegment) {
+			segments.push_back(startSegment(source, segments.size()));
+		}
+		ChunkFile &file = own ? *own : segments.back();
 		StoredGop &stored = source.gops[g];
-		if (g == 0 || stored.run != source.gops[g - 1].run) {
+		stored.segment = own ? kOwnFile : static_cast<uint32_t>(segments.size() - 1);
+		if (g == 0 || newSegment || stored.run != source.gops[g - 1].run) {
 			appendRunChunk(file.bytes, file.chunks++, *gops[g]);
 		}
-		const ChunkPlace place = appendGopChunk(file.bytes, file.chunks++, *gops[g]);
-		stored.segment = own ? kOwnFile : 0;
-		stored.offset = place.offset;
-		stored.size = place.size;
-		stored.headerCrc = place.headerCrc;
-		// Up to the next GOP, as the audio of a GOP is written.
-		const AudioSlice slice =
-			sliceAudio(audio, gops[g]->startTime(), g + 1 < gops.size() ? gops[g + 1]->startTime() : end);
-		const ChunkPlace audioPlace = appendAudioChunk(file.bytes, file.chunks, gopKeyOf(*gops[g]), slice);
-		if (audioPlace.size > 0) {
-			++file.chunks;
-			stored.audioSize = static_cast<uint32_t>(audioPlace.size);
-			stored.audioHeaderCrc = audioPlace.headerCrc;
+		const auto append = [&](Nanoseconds audioEnd) {
+			const ChunkPlace place = appendGopChunk(file.bytes, file.chunks++, *gops[g]);
+			stored.offset = place.offset;
+			stored.size = place.size;
+			stored.headerCrc = place.headerCrc;
+			const ChunkPlace audioPlace =
+				appendAudioChunk(file.bytes, file.chunks, gopKeyOf(*gops[g]),
+						 sliceAudio(audio, gops[g]->startTime(), audioEnd));
+			if (audioPlace.size > 0) {
+				++file.chunks;
+				stored.audioSize = static_cast<uint32_t>(audioPlace.size);
+				stored.audioHeaderCrc = audioPlace.headerCrc;
+			}
+		};
+		if ((places & 2) != 0) {
+			// An earlier capture stored it when only half of its audio had come.
+			append(gops[g]->startTime() + (gops[g]->endTime() - gops[g]->startTime()) / 2);
 		}
+		// Up to the next GOP, as the audio of a GOP is written.
+		append(g + 1 < gops.size() ? gops[g + 1]->startTime() : end);
 	}
-	return {std::move(source), std::move(audio)};
+	return {std::move(source), std::move(segments), std::move(audio)};
 }
 
 struct StoredReplay {
@@ -133,7 +158,7 @@ struct StoredReplay {
 };
 
 // A replay from the input, written into folder the way the plugin writes one: a manifest
-// with a segment of the chunks of each source under data, or a self-contained replay
+// with the segments of the chunks of each source under data, or a self-contained replay
 // holding them. Each file is then damaged a little, and when the input says so the CRCs
 // are computed again, the index taking the chunks' new ones, which gets the damage past
 // them to the checks behind.
@@ -142,26 +167,22 @@ inline StoredReplay writeStoredReplay(FuzzInput &input, const std::filesystem::p
 	const uint8_t kind = input.byte();
 	const bool own = (kind & 1) != 0;
 	const bool withAudio = (kind & 2) != 0;
+	const bool choosePlaces = (kind & 4) != 0;
 	const bool reseal = input.flag();
 	StoredReplay replay;
 	replay.resealed = reseal;
 	ReplayIndex index;
-	std::vector<ChunkFile> files;
+	// Per source.
+	std::vector<std::vector<ChunkFile>> segments;
 	ChunkFile ownFile;
 	// A self-contained replay's chunks start after its head.
 	ownFile.bytes.resize(kManifestIndexOffset);
 	for (size_t number = 0, sources = 1 + input.byte() % 2; number < sources; ++number) {
-		ChunkFile segment;
-		if (!own) {
-			segment.bytes = encodeSegmentHeader({{}, 0, std::to_string(number), {}});
-		}
-		WrittenSource written = readSource(input, number, own, withAudio, own ? ownFile : segment);
+		WrittenSource written = readSource(input, number, withAudio, choosePlaces, own ? &ownFile : nullptr);
 		index.sources.push_back(std::move(written.source));
+		segments.push_back(std::move(written.segments));
 		if (withAudio) {
 			replay.audio.push_back(std::move(written.audio));
-		}
-		if (!own) {
-			files.push_back(std::move(segment));
 		}
 	}
 	index.start = index.sources.front().in;
@@ -170,13 +191,15 @@ inline StoredReplay writeStoredReplay(FuzzInput &input, const std::filesystem::p
 	if (own) {
 		replay.damaged = damage(input, std::span<uint8_t>(ownFile.bytes).subspan(kManifestIndexOffset));
 	}
-	for (ChunkFile &file : files) {
-		replay.damaged |= damage(input, file.bytes);
+	for (std::vector<ChunkFile> &files : segments) {
+		for (ChunkFile &file : files) {
+			replay.damaged |= damage(input, file.bytes);
+		}
 	}
 	if (reseal) {
 		for (size_t s = 0; s < index.sources.size(); ++s) {
-			std::vector<uint8_t> &bytes = own ? ownFile.bytes : files[s].bytes;
 			for (StoredGop &stored : index.sources[s].gops) {
+				std::vector<uint8_t> &bytes = own ? ownFile.bytes : segments[s][stored.segment].bytes;
 				if (stored.offset <= bytes.size() && stored.size <= bytes.size() - stored.offset) {
 					stored.headerCrc = resealChunk(
 						std::span<uint8_t>(bytes).subspan(stored.offset, stored.size));
@@ -205,10 +228,13 @@ inline StoredReplay writeStoredReplay(FuzzInput &input, const std::filesystem::p
 		resealManifest(manifest, indexOffset);
 	}
 	File(replay.manifest, File::Mode::CreateNew).writeAt(0, manifest);
-	for (size_t s = 0; s < files.size(); ++s) {
-		const std::filesystem::path path = segmentPath(replay.manifest, index.sources[s], 0);
-		std::filesystem::create_directories(path.parent_path());
-		File(path, File::Mode::CreateNew).writeAt(0, files[s].bytes);
+	for (size_t s = 0; s < segments.size(); ++s) {
+		for (size_t n = 0; n < segments[s].size(); ++n) {
+			const std::filesystem::path path =
+				segmentPath(replay.manifest, index.sources[s], static_cast<uint32_t>(n));
+			std::filesystem::create_directories(path.parent_path());
+			File(path, File::Mode::CreateNew).writeAt(0, segments[s][n].bytes);
+		}
 	}
 	return replay;
 }
