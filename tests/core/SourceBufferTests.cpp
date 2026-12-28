@@ -955,9 +955,10 @@ TEST_CASE("SourceBuffer can be read while the encoder pushes")
 
 	std::atomic<bool> done{false};
 	std::atomic<int> failures{0};
-	std::atomic<int> clipsRead{0};
+	std::atomic<int> recentRead{0};
+	std::atomic<int> absoluteRead{0};
 
-	const auto check = [&](const Clip &clip) {
+	const auto check = [&](const Clip &clip, std::atomic<int> &read) {
 		if (clip.empty()) {
 			return;
 		}
@@ -977,7 +978,15 @@ TEST_CASE("SourceBuffer can be read while the encoder pushes")
 		if (clip.gops()[last.gop]->packets()[last.packet].time != clip.out()) {
 			++failures;
 		}
-		++clipsRead;
+		++read;
+	};
+
+	// A busy machine can finish all the pushes before a reader has started.
+	const auto waitForReaders = [&] {
+		const auto limit = std::chrono::steady_clock::now() + 10s;
+		while ((absoluteRead == 0 || recentRead == 0) && std::chrono::steady_clock::now() < limit) {
+			std::this_thread::yield();
+		}
 	};
 
 	std::thread producer([&] {
@@ -987,18 +996,21 @@ TEST_CASE("SourceBuffer can be read while the encoder pushes")
 				buffer.setCodecConfig(VideoCodec::H264, runConfig(frame));
 			}
 			buffer.push(encoder.next());
+			if (frame == 0) {
+				waitForReaders();
+			}
 		}
 		done = true;
 	});
 	std::thread recent([&] {
 		while (!done) {
-			check(buffer.clip(1s));
+			check(buffer.clip(1s), recentRead);
 		}
 	});
 	std::thread absolute([&] {
 		while (!done) {
 			const SourceBufferStats stats = buffer.stats();
-			check(buffer.clip(stats.oldestTime, stats.newestTime));
+			check(buffer.clip(stats.oldestTime, stats.newestTime), absoluteRead);
 		}
 	});
 
@@ -1007,7 +1019,8 @@ TEST_CASE("SourceBuffer can be read while the encoder pushes")
 	absolute.join();
 
 	CHECK(failures == 0);
-	CHECK(clipsRead > 0);
+	CHECK(recentRead > 0);
+	CHECK(absoluteRead > 0);
 	CHECK(buffer.stats().newestTime == encoder.timeOf(19'999));
 	CHECK(buffer.stats().droppedBeforeKeyframe == 0);
 }

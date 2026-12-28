@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,18 +27,20 @@
 namespace tapeloop {
 
 inline constexpr size_t kDefaultGopCacheBytes = size_t{64} << 20;
-// The audio of a GOP takes far less than its pictures, but the GOP before a gap in the video
-// has that of the gap too. In 7.1 and as long as the longest buffer, it still fits.
+// The GOP before a gap in the video has the audio of the gap too. This fits one as long as the
+// longest buffer, in 7.1.
 inline constexpr size_t kDefaultAudioCacheBytes = size_t{24} << 20;
+// What one read of audio may hold in memory, besides the chunk that it is reading. The longest
+// buffer in 7.1 takes a third of it, and only files made for it take more.
+inline constexpr size_t kMaxAudioReadBytes = size_t{64} << 20;
+// GOPs with damaged audio that one read looks at, more than the longest buffer has.
+inline constexpr size_t kMaxDamagedAudio = 1024;
 
-// The audio stored with a GOP, and as with a GOP, why it could not be read.
 struct StoredAudio {
 	using Blocks = std::vector<std::shared_ptr<const AudioBlock>>;
 
-	// As decodeAudioChunk gives them. Null for a GOP without audio, and when it could not be
-	// read.
+	// Null both for a GOP without audio and after a failure.
 	std::shared_ptr<const Blocks> blocks;
-	// Empty unless it could not be read.
 	std::optional<GopFailure> failure = std::nullopt;
 	// For the log, in the reader's own memory: valid until its next read. Never null.
 	const char *reason = "";
@@ -59,9 +62,9 @@ public:
 		uint64_t audioFailed = 0;
 	};
 
-	// The caches hold at most cacheBytes of GOPs, but always the last one read, and at most
-	// audioCacheBytes of audio. Audio that takes more than that is not kept, nor is that of a
-	// chunk made up of runs of a few bytes, which takes far more in memory than on disk.
+	// The cache holds at most cacheBytes of GOPs, but always the last one read. That of audio
+	// holds at most audioCacheBytes, but always the last one read too, which is at most about
+	// kMaxAudioReadBytes.
 	explicit GopReader(size_t cacheBytes = kDefaultGopCacheBytes, size_t audioCacheBytes = kDefaultAudioCacheBytes);
 
 	// The GOP at index gop of the source in the replay whose manifest this is: live when
@@ -72,13 +75,15 @@ public:
 		     const std::weak_ptr<const Gop> &live = {}) noexcept;
 	// Whether read() would take the GOP from the cache.
 	bool cached(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) const noexcept;
-	// The audio stored with the GOP at index gop, from the cache or the segment. Its pictures
-	// are not looked at, and may be damaged when it is not. Fails as read() does. Damaged
-	// audio is not looked for again while the cache remembers it.
+	// Fails as read() does, but does not look at the pictures: either can be damaged alone.
 	StoredAudio readAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop) noexcept;
+	// The same for a caller that goes through the GOPs and so knows the time of the first frame
+	// of this one, which the other finds by walking those before it.
+	StoredAudio readAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+			      Nanoseconds firstTime) noexcept;
 
 	size_t cachedBytes() const noexcept { return bytes_; }
-	// What the audio in the cache takes in memory, which is more than its chunks.
+	// In memory, which is more than the size of the chunks.
 	size_t cachedAudioBytes() const noexcept { return audioBytes_; }
 	// What reading keeps besides the caches: as much as the largest chunk read.
 	size_t scratchBytes() const noexcept { return chunk_.capacity(); }
@@ -89,7 +94,6 @@ private:
 		std::string key;
 		std::shared_ptr<const Gop> gop;
 	};
-	// A chunk of audio, and what the index says of the GOP it lists it for.
 	struct AudioPlace {
 		uint64_t offset = 0;
 		uint32_t size = 0;
@@ -98,21 +102,23 @@ private:
 		uint32_t packetCount = 0;
 		Nanoseconds firstTime{0};
 		std::filesystem::path::string_type segment;
-
-		bool operator==(const AudioPlace &) const = default;
+	};
+	// Any order does.
+	struct PlaceBefore {
+		bool operator()(const AudioPlace *a, const AudioPlace *b) const noexcept;
 	};
 	struct AudioEntry {
 		AudioPlace place;
-		// Null if it is damaged.
+		// Null if it is damaged, so as not to read it again.
 		std::shared_ptr<const StoredAudio::Blocks> blocks;
 	};
-	// gopChunkSizeFromHeader or audioChunkSizeFromHeader.
 	using SizeFromHeader = std::optional<uint64_t> (*)(std::span<const uint8_t>, uint32_t);
 
 	GopRead readStored(const std::filesystem::path &manifest, const StoredSource &source, size_t gop);
 	GopRead readSegment(const std::filesystem::path &segment, const StoredGop &stored, const StoredRun &run);
-	StoredAudio readStoredAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop);
-	// Reads a chunk into chunk_. Says what failed, and why in reason_.
+	StoredAudio readStoredAudio(const std::filesystem::path &manifest, const StoredSource &source, size_t gop,
+				    Nanoseconds firstTime);
+	// Leaves the chunk in chunk_, or why it failed in reason_.
 	std::optional<GopFailure> readChunk(const std::filesystem::path &segment, uint64_t offset, uint64_t size,
 					    uint32_t headerCrc, SizeFromHeader sizeFromHeader);
 	// Counts a failure and keeps its reason.
@@ -120,7 +126,7 @@ private:
 	StoredAudio audioFailed(GopFailure failure, std::string_view reason) noexcept;
 	void keepReason(std::string_view reason) noexcept;
 	void remember(std::string key, std::shared_ptr<const Gop> gop);
-	// The blocks of the chunk of audio read last, null if it is not the one meant.
+	// From chunk_. Null if it is damaged or not the one meant.
 	std::shared_ptr<const StoredAudio::Blocks> decodeAudio(const AudioPlace &place) const;
 	void rememberAudio(AudioEntry entry) noexcept;
 	static size_t memoryOf(const AudioEntry &entry) noexcept;
@@ -132,8 +138,10 @@ private:
 	std::unordered_map<std::string, std::list<Entry>::iterator> byKey_;
 	size_t audioLimit_;
 	size_t audioBytes_ = 0;
-	// The audio read last first.
 	std::list<AudioEntry> audio_;
+	// By the place in each entry. A map and not a hash table, which would keep its buckets
+	// after the entries go, past the limit.
+	std::map<const AudioPlace *, std::list<AudioEntry>::iterator, PlaceBefore> audioByPlace_;
 	// Kept from one read to the next, so reading does not allocate for it.
 	std::vector<uint8_t> chunk_;
 	// Why the last read that failed did.
@@ -153,8 +161,8 @@ public:
 	// has set the files, so each is in the buffer or in the files; should it run out of
 	// memory setting them, the library sets them at its next poll. A capture the store
 	// drops never gets its files, and plays only what the buffers still hold. source may
-	// be the capture's, which lists the GOPs the files list. The same goes for its audio, and
-	// without any liveAudio it was captured without.
+	// be the capture's, which lists the GOPs the files list. The same goes for its audio. An
+	// empty liveAudio means it was captured without, so it is silent until the files are set.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes,
 		   std::vector<LiveAudioBlock> liveAudio = {});
@@ -164,10 +172,8 @@ public:
 	FrameLocation locate(Nanoseconds t) const noexcept override { return tapeloop::locate(source_, t); }
 	std::vector<Nanoseconds> frameTimes() const override;
 	GopRead read(size_t gop) noexcept override;
-	// What ClipGops gives for the clip it was captured in, but for damage, which is silence
-	// until the next GOP. A part of the span is one GOP and the gap after it: it comes from the
-	// buffer while that holds all it needs, else from the GOP's chunk. Outside the clip there
-	// is none.
+	// None outside the clip. Damage is silence until the next GOP, but a read ends at the first
+	// GOP that takes it past kMaxAudioReadBytes, and after kMaxDamagedAudio damaged ones.
 	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override;
 	bool inMemory(size_t gop) const noexcept override;
 
@@ -176,9 +182,9 @@ public:
 private:
 	// Takes the files of the replay, if they are set by now.
 	void takeFiles();
-	// As readAudio, but throws std::bad_alloc.
+	// Throws std::bad_alloc.
 	AudioRead readParts(Nanoseconds from, Nanoseconds to);
-	// The audio of a span from the buffer. Empty unless that has every block it needs.
+	// Null if any block it needs is gone.
 	std::optional<AudioSlice> sliceLive(Nanoseconds from, Nanoseconds to) const;
 	const std::filesystem::path &manifest() const noexcept { return written_ ? written_->manifest : manifest_; }
 	const StoredSource &source() const noexcept { return stored_ ? *stored_ : source_; }
@@ -198,7 +204,7 @@ private:
 	// next poll, which is when files that come late are set.
 	static constexpr int kMaxMissesWithoutFiles = 16;
 	int missesWithoutFiles_ = 0;
-	// The same for reads of audio, whose misses use up none of the GOPs'.
+	// Apart, so that audio does not use up the tries of the GOPs.
 	int audioMissesWithoutFiles_ = 0;
 };
 
@@ -209,10 +215,19 @@ private:
 // so moving through the clip does not change it. The sizes are those the manifest gives,
 // taken without looking at the disk. A manifest may come from anywhere, so a GOP counts for
 // no more than the cache may hold, which is too little for a real one larger than that.
-// The audio counts for as much as its cache may take of it, whichever GOPs are live: the
-// buffer can let go of the audio of a GOP that it still holds. live is that of StoredGops, and
-// either may be shorter than the other.
+// The audio counts for as much as its cache may take, whichever GOPs are live: the buffer can
+// let go of a GOP's audio before the GOP. The cache keeps the last one read even when it is
+// over its size, so the largest counts whole. The manifest does not tell a chunk of tiny runs,
+// which counts for too little: once read it can take up to kMaxAudioReadBytes. What a read of
+// audio hands out is not counted. live is that of StoredGops, and either may be shorter than
+// the other.
 uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
 		       size_t cacheBytes = kDefaultGopCacheBytes) noexcept;
+
+#ifdef TAPELOOP_COUNT_COMPARISONS
+// The GOPs and the entries of the caches that readers looked at to find audio. Only the test
+// project builds it.
+size_t audioPlacesLookedAt() noexcept;
+#endif
 
 } // namespace tapeloop

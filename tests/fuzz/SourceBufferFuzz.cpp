@@ -40,6 +40,7 @@ using tapeloop::fuzz::AudioRingModel;
 using tapeloop::fuzz::checkSlice;
 using tapeloop::fuzz::ExpectedAudio;
 using tapeloop::fuzz::FuzzInput;
+using tapeloop::fuzz::payload;
 using tapeloop::fuzz::require;
 
 namespace {
@@ -373,21 +374,6 @@ constexpr size_t kMaxWork = 2'000'000;
 void addWork(Audio &audio, size_t packetsInside)
 {
 	audio.work += 32 + audio.packetCount + 8 * packetsInside;
-}
-
-// Payload for the packets that do not take theirs from the input, different at each offset.
-std::span<const uint8_t> payload(size_t packet, size_t size)
-{
-	static const auto kBytes = [] {
-		std::array<uint8_t, 1024> bytes{};
-		uint32_t value = 1;
-		for (uint8_t &byte : bytes) {
-			value = value * 1'103'515'245 + 12'345;
-			byte = static_cast<uint8_t>(value >> 16);
-		}
-		return bytes;
-	}();
-	return std::span(kBytes).subspan(packet % 701, size);
 }
 
 // The slice of the audio of every GOP held.

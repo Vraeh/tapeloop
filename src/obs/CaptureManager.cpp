@@ -922,7 +922,7 @@ void CaptureManager::boundWrites() noexcept
 				}
 			}
 		}
-		if (store_.dropWaiting(bound, keyedBuffers(), playing) != 0) {
+		if (store_.dropWaiting(bound, keyedBuffers(), nullptr, playing) != 0) {
 			writesDropped_ = true;
 		}
 		// NOLINTNEXTLINE(bugprone-empty-catch): the next poll looks again.

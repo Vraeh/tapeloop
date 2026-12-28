@@ -146,6 +146,7 @@
         "decode-planner-fuzz",
         "replay-player-fuzz",
         "replay-format-fuzz",
+        "audio-chunk-fuzz",
         "parameter-sets-fuzz",
         "audio-clock-fuzz",
         "replay-decode-fuzz",

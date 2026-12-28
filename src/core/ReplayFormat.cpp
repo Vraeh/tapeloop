@@ -45,8 +45,10 @@ constexpr uint32_t kIndexHasAudio = 1;
 constexpr uint32_t kConfigAsGiven = 1;
 constexpr uint16_t kPacketKeyframe = 1;
 constexpr uint16_t kAudioPreroll = 1;
-// What a run of audio takes in memory besides its packets and its configuration, roughly.
+// What a run of audio takes in memory besides its packets and its configuration, and a packet
+// besides its data, roughly.
 constexpr uint64_t kAudioRunOverhead = 256;
+constexpr uint64_t kAudioPacketOverhead = 48;
 constexpr uint32_t kNoSource = 0xFFFFFFFF;
 // The longest frame a 32-bit frame rate gives.
 constexpr Nanoseconds kMaxFrameDuration = std::chrono::seconds{std::numeric_limits<int32_t>::max()};
@@ -282,9 +284,43 @@ bool startsAudioRun(const AudioPacketRecord &previous, const AudioPacketRecord &
 	if (previous.preroll) {
 		return false;
 	}
+	// Lengths are rounded down and times towards the start of the run. So the packet after the
+	// one that plays across that start can come 1 ns before the end of it, and any other 1 ns
+	// after.
 	const Nanoseconds end = endTimeOf(previous, format);
-	const bool goesOn = packet.time == end || packet.time == saturatingAdd(end, Nanoseconds{1});
+	const bool goesOn = packet.time > previous.time && packet.time >= saturatingSub(end, Nanoseconds{1}) &&
+			    packet.time <= saturatingAdd(end, Nanoseconds{1});
 	return packet.preroll || !goesOn;
+}
+
+// Whether the packets of a chunk can all be read, looked at before any memory is taken for
+// them: a chunk of kilobytes can ask for tens of megabytes, only for its last packet to be wrong.
+bool validAudioPackets(std::span<const uint8_t> entries, const AudioFormat &format, uint64_t configSize,
+		       uint64_t dataSize)
+{
+	const size_t count = entries.size() / kAudioEntrySize;
+	// Each run has a configuration of its own in memory. A chunk that starts one with every
+	// packet would take gigabytes.
+	uint64_t overhead = kAudioPacketOverhead * count;
+	AudioPacketRecord previous;
+	for (size_t i = 0; i < count; ++i) {
+		const AudioPacketRecord packet = audioPacketAt(entries, i);
+		if (packet.samples == 0 || packet.size == 0 || packet.size > dataSize) {
+			return false;
+		}
+		dataSize -= packet.size;
+		if (i == 0 || startsAudioRun(previous, packet, format)) {
+			overhead += kAudioRunOverhead + configSize;
+		} else if (packet.time <= previous.time) {
+			return false;
+		}
+		if (overhead > kMaxAudioChunkSize) {
+			return false;
+		}
+		previous = packet;
+	}
+	// Pre-roll at the end has no packet that it is for.
+	return dataSize == 0 && !previous.preroll;
 }
 
 // Whether the chunk with the audio of a GOP ends at this offset of its file or before.
@@ -593,31 +629,24 @@ std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const 
 	std::span<const uint8_t> data = bytes.subspan(entriesAt + entries.size());
 
 	std::vector<std::shared_ptr<const AudioBlock>> blocks;
+	if (!validAudioPackets(entries, format, configSize, data.size())) {
+		return blocks;
+	}
 	AudioBlockBuilder builder;
 	const auto seal = [&] {
 		blocks.push_back(builder.snapshot());
 		builder.clear();
 	};
-	uint64_t runBytes = 0;
 	AudioPacketRecord previous;
 	for (size_t i = 0; i < count; ++i) {
 		const AudioPacketRecord packet = audioPacketAt(entries, i);
-		if (packet.samples == 0 || packet.size == 0 || packet.size > data.size()) {
-			return {};
-		}
 		if (i == 0 || startsAudioRun(previous, packet, format)) {
 			if (i > 0) {
 				seal();
 			}
-			// Each run has a configuration of its own in memory. A chunk that starts one
-			// with every packet would take gigabytes.
-			runBytes += kAudioRunOverhead + configSize;
 			size_t heard = i;
-			while (heard < count && audioPacketAt(entries, heard).preroll) {
+			while (audioPacketAt(entries, heard).preroll) {
 				++heard;
-			}
-			if (runBytes > kMaxAudioChunkSize || heard == count) {
-				return {};
 			}
 			Nanoseconds start = audioPacketAt(entries, heard).time;
 			// A slice has more than one packet of pre-roll only for a run that starts in it.
@@ -628,17 +657,12 @@ std::vector<std::shared_ptr<const AudioBlock>> decodeAudioChunk(std::span<const 
 			builder.setRun(std::make_shared<const AudioRun>(
 					       AudioRun{*codec, format, {config.begin(), config.end()}, start}),
 				       before ? 1 : 0);
-		} else if (packet.time <= previous.time) {
-			return {};
 		} else if (builder.full()) {
 			seal();
 		}
 		builder.append({data.first(packet.size), packet.time, packet.samples, packet.preroll});
 		data = data.subspan(packet.size);
 		previous = packet;
-	}
-	if (!data.empty()) {
-		return {};
 	}
 	seal();
 	return blocks;

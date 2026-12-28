@@ -213,8 +213,8 @@ readers take the packets from the entries and do not compare the head with them.
 
 ### AUD chunk
 
-An AUD chunk holds the audio that goes with one GOP. It comes right after the chunk of
-that GOP, at the next multiple of 4096.
+An AUD chunk holds the audio that goes with one GOP. It comes right after that GOP, at
+the first multiple of 4096 at or after the end of its GOP chunk.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -264,8 +264,8 @@ packets of the one before it end where the new ones of the later one are first h
 A chunk has one codec, format and configuration, but its packets can come from several
 runs of the encoder, and a decoder starts over where another run does. That is at
 pre-roll that comes after a packet that is heard, and at a packet that does not go on
-from one that is heard: its time is neither the end of that one nor 1 ns later, which it
-can be because times and lengths are each rounded down.
+from one that is heard: its time is more than 1 ns from the end of that one. It can be
+1 ns off because times and lengths are each rounded.
 
 ## Manifests (.tplp)
 
@@ -404,10 +404,10 @@ GOP entry, 40 bytes:
 | 32 | 4 | Size of the AUD chunk with its audio: header and payload, without padding. 0 when it has none |
 | 36 | 4 | Header CRC of that chunk, as at its offset 28 |
 
-The AUD chunk of a GOP starts at the first multiple of 4096 after the end of its GOP
-chunk, in the same file, so the entry does not give its offset. When its size is 0 its
-CRC means nothing. The entries say which GOPs have audio; the flag in the index head is
-only for a program that wants to know whether any has.
+The AUD chunk of a GOP starts at the first multiple of 4096 at or after the end of its
+GOP chunk, in the same file, so the entry does not give its offset. When its size is 0
+its CRC means nothing. The entries say which GOPs have audio; the flag in the index head
+is only for a program that wants to know whether any has.
 
 The frame times are 8 bytes each: the time of every packet of every GOP of a source,
 in GOP order, then those of the next source. Replays have no B-frames, so decode order
@@ -461,7 +461,8 @@ header and the footer. This version writes 1.1, with audio or without.
 
 - 1.0 had no audio. The bytes that 1.1 uses for it in the index were zero and not read,
   and everything else is the same, so a replay of 1.0 reads as one without audio, and a
-  program that reads 1.0 plays one of 1.1 without its audio.
+  program that reads 1.0 plays one of 1.1 without its audio. CI checks the latter with
+  an older build.
 - A manifest header or footer of another major version is refused, and the replay is
   listed as damaged.
 - The minor version is not checked. Tag records of an unknown type, which a newer
@@ -513,7 +514,8 @@ What the readers enforce:
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
 | AUD chunk | At most 64 MiB, header included; a larger one is neither written nor read |
 | Packets of an AUD chunk | At least one, each with at least one byte and one sample |
-| Runs of an AUD chunk | Each takes 256 bytes and its own copy of the configuration, counted together at most 64 MiB |
+| Runs and packets of an AUD chunk | 256 bytes and a copy of the configuration for each run and 48 bytes for each packet, counted together at most 64 MiB |
+| Audio of one read, over all the GOPs it covers | At most 64 MiB in memory and 1024 GOPs with damaged audio; what is after them is silent in that read. A GOP whose audio takes more by itself has it damaged |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
 | Decoded picture | At most 35389440 pixels (as many as 8192 x 4320), counted on the coded size, by the decoder, not the format |
 

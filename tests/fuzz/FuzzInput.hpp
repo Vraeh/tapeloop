@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -60,6 +61,21 @@ public:
 private:
 	std::span<const uint8_t> data_;
 };
+
+// Payload for the packets that do not take theirs from the input, different at each offset.
+inline std::span<const uint8_t> payload(size_t packet, size_t size)
+{
+	static const auto kBytes = [] {
+		std::array<uint8_t, 1024> bytes{};
+		uint32_t value = 1;
+		for (uint8_t &byte : bytes) {
+			value = value * 1'103'515'245 + 12'345;
+			byte = static_cast<uint8_t>(value >> 16);
+		}
+		return bytes;
+	}();
+	return std::span(kBytes).subspan(packet % 701, size);
+}
 
 // libFuzzer reports an abort as a crash and keeps the input that caused it; the line
 // tells which check failed.

@@ -121,6 +121,12 @@ jobs:
           ../build_tests/linux-clang-fuzz/fuzz/replay-format-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-format" fuzz/corpus/replay-format
 
+      - name: Fuzz the stored audio
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-chunk" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-chunk-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-chunk" fuzz/corpus/audio-chunk
+
       - name: Fuzz the parameter set filter
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/parameter-sets" "$RUNNER_TEMP/crashes"
@@ -151,6 +157,31 @@ jobs:
         with:
           name: fuzz-crashes
           path: ${{ runner.temp }}/crashes
+
+  old-reader:
+    name: linux-old-reader
+    runs-on: ubuntu-24.04
+    # A run takes a minute or two.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The last commit that wrote version 1.0 of the replay format. No release reads only
+      # 1.0, so there is no tag to use. Once a release is out, its tag's commit takes this
+      # one's place, since it is the oldest build that people have. A new major version is
+      # refused by older builds on purpose: then this moves to the first commit that writes
+      # it.
+      - name: Check out the older build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ac9c3e0c23d1ea012e4bf1dc7508a4fb6ddb863e
+          path: older
+          persist-credentials: false
+
+      - name: Read this build's replays with the older one
+        run: .github/scripts/check-old-reader older
 
   coverage:
     name: linux-clang-coverage

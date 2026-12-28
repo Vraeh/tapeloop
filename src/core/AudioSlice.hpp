@@ -67,47 +67,38 @@ AudioSlice sliceAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks,
 bool sliceNeeds(std::span<const AudioPacketRecord> packets, const AudioRun &run, const AudioPacketRecord *next,
 		Nanoseconds from, Nanoseconds to) noexcept;
 
-// A block that a replay in memory needs, by when it is needed rather than by itself, since it
-// may be gone by then.
+// A block that a replay in memory needs, and when: a block that is gone cannot tell.
 struct LiveAudioBlock {
 	std::weak_ptr<const AudioBlock> block;
-	// When what it can play starts, and when the last packet that sliceNeeds looks at ends.
 	Nanoseconds start{0};
+	// The end of the last packet that sliceNeeds looks at, which is the first of the next
+	// block if the run goes on there.
 	Nanoseconds until{0};
 
-	// As sliceNeeds says.
 	bool neededBy(Nanoseconds from, Nanoseconds to) const noexcept
 	{
 		return from < to && start < to && until >= from;
 	}
 };
 
-// One for each of the blocks, which are in the order AudioRing::clip gives them.
+// The blocks are in the order AudioRing::clip gives them.
 std::vector<LiveAudioBlock> liveAudioOf(std::span<const std::shared_ptr<const AudioBlock>> blocks);
 
 // The slice of a whole span out of those of its parts, each of which starts where the one
-// before ends. The blocks and runs of each can be others, as those read from different chunks
-// are, so a packet that two of them have is told by its time, its length and its data. It is
-// in the slice once.
-//
-// As in any slice, only the packets of the last format heard are in it. A part does not tell
-// of others that it left out, so one with two changes in it, there and back, counts as none.
-//
-// If a run took the place of what one part has after the next was recorded, the later one
-// wins, as it does in an AudioRing, so nothing sounds twice. It throws nothing but
-// std::bad_alloc.
+// before ends. Parts read from different chunks share no blocks, so a packet that two of them
+// have is told by its time, length and data. Where they disagree the later one wins, as in an
+// AudioRing. A format that changes and changes back within one part goes unseen. It throws
+// nothing but std::bad_alloc.
 AudioSlice joinSlices(std::span<const AudioSlice> parts);
 
 struct AudioRead {
-	// Empty when nothing is heard there, or when it is unavailable.
 	AudioSlice slice;
-	// There may be audio there, and it may well be read later: memory ran out, or its file
-	// could not be opened or read just then.
+	// Worth another try: memory ran out, or its file could not be read just then. The slice is
+	// empty.
 	bool unavailable = false;
-	// Some of the audio there cannot be read, now or later. The slice has the rest.
+	// Some of it can never be read. The slice has the rest.
 	bool damaged = false;
-	// Why, for the log, if either is set. It is in the source's own memory: valid until its
-	// next read. Never null.
+	// For the log, in the source's own memory: valid until its next read. Never null.
 	const char *reason = "";
 };
 
@@ -116,8 +107,8 @@ AudioRead readAudio(std::span<const std::shared_ptr<const AudioBlock>> blocks, N
 		    Nanoseconds to) noexcept;
 
 #ifdef TAPELOOP_COUNT_COMPARISONS
-// The configurations compared so far, so that a test can bound what slicing costs without
-// timing it. Only the test project builds it.
+// So that a test can bound what slicing costs without timing it. Only the test project builds
+// it.
 size_t audioConfigComparisons() noexcept;
 #endif
 
