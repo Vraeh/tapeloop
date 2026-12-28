@@ -75,6 +75,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_PREFIX_PATH "${TAPELOOP_LIBOBS_PREFIX}")
 find_package(libobs REQUIRED)
+find_package(obs-frontend-api REQUIRED)
 
 # The decoder of the clips is the plugin's own FFmpeg, not the system's.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/ffmpeg/ffmpeg.cmake")
@@ -105,10 +106,9 @@ add_subdirectory(../../src/decode decode)
 target_compile_definitions(tapeloop-core PUBLIC TAPELOOP_FILE_HOOK)
 
 # The frontend bridge is built only with the plugin, so clang-tidy reads it from this
-# compile database. The libobs of BuildLibobs.cmake comes with obs-frontend-api.
+# compile database.
 option(TAPELOOP_TIDY_FRONTEND "Compile the frontend bridge too, for clang-tidy" OFF)
 if(TAPELOOP_TIDY_FRONTEND)
-  find_package(obs-frontend-api REQUIRED)
   add_library(tapeloop-frontend-tidy OBJECT ../../src/obs/FrontendBridge.cpp)
   target_compile_definitions(tapeloop-frontend-tidy PRIVATE TAPELOOP_FFMPEG)
   target_link_libraries(tapeloop-frontend-tidy PRIVATE tapeloop-obs tapeloop-decode OBS::obs-frontend-api)
@@ -134,6 +134,7 @@ target_sources(
     ClipDecoder.hpp
     DecodeTests.cpp
     DockBackendTests.cpp
+    FrontendEventTests.cpp
     HeldStops.cpp
     HeldStops.hpp
     HotkeyTests.cpp
@@ -183,6 +184,8 @@ target_link_libraries(
   tapeloop-obs-tests
   PRIVATE tapeloop-core tapeloop-obs tapeloop-decode OBS::libobs FFmpeg::avcodec Catch2::Catch2WithMain
 )
+# Only its header, for the events: there is no frontend here to load the library.
+target_link_libraries(tapeloop-obs-tests PRIVATE $<COMPILE_ONLY:OBS::obs-frontend-api>)
 # The display tests draw into windows of the X server the tests run on, and the view
 # failure tests cap the address space and the thread stacks of the process. StatCounter
 # replaces libc's stat to count the looks at a file.

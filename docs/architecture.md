@@ -24,8 +24,10 @@ The sources live in `src`, one folder per module:
 core, decode and obs build as static libraries (`tapeloop-core`, `tapeloop-decode` and
 `tapeloop-obs`). The plugin target compiles `src/plugin-main.cpp`, the ui sources and
 `src/obs/FrontendBridge.cpp` itself, and links the three libraries. FrontendBridge is
-the one obs file that needs the frontend API, which is why it is not in
-`tapeloop-obs`.
+the one obs file that links the frontend API, which is why it is not in
+`tapeloop-obs`. The map from the frontend's events to those a replay on air answers is
+apart, in `src/obs/FrontendEvents.hpp`, which takes only the API's header, so that the
+libobs harness can test it.
 
 The rules between them:
 

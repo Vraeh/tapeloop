@@ -92,6 +92,7 @@ target_sources(
   PRIVATE
     src/obs/FrontendBridge.cpp
     src/obs/FrontendBridge.hpp
+    src/obs/FrontendEvents.hpp
     src/plugin-main.cpp
     src/ui/AirSettingsDialog.cpp
     src/ui/AirSettingsDialog.hpp
