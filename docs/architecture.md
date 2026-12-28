@@ -275,6 +275,23 @@ intros and outros, and one that nobody holds any more when its turn comes is ski
 If the folder of an intro or outro does not answer, an index still waits for the one
 look already under way.
 
+A capture waits on the first thread for its last sound, which comes after its last picture:
+43 to 64 ms for the encoder, and as much more as the source lags. The thread looks at the
+AudioRing every 20 ms and writes the capture once one of these holds:
+
+- the audio passes the end of its last picture;
+- no more can come, as the AudioRing knows from the feed: the source has been silent for
+  half a second, none is chosen, the buffers stopped and what had come by then is in, or the
+  encoder failed;
+- 1.1 s have passed since it was asked for, and the end stays silent;
+- the UI thread ends the waits: it waits for the store as OBS closes, cleans up the scene
+  collection or follows another source than the last.
+
+The UI thread never waits for sound: whatever it does to end a wait takes the audio there
+is and goes on. The jobs behind a waiting capture wait with it, a tag edit because it needs
+the replay's files. Each capture counts from when it was asked for, so several in a row do
+not add up their waits. Reads go on, on the other thread.
+
 ### Each player's decoding thread
 
 Every ReplayPlayer starts a decoding thread of its own. The decoder factory runs on it,
@@ -397,9 +414,10 @@ The feed belongs to the audio thread and the AudioRing to the CaptureManager, be
 was kept outlives the thread. The AudioRing goes with the video, not with the source: it
 stays when the buffers stop, when another source is chosen and when none is, and a replay
 cut after that has the audio of its time. The UI thread's poll evicts what is older than
-the oldest video in any buffer, except for the last five seconds. While the buffers are
-stopped nothing is added. The cleanup of the scene collection and the end of the manager
-empty it, once the audio thread is gone.
+the oldest video in any buffer and in any capture that waits for its last sound, except for
+the last five seconds. While the buffers are stopped nothing is added. The cleanup of the
+scene collection and the end of the manager end those waits and then empty it, once the
+audio thread is gone.
 
 The feed has the AudioClock time every packet and encodes those that come while it is on.
 Whoever switches it gives the time of the change, and the thread that drains the captured
@@ -447,24 +465,24 @@ it comes back. The audio is never let go of to save memory, only with its video.
 
 Captures waiting to be written can keep up to a quarter of the whole budget on top of what
 the buffers and the player share, and the ones that are never dropped can keep more, as
-the next section explains. The audio of those waiting is small beside their video and is
-not counted.
+the next section explains. Their audio counts too, small as it is beside the video.
 
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
 holds anything, and adds it to the ReplayLibrary. The library is only an index: the
 pictures stay in the buffers, shared with the clips, until they are on disk. The capture
-has the audio of the same time too, cut from the AudioRing and shared with it. Nothing
-stores it or plays it yet, so it goes once the capture is written.
+has the audio of the same time too, cut from the AudioRing and shared with it.
 
-The store then writes the capture in the background. ReplayWriter appends the GOPs not
-stored yet to the source's open segment, flushes, writes the replay's manifest under a
-temporary name and renames it. A GOP already stored by an earlier capture is not
-written again. The store records where each GOP is on disk in the replay's ReplayFiles,
-which the library and the player share, before it lets go of the capture's GOPs, so a
-replay played while it is written finds every GOP in memory or in a file. Once written,
-a replay holds no picture in memory. The file layout is in
+The store then writes the capture in the background, once its last sound is there or not
+worth waiting for any longer (see [the store's two threads](#the-stores-two-threads)). It
+cuts the audio again just before that; the pictures stay those of the capture.
+ReplayWriter appends the GOPs not stored yet to the source's open segment, flushes, writes
+the replay's manifest under a temporary name and renames it. A GOP already stored by an
+earlier capture is not written again. The store records where each GOP is on disk in the
+replay's ReplayFiles, which the library and the player share, before it lets go of the
+capture's GOPs, so a replay played while it is written finds every GOP in memory or in a
+file. Once written, a replay holds no picture in memory. The file layout is in
 [the file format page](file-format.md).
 
 When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
@@ -478,12 +496,14 @@ stalls each can keep as much as the buffers do.
 ### Reading back
 
 The player sees a replay's source as a GopSource: the frames' times are known without
-reading anything, and a GOP is read when decoding reaches it, so a long replay is
-never all in memory. StoredGops takes a GOP from the buffer while it is still there,
-and otherwise reads it from its segment through a GopReader of its own, which keeps
-the GOPs read last in a cache of 64 MiB. A GopReader is not thread-safe: the planner
-reads through it on the player's decoding thread, and the exporter reads through one
-of its own on the export thread.
+reading anything, and a GOP is read when decoding reaches it, so a long replay is never
+all in memory. StoredGops takes a GOP from the buffer while it is still there, and
+otherwise reads it from its segment through a GopReader of its own, which keeps the GOPs
+read last in a cache of 64 MiB. While a capture waits for its last sound, a read past the
+audio it was asked for with finds none yet, to be asked again, instead of silence. Once
+the wait is over, its ReplayFiles have the audio cut last. A GopReader is not thread-safe:
+the planner reads through it on the player's decoding thread, and the exporter reads
+through one of its own on the export thread.
 
 ## Decoding and the player
 

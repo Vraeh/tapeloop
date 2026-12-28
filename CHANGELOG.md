@@ -70,7 +70,8 @@ can still change from one version to the next.
   missing, or when a video could not be played.
 - A setting for the source the sound of replays comes from. While the buffers run, the
   dock says how much of its audio they hold, and when none comes or some is lost. It is
-  saved with the replay and goes to its MP4 files, but replays play without it for now.
+  saved with the replay and goes to its MP4 files, but replays play without it for now. A
+  new replay may wait up to about a second for its last sound before it is saved.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,

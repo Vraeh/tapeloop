@@ -337,6 +337,12 @@ know when its audio plays in the program. While the buffers run, it keeps that a
 compressed in memory, beside the video of the same time, and checks that some comes.
 Nothing you hear in OBS changes.
 
+The last sound of a replay reaches Tapeloop a little after its last picture: less than a
+tenth of a second for most sources, and more for one with a delay, such as a network source,
+or some capture cards after hours running. So a new replay may wait up to about a second for
+it before it is saved. You can play it meanwhile, put it on air and capture others. If the
+source lags by more than that, the end of the replay is silent.
+
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
 have audio, by name. It starts at "None", and until you pick a source the dock says "No
