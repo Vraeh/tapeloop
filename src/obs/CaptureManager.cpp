@@ -53,6 +53,11 @@ static_assert(kNotHandedOver.size() <= 15);
 // every buffer holds.
 constexpr uint64_t kWritesShare = 4;
 
+Nanoseconds obsTime() noexcept
+{
+	return Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
+}
+
 bool addInput(void *param, obs_source_t *source) noexcept
 {
 	if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT) {
@@ -186,16 +191,17 @@ CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory 
 	  exporter_(std::move(mp4)),
 	  conditions_(std::move(conditions)),
 	  physicalMemory_(os_get_sys_total_size()),
-	  audio_(replayAudio_, std::move(audioEncoders))
+	  audio_(replayAudio_, std::move(audioEncoders)),
+	  store_({}, replayAudio_, obsTime)
 {
 	if (!conditions_.room) {
 		conditions_.room = videoMemoryRoom;
 	}
 	if (!conditions_.now) {
-		conditions_.now = [] {
-			return Nanoseconds{static_cast<int64_t>(os_gettime_ns())};
-		};
+		conditions_.now = obsTime;
 	}
+	// It is set where nothing may throw.
+	followedAudio_.reserve(UUID_STR_LENGTH);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
 	// For as long as the manager is there and not only during a load: connecting waits while
 	// another thread signals a source it created, and if that is a scene the frontend has it
@@ -324,7 +330,7 @@ void CaptureManager::poll()
 		}
 	}
 
-	const Nanoseconds now{static_cast<int64_t>(os_gettime_ns())};
+	const Nanoseconds now = obsTime();
 	for (const auto &[uuid, entry] : entries_) {
 		const CaptureStats stats = entry->capture.stats();
 		noteHevcFailure(uuid, *entry, stats);
@@ -506,7 +512,7 @@ uint64_t CaptureManager::captureReplay()
 		}
 	}
 	// Packets carry the time of the frames they encode, on the clock OBS stamps video with.
-	const Nanoseconds now{static_cast<int64_t>(os_gettime_ns())};
+	const Nanoseconds now = obsTime();
 	// Each source gives the window of its own buffer, the length the buffer started with,
 	// so the moment reaches back as far as the longest of those that hold anything.
 	Nanoseconds reach{0};
@@ -565,7 +571,8 @@ uint64_t CaptureManager::captureReplay()
 		throw;
 	}
 	const size_t backlog = store_.pending();
-	if (backlog < kStoreBacklogWarning) {
+	// A disk that has nothing to do while a replay waits for its sound is not behind.
+	if (backlog < kStoreBacklogWarning || store_.awaitsAudio()) {
 		backlogLogged_ = false;
 	} else if (!backlogLogged_) {
 		blog(LOG_WARNING,
@@ -932,7 +939,8 @@ size_t CaptureManager::replayAudioByteNeed() const
 
 void CaptureManager::evictReplayAudio(Nanoseconds now)
 {
-	std::optional<Nanoseconds> oldest;
+	// The replays that wait for their last sound take all of it from the ring again.
+	std::optional<Nanoseconds> oldest = store_.settleAudio();
 	for (const auto &[uuid, entry] : entries_) {
 		if (const SourceBuffer *held = entry->capture.buffer()) {
 			oldest = earliestStart(std::array{oldest, held->oldestStart()});
@@ -1301,6 +1309,7 @@ void CaptureManager::releaseAll()
 	}
 	entries_.clear();
 	// Once the audio thread is gone, which had audio to add until then.
+	store_.endAudioWaits();
 	replayAudio_.clear();
 	audioLastLost_.reset();
 }
@@ -1335,6 +1344,7 @@ void CaptureManager::followReplayAudio()
 	}
 	const std::string &chosen = settings_.replayAudio.uuid;
 	OBSSourceAutoRelease source = sourceByUuid(chosen);
+	expectAudioOf(chosen);
 	audio_.setBuffersRunning(lifecycle_.running());
 	audio_.follow(source);
 	const Nanoseconds offset = source ? Nanoseconds(obs_source_get_sync_offset(source)) : audioOffset_;
@@ -1347,6 +1357,16 @@ void CaptureManager::followReplayAudio()
 		// Once the callback is off the source before, so that none of its packets is later.
 		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now(), std::nullopt, Nanoseconds{0}};
 	}
+}
+
+void CaptureManager::expectAudioOf(std::string_view uuid) noexcept
+{
+	if (followedAudio_ == uuid) {
+		return;
+	}
+	// A replay does not end with the sound of a source followed after it was taken.
+	store_.endAudioWaits();
+	followedAudio_ = uuid;
 }
 
 void CaptureManager::stopReplayAudio() noexcept
@@ -1395,6 +1415,7 @@ void CaptureManager::followCreated(obs_source_t *source) noexcept
 			return;
 		}
 	}
+	expectAudioOf(obs_source_get_uuid(source));
 	audio_.follow(source);
 }
 

@@ -216,9 +216,9 @@ public:
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer
 	// holds, a stopped buffer's included, with the audio kept of that time. Buffers keep
-	// recording. The replay is written, without its audio, in the background into the
-	// broadcast folder named when the buffers last started, and the library keeps only its
-	// index. Zero when no buffer holds anything.
+	// recording. The replay is written in the background, once its last sound is there or no
+	// longer worth waiting for, into the broadcast folder named when the buffers last
+	// started, and the library keeps only its index. Zero when no buffer holds anything.
 	uint64_t captureReplay();
 	// Reads back, in the background, the replays of every broadcast folder. Called once
 	// OBS has loaded, and again when buffers start with OBS recording somewhere else.
@@ -387,9 +387,10 @@ private:
 	void followOutputs();
 	// Whether the buffers run changes nothing in the capture, only whether audio is awaited.
 	void followReplayAudio();
+	void expectAudioOf(std::string_view uuid) noexcept;
 	void stopReplayAudio() noexcept;
 	void noteLostAudio(const AudioCounts &counts, Nanoseconds offset) noexcept;
-	// The settings and the wait for audio are left to followReplayAudio().
+	// The settings and awaitedAudio_ are left to followReplayAudio().
 	void followCreated(obs_source_t *source) noexcept;
 	static void handleCreate(void *data, calldata_t *params) noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
@@ -430,6 +431,9 @@ private:
 	AudioCapture audio_;
 	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
+	// The last source followed. A stop of the buffers does not clear it: replays may still
+	// wait for its sound.
+	std::string followedAudio_;
 	// When losses were last looked for.
 	AudioCounts audioCounts_;
 	// Of the last source captured, which can be gone by now, at the last look.

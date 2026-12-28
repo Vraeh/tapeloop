@@ -143,6 +143,9 @@ public:
 	// The same, but none waits any longer: what the ring gets from here on, or loses, is no
 	// longer theirs.
 	void endAudioWaits() noexcept;
+	// Whether the next job is a capture that waits for its last sound, so that nothing is
+	// being written.
+	bool awaitsAudio() const;
 
 	// Drops captures waiting to be written until dropping the rest of them would free no
 	// more than bound. The capture being written, the newest one and those whose ticket is

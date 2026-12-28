@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "../core/HeldFiles.hpp"
+#include "../core/StoredReplays.hpp"
 #include "AacAudio.hpp"
 #include "AudioFeed.hpp"
 #include "BusyAudio.hpp"
@@ -15,9 +16,14 @@
 #include "core/AudioIntake.hpp"
 #include "core/AudioRing.hpp"
 #include "core/AudioSlice.hpp"
+#include "core/AudioTail.hpp"
 #include "core/BufferBudget.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/MomentCutter.hpp"
+#include "core/ReplayFormat.hpp"
+#include "core/ReplayLibrary.hpp"
+#include "core/ReplayState.hpp"
+#include "core/ReplayWriter.hpp"
 #include "obs/AudioCapture.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
@@ -34,6 +40,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -60,11 +67,18 @@ using tapeloop::AudioRing;
 using tapeloop::AudioSlice;
 using tapeloop::BufferSettings;
 using tapeloop::EncodedAudioPacket;
+using tapeloop::Gop;
+using tapeloop::kAudioRunIdle;
+using tapeloop::kAudioTailLimit;
 using tapeloop::kNoAudioAfter;
 using tapeloop::MomentCut;
 using tapeloop::MomentSource;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayFiles;
+using tapeloop::ReplayIndex;
+using tapeloop::ReplayState;
 using tapeloop::SourceBuffer;
+using tapeloop::StoredSource;
 using tapeloop::obs::AudioCapture;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::CaptureState;
@@ -194,6 +208,9 @@ double errorPower(const std::vector<float> &program, Nanoseconds start, const De
 class PacedTone {
 public:
 	static constexpr double kAmplitude = 0.5;
+	// Each packet comes this long before its time. One that libobs still lacks when it needs
+	// it leaves a gap in the program.
+	static constexpr Nanoseconds kAhead = 400ms;
 
 	explicit PacedTone(obs_source_t *source) : thread_([this, source] { send(source); }) {}
 	~PacedTone()
@@ -204,11 +221,14 @@ public:
 	PacedTone(const PacedTone &) = delete;
 	PacedTone &operator=(const PacedTone &) = delete;
 
-private:
-	// Each packet comes this long before its time. One that libobs still lacks when it needs
-	// it leaves a gap in the program.
-	static constexpr Nanoseconds kAhead = 400ms;
+	// The longest it has gone without a packet since this was last asked, and up to now.
+	Nanoseconds takeLongestPause()
+	{
+		const std::lock_guard lock(mutex_);
+		return std::max(std::exchange(pause_, 0ns), obsClock() - sent_);
+	}
 
+private:
 	void send(obs_source_t *source)
 	{
 		AudioFeed feed(source, kStereo, kAhead);
@@ -216,11 +236,20 @@ private:
 		const std::vector<float> samples = tone(1000.0, kAmplitude, kStereo.sampleRate, feed.frames());
 		std::copy(samples.begin(), samples.end(), feed.samples().begin());
 		while (!done_) {
+			const Nanoseconds sending = obsClock();
 			feed.push();
+			{
+				const std::lock_guard lock(mutex_);
+				pause_ = std::max(pause_, obsClock() - sent_);
+				sent_ = sending;
+			}
 			os_sleepto_ns(feed.stamp() - static_cast<uint64_t>(kAhead.count()));
 		}
 	}
 
+	std::mutex mutex_;
+	Nanoseconds sent_ = obsClock();
+	Nanoseconds pause_{0};
 	std::atomic<bool> done_{false};
 	std::thread thread_;
 };
@@ -414,6 +443,140 @@ struct ShownAudio : ObsFixture {
 		REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
 	}
 };
+
+// Short of what OBS holds the program back for: it leaves gaps in the sound of a source that
+// lags by more.
+constexpr Nanoseconds kLongLag = 800ms;
+
+// Replays of a camera whose sound comes this much after its pictures.
+struct ReplayTail : ObsFixture {
+	IdleHost host;
+	Gate gate;
+	CaptureManager manager{host, {}, {}, watchedBy([this] {
+				       gate.pass();
+				       return AudioEncodeStatus::Ok;
+			       })};
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	std::optional<PacedTone> device;
+
+	const AudioRing &ring() const { return manager.replayAudio(); }
+
+	void start(Nanoseconds lag, Nanoseconds length = 10s)
+	{
+		obs_source_set_sync_offset(mic, -(lag + PacedTone::kAhead).count());
+		manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+		select(manager, camera, length);
+		device.emplace(mic);
+		startBuffers();
+	}
+
+	void startBuffers()
+	{
+		REQUIRE(manager.manualStart());
+		REQUIRE(waitFor([&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 1; }, 60s));
+		// Of a time the camera has pictures of.
+		const Nanoseconds first = manager.buffer(uuidOf(camera))->oldestStart().value();
+		REQUIRE(waitFor([&] { return ring().reach().until > first + 200ms; }, 60s));
+	}
+
+	Nanoseconds newestPicture() const { return manager.buffer(uuidOf(camera))->stats().newestTime; }
+
+	// Until the gate opens the ring gets no more sound, though it expects more, and there are
+	// pictures of a later time than it has.
+	void holdSound()
+	{
+		// No more is expected of a source that looks silent.
+		do {
+			gate.open();
+			REQUIRE(waitFor([&] { return ring().reach().more; }, 60s));
+			gate.close();
+			REQUIRE(waitFor([&] { return gate.holds(); }, 60s));
+		} while (!ring().reach().more);
+		REQUIRE(waitFor([&] { return newestPicture() > ring().reach().until; }, 60s));
+		// Only a pause from here on can end a wait.
+		device->takeLongestPause();
+	}
+
+	// Another source, with the name of the one before.
+	void replaceMic()
+	{
+		device.reset();
+		obs_source_remove(mic);
+		mic = nullptr;
+		mic = createSilence("Mic");
+	}
+
+	// Whether the replay has yet to get its last sound. What plays it hears that too.
+	bool waiting(uint64_t id) const
+	{
+		const std::shared_ptr<ReplayFiles> files = manager.library().find(id)->files;
+		REQUIRE(files);
+		return files->audio().awaited;
+	}
+
+	// Whether the wait of a replay asked for then ended before its limit, and without its
+	// source looking silent, as it does while the machine stalls.
+	bool endsInTime(uint64_t id, Nanoseconds asked)
+	{
+		REQUIRE(waitFor([&] { return !waiting(id); }, 60s));
+		return obsClock() - asked < kAudioTailLimit && device->takeLongestPause() < kAudioRunIdle;
+	}
+
+	// Until an attempt counts. One that a slow machine takes too long over says nothing.
+	void untilOneCounts(const std::function<bool()> &attempt)
+	{
+		bool counts = false;
+		for (int tries = 0; tries < 30 && !counts; ++tries) {
+			CAPTURE(tries);
+			counts = attempt();
+		}
+		CHECK(counts);
+	}
+
+	// Goes on until the store is done with it, as the dock does and without ending its wait.
+	const std::filesystem::path &stored(uint64_t id)
+	{
+		REQUIRE(waitFor(
+			[&] {
+				manager.poll();
+				return manager.library().find(id)->state == ReplayState::Stored;
+			},
+			60s));
+		return manager.library().find(id)->manifest;
+	}
+};
+
+struct StoredSound {
+	Nanoseconds start = Nanoseconds::max();
+	// The end of the last picture.
+	Nanoseconds end{0};
+	Nanoseconds from = Nanoseconds::max();
+	Nanoseconds until = Nanoseconds::min();
+};
+
+// What the files of a replay of one camera have.
+StoredSound soundOf(const std::filesystem::path &manifest)
+{
+	const std::optional<ReplayIndex> index = tapeloop::test::readManifest(manifest);
+	REQUIRE(index);
+	REQUIRE(index->sources.size() == 1);
+	const StoredSource &source = index->sources.front();
+	StoredSound sound;
+	sound.end = source.out + source.runs.back().frameDuration;
+	for (size_t i = 0; i < source.gops.size(); ++i) {
+		const std::shared_ptr<const Gop> gop = tapeloop::test::readBack(manifest, source, i);
+		REQUIRE(gop);
+		sound.start = std::min(sound.start, gop->startTime());
+		const AudioSlice slice = tapeloop::test::readAudioBack(manifest, source, i, *gop);
+		if (slice.empty()) {
+			continue;
+		}
+		sound.from = std::min(sound.from, slice.packets.front().time);
+		sound.until = std::max(sound.until, slice.endTime);
+	}
+	return sound;
+}
 
 } // namespace
 
@@ -784,6 +947,289 @@ TEST_CASE_METHOD(ReplayAudio, "a replay has its audio until it is written", "[ob
 			return block.expired();
 		},
 		60s));
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay is written with its last sound", "[obs][manager][audio][replay]")
+{
+	start(300ms);
+	untilOneCounts([&] {
+		holdSound();
+		const Nanoseconds asked = obsClock();
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(id != 0);
+		// It is there to be played at once.
+		CHECK(manager.library().find(id)->state == ReplayState::Writing);
+		CHECK(waiting(id));
+		gate.open();
+		const bool inTime = endsInTime(id, asked);
+
+		const StoredSound sound = soundOf(stored(id));
+		if (inTime) {
+			CHECK(sound.until >= sound.end - 1us);
+		}
+		return inTime;
+	});
+}
+
+TEST_CASE_METHOD(ReplayTail, "replays within a second have a last sound each", "[obs][manager][audio][replay]")
+{
+	start(300ms);
+	untilOneCounts([&] {
+		holdSound();
+		LogCounter behind("The disk falls behind");
+		std::vector<std::pair<uint64_t, Nanoseconds>> replays;
+		for (int capture = 0; capture < 4; ++capture) {
+			const Nanoseconds asked = obsClock();
+			replays.emplace_back(manager.captureReplay(), asked);
+			REQUIRE(replays.back().first != 0);
+			manager.poll();
+			CHECK(waiting(replays.back().first));
+			// Each has a picture more than the one before.
+			const Nanoseconds newest = newestPicture();
+			REQUIRE(waitFor([&] { return newestPicture() > newest; }, 60s));
+		}
+		gate.open();
+		bool inTime = true;
+		for (const auto &[id, asked] : replays) {
+			inTime = endsInTime(id, asked) && inTime;
+		}
+		if (inTime) {
+			CHECK(behind.lines == 0);
+		}
+		Nanoseconds before = Nanoseconds::min();
+		for (const auto &[id, asked] : replays) {
+			const StoredSound sound = soundOf(stored(id));
+			if (inTime) {
+				CHECK(sound.until >= sound.end - 1us);
+				CHECK(sound.end > before);
+			}
+			before = sound.end;
+		}
+		return inTime;
+	});
+	CHECK_FALSE(manager.writesDropped());
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay without a source of audio waits for none", "[obs][manager][audio][replay]")
+{
+	start(300ms);
+	choose(manager, nullptr);
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(id != 0);
+	CHECK_FALSE(waiting(id));
+	stored(id);
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay stops waiting when its sound is no longer captured",
+		 "[obs][manager][audio][replay]")
+{
+	start(kLongLag);
+	OBSSourceAutoRelease other = createSilence("Other");
+	holdSound();
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(id != 0);
+	REQUIRE(waiting(id));
+	gate.open();
+
+	SECTION("as none is chosen")
+	{
+		choose(manager, nullptr);
+		// On the UI thread, that is, and with nobody waiting for the store.
+		CHECK_FALSE(manager.store().settleAudio());
+	}
+	SECTION("as another source is chosen")
+	{
+		choose(manager, other);
+		CHECK_FALSE(waiting(id));
+	}
+	SECTION("as another source is chosen after none")
+	{
+		choose(manager, nullptr);
+		choose(manager, other);
+		CHECK_FALSE(waiting(id));
+	}
+	SECTION("as the collection closes")
+	{
+		device.reset();
+		const Nanoseconds asked = obsClock();
+		manager.onSceneCollectionCleanup();
+		const Nanoseconds held = obsClock() - asked;
+		CAPTURE(held.count());
+		CHECK(held < kLongLag);
+		CHECK_FALSE(waiting(id));
+	}
+	// It has the sound there was.
+	const StoredSound sound = soundOf(stored(id));
+	CHECK(sound.until > sound.from);
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay gets the sound that came before the buffers stopped",
+		 "[obs][manager][audio][replay]")
+{
+	start(300ms);
+	untilOneCounts([&] {
+		holdSound();
+		const Nanoseconds before = ring().reach().until;
+		const Nanoseconds asked = obsClock();
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(id != 0);
+		REQUIRE(manager.manualStop());
+		manager.poll();
+		gate.open();
+		REQUIRE(waitFor([&] { return !ring().reach().more; }, 60s));
+		const bool inTime = obsClock() - asked < kAudioTailLimit;
+
+		const Nanoseconds reached = ring().reach().until;
+		const StoredSound sound = soundOf(stored(id));
+		REQUIRE(reached > before);
+		REQUIRE(sound.end > before);
+		if (inTime) {
+			CHECK(sound.until >= std::min(reached, sound.end) - 1us);
+		} else {
+			startBuffers();
+		}
+		return inTime;
+	});
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay does not end with the sound of a source chosen after it",
+		 "[obs][manager][audio][replay]")
+{
+	start(kLongLag);
+	OBSSourceAutoRelease other = createSilence("Other");
+	// Its first sound is of a time before the capture too.
+	obs_source_set_sync_offset(other, obs_source_get_sync_offset(mic));
+	PacedTone second(other);
+	untilOneCounts([&] {
+		holdSound();
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(waiting(id));
+		const Nanoseconds reached = ring().reach().until;
+		choose(manager, other);
+		gate.open();
+		REQUIRE(waitFor([&] { return ring().reach().until > reached + 1s; }, 60s));
+		std::set<Nanoseconds> runs;
+		for (const std::shared_ptr<const AudioBlock> &block :
+		     ring().clip(Nanoseconds::min(), Nanoseconds::max())) {
+			runs.insert(block->run().start);
+		}
+		const auto begun = runs.upper_bound(reached);
+		REQUIRE(begun != runs.end());
+
+		const StoredSound sound = soundOf(stored(id));
+		CHECK(sound.until <= *begun);
+		choose(manager, mic);
+		return *begun < sound.end;
+	});
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay stops waiting as another source takes the name of its own",
+		 "[obs][manager][audio][replay]")
+{
+	start(kLongLag);
+	holdSound();
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(waiting(id));
+	replaceMic();
+	// Before a poll finds the new one.
+	CHECK_FALSE(waiting(id));
+	gate.open();
+	stored(id);
+
+	// That poll ends no wait for the sound of the new one.
+	untilOneCounts([&] {
+		replaceMic();
+		device.emplace(mic);
+		holdSound();
+		const Nanoseconds asked = obsClock();
+		const uint64_t next = manager.captureReplay();
+		REQUIRE(next != 0);
+		manager.poll();
+		const bool waits = waiting(next);
+		const bool inTime = obsClock() - asked < kAudioTailLimit;
+		if (inTime) {
+			CHECK(waits);
+		}
+		gate.open();
+		stored(next);
+		return inTime;
+	});
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay is written though its source of audio is removed",
+		 "[obs][manager][audio][replay]")
+{
+	start(300ms);
+	const int64_t offset = obs_source_get_sync_offset(mic);
+	untilOneCounts([&] {
+		holdSound();
+		const Nanoseconds asked = obsClock();
+		const uint64_t id = manager.captureReplay();
+		REQUIRE(waiting(id));
+		device.reset();
+		obs_source_remove(mic);
+		mic = nullptr;
+		gate.open();
+		REQUIRE(waitFor([&] { return !waiting(id); }, 60s));
+		const bool inTime = obsClock() - asked < kAudioTailLimit;
+
+		const StoredSound sound = soundOf(stored(id));
+		CHECK(sound.until > sound.from);
+		if (inTime) {
+			CHECK_FALSE(ring().reach().more);
+		} else {
+			mic = createSilence("Mic");
+			obs_source_set_sync_offset(mic, offset);
+			device.emplace(mic);
+		}
+		return inTime;
+	});
+}
+
+TEST_CASE_METHOD(ReplayTail, "OBS closes without waiting for the last sound of a replay",
+		 "[obs][manager][audio][replay]")
+{
+	start(kLongLag);
+	// Only at its limit would the wait end by itself.
+	holdSound();
+	const Nanoseconds asked = obsClock();
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(waiting(id));
+	manager.finishWrites();
+	const Nanoseconds waited = obsClock() - asked;
+	CAPTURE(waited.count());
+	CHECK(waited < kAudioTailLimit);
+	CHECK(manager.library().find(id)->state == ReplayState::Stored);
+	gate.open();
+	device.reset();
+	manager.onExit();
+}
+
+TEST_CASE_METHOD(ReplayTail, "a replay that waits keeps its first sound", "[obs][manager][audio][replay]")
+{
+	start(kLongLag, 8s);
+	// The buffer has more than the ring keeps for no one, whatever was captured.
+	REQUIRE(waitFor(
+		[&] {
+			manager.poll();
+			return ring().reach().until > manager.buffer(uuidOf(camera))->oldestStart().value() + 6s;
+		},
+		60s));
+	holdSound();
+	const uint64_t id = manager.captureReplay();
+	REQUIRE(waiting(id));
+	const AudioSlice before = sliceOf(ring());
+	BufferSettings settings = manager.settings();
+	settings.sources[uuidOf(camera)].selected = false;
+	manager.setSettings(settings);
+	manager.poll();
+	CHECK(waiting(id));
+	gate.open();
+
+	const StoredSound sound = soundOf(stored(id));
+	CHECK(sound.from <= sound.start);
+	manager.poll();
+	CHECK(sliceOf(ring()).packets.front().time > before.packets.front().time);
 }
 
 TEST_CASE_METHOD(ObsFixture, "the replay audio takes its part of the memory budget", "[obs][manager][audio]")

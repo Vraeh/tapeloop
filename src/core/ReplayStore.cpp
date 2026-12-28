@@ -198,6 +198,12 @@ void ReplayStore::endAudioWaits() noexcept
 	wake_.notify_one();
 }
 
+bool ReplayStore::awaitsAudio() const
+{
+	const std::lock_guard lock(mutex_);
+	return !jobs_.empty() && jobs_.front().awaitsAudio;
+}
+
 void ReplayStore::takeAudio(bool all) noexcept
 {
 	const bool any = std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) { return job.awaitsAudio; });

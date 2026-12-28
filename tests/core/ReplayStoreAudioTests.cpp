@@ -623,6 +623,26 @@ TEST_CASE("A replay behind a slow write takes its last sound when it is there")
 	}
 }
 
+TEST_CASE("A store whose next replay waits for its last sound is not writing")
+{
+	Studio studio;
+	StoreStall stall;
+	CHECK_FALSE(studio.store->awaitsAudio());
+	stall.stop(*studio.store, studio.dir.path());
+	studio.play(4s);
+	studio.capture();
+	studio.store->writeTags(studio.dir.path() / "none.tplp", {});
+	CHECK_FALSE(studio.store->awaitsAudio());
+
+	stall.release();
+	while (studio.store->pending() > 2) {
+		std::this_thread::sleep_for(1ms);
+	}
+	CHECK(studio.store->awaitsAudio());
+	studio.playUntilSettled();
+	CHECK_FALSE(studio.store->awaitsAudio());
+}
+
 TEST_CASE("Replays that wait take the sound there is when told to")
 {
 	Studio studio;
