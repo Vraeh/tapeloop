@@ -108,6 +108,11 @@ public:
 	void takeOffAir();
 	// Ends the part on air as if it had played out.
 	void skip();
+	// Plays the audio of the replay on air from now on, through its sources and speeds, as
+	// ReplayPlayer's startAudio() says. It lasts until stopAudio() or the end of the last
+	// source: each replay goes on air silent. Nothing off air.
+	void startAudio(float gain, bool slowMotion = false) noexcept;
+	void stopAudio() noexcept;
 	// For a program already black: takes the replay off air at once, without an outro or a
 	// way back, so that the whole output is black. The list stays, for the next replay.
 	void programWentBlack();

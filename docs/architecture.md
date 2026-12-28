@@ -483,6 +483,10 @@ footage takes to read and decode, and goes at once with the replay. The intro gi
 to a picture as well, since the first source is loaded as the intro starts, or again when
 the user changes which one is first, and waits paused until the intro is over.
 
+A replay goes on air silent. The sequence's `startAudio()` has it play its audio from then
+on, through its sources and speeds, until `stopAudio()` or the end of its last source. A
+cued replay never does. Nothing in the plugin asks for it yet.
+
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the
 replay is the current one, and look for its footage files then too. Until that ends the

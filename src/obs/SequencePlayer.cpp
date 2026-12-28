@@ -284,6 +284,21 @@ void SequencePlayer::skip()
 	follow();
 }
 
+void SequencePlayer::startAudio(float gain, bool slowMotion) noexcept
+{
+	const AirPhase phase = state_.phase();
+	if (phase == AirPhase::Intro || phase == AirPhase::Source) {
+		player_->startAudio(gain, slowMotion);
+	}
+}
+
+void SequencePlayer::stopAudio() noexcept
+{
+	if (player_) {
+		player_->stopAudio();
+	}
+}
+
 void SequencePlayer::programWentBlack()
 {
 	air_.cut();
@@ -358,6 +373,7 @@ void SequencePlayer::follow()
 		}
 		watching_.store(false, std::memory_order_relaxed);
 		clip_ = 0;
+		stopAudio();
 		if (phase == AirPhase::Live) {
 			carriedClip_ = 0;
 			carriedSource_.clear();

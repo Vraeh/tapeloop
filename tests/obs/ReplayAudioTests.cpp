@@ -6,14 +6,17 @@
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "StoredReplays.hpp"
+#include "TempDirectory.hpp"
 #include "UiTasks.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/GopSource.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayStore.hpp"
 #include "core/ReplayWriter.hpp"
+#include "obs/AirComposition.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -28,6 +31,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -40,7 +45,10 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AirMedia;
+using tapeloop::AirMediaKind;
 using tapeloop::AirPhase;
+using tapeloop::AirSettings;
 using tapeloop::AudioBlock;
 using tapeloop::AudioFormat;
 using tapeloop::AudioRead;
@@ -74,6 +82,7 @@ using tapeloop::test::ObsFixture;
 using tapeloop::test::quadTime;
 using tapeloop::test::Sound;
 using tapeloop::test::sourceOf;
+using tapeloop::test::TempDirectory;
 using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
 
@@ -485,6 +494,38 @@ struct AirSound : HeldBack {
 			30s);
 	}
 
+	bool waitForShown(AirPhase phase) const
+	{
+		return waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->air().shown() == phase;
+			},
+			30s);
+	}
+	// An image, which the stand-in of OBS's source for them never reads.
+	AirMedia image(std::chrono::milliseconds time) const
+	{
+		const std::filesystem::path path = folder.path() / "image.png";
+		std::ofstream(path) << "unread";
+		return {AirMediaKind::Image, path.string(), time};
+	}
+	void setAir(const AirMedia &intro, const AirMedia &outro)
+	{
+		AirSettings settings;
+		settings.intro = intro;
+		settings.outro = outro;
+		sequence->setAir(settings);
+		REQUIRE(waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->air().hasIntro() == intro.present() &&
+				       sequence->air().hasOutro() == outro.present();
+			},
+			30s));
+	}
+
+	const TempDirectory folder;
 	const UiTasks ui;
 	ReplayLibrary library;
 	ReplayStore store;
@@ -764,4 +805,104 @@ TEST_CASE_METHOD(AirSound, "the audio of a replay counts as memory to play it", 
 	sequence->setEntries({{"a", false}});
 	REQUIRE(waitFor([&] { return player.audioBytes() == 0; }, 30s));
 	CHECK(sequence->playbackBytes() == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay on air plays its audio through its sources and speeds",
+		 "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a", "b"}, 4);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain, true);
+	program.waitForSound(0ns);
+	player.setRate(500);
+	const Nanoseconds second = [&] {
+		REQUIRE(waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->state().source() == "b";
+			},
+			30s));
+		return playhead.pass(2);
+	}();
+	const Nanoseconds slow = program.waitForSound(second);
+	const Nanoseconds off = playhead.passTime(500ms);
+	sequence->stopAudio();
+	const Nanoseconds still = playhead.passTime(500ms);
+	sequence->startAudio(kGain, true);
+	const Nanoseconds again = program.waitForSound(still);
+	const Nanoseconds last = playhead.passTime(500ms);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.sources() == std::set<int64_t>{0, 1});
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(played.missing(slow, off) == 0);
+	CHECK(played.heard(off + 150ms, still) == 0);
+	CHECK(played.missing(again, last) == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay is silent until its audio is asked for", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 4);
+	const SoundReplay next(library, {"a"}, 10, 1);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+	sequence->cueCurrent();
+	REQUIRE(waitFor([&] { return player.state().loaded; }, 30s));
+
+	// A cue can play, off air.
+	sequence->startAudio(kGain);
+	player.play();
+	const Nanoseconds cued = playhead.passTime(500ms);
+	CHECK(player.audioBytes() == 0);
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds first = program.waitForSound(cued);
+	sequence->takeOffAir();
+	REQUIRE(waitForShown(AirPhase::Live));
+	sequence->startAudio(kGain);
+	const Nanoseconds off = playhead.passTime(500ms);
+	REQUIRE(sequence->putOnAir(next.id()));
+	const Nanoseconds last = playhead.passTime(1s);
+	// OBS drops what it has not mixed when a replay leaves the program.
+	const Judged played(program.until(last), playhead.ticks());
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	sequence->takeOffAir();
+	CHECK(sequence->air().shown() == AirPhase::Live);
+
+	CHECK(played.sources() == std::set<int64_t>{0});
+	CHECK(played.heard(0ns, cued) == 0);
+	CHECK(played.heard(first, off) > 0);
+	CHECK(played.heard(off, last) == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay is heard from its start after an intro", "[obs][replay][audio][air]")
+{
+	setAir(image(60000ms), {});
+	const SoundReplay replay(library, {"a"}, 4);
+	const Program program;
+	const Playhead playhead(*sequence->player());
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds intro = playhead.passTime(1s);
+	REQUIRE(sequence->air().shown() == AirPhase::Intro);
+	sequence->skip();
+	const Nanoseconds first = program.waitForSound(0ns);
+	const Nanoseconds last = playhead.passTime(500ms);
+
+	const std::vector<Program::Sample> samples = program.until(last);
+	const auto start = std::ranges::find(samples, first, &Program::Sample::time);
+	REQUIRE(start != samples.end());
+	CHECK(start->sound.frame < framesToTime(1, 4) / framesToTime(1, kStereo.sampleRate));
+	const Judged played(samples, playhead.ticks());
+	CHECK(played.heard(0ns, intro) == 0);
+	CHECK(played.missing(first, last) == 0);
+	CHECK(played.cuts() == 0);
 }
