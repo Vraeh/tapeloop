@@ -3823,8 +3823,7 @@ TEST_CASE("the dock says why a replay went on air without its audio")
 		{AirSilence::NoAudioSource,
 		 "No replay audio source was chosen, so the replay went on air without audio."},
 		{AirSilence::NotInReplay, "That replay has no audio, so it went on air without it."},
-		{AirSilence::SceneMode,
-		 "That replay was taken in scene mode, which has no audio, so it went on air without it."},
+		{AirSilence::SceneMode, "Replays have no audio in scene mode, so the replay went on air without it."},
 		{AirSilence::Unsupported,
 		 "Replay audio is not available on this system, so the replay went on air without it."},
 	};

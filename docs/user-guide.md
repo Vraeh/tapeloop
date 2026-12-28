@@ -413,7 +413,6 @@ with the scene collection. Replays are saved in the recording folder.
   the MP4 files.
 - No overlays on replays yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
-- Putting on air and taking off air have no dock button.
 - Replays cannot be deleted from the dock, and old ones are never deleted (see
   "Capturing a replay").
 - Only NVENC has been tried. Quick Sync and AMF can be used, but have not been
