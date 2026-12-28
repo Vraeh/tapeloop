@@ -600,7 +600,8 @@ private:
 					   original->everHeld == Answer::Yes && passesFor(*original, name);
 			return known ? Answer::Yes : Answer::Maybe;
 		}
-		// Nor from Tapeloop's when it has the name of a source that is.
+		// Nor from Tapeloop's when it has any name that a source held in this airing has had
+		// in it, even if that name is the user's source's by now.
 		const bool looksHeld = std::any_of(sources_.begin(), sources_.end(),
 						   [&](const Source &source) { return passesFor(source, name); });
 		return looksHeld ? Answer::Maybe : Answer::No;

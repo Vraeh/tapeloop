@@ -94,6 +94,16 @@ std::vector<MuteJournalEntry> readEntries(obs_data_array_t *saved)
 	return entries;
 }
 
+std::vector<WalkedSource> look(const std::vector<OBSSourceAutoRelease> &sources)
+{
+	std::vector<WalkedSource> looked;
+	looked.reserve(sources.size());
+	for (const OBSSourceAutoRelease &source : sources) {
+		looked.push_back(walkedSource(source));
+	}
+	return looked;
+}
+
 } // namespace
 
 struct ProgramMuter::Pass {
@@ -101,10 +111,12 @@ struct ProgramMuter::Pass {
 	ProgramMuter *muter = nullptr;
 };
 
-ProgramMuter::ProgramMuter(uint32_t airChannel, std::function<void()> requestSave)
+ProgramMuter::ProgramMuter(uint32_t airChannel, std::function<void()> requestSave,
+			   std::function<std::vector<KeptSource>()> keptSources)
 	: policy_(*this),
 	  airChannel_(airChannel),
-	  requestSave_(std::move(requestSave))
+	  requestSave_(std::move(requestSave)),
+	  keptSources_(std::move(keptSources))
 {
 }
 
@@ -121,10 +133,26 @@ void ProgramMuter::start() noexcept
 	if (!readJournal()) {
 		return;
 	}
+	std::vector<KeptSource> kept;
+	std::vector<WalkedSource> sources;
+	if (!begun_ && keptSources_) {
+		try {
+			kept = keptSources_();
+			// One is told by its name only if no other source has it, on the program or not.
+			if (!kept.empty()) {
+				sources = look(allSources());
+			}
+		} catch (...) {
+			// Begun without the list, the airing would mute what is in it. The next poll
+			// starts again.
+			return;
+		}
+	}
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
+	begun_ = true;
 	try {
-		policy_.start(walked);
+		policy_.start(walked, std::move(kept), std::move(sources));
 		// NOLINTNEXTLINE(bugprone-empty-catch): the airing has begun all the same, and the next poll mutes the rest.
 	} catch (...) {
 	}
@@ -133,11 +161,11 @@ void ProgramMuter::start() noexcept
 
 void ProgramMuter::walkAgain() noexcept
 {
+	if (onAir_ && !begun_) {
+		start();
+		return;
+	}
 	if (unread_) {
-		// The policy has not begun the airing yet.
-		if (onAir_) {
-			start();
-		}
 		return;
 	}
 	const std::vector<WalkedSource> walked = walk();
@@ -154,6 +182,7 @@ void ProgramMuter::restore() noexcept
 {
 	// A walk is for the copies made during the replay, so one is enough.
 	std::vector<WalkedSource> walked;
+	begun_ = false;
 	if (std::exchange(onAir_, false)) {
 		stopHearingProgram();
 		walked = walk();
@@ -228,6 +257,7 @@ void ProgramMuter::load(obs_data_t *collection) noexcept
 void ProgramMuter::release() noexcept
 {
 	onAir_ = false;
+	begun_ = false;
 	unread_ = nullptr;
 	journaled_.clear();
 	saveNeeded_ = false;
@@ -364,12 +394,7 @@ std::vector<WalkedSource> ProgramMuter::listenAndLook(const std::vector<OBSSourc
 	for (const OBSSourceAutoRelease &source : sources) {
 		listenTo(source);
 	}
-	std::vector<WalkedSource> walked;
-	walked.reserve(sources.size());
-	for (const OBSSourceAutoRelease &source : sources) {
-		walked.push_back(walkedSource(source));
-	}
-	return walked;
+	return look(sources);
 }
 
 void ProgramMuter::listenTo(obs_source_t *source)

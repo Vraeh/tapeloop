@@ -422,8 +422,11 @@ over each time. The store looks for its file again too, so one deleted since cou
 missing. If another source takes the channel, the composition leaves it and goes off air.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
-into the program from the other channels. Nothing in the dock or the hotkeys asks for
-one yet. Until it is over the muter looks at the program again when a transition starts
+into the program from the other channels, or, if the settings say so, all but the ones
+they name. Nothing in the dock or the hotkeys asks for such a replay yet, nor sets which
+sources to leave alone. Those are saved by UUID and name, and matched as the replay goes
+on air: by UUID, and by name when the source with that UUID is gone or for a copy of one
+that studio mode shows. Until it is over the muter looks at the program again when a transition starts
 or stops, when the scene, studio mode or another channel changes, when a public source
 goes live, and once a second for what none of these tells, like a source given a track.
 It mutes what has come to sound meanwhile. The AirComposition says when the program

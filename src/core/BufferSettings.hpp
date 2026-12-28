@@ -129,6 +129,8 @@ struct BufferSettings {
 	ReplayResolution resolutionFor(const std::string &uuid) const;
 	bool activateFor(const std::string &uuid) const;
 	std::vector<std::string> selectedSources() const;
+	// What a replay with its own sound leaves alone: nothing when it mutes every source.
+	std::vector<KeptSource> keptDuringReplay() const;
 	// What the encoder candidates are chosen by.
 	EncoderPreferences encoderPreferences() const;
 

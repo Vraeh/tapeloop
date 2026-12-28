@@ -468,6 +468,15 @@ TEST_CASE("a replay mutes every source unless the settings say otherwise")
 	}
 }
 
+TEST_CASE("a replay keeps nothing when it mutes every source")
+{
+	BufferSettings settings;
+	settings.keptSources = {{"mic", "Mic"}};
+	CHECK(settings.keptDuringReplay().empty());
+	settings.programMute = ProgramMuteMode::AllButKept;
+	CHECK(settings.keptDuringReplay() == settings.keptSources);
+}
+
 TEST_CASE("a saved source to keep without a UUID or listed twice is left out")
 {
 	SavedSettings saved;

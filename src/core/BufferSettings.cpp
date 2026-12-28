@@ -121,6 +121,11 @@ bool BufferSettings::activateFor(const std::string &uuid) const
 	return found != sources.end() ? found->second.activateOffAir.value_or(activateOffAir) : activateOffAir;
 }
 
+std::vector<KeptSource> BufferSettings::keptDuringReplay() const
+{
+	return programMute == ProgramMuteMode::AllButKept ? keptSources : std::vector<KeptSource>{};
+}
+
 std::vector<std::string> BufferSettings::selectedSources() const
 {
 	std::vector<std::string> selected;

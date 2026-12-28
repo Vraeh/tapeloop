@@ -38,7 +38,9 @@ class ProgramMuter final : private ProgramSources {
 public:
 	// requestSave asks OBS to save the scene collection later. It can come to nothing, as
 	// while OBS has saving off, since it is called on every poll() until a save comes.
-	ProgramMuter(uint32_t airChannel, std::function<void()> requestSave);
+	// keptSources is asked what to leave alone as each replay goes on air.
+	ProgramMuter(uint32_t airChannel, std::function<void()> requestSave,
+		     std::function<std::vector<KeptSource>()> keptSources = {});
 	~ProgramMuter() override;
 
 	ProgramMuter(const ProgramMuter &) = delete;
@@ -125,7 +127,10 @@ private:
 	ProgramMute policy_;
 	const uint32_t airChannel_;
 	const std::function<void()> requestSave_;
+	const std::function<std::vector<KeptSource>()> keptSources_;
 	bool onAir_ = false;
+	// The policy has been told that the replay is on air, and what to leave alone.
+	bool begun_ = false;
 	// What the collection's file says was muted, until the policy has it.
 	OBSDataArrayAutoRelease unread_;
 	// The UUIDs in the journal of the last save, to tell when it names one that is no longer

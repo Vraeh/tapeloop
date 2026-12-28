@@ -37,6 +37,9 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::BufferSettings;
+using tapeloop::KeptSource;
+using tapeloop::ProgramMuteMode;
 using tapeloop::obs::AirEvent;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::kAirChannel;
@@ -198,6 +201,18 @@ private:
 	std::function<void()> answer_;
 	OBSSignal signal_;
 };
+
+KeptSource toKeep(obs_source_t *source)
+{
+	return {.uuid = obs_source_get_uuid(source), .name = obs_source_get_name(source)};
+}
+
+// A private copy of the scene and of what is in it, as studio mode shows.
+OBSSceneAutoRelease copyOf(const Scene &scene)
+{
+	return obs_scene_duplicate(obs_scene_from_source(scene.source()), obs_source_get_name(scene.source()),
+				   OBS_SCENE_DUP_PRIVATE_COPY);
+}
 
 // Listens to what the program mixes.
 class ProgramSound {
@@ -392,7 +407,9 @@ struct Plugin {
 
 	OfflineHost host;
 	CaptureManager manager{host};
-	ProgramMuter muter{kAirChannel, [] {
+	ProgramMuter muter{kAirChannel, [] {},
+			   [this] {
+				   return manager.settings().keptDuringReplay();
 			   }};
 	SequencePlayer sequence{manager.library(), manager.store()};
 
@@ -609,8 +626,7 @@ TEST_CASE_METHOD(ObsFixture, "a private copy that a transition brings is muted a
 	const Scene interval("Interval");
 	const OBSSourceAutoRelease music = silence("Music");
 	interval.add(music);
-	const OBSSceneAutoRelease copy =
-		obs_scene_duplicate(obs_scene_from_source(interval.source()), "Interval", OBS_SCENE_DUP_PRIVATE_COPY);
+	const OBSSceneAutoRelease copy = copyOf(interval);
 	obs_source_t *musicsCopy = obs_sceneitem_get_source(obs_scene_find_source(copy, "Music"));
 	REQUIRE(musicsCopy != music.Get());
 	const OBSSourceAutoRelease users = plainTransition("User's");
@@ -781,6 +797,134 @@ TEST_CASE_METHOD(ObsFixture, "the muter hears the program only during a replay w
 	}
 	obs_wait_for_destroy_queue();
 	CHECK(obs_weak_source_expired(transition));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay leaves alone the sources the user keeps", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease music = silence("Music");
+	const OBSSourceAutoRelease jingle = silence("Jingle");
+	interval.add(music);
+	interval.add(jingle);
+	const OBSSceneAutoRelease copy = copyOf(interval);
+	obs_source_t *musicsCopy = obs_sceneitem_get_source(obs_scene_find_source(copy, "Music"));
+	obs_source_t *jinglesCopy = obs_sceneitem_get_source(obs_scene_find_source(copy, "Jingle"));
+	REQUIRE(musicsCopy != music.Get());
+	const OBSSourceAutoRelease users = plainTransition("User's");
+	showThrough(users, match.scene);
+	waitForFrame();
+	std::vector<KeptSource> kept{toKeep(match.guest), toKeep(music)};
+	SECTION("told by their UUIDs") {}
+	SECTION("told by their names, whether they are on the program or not")
+	{
+		kept[0].uuid = "gone";
+		kept[1].uuid = "gone too";
+	}
+	ProgramMuter muter(kAirChannel, [] {}, [&] { return kept; });
+	muter.start();
+	CHECK(muted() == Names{"Camera", "Desktop"});
+
+	const OBSSourceAutoRelease late = silence("Late");
+	match.scene.add(late);
+	match.scene.add(music);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Desktop", "Late"});
+
+	CHECK(obs_transition_start(users, OBS_TRANSITION_MODE_AUTO, 3600000, obs_scene_get_source(copy)));
+	UiThread::runPasses();
+	CHECK_FALSE(obs_source_muted(musicsCopy));
+	CHECK(obs_source_muted(jinglesCopy));
+	CHECK(muted() == Names{"Camera", "Desktop", "Late"});
+	muter.restore();
+	CHECK_FALSE(obs_source_muted(jinglesCopy));
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "what to leave alone is asked once for each replay on air", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	std::vector<KeptSource> kept{toKeep(match.camera)};
+	int asked = 0;
+	ProgramMuter muter(
+		kAirChannel, [] {},
+		[&] {
+			++asked;
+			return kept;
+		});
+	SECTION("whatever is changed while it is on air")
+	{
+		muter.start();
+		CHECK(muted() == Names{"Desktop", "Guest"});
+		kept = {toKeep(match.guest)};
+		muter.poll();
+		muter.programChanged();
+		muter.start();
+		CHECK(muted() == Names{"Desktop", "Guest"});
+		CHECK(asked == 1);
+		muter.restore();
+	}
+	SECTION("even one given back as it starts")
+	{
+		const Answer answer(match.desktop, true, [&] { muter.restore(); });
+		muter.start();
+		CHECK(muted() == Names{});
+		CHECK(asked == 1);
+		kept = {toKeep(match.guest)};
+	}
+	SECTION("in another scene collection too")
+	{
+		muter.start();
+		muter.restore();
+		muter.start();
+		CHECK(asked == 2);
+		// Without the way back, as when OBS changes the collection on air.
+		muter.release();
+		for (obs_source_t *source : {match.desktop.Get(), match.guest.Get()}) {
+			obs_source_set_muted(source, false);
+		}
+		asked = 1;
+		kept = {toKeep(match.guest)};
+	}
+	muter.start();
+	CHECK(muted() == Names{"Camera", "Desktop"});
+	CHECK(asked == 2);
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay mutes nothing until it knows what to leave alone", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	bool fails = true;
+	ProgramMuter muter(
+		kAirChannel, [] {},
+		[&] {
+			if (fails) {
+				throw std::bad_alloc();
+			}
+			return std::vector<KeptSource>{toKeep(match.camera)};
+		});
+	muter.start();
+	muter.poll();
+	CHECK(muted() == Names{});
+	SECTION("and then mutes the rest")
+	{
+		fails = false;
+		muter.poll();
+		CHECK(muted() == Names{"Desktop", "Guest"});
+		muter.restore();
+	}
+	SECTION("and not once it is over")
+	{
+		muter.restore();
+		fails = false;
+		muter.poll();
+	}
+	CHECK(muted() == Names{});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a copy made during the replay is given back too", "[obs][mute]")
@@ -1433,17 +1577,18 @@ TEST_CASE_METHOD(ObsFixture, "a lack of memory leaves nothing muted and loses no
 		obs_source_set_monitoring_type(monitor,
 					       only ? OBS_MONITORING_TYPE_MONITOR_ONLY : OBS_MONITORING_TYPE_NONE);
 	};
+	std::vector<KeptSource> kept;
 	// Calls it with every allocation it makes failing in turn, and gives a new muter to each.
 	const auto withEachFailing = [&](const std::function<void(ProgramMuter &)> &before,
 					 void (*call)(ProgramMuter &),
 					 const std::function<void(ProgramMuter &)> &after) {
 		for (size_t skip = 0;; ++skip) {
 			CAPTURE(skip);
-			ProgramMuter muter(kAirChannel, [] {});
+			ProgramMuter muter(kAirChannel, [] {}, [&] { return kept; });
 			before(muter);
 			bool triggered = false;
 			{
-				// Nothing of the test's own may allocate in here.
+				// Nothing of the test's own may allocate in here, but for the list.
 				const AllocationFailure failure(skip);
 				call(muter);
 				triggered = failure.triggered();
@@ -1463,6 +1608,17 @@ TEST_CASE_METHOD(ObsFixture, "a lack of memory leaves nothing muted and loses no
 				[](ProgramMuter &muter) {
 					muter.poll();
 					CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Monitor"});
+					muter.restore();
+				});
+	}
+	SECTION("at the start, with a source to keep")
+	{
+		kept = {toKeep(match.guest)};
+		withEachFailing([](ProgramMuter &) {}, [](ProgramMuter &muter) { muter.start(); },
+				[&](ProgramMuter &muter) {
+					CHECK_FALSE(obs_source_muted(match.guest));
+					muter.poll();
+					CHECK(muted() == Names{"Camera", "Desktop", "Monitor"});
 					muter.restore();
 				});
 	}
@@ -1958,6 +2114,59 @@ TEST_CASE_METHOD(ObsFixture, "the settings are saved with the collection", "[obs
 	plugin.manager.setSettings(before);
 	plugin.load(file.data());
 	CHECK(plugin.manager.settings().startWithOutputs == changed.startWithOutputs);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay leaves alone what the collection's settings say", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	const bool asDuplicate = GENERATE(false, true);
+	const ProgramMuteMode mode = GENERATE(ProgramMuteMode::AllSources, ProgramMuteMode::AllButKept);
+	CAPTURE(asDuplicate, static_cast<int>(mode));
+	CollectionFile file;
+	{
+		const OBSSourceAutoRelease microphone = silence("Microphone");
+		const OBSSourceAutoRelease desktop = silence("Desktop");
+		BufferSettings settings = plugin.manager.settings();
+		settings.programMute = mode;
+		settings.keptSources = {toKeep(microphone)};
+		plugin.manager.setSettings(settings);
+		plugin.save(file);
+	}
+	const std::vector<OBSSourceAutoRelease> sources = file.open(asDuplicate);
+	plugin.load(file.data());
+	const OnChannel microphone{3, named(sources, "Microphone")};
+	const OnChannel desktop{4, named(sources, "Desktop")};
+	plugin.muter.start();
+	CHECK(muted() == (mode == ProgramMuteMode::AllSources ? Names{"Desktop", "Microphone"} : Names{"Desktop"}));
+	plugin.muter.restore();
+	CHECK(muted() == Names{});
+}
+
+// Studio mode goes on showing the copy it made, and OBS can save the collection meanwhile.
+TEST_CASE_METHOD(ObsFixture, "a copy from before a source to keep was renamed is left alone", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	const Scene interval("Interval");
+	const OBSSourceAutoRelease music = silence("Music");
+	interval.add(music);
+	const OBSSceneAutoRelease copy = copyOf(interval);
+	obs_source_t *shown = obs_sceneitem_get_source(obs_scene_find_source(copy, "Music"));
+	BufferSettings settings = plugin.manager.settings();
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = {toKeep(music)};
+	plugin.manager.setSettings(settings);
+
+	obs_source_set_name(music, "Song");
+	CollectionFile file;
+	plugin.save(file);
+	const OnChannel program{0, obs_scene_get_source(copy)};
+	plugin.muter.start();
+	CHECK_FALSE(obs_source_muted(shown));
+	plugin.muter.restore();
 }
 
 TEST_CASE_METHOD(ObsFixture, "nothing is left on the sources of a collection that ends", "[obs][mute]")
