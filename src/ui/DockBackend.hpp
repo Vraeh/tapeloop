@@ -111,6 +111,7 @@ struct ReplaySound {
 	double volumeDb = 0.0;
 	bool slowMotion = false;
 	uint32_t tracks = kAllReplayTracks;
+	bool monitoring = false;
 
 	bool operator==(const ReplaySound &) const = default;
 };
@@ -189,6 +190,8 @@ public:
 	// Only while the buffers run, and also when OBS does not have the source chosen.
 	virtual bool noReplayAudioReceived() const = 0;
 	virtual DockReplayAudio replayAudio() const = 0;
+	// Whether OBS can monitor audio on this system.
+	virtual bool monitoringAvailable() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

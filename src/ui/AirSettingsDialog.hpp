@@ -31,6 +31,7 @@ struct ReplayAudioOptions {
 	bool supported = true;
 	ReplaySound sound = {};
 	bool showTracks = false;
+	bool monitoringAvailable = true;
 };
 
 // Lets the user set how a replay goes on air and back to live, where its audio comes from
@@ -64,6 +65,7 @@ private:
 			   const std::vector<std::string> &transitions, const TextLookup &text);
 	QGroupBox *addReplayAudio(const ReplayAudioOptions &audio, const TextLookup &text);
 	void addSound(QFormLayout &form, const ReplayAudioOptions &audio, const TextLookup &text);
+	void addMonitoring(QFormLayout &form, const ReplayAudioOptions &audio, const TextLookup &text);
 	void addTracks(QFormLayout &form, bool enabled, const TextLookup &text);
 	void browse(const Part &part);
 	static AirMedia mediaOf(const Part &part);
@@ -75,6 +77,7 @@ private:
 	int currentAudioIndex_ = 0;
 	QDoubleSpinBox *volume_ = nullptr;
 	QCheckBox *slowMotion_ = nullptr;
+	QCheckBox *monitoring_ = nullptr;
 	// From track 1 on; none while the tracks are not shown.
 	std::vector<QCheckBox *> tracks_;
 	ReplaySound currentSound_;

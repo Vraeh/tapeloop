@@ -282,6 +282,7 @@ void AirSettingsDialog::addSound(QFormLayout &form, const ReplayAudioOptions &au
 	slowMotionRow->addWidget(slowMotion_);
 	slowMotionRow->addWidget(pitch, 1);
 	form.addRow(slowMotionRow);
+	addMonitoring(form, audio, text);
 	if (audio.showTracks) {
 		addTracks(form, audio.supported, text);
 	}
@@ -300,6 +301,23 @@ void AirSettingsDialog::addSound(QFormLayout &form, const ReplayAudioOptions &au
 	for (const QCheckBox *track : tracks_) {
 		connect(track, &QCheckBox::toggled, this, followTracks);
 	}
+}
+
+void AirSettingsDialog::addMonitoring(QFormLayout &form, const ReplayAudioOptions &audio, const TextLookup &text)
+{
+	monitoring_ = new QCheckBox(text("AirSettings.ReplayMonitoring"), this);
+	monitoring_->setObjectName("replayMonitoring");
+	monitoring_->setToolTip(text("AirSettings.ReplayMonitoring.Tooltip"));
+	monitoring_->setChecked(audio.sound.monitoring);
+	monitoring_->setEnabled(audio.supported && audio.monitoringAvailable);
+	auto *row = new QHBoxLayout;
+	row->addWidget(monitoring_);
+	if (audio.supported && !audio.monitoringAvailable) {
+		auto *reason = new QLabel(text("AirSettings.NoMonitoring"), this);
+		reason->setObjectName("monitoringReason");
+		row->addWidget(reason, 1);
+	}
+	form.addRow(row);
 }
 
 void AirSettingsDialog::addTracks(QFormLayout &form, bool enabled, const TextLookup &text)
@@ -390,6 +408,7 @@ ReplaySound AirSettingsDialog::chosenSound() const
 		sound.volumeDb = volume_->value();
 	}
 	sound.slowMotion = slowMotion_->isChecked();
+	sound.monitoring = monitoring_->isChecked();
 	for (size_t i = 0; i < tracks_.size(); ++i) {
 		const uint32_t track = 1U << i;
 		sound.tracks = tracks_[i]->isChecked() ? sound.tracks | track : sound.tracks & ~track;

@@ -71,7 +71,8 @@ can still change from one version to the next.
 - A setting for the source the sound of replays will come from. While the buffers run, the
   dock says how much of its audio they hold, and when none comes or some is lost. Replays
   have no sound yet: that audio is saved with them, but not played. The replay volume, the
-  sound in slow motion and the audio tracks can already be set in the on-air settings.
+  sound in slow motion, hearing replays in monitoring and the audio tracks can already be
+  set in the on-air settings.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,

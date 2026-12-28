@@ -367,7 +367,8 @@ How replays will be heard is set below the list. None of it restarts the buffers
 |---|---|
 | Replay volume | How much louder or quieter a replay is than its source in OBS's mixer, 0 dB by default. It goes up to 12 dB, and -96 dB is silence. A change applies from the next replay put on air. |
 | Sound in slow motion | Off by default, so a replay is silent in slow motion. With it on, slow motion sounds lower in pitch, and is still silent below 25% speed. Reverse and speeds above 1x are always silent. A change applies from the next replay put on air. |
-| Audio tracks | Shown only with "Advanced settings" on in the dock. The audio tracks of OBS a replay is heard on, all six by default. With none chosen, replays will not be heard. A change applies at once, on air too. |
+| Hear replays in monitoring | Off by default. With it on, replays on air also play on the monitoring device of OBS's audio settings, such as headphones, and streams and recordings still have them. The sound of an intro, an outro or a stinger is not included. A change applies at once, on air too. |
+| Audio tracks | Shown only with "Advanced settings" on in the dock. The audio tracks of OBS a replay is heard on, all six by default. With none chosen, streams and recordings will not have the sound of replays. A change applies at once, on air too. |
 
 On macOS all of these settings are disabled, and the dock shows nothing about the replay
 audio.

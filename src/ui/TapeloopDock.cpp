@@ -308,7 +308,7 @@ private:
 
 ReplaySound soundOf(const BufferSettings &settings)
 {
-	return {settings.replayVolumeDb, settings.slowMotionAudio, settings.replayTracks};
+	return {settings.replayVolumeDb, settings.slowMotionAudio, settings.replayTracks, settings.replayMonitoring};
 }
 
 // A wheel turned over the dock does not change a setting that lacks the focus, nor give it
@@ -1714,6 +1714,7 @@ void TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAu
 	settings.replayVolumeDb = sound.volumeDb;
 	settings.slowMotionAudio = sound.slowMotion;
 	settings.replayTracks = sound.tracks;
+	settings.replayMonitoring = sound.monitoring;
 	backend_.setSettings(settings);
 	refresh();
 }
@@ -1723,8 +1724,9 @@ void TapeloopDock::openAirSettings()
 	guarded([&] {
 		const uint64_t collections = backend_.collectionsOpened();
 		const BufferSettings opened = backend_.settings();
-		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
-					       backend_.replayAudioSupported(), soundOf(opened), opened.showAdvanced};
+		const ReplayAudioOptions audio{
+			opened.replayAudio, backend_.audioSources(), backend_.replayAudioSupported(),
+			soundOf(opened),    opened.showAdvanced,     backend_.monitoringAvailable()};
 		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);

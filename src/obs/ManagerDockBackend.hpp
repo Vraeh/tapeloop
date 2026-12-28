@@ -36,6 +36,7 @@ public:
 	bool replayAudioSupported() const override { return kReplayAudioSupported; }
 	bool noReplayAudioReceived() const override { return manager_.noReplayAudioReceived(); }
 	ui::DockReplayAudio replayAudio() const override;
+	bool monitoringAvailable() const override { return obs_audio_monitoring_available(); }
 
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }
