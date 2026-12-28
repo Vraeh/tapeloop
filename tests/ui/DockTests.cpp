@@ -2593,7 +2593,10 @@ TEST_CASE("the opened lists of names in the on-air settings dialog are wide enou
 	const auto *const styleName = GENERATE("Fusion", "Windows");
 	CAPTURE(styleName);
 	const ApplicationStyle style(styleName);
-	const int length = GENERATE(110, 170);
+	// Of the screen's width, in percent. The first leaves room for the scroll bar and the frame.
+	const int share = GENERATE(94, 150);
+	const int length = QGuiApplication::primaryScreen()->geometry().width() * share /
+			   QFontMetrics(QApplication::font()).horizontalAdvance(QString(100, 'x'));
 	const std::string name(static_cast<size_t>(length), 'x');
 	// Enough of them for a scroll bar, with the long one out of view.
 	std::vector<AudioSourceChoice> sources(30, {"uuid-mic", "Mic"});
@@ -2611,7 +2614,7 @@ TEST_CASE("the opened lists of names in the on-air settings dialog are wide enou
 	const QRect opened = combo->view()->window()->geometry();
 	CHECK(opened.left() >= screen.left());
 	CHECK(opened.right() <= screen.right());
-	if (needed < screen.width()) {
+	if (share < 100) {
 		CHECK(combo->view()->viewport()->width() > needed);
 	} else {
 		CHECK(opened.width() == screen.width());
