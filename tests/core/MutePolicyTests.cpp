@@ -455,6 +455,14 @@ TEST_CASE("a kept source is found again by its UUID or by its name")
 		CHECK(match({"old", "name of scene"}).names == std::set<std::string>{"name of scene"});
 		CHECK(match({"old", ""}).names.empty());
 	}
+	SECTION("and its copies by the names it had before, when no other has them")
+	{
+		CHECK(match({"mic", "name of mic", {"commentary", "name of camera"}}).names ==
+		      std::set<std::string>{"commentary", "name of mic"});
+		const KeptSources gone = match({"old", "", {"commentary", "name of camera"}});
+		CHECK(gone.uuids == std::set<std::string>{"old"});
+		CHECK(gone.names == std::set<std::string>{"commentary"});
+	}
 	SECTION("each entry of the list on its own")
 	{
 		const std::vector<KeptSource> list{{"camera", ""}, {"", ""}, {"old", "name of mic"}, {"camera", ""}};

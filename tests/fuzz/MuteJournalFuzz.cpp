@@ -74,7 +74,7 @@ struct Source {
 	// What a private copy was made from, back to the first when that was a copy too.
 	std::vector<std::string> copyOf;
 	// The names that this airing, which keeps it, has for it: those a walk saw it with, and the
-	// one in the list if no other source had it.
+	// ones in the list that no other source had.
 	std::set<std::string> knownAs;
 	// Whether this airing knows of it: it was there when it began, or a walk met it.
 	bool known = false;
@@ -316,7 +316,14 @@ private:
 		case 17:
 			list_.clear();
 			for (const MuteJournalEntry &entry : readJournal()) {
-				list_.push_back({.uuid = entry.uuid, .name = entry.name});
+				const auto listed =
+					std::find_if(list_.begin(), list_.end(),
+						     [&](const KeptSource &other) { return other.uuid == entry.uuid; });
+				if (listed != list_.end()) {
+					listed->formerNames.push_back(entry.name);
+				} else {
+					list_.push_back({.uuid = entry.uuid, .name = entry.name});
+				}
 			}
 			break;
 		default:
@@ -704,15 +711,20 @@ private:
 			}
 		}
 		for (const KeptSource &entry : list_) {
-			const bool taken = std::any_of(sources_.begin(), sources_.end(), [&](const Source &source) {
-				return source.there && isPublicInput(source.facts) && source.facts.name == entry.name &&
-				       !keptUuids_.contains(source.facts.uuid);
-			});
-			if (entry.name.empty() || taken) {
-				continue;
-			}
 			Source *source = entry.uuid.empty() ? nullptr : find(entry.uuid);
-			(source ? source->knownAs : namesOfGone_).insert(entry.name);
+			std::vector<std::string> names = entry.formerNames;
+			names.push_back(entry.name);
+			for (const std::string &name : names) {
+				const bool taken =
+					std::any_of(sources_.begin(), sources_.end(), [&](const Source &other) {
+						return other.there && isPublicInput(other.facts) &&
+						       other.facts.name == name &&
+						       !keptUuids_.contains(other.facts.uuid);
+					});
+				if (!name.empty() && !taken) {
+					(source ? source->knownAs : namesOfGone_).insert(name);
+				}
+			}
 		}
 	}
 

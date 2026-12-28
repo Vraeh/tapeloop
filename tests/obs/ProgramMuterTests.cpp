@@ -14,6 +14,7 @@
 #include "obs/ProgramMuter.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
+#include "obs/SettingsData.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -2166,6 +2167,95 @@ TEST_CASE_METHOD(ObsFixture, "a copy from before a source to keep was renamed is
 	const OnChannel program{0, obs_scene_get_source(copy)};
 	plugin.muter.start();
 	CHECK_FALSE(obs_source_muted(shown));
+	plugin.muter.restore();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a device that comes back is left alone under a new name too", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	OBSSourceAutoRelease device = silence("Mic/Aux");
+	BufferSettings settings = plugin.manager.settings();
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = {toKeep(device)};
+	plugin.manager.setSettings(settings);
+	CollectionFile file;
+	plugin.save(file);
+
+	const OBSDataAutoRelease removed = removeSource(device);
+	plugin.save(file);
+	device = silence("Mic/Aux");
+	const OnChannel globalDevice{3, device};
+	plugin.save(file);
+	obs_source_set_name(device, "Commentator");
+	plugin.save(file);
+	const auto mutedByReplay = [&] {
+		plugin.muter.start();
+		Names names = muted();
+		plugin.muter.restore();
+		return names;
+	};
+	CHECK(mutedByReplay() == Names{});
+
+	SECTION("and after a load")
+	{
+		const std::vector<KeptSource> only = {toKeep(device)};
+		plugin.load(file.data());
+		CHECK(plugin.manager.settings().keptSources == only);
+		CHECK(mutedByReplay() == Names{});
+	}
+	SECTION("and so is the first when its removal is undone")
+	{
+		const OBSSourceAutoRelease undone = obs_load_source(removed);
+		const OnChannel otherDevice{kOtherDevice, undone};
+		CHECK(mutedByReplay() == Names{});
+		plugin.save(file);
+		plugin.load(file.data());
+		CHECK(mutedByReplay() == Names{});
+	}
+	SECTION("but not another that takes the name it had")
+	{
+		const OBSSourceAutoRelease other = silence("Mic/Aux");
+		const OnChannel otherDevice{kOtherDevice, other};
+		CHECK(mutedByReplay() == Names{"Mic/Aux"});
+		plugin.save(file);
+		plugin.load(file.data());
+		CHECK(mutedByReplay() == Names{"Mic/Aux"});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source to keep that is gone is found by the last name it had", "[obs][mute]")
+{
+	const UiThread ui;
+	tapeloop::obs::registerReplaySource({});
+	Plugin plugin;
+	OBSSourceAutoRelease microphone = silence("Mic");
+	const std::string uuid = obs_source_get_uuid(microphone);
+	BufferSettings settings = plugin.manager.settings();
+	settings.programMute = ProgramMuteMode::AllButKept;
+	settings.keptSources = {toKeep(microphone)};
+	plugin.manager.setSettings(settings);
+	obs_source_set_name(microphone, "Commentator");
+	CollectionFile file;
+	plugin.save(file);
+
+	const OBSSourceAutoRelease other = silence("Mic");
+	const OnChannel otherDevice{kOtherDevice, other};
+	removeSource(microphone);
+	plugin.save(file);
+	const OBSDataAutoRelease written = obs_data_get_obj(file.data(), tapeloop::obs::kSettingsKey);
+	CHECK(tapeloop::obs::readSettingsData(written).keptSources == std::vector<KeptSource>{{uuid, "Commentator"}});
+
+	const OBSSourceAutoRelease again = silence("Commentator");
+	const OnChannel globalDevice{3, again};
+	const bool loaded = GENERATE(false, true);
+	CAPTURE(loaded);
+	if (loaded) {
+		plugin.load(file.data());
+	}
+	plugin.muter.start();
+	CHECK(muted() == Names{"Mic"});
 	plugin.muter.restore();
 }
 

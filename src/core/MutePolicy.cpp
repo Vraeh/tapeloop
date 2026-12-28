@@ -83,6 +83,12 @@ KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const W
 {
 	const SavedInputs inputs(sources);
 	KeptSources kept;
+	// A copy from before its source was renamed or removed has a name that is no longer in use.
+	const auto keepOldName = [&](const std::string &name) {
+		if (!name.empty() && !inputs.hasName(name)) {
+			kept.names.insert(name);
+		}
+	};
 	for (const KeptSource &entry : list) {
 		if (!entry.uuid.empty()) {
 			kept.uuids.insert(entry.uuid);
@@ -91,10 +97,9 @@ KeptSources matchKeptSources(std::span<const KeptSource> list, std::span<const W
 			kept.uuids.insert(source->uuid);
 			kept.names.insert(source->name);
 		}
-		// The source was renamed or removed since the list was saved, and a copy from before
-		// that has this name.
-		if (!entry.name.empty() && !inputs.hasName(entry.name)) {
-			kept.names.insert(entry.name);
+		keepOldName(entry.name);
+		for (const std::string &name : entry.formerNames) {
+			keepOldName(name);
 		}
 	}
 	return kept;

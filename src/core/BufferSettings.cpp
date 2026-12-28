@@ -394,7 +394,7 @@ void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<st
 	sequence = std::move(kept);
 }
 
-void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources)
+void followKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources)
 {
 	std::map<std::string, const SourceIdentity *> byUuid;
 	// Null for a name that several have.
@@ -405,21 +405,44 @@ void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIden
 			named->second = nullptr;
 		}
 	}
-
-	std::vector<KeptSource> found;
 	std::set<std::string> listed;
 	for (const KeptSource &entry : kept) {
-		const SourceIdentity *source = nullptr;
+		listed.insert(entry.uuid);
+	}
+
+	std::vector<KeptSource> followed;
+	for (KeptSource entry : kept) {
+		const SourceIdentity *successor = nullptr;
 		if (const auto present = byUuid.find(entry.uuid); present != byUuid.end()) {
-			source = present->second;
+			const std::string &name = present->second->name;
+			std::vector<std::string> &former = entry.formerNames;
+			if (entry.name != name && !entry.name.empty() &&
+			    std::find(former.begin(), former.end(), entry.name) == former.end()) {
+				former.push_back(entry.name);
+			}
+			entry.name = name;
 		} else if (const auto named = byName.find(entry.name); !entry.name.empty() && named != byName.end()) {
-			source = named->second;
+			successor = named->second;
 		}
-		if (source && listed.insert(source->uuid).second) {
-			found.push_back({source->uuid, source->name});
+		if (successor) {
+			entry.name.clear();
+		}
+		followed.push_back(std::move(entry));
+		if (successor && listed.insert(successor->uuid).second) {
+			followed.push_back({successor->uuid, successor->name});
 		}
 	}
-	kept = std::move(found);
+	kept = std::move(followed);
+}
+
+void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources)
+{
+	followKeptSources(kept, sources);
+	const std::set<std::string> present = presentIn(sources);
+	std::erase_if(kept, [&](const KeptSource &entry) { return !present.contains(entry.uuid); });
+	for (KeptSource &entry : kept) {
+		entry.formerNames.clear();
+	}
 }
 
 } // namespace tapeloop

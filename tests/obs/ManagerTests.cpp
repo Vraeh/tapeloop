@@ -1440,12 +1440,11 @@ TEST_CASE_METHOD(ObsFixture, "a duplicated scene collection keeps the dock's lis
 TEST_CASE_METHOD(ObsFixture, "the sources a replay keeps are saved with the names they have now", "[obs][manager]")
 {
 	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
-	const std::vector<KeptSource> chosen = {{uuidOf(mic), "Mic"}};
 	FakeHost host;
 	CaptureManager manager(host);
 	BufferSettings settings;
 	settings.programMute = ProgramMuteMode::AllButKept;
-	settings.keptSources = chosen;
+	settings.keptSources = {{uuidOf(mic), "Mic"}};
 	manager.setSettings(settings);
 
 	obs_source_set_name(mic, "Commentator");
@@ -1454,10 +1453,31 @@ TEST_CASE_METHOD(ObsFixture, "the sources a replay keeps are saved with the name
 	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
 	CHECK(readSettingsData(written).keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator"}});
 	// The program can still show a copy that OBS made under the old name.
-	CHECK(manager.settings().keptSources == chosen);
+	CHECK(manager.settings().keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator", {"Mic"}}});
 
 	manager.load(collection);
 	CHECK(manager.settings().keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator"}});
+}
+
+TEST_CASE_METHOD(ObsFixture, "the list to keep follows its sources when it is not saved", "[obs][manager]")
+{
+	OBSDataAutoRelease data = obs_data_create();
+	obs_data_set_int(data, "version", 1000);
+	OBSDataAutoRelease collection = obs_data_create();
+	obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
+	FakeHost host;
+	CaptureManager manager(host);
+	manager.load(collection);
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	BufferSettings settings;
+	settings.keptSources = {{uuidOf(mic), "Mic"}};
+	manager.setSettings(settings);
+
+	obs_source_set_name(mic, "Commentator");
+	manager.save(collection);
+	CHECK(manager.settings().keptSources == std::vector<KeptSource>{{uuidOf(mic), "Commentator", {"Mic"}}});
+	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+	CHECK(obs_data_get_int(written, "version") == 1000);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a removed source stays among those to keep until the next load", "[obs][manager]")

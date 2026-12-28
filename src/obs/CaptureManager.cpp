@@ -353,8 +353,11 @@ void CaptureManager::poll()
 	applyBudget();
 }
 
-void CaptureManager::save(obs_data_t *collection) const
+void CaptureManager::save(obs_data_t *collection)
 {
+	// OBS saves after a rename and after its audio devices change, so this is when to look. It
+	// comes first because replays use the list also when these settings are not to be saved.
+	followKeptSources(settings_.keptSources, publicInputs());
 	if (foreignSettings_) {
 		obs_data_set_obj(collection, kSettingsKey, foreignSettings_);
 		return;
@@ -379,14 +382,6 @@ void CaptureManager::save(obs_data_t *collection) const
 		}
 	}
 	saved.sequence = std::move(listed);
-	// One that is gone stays until the next load: an audio device that is switched off and on
-	// again comes back under another UUID, and is found by its name.
-	for (KeptSource &entry : saved.keptSources) {
-		OBSSourceAutoRelease found = sourceByUuid(entry.uuid);
-		if (found) {
-			entry.name = obs_source_get_name(found);
-		}
-	}
 	OBSDataAutoRelease data = createSettingsData(saved);
 	obs_data_set_obj(collection, kSettingsKey, data);
 }

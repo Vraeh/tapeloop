@@ -59,6 +59,9 @@ bool soundsUnlessMuted(const WalkedSource &source) noexcept;
 struct KeptSource {
 	std::string uuid;
 	std::string name;
+	// Not saved: only the private copies that OBS made under them still have them, and none
+	// outlives the collection.
+	std::vector<std::string> formerNames{};
 
 	bool operator==(const KeptSource &) const = default;
 };

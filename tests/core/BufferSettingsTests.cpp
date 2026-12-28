@@ -516,6 +516,56 @@ TEST_CASE("two entries that find one source to keep become one")
 	}
 }
 
+TEST_CASE("the list to keep follows its sources from one save to the next")
+{
+	std::vector<KeptSource> kept = {{"mic", "Mic"}, {"desktop", "Desktop"}};
+	const auto follow = [&](const std::vector<SourceIdentity> &sources) {
+		tapeloop::followKeptSources(kept, sources);
+	};
+	const SourceIdentity desktop{"desktop", "Desktop", false};
+
+	SECTION("with the names they had before")
+	{
+		follow({{"mic", "Commentator", false}, desktop});
+		follow({{"mic", "Pundit", false}, desktop});
+		follow({{"mic", "Mic", false}, desktop});
+		follow({{"mic", "Pundit", false}, desktop});
+		CHECK(kept == std::vector<KeptSource>{{"mic", "Pundit", {"Mic", "Commentator", "Pundit"}},
+						      {"desktop", "Desktop"}});
+	}
+	SECTION("and has one that is gone as it was last seen")
+	{
+		follow({{"mic", "Commentator", false}, desktop});
+		follow({{"other", "Mic", false}, desktop});
+		CHECK(kept == std::vector<KeptSource>{{"mic", "Commentator", {"Mic"}}, {"desktop", "Desktop"}});
+	}
+	SECTION("and takes in the one that came in its place")
+	{
+		follow({{"again", "Mic", false}, desktop});
+		CHECK(kept == std::vector<KeptSource>{{"mic", ""}, {"again", "Mic"}, {"desktop", "Desktop"}});
+		follow({{"again", "Commentator", false}, {"other", "Mic", false}, desktop});
+		CHECK(kept ==
+		      std::vector<KeptSource>{{"mic", ""}, {"again", "Commentator", {"Mic"}}, {"desktop", "Desktop"}});
+		// Its removal was undone.
+		follow({{"again", "Commentator", false}, {"mic", "Mic", false}, desktop});
+		CHECK(kept == std::vector<KeptSource>{{"mic", "Mic"},
+						      {"again", "Commentator", {"Mic"}},
+						      {"desktop", "Desktop"}});
+	}
+	SECTION("and has one that came in its place only once")
+	{
+		kept.push_back({"again", "Mic"});
+		follow({{"again", "Mic", false}, desktop});
+		CHECK(kept == std::vector<KeptSource>{{"mic", ""}, {"desktop", "Desktop"}, {"again", "Mic"}});
+	}
+	SECTION("and takes in none of several that have the name")
+	{
+		const std::vector<KeptSource> before = kept;
+		follow({{"twin-1", "Mic", false}, {"twin-2", "Mic", false}, desktop});
+		CHECK(kept == before);
+	}
+}
+
 TEST_CASE("a source to keep is not taken for another one that has its old name")
 {
 	std::vector<KeptSource> kept = {{"mic", "Mic"}};

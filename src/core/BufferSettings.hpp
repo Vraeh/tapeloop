@@ -119,9 +119,8 @@ struct BufferSettings {
 	// Sources it leaves out come after them, shown, by name.
 	std::vector<SequenceEntry> sequence;
 	ProgramMuteMode programMute = ProgramMuteMode::AllSources;
-	// The sources that AllButKept leaves alone. A name here does not follow a rename until
-	// the next load: the private copies that OBS made of the source keep the old one, and
-	// are told by it.
+	// The sources that AllButKept leaves alone, as of the last save or load. Some may be
+	// gone, and one without a name has another in its place in the list.
 	std::vector<KeptSource> keptSources;
 	AirSettings air;
 
@@ -232,8 +231,13 @@ std::map<std::string, std::string> matchSourcesByName(BufferSettings &settings,
 void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<std::string, std::string> &savedNames,
 			 const std::vector<SourceIdentity> &sources);
 
-// The same for the sources a replay leaves alone, which need no video. An entry that finds
-// its source has the name of now, and of several that find one source, one stays.
+// Brings the list of the sources a replay leaves alone up to date with their names. A source
+// that has the name of one that is gone gets an entry of its own: OBS makes an audio device
+// anew when it is switched off and on. The entry of the one that is gone stays, since undoing
+// a removal brings the UUID back, but its name is emptied so that it finds no other source.
+void followKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources);
+
+// The same for a list that was saved, without the entries whose source is gone.
 void findKeptSources(std::vector<KeptSource> &kept, const std::vector<SourceIdentity> &sources);
 
 } // namespace tapeloop
