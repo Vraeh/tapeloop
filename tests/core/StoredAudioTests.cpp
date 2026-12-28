@@ -327,10 +327,10 @@ TEST_CASE("a replay has the audio of its clip whatever the buffer still holds of
 	{
 		record(ring, -300ms, 2s);
 		const Gops gops = makeGops(9, kFirstFrame);
-		store(writer, dir.path(), clipOf(gops, 0, 9, ring));
+		const Captured first = store(writer, dir.path(), clipOf(gops, 0, 9, ring));
 		Captured captured =
 			store(writer, dir.path(), clipOf(gops, ring, gops[2]->startTime(), gops[7]->packets()[1].time));
-		REQUIRE(storedSource(captured).gops.back().offset > 0);
+		REQUIRE(storedSource(captured).gops.back().offset == storedSource(first).gops[7].offset);
 		CHECK(tapeloop::test::segmentsOf(dir.path()).size() == 1);
 		checkMixes(captured);
 	}
@@ -516,6 +516,27 @@ TEST_CASE("a part that does not agree with the one before takes the place of wha
 	CHECK(std::equal(longer.packets.begin(), longer.packets.end(), kept.begin(), kept.end(), same));
 	CHECK(longer.endTime == kVideoStart + 40ms);
 	CHECK(longer.blocks.size() == 2);
+
+	// Priming goes with the packets it was for.
+	parts[1] = partOf({{0ms, 480, false, 7}, {10ms, 480, false, 8}});
+	const AudioSlice all = joinSlices(parts);
+	const std::vector<PacketAt> latest{{0ms, 480, true, 7}, {10ms, 480, false, 8}};
+	CHECK(std::equal(all.packets.begin(), all.packets.end(), latest.begin(), latest.end(), same));
+	CHECK(all.blocks.size() == 1);
+}
+
+TEST_CASE("a packet that is heard in one of two parts is heard", "[audio]")
+{
+	// The parts the writer stores agree on it, but not those of a file made some other way.
+	AudioRing ring;
+	record(ring, 0ms, {{0ms, 480, false, 1}, {10ms, 480, false, 2}});
+	const AudioSlice heard = sliceAudio(ring.clip(Nanoseconds::min(), kAlways), Nanoseconds::min(), kAlways);
+	AudioSlice priming = heard;
+	priming.packets.front().preroll = true;
+	for (const std::array<AudioSlice, 2> &parts : {std::array{heard, priming}, std::array{priming, heard}}) {
+		CHECK(sameAudio(joinSlices(parts), heard));
+	}
+	CHECK(sameAudio(joinSlices(std::array{priming, priming}), priming));
 }
 
 TEST_CASE("a live block is needed by the spans whose slices need it", "[audio]")

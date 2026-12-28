@@ -405,6 +405,24 @@ TEST_CASE("audio read again comes from the cache, and what was damaged is not re
 	}
 }
 
+TEST_CASE("audio that is damaged in one file is still read from a copy of it", "[audio]")
+{
+	TempDirectory dir;
+	const fs::path copy = dir.path() / "copy";
+	const Stored stored = store(dir.path() / "original", 2);
+	fs::copy(stored.manifest().parent_path(), copy, fs::copy_options::recursive);
+	const StoredGop &last = stored.source().gops[1];
+	File(stored.segment(), File::Mode::ReadWrite)
+		.writeAt(tapeloop::audioOffsetOf(last) + last.audioSize - 1, std::vector<uint8_t>{0x5A});
+
+	// All but the file is the same in both.
+	GopReader reader;
+	CHECK(reader.readAudio(stored.manifest(), stored.source(), 1).failure == GopFailure::Damaged);
+	const StoredAudio read = reader.readAudio(copy / stored.manifest().filename(), stored.source(), 1);
+	CHECK(sameAudio(audioIn(read, *stored.gops[1]), stored.audioOf(1)));
+	CHECK(reader.readAudio(stored.manifest(), stored.source(), 1).failure == GopFailure::Damaged);
+}
+
 TEST_CASE("the cache for audio keeps the last read within its size, and pushes out no GOP", "[audio]")
 {
 	TempDirectory dir;

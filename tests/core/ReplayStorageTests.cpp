@@ -6,6 +6,7 @@
 
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
+#include "core/ReplayNames.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/SourceBuffer.hpp"
 
@@ -36,6 +37,7 @@
 #ifndef _WIN32
 #include <csignal>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -131,6 +133,19 @@ bool nextReport(int reports)
 	return got == 1;
 }
 
+// Kills this process at the first write that would take a file past this size, with the
+// bytes up to it written.
+void dieAtFileSize(uint64_t size)
+{
+	const rlimit limit{static_cast<rlim_t>(size), static_cast<rlim_t>(size)};
+	const auto die = [](int) {
+		::kill(::getpid(), SIGKILL);
+	};
+	if (std::signal(SIGXFSZ, die) == SIG_ERR || ::setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+		::_exit(4);
+	}
+}
+
 // The last two GOPs of the replay's first source are in different segments.
 bool endsAcrossSegments(const fs::path &manifest)
 {
@@ -196,6 +211,36 @@ bool storesLastGopAgain(const fs::path &manifest, const fs::path &next)
 	const tapeloop::StoredGop &again = after->sources.at(0).gops.at(7);
 	return old.segment != again.segment || old.offset != again.offset;
 }
+
+// Sizes at which the first segment of the first source ends right before the audio of a GOP,
+// and inside it, for each GOP the second and the third capture store there. A writer puts
+// the same captures in the same places every time.
+std::vector<uint64_t> sizesAtAudio(const std::vector<std::vector<CaptureSource>> &captures,
+				   const ReplayWriterConfig &config, std::mt19937 &random)
+{
+	TempDirectory dir;
+	ReplayWriter writer(config);
+	const auto write = [&](size_t i) {
+		return writer.write(captureOf(dir.path(), captures[i], "replay " + std::to_string(i)));
+	};
+	const tapeloop::WrittenReplay first = write(0);
+	const StoredSource &source = first.index.sources.front();
+	const uint32_t segment = source.gops.front().segment;
+	const fs::path path = tapeloop::segmentPath(first.manifest, source, segment);
+	std::vector<uint64_t> sizes;
+	for (size_t i = 1; i <= 2; ++i) {
+		const uint64_t before = fs::file_size(path);
+		const tapeloop::WrittenReplay written = write(i);
+		for (const tapeloop::StoredGop &gop : written.index.sources.front().gops) {
+			if (gop.segment == segment && gop.offset >= before) {
+				const uint64_t audio = tapeloop::audioOffsetOf(gop);
+				sizes.push_back(audio);
+				sizes.push_back(audio + 1 + random() % (gop.audioSize - 1));
+			}
+		}
+	}
+	return sizes;
+}
 #endif
 
 } // namespace
@@ -212,6 +257,9 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 	// time a capture took, so that the moment of the kill follows the speed of the machine.
 	// The seed fixes both numbers of each round. It does not fix the instruction the kill
 	// lands on, which still depends on timing.
+	//
+	// Few of those kills land in the audio, so the child ends the last rounds itself, once a
+	// segment has reached a size chosen for that.
 	if (tapeloop::test::kThreadSanitizer) {
 		SKIP("a crash of the writer is no data race, and the thread sanitizer can fail after a fork");
 	}
@@ -225,30 +273,38 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 	}
 	// The last one is for the writer that comes after the crash.
 	const size_t kCaptures = captures.size() - 1;
-	constexpr int kRounds = 40;
+	constexpr size_t kRandomRounds = 30;
 	const uint32_t seed = std::random_device{}();
 	CAPTURE(seed);
 	std::mt19937 random(seed);
 	ReplayWriterConfig config;
 	config.segmentBytes = size_t{552} << 10;
 	config.writeBytes = size_t{64} << 10;
+	const std::vector<uint64_t> chosenSizes = sizesAtAudio(captures, config, random);
+	REQUIRE(chosenSizes.size() == 2 * 5);
+	const size_t rounds = kRandomRounds + chosenSizes.size();
 	// The first capture creates the folder and writes all of its GOPs, so it takes longer.
 	std::chrono::steady_clock::duration firstTook{};
 	std::chrono::steady_clock::duration laterTook{};
-	int cutRounds = 0;
+	size_t cutRounds = 0;
+	size_t cutAtAudio = 0;
 	bool capturedAcrossSegments = false;
 	bool storedAgain = false;
-	for (int round = 0; round < kRounds; ++round) {
+	for (size_t round = 0; round < rounds; ++round) {
+		const uint64_t chosenSize = round < kRandomRounds ? 0 : chosenSizes[round - kRandomRounds];
 		// One round in ten is aimed at its first capture, and one round goes deeper than
 		// the others, past more changes of segment.
 		size_t waitFor = 1 + random() % 4;
-		if (round % 10 == 9) {
+		auto permille = static_cast<int>(random() % 1000);
+		if (chosenSize != 0) {
+			waitFor = kCaptures;
+			permille = 0;
+		} else if (round % 10 == 9) {
 			waitFor = 0;
-		} else if (round == kRounds / 2) {
+		} else if (round == kRandomRounds / 2) {
 			waitFor = 16 + random() % 8;
 		}
-		const auto permille = static_cast<int>(random() % 1000);
-		CAPTURE(round, waitFor, permille);
+		CAPTURE(round, waitFor, permille, chosenSize);
 		TempDirectory dir;
 		const fs::path folder = dir.path() / "Liga 2026-10-09 21-00";
 		const auto replayPath = [&folder](size_t i) {
@@ -261,6 +317,9 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 		REQUIRE(child >= 0);
 		if (child == 0) {
 			::close(finished[0]);
+			if (chosenSize != 0) {
+				dieAtFileSize(chosenSize);
+			}
 			try {
 				ReplayWriter writer(config);
 				for (size_t i = 0; i < kCaptures; ++i) {
@@ -298,7 +357,12 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 			++reported;
 		}
 		::close(finished[0]);
-		if (killed && reported > 0 && reported < kCaptures) {
+		if (chosenSize != 0) {
+			const fs::path segment = folder / "data" / tapeloop::segmentFileName("source-0", 1);
+			if (killed && fs::file_size(segment) == chosenSize) {
+				++cutAtAudio;
+			}
+		} else if (killed && reported > 0 && reported < kCaptures) {
 			++cutRounds;
 		}
 
@@ -334,7 +398,8 @@ TEST_CASE("a writer killed at any point leaves every replay it finished whole")
 		}
 	}
 	// A round that ends with nothing reported, or with everything, says little about a crash.
-	CHECK(cutRounds > kRounds / 2);
+	CHECK(cutRounds > kRandomRounds / 2);
+	CHECK(cutAtAudio == chosenSizes.size());
 	CHECK(capturedAcrossSegments);
 	CHECK(storedAgain);
 }
