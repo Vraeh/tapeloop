@@ -126,7 +126,11 @@ target_sources(
   PRIVATE
     ../core/AllocationCounter.cpp
     ../core/AllocationCounter.hpp
+    ../core/FakeAudioEncoder.hpp
     ../core/HeldFiles.hpp
+    AacAudio.hpp
+    AacDecoderTests.cpp
+    AacEncoderTests.cpp
     AirAudioTests.cpp
     AudioCaptureTests.cpp
     AudioFeed.hpp
@@ -139,6 +143,7 @@ target_sources(
     ClipDecoder.hpp
     DecodeTests.cpp
     DockBackendTests.cpp
+    FilledAudioTests.cpp
     HeldStops.cpp
     HeldStops.hpp
     HotkeyTests.cpp
@@ -153,6 +158,7 @@ target_sources(
     PictureTests.cpp
     PlayerClips.cpp
     PlayerClips.hpp
+    PlayerAudioTests.cpp
     PlayerTests.cpp
     ProfileHotkeyTests.cpp
     ProgramAudioTests.cpp
@@ -160,6 +166,7 @@ target_sources(
     ProgramScenes.cpp
     ProgramScenes.hpp
     ProgramWalkTests.cpp
+    ReplayAudioTests.cpp
     ReplaySourceTests.cpp
     SequencePlayerTests.cpp
     SmokeTests.cpp

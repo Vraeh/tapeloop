@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <utility>
@@ -91,6 +92,11 @@ AirTransition loadTransition(const SavedTransition &saved)
 	return {saved.name, clampMilliseconds(saved.durationMs, kMinAirTransition, kMaxAirTransition)};
 }
 
+double boundedVolume(double db) noexcept
+{
+	return std::isnan(db) ? 0.0 : std::clamp(db, kMinReplayVolumeDb, kMaxReplayVolumeDb);
+}
+
 } // namespace
 
 Nanoseconds clampBufferLength(Nanoseconds length)
@@ -139,6 +145,13 @@ EncoderPreferences BufferSettings::encoderPreferences() const
 	preferences.chosen = replayEncoder;
 	preferences.otherAdapters = allowOtherAdapters;
 	return preferences;
+}
+
+ReplayLevel BufferSettings::replayLevel(float fader) const noexcept
+{
+	const double db = boundedVolume(replayVolumeDb);
+	const float gain = db > kMinReplayVolumeDb ? fader * static_cast<float>(std::pow(10.0, db / 20.0)) : 0.0f;
+	return {std::isfinite(gain) && gain > 0.0f ? gain : 0.0f, slowMotionAudio};
 }
 
 namespace {
@@ -232,6 +245,8 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.airAudioMode = audioModeName(settings.airAudioMode);
 	saved.bufferMemoryMiB = settings.bufferMemoryMiB;
 	saved.decodedCacheMiB = settings.decodedCacheMiB;
+	saved.replayVolumeDb = settings.replayVolumeDb;
+	saved.slowMotionAudio = settings.slowMotionAudio;
 	for (const auto &[uuid, source] : settings.sources) {
 		SavedSource entry;
 		entry.uuid = uuid;
@@ -280,6 +295,8 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	settings.airAudioMode = audioModeFrom(saved.airAudioMode);
 	settings.bufferMemoryMiB = std::max<int64_t>(saved.bufferMemoryMiB, 0);
 	settings.decodedCacheMiB = std::max(saved.decodedCacheMiB, kLeastDecodedCacheMiB);
+	settings.replayVolumeDb = boundedVolume(saved.replayVolumeDb);
+	settings.slowMotionAudio = saved.slowMotionAudio;
 	for (const SavedSource &entry : saved.sources) {
 		if (entry.uuid.empty()) {
 			continue;

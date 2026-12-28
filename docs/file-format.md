@@ -1,10 +1,10 @@
 # Replay file format
 
 Tapeloop stores replays in two kinds of files: segments (`.tpls`), which hold the
-encoded video of one source, and manifests (`.tplp`), which describe one replay and
-point into the segments. An exported replay is a self-contained `.tplp` that holds its
-own video. This page describes these files as the code in this repository reads and
-writes them.
+encoded video of one source and the audio that goes with it, and manifests (`.tplp`),
+which describe one replay and point into the segments. An exported replay is a
+self-contained `.tplp` that holds its own video and audio. This page describes these
+files as the code in this repository reads and writes them.
 
 Tapeloop is not released. The format can change before the first stable release, and
 nothing here promises that a later version reads files written by this one. Every file
@@ -75,18 +75,28 @@ inside `Tapeloop`.
 ### How a capture is written
 
 For each source, the GOPs that no segment of the broadcast folder holds yet are
-appended to the source's open segment. A GOP is known by its run key, its first `pts`,
+appended to the source's open segment, each followed by its audio when the capture has
+any for it (see [AUD chunk](#aud-chunk)). A GOP is known by its run key, its first `pts`,
 its first time and its packet count (see [GOP chunk](#gop-chunk)), so a GOP that
 several replays use is stored once. The packet count is part of it because a GOP still
-being encoded can be captured before it is complete. Every segment written to is
-flushed, and only then is the manifest written. A crash while a capture is written
-loses that capture; bytes appended to a segment that no manifest refers to are never
-read.
+being encoded can be captured before it is complete.
+
+The audio of the last GOPs of a capture can lack its end, which the audio encoder had
+not given out yet. When a later capture has audio for a GOP that ends later than the
+audio stored with it, or has some for a GOP stored without, the GOP and its audio are
+appended again, and the captures after that use the new copy. The manifests from before
+keep to the old one, so a segment can hold the same GOP more than once. A capture whose
+audio for a GOP ends no later than that, or that has none, uses the GOP that is stored
+with all its audio, which can go on after the clip ends.
+
+Every segment written to is flushed, and only then is the manifest written. A crash while
+a capture is written loses that capture; bytes appended to a segment that no manifest
+refers to are never read.
 
 A segment is only appended to by the OBS session that created it. A segment rolls over
-before a chunk would take it past 1 GiB; a chunk larger than that gets a segment of
-its own. When a write fails, the later captures of the same sources start new
-segments.
+before a GOP and its audio would take it past 1 GiB, so the two are always in the same
+segment; a GOP that is larger than that with its audio gets a segment of its own. When a
+write fails, the later captures of the same sources start new segments.
 
 ## Common rules
 
@@ -94,7 +104,7 @@ segments.
 - Times are 64-bit signed nanoseconds. Packet times, frame times, `in`, `out`,
   `start`, `end` and the capture's clock time are on the OBS clock the packets are
   stamped with. The capture's UTC time is nanoseconds since the Unix epoch.
-- Codec numbers: 1 is H.264, 2 is HEVC.
+- Codec numbers of video: 1 is H.264, 2 is HEVC. Audio has [its own](#aud-chunk).
 - Chunks start at offsets that are multiples of 4096 from the start of the file, and
   are followed by zero bytes up to the next multiple of 4096. The index chunk of a
   manifest is the exception: the footer follows it directly.
@@ -116,7 +126,7 @@ A segment is a 4096-byte header followed by chunks.
 |---|---|---|
 | 0 | 8 | Magic: `54 50 4C 53 0D 0A 1A 0A` (`TPLS`, CR, LF, `0x1A`, LF) |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Alignment, 4096 |
 | 16 | 4 | Sequence of this segment |
 | 20 | 2 | Source key size in bytes |
@@ -139,7 +149,7 @@ Every chunk, in segments and in manifests, starts with this 32-byte header.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | Type: `RUN `, `GOP ` or `INDX` |
+| 0 | 4 | Type: `RUN `, `GOP `, `AUD ` or `INDX` |
 | 4 | 4 | Header size, 32 |
 | 8 | 8 | Payload size in bytes, without the header and the padding |
 | 16 | 4 | Written as `0xFFFFFFFF`; not read |
@@ -148,7 +158,8 @@ Every chunk, in segments and in manifests, starts with this 32-byte header.
 | 28 | 4 | CRC-32C of bytes 0 to 27 of this header |
 
 The payload follows the header. A manifest records the header CRC of every GOP chunk
-it uses, so that a read can tell that the chunk at an offset is the one it meant.
+and AUD chunk it uses, so that a read can tell that the chunk at an offset is the one it
+meant.
 
 ### RUN chunk
 
@@ -200,6 +211,62 @@ The payload size is `32 + 32 * count + data size`. The first `pts`, the first ti
 the packet count of the head, with the run key, are what the writer knows a GOP by;
 readers take the packets from the entries and do not compare the head with them.
 
+### AUD chunk
+
+An AUD chunk holds the audio that goes with one GOP. It comes right after the chunk of
+that GOP, at the next multiple of 4096.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Audio codec: 1 is AAC-LC; 2 is reserved for 16-bit PCM |
+| 4 | 4 | Sample rate in Hz |
+| 8 | 2 | Channel count |
+| 10 | 2 | Speaker layout, as the number of OBS's `speaker_layout` |
+| 12 | 4 | Audio packet count |
+| 16 | 4 | Configuration size in bytes |
+| 20 | 4 | Run key of the GOP |
+| 24 | 8 | `pts` of the first packet of the GOP |
+| 32 | 8 | Time of the first packet of the GOP |
+| 40 | 4 | Packet count of the GOP |
+| 44 | | Configuration bytes: for AAC, the AudioSpecificConfig |
+| | 0 to 7 | Zero, up to a multiple of 8 |
+| | 16 per packet | Packet entries |
+| | | Packet data, back to back in entry order |
+
+Each packet entry:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 8 | Time at which its first sample plays, in nanoseconds |
+| 8 | 4 | Size in bytes |
+| 12 | 2 | Samples it plays in each channel |
+| 14 | 2 | Flags: bit 0 set for pre-roll; the others are written as 0 and not read |
+
+The payload size is `44 + configuration size` rounded up to a multiple of 8, plus
+`16 * count + data size`.
+
+The packets are those heard from the first frame of the GOP to the end of its last one,
+or of the last frame of the clip when the clip ends inside the GOP. When the next GOP of
+the clip starts later than that, they go on until it does, so the audio of a gap in the
+video is with the GOP before it. The packets are whole and in the order they were
+encoded. The first can start before the GOP and the last can end after its audio does,
+so a packet across the boundary between two GOPs is in the chunks of both. Pre-roll is
+decoded and not heard. A packet of AAC decodes right only after the one before it, so
+the chunk also has the packet before the first one heard, and all the priming of an
+encoder run that starts in the GOP.
+
+A reader that plays one GOP after another plays the packets that both chunks have once.
+They are the same when their times, their samples and their data are. The chunks can come
+from two captures, and if an encoder run started between them, the first can have packets
+that the run took the place of. So where the two do not agree the later GOP is right: the
+packets of the one before it end where the new ones of the later one are first heard.
+
+A chunk has one codec, format and configuration, but its packets can come from several
+runs of the encoder, and a decoder starts over where another run does. That is at
+pre-roll that comes after a packet that is heard, and at a packet that does not go on
+from one that is heard: its time is neither the end of that one nor 1 ns later, which it
+can be because times and lengths are each rounded down.
+
 ## Manifests (.tplp)
 
 A manifest is 12288 bytes of head (a 64-byte header, then tag slot A at 4096 and tag
@@ -221,7 +288,7 @@ the file.
 |---|---|---|
 | 0 | 8 | Magic: `54 50 4C 50 0D 0A 1A 0A` (`TPLP`, CR, LF, `0x1A`, LF) |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Header size, 64 |
 | 16 | 4 | Flags: bit 0 set when the GOPs are in segments, clear in a self-contained replay |
 | 20 | 4 | Alignment, 4096 |
@@ -285,7 +352,7 @@ Index head:
 | 8 | 4 | GOP count, over all sources |
 | 12 | 4 | Frame count, over all sources |
 | 16 | 4 | Blob size in bytes |
-| 20 | 4 | Zero |
+| 20 | 4 | Flags: bit 0 set when some GOP has audio; not read |
 | 24 | 8 | Start of the range the capture asked for |
 | 32 | 8 | End of that range |
 
@@ -334,7 +401,13 @@ GOP entry, 40 bytes:
 | 16 | 8 | Size of the GOP chunk: header and payload, without padding |
 | 24 | 4 | Header CRC of the GOP chunk, as at its offset 28 |
 | 28 | 4 | Run, an index into this source's runs |
-| 32 | 8 | Zero |
+| 32 | 4 | Size of the AUD chunk with its audio: header and payload, without padding. 0 when it has none |
+| 36 | 4 | Header CRC of that chunk, as at its offset 28 |
+
+The AUD chunk of a GOP starts at the first multiple of 4096 after the end of its GOP
+chunk, in the same file, so the entry does not give its offset. When its size is 0 its
+CRC means nothing. The entries say which GOPs have audio; the flag in the index head is
+only for a program that wants to know whether any has.
 
 The frame times are 8 bytes each: the time of every packet of every GOP of a source,
 in GOP order, then those of the next source. Replays have no B-frames, so decode order
@@ -349,7 +422,7 @@ of each of its runs in order, with nothing between them.
 |---|---|---|
 | 0 | 8 | Magic `TPLPTAIL` |
 | 8 | 2 | Major version, 1 |
-| 10 | 2 | Minor version, 0 |
+| 10 | 2 | Minor version, 1 |
 | 12 | 4 | Zero |
 | 16 | 8 | Offset of the index chunk |
 | 24 | 8 | Size of the index chunk, header included |
@@ -359,19 +432,22 @@ of each of its runs in order, with nothing between them.
 | 60 | 4 | CRC-32C of bytes 0 to 59 |
 
 A reader finds the index from the footer, so it reads the head, the index and the
-footer, and never the GOP chunks between them in a self-contained replay.
+footer, and never the chunks between them in a self-contained replay.
 
 ## Self-contained replays
 
 An exported replay has the manifest's layout with bit 0 of the header flags clear, and
-its own GOP chunks between the tag slots and the index:
+its own chunks between the tag slots and the index:
 
 | Offset | Part |
 |---|---|
 | 0 | Header and both tag slots, as in a manifest |
-| 12288 | For each source in order, its GOP chunks in order, with a RUN chunk before each GOP whose run differs from that of the GOP before it in the source |
+| 12288 | For each source in order, its GOP chunks in order, each followed by its AUD chunk if it has audio, with a RUN chunk before each GOP whose run differs from that of the GOP before it in the source |
 | index offset | Index chunk |
 | file size - 64 | Footer |
+
+The payload of each AUD chunk is that of the segment it came from, whole, even if it goes
+on after the clip ends. Audio that is damaged there is left out, so its GOP has none.
 
 Every GOP entry has segment `0xFFFFFFFF` and an offset into the file itself. The
 export gives the copy a new replay id and the tags of the replay it came from, both
@@ -381,8 +457,11 @@ entry may be `0xFFFFFFFF`, and in a self-contained replay every one must be.
 ## Versioning
 
 The major and minor versions are at bytes 8 and 10 of the segment header, the manifest
-header and the footer. This version writes 1.0.
+header and the footer. This version writes 1.1, with audio or without.
 
+- 1.0 had no audio. The bytes that 1.1 uses for it in the index were zero and not read,
+  and everything else is the same, so a replay of 1.0 reads as one without audio, and a
+  program that reads 1.0 plays one of 1.1 without its audio.
 - A manifest header or footer of another major version is refused, and the replay is
   listed as damaged.
 - The minor version is not checked. Tag records of an unknown type, which a newer
@@ -405,9 +484,10 @@ header and the footer. This version writes 1.0.
 | Tag slot payload | The tag records | Slot offset 16 |
 | Footer | Bytes 0 to 59 of the footer | Footer offset 60 |
 
-The GOP entries of the index hold the header CRC of each GOP chunk. Since that header
-holds the payload's CRC, a manifest names the exact chunk it uses, and a segment
-written again with other GOPs at the same offsets does not pass for the old one.
+The GOP entries of the index hold the header CRC of each GOP chunk and of its AUD chunk.
+Since that header holds the payload's CRC, a manifest names the exact chunk it uses, and
+a segment written again with other GOPs at the same offsets does not pass for the old
+one.
 
 Padding, the zero bytes after the segment header's strings and bytes 64 to 4095 of a
 manifest are not covered.
@@ -431,6 +511,9 @@ What the readers enforce:
 | `dts` and `pts` of a packet | `dts` not above `pts`, and `pts - dts` at most 16 ticks of the encoder's time base, a whole frame each only at integer frame rates |
 | Packet size | 32-bit field; the sizes must add up to the data size exactly |
 | Packets, runs and GOPs per source | At least one each; at least one packet per GOP |
+| AUD chunk | At most 64 MiB, header included; a larger one is neither written nor read |
+| Packets of an AUD chunk | At least one, each with at least one byte and one sample |
+| Runs of an AUD chunk | Each takes 256 bytes and its own copy of the configuration, counted together at most 64 MiB |
 | Span of a source's frame times | Must fit a signed 64-bit count of nanoseconds |
 | Decoded picture | At most 35389440 pixels (as many as 8192 x 4320), counted on the coded size, by the decoder, not the format |
 
@@ -487,6 +570,9 @@ The header and the index:
   an offset that is a multiple of 4096, and a segment that agrees with the header
   flag; in a self-contained replay, its chunk lies between the tag slots and the
   index;
+- the AUD chunk of a GOP that has one has a size of at least 32 and ends before the
+  index in a self-contained replay, or at an offset that fits 64 bits in a segment;
+- no byte of a file belongs to two of the GOP and AUD chunks listed;
 - the packet counts of a source's GOPs add up to its frame count; its frame times
   strictly increase; `in` is not after `out`, and both lie within the frame times.
 
@@ -506,6 +592,22 @@ Each GOP, when it is read:
   time for it. A GOP whose times differ is not the one the index lists, whatever its
   CRCs say.
 
+The AUD chunk of a GOP, when it is read:
+
+- the chunk header after the GOP's chunk must have type `AUD `, header size 32, a valid
+  CRC equal to the one the index names, and the size the index gives, within the limit
+  and checked against the file before its bytes are read; the payload CRC matches;
+- the codec is 1; the sample rate is between 1 and 2147483647; the speaker layout is one
+  of OBS's, with the channel count it has;
+- the run key, first time and packet count are those the index has for the GOP. It does
+  not list the first `pts`, which is taken as the chunk gives it;
+- the configuration and the packet entries fit; the packet sizes add up to exactly what
+  is left; the numbers of packets and of runs are within the limits;
+- after each packet of pre-roll comes one with a later time, so the last one is heard.
+
+The pictures of a GOP and its audio are read apart, so the pictures play when the audio is
+damaged, and the audio when the pictures are.
+
 The bitstreams go to FFmpeg's decoder with the picture size limit above. Before an MP4
 export, each sequence parameter set is checked to hold every field up to the last
 count FFmpeg's muxer steps through as it writes the file.
@@ -520,7 +622,8 @@ particular:
 - Do not trust a count to size an allocation; bound it by the bytes that hold it.
 - Treat each source key as untrusted text when building a segment path: make it a safe
   file name, so that it cannot reach outside `data`.
-- Refuse references that overlap, in the blob and between GOP chunks of one file.
+- Refuse references that overlap, in the blob and between the GOP and AUD chunks of one
+  file.
 - Check that times strictly increase, and do arithmetic on times so that it cannot
   overflow.
 - Refuse anything that is not a regular file, and do not block on a pipe.

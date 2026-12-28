@@ -16,7 +16,7 @@ The sources live in `src`, one folder per module:
 | Module | Folder | What it is | Depends on |
 |---|---|---|---|
 | core | `src/core` | Buffers, the replay library, the replay format, the store, export, the decode planner, the playhead, the encoder policy and the sequence state | The standard library and, in FileIo, the operating system's file and I/O priority calls |
-| decode | `src/decode` | The FFmpeg decoder and the MP4 writer | core, FFmpeg |
+| decode | `src/decode` | The FFmpeg decoder, the AAC encoder and decoder and the MP4 writer | core, FFmpeg |
 | obs | `src/obs` | The glue to libobs: captures, the replay source and its player, the composition on air, hotkeys, the frontend events | core, libobs, the interfaces of decode and ui |
 | ui | `src/ui` | The Qt dock and its dialogs | core, Qt |
 | plugin | `src/plugin-main.cpp` | The module entry | everything above |
@@ -49,8 +49,8 @@ and catches what it calls, and the module exports, which `obs-module.h` declares
 without `noexcept`, catch everything themselves.
 
 FFmpeg is built and linked statically on Windows and Linux; CONTRIBUTING.md says how.
-The macOS build has no FFmpeg, so it has no decoder and no MP4 export: its replay
-sources draw nothing.
+The macOS build has no FFmpeg, so it has no decoder, no encoder or decoder of audio and no
+MP4 export: its replay sources draw nothing.
 
 ## Threads
 
@@ -84,8 +84,8 @@ libobs's video thread renders every frame and runs the tick callbacks. The plugi
 on it:
 
 - the replay source's `video_tick` and `video_render`, which call the player's
-  `tick()` and `render()` and draw the picture with the plugin's own effect,
-  converting it to RGB;
+  `tick()` and `render()`, push the replay's audio to OBS and draw the picture with the
+  plugin's own effect, converting it to RGB;
 - the dock's player picture, an `obs_display` that draws the replay source;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
@@ -302,8 +302,8 @@ since a lookup by UUID or by name would wait for a lock that libobs holds while 
 back whoever goes through its sources.
 
 The plugin runs no code on libobs's audio thread, the one that mixes: the capture views
-mix no audio, the plugin registers no audio processing, and the replay audio is taken on
-the thread of its source.
+mix no audio, the plugin registers no audio processing, the replay audio is taken on the
+thread of its source and a replay's is pushed on the graphics thread.
 
 ## Buffers and storage
 
@@ -372,7 +372,8 @@ taken without looking at the disk. A replay copied from elsewhere may give any s
 each GOP counts for at most the size of the cache, and the buffers always keep at least
 half of the budget. Both bound what is set aside, not what the replay holds: one with
 GOPs larger than the cache, or one that needs more than half of a small budget, can take
-the total over the budget. Decoded pictures are not counted.
+the total over the budget. The audio counts the same way, with a cache of its own, and so
+does what the player holds of it decoded. Decoded pictures are not counted.
 
 Captures waiting to be written can keep up to a quarter of the whole budget on top of what
 the buffers and the player share, and the ones that are never dropped can keep more, as
@@ -475,6 +476,62 @@ since encoders write H.264 pictures as one slice and slice threads have nothing 
 share. A frame then comes out one packet later, or when its GOP ends. With a device
 one thread decodes, without that delay.
 
+### The audio encoder
+
+`AudioEncoder` in core turns planes of samples into packets: start, encode and finish,
+all `noexcept`, with a status for a format it does not have, memory running out and any
+other failure. It works on one run at a time, audio in one format without a gap, and a run
+carries the configuration its packets decode with. The packets go to a sink during the
+call, each with the time its first sample plays. Those that only prepare the decoder come
+before the start of the run and are flagged.
+
+AacEncoder in decode is the implementation, with FFmpeg's own AAC encoder. It gives each
+channel 96 kbps in mono and stereo and 64 in the other layouts of OBS, and there is no
+setting for it. Every start opens an encoder of FFmpeg's; once a run is open, the plugin's
+code allocates nothing for it. Nothing in the plugin uses it yet.
+
+AAC has no number for OBS's 4.1, so it is encoded, and will be stored, as AAC's layout of
+five full channels. Tapeloop gives every channel back in its place; any other player takes
+the LFE and the rear center for the two back channels. 2.1 likewise goes as three full
+channels, and any other player takes its LFE for the center.
+
+### The audio decoder
+
+`AudioDecoder` in core turns a slice of audio packets back into planes of samples, in one
+call and `noexcept`, with a status for audio it does not have, packets that do not decode
+and memory running out. What is heard goes to a sink packet by packet, each with the time
+its first sample plays; the packets that only prepare the decoder are decoded and
+dropped. A slice can come from a damaged file, so the first packet that does not decode
+ends it, and the sink only ever gets the channels, the rate and the packet length the run
+declares, in finite samples.
+
+AacDecoder in decode is the implementation, with FFmpeg's own AAC decoder. It takes only
+the configuration `aacLcConfig` in core gives for the format of the run, which is the one
+the encoder writes, and refuses any other before FFmpeg sees it. It opens a decoder for
+every slice, and again for every run or hole inside one, so a slice gives the same
+samples whatever was decoded before. Those are the samples of the whole run too, except
+for the noise: the encoder sends some bands as their loudness alone, and the noise a
+decoder puts there depends on all it decoded since it was opened.
+
+### A replay's audio in OBS
+
+The player's decoding thread reads and decodes the audio of its clip too, a second or so
+ahead of the playhead and never before a picture that is due. At each tick the player
+hands OBS what plays until two frames later, each sample at the time on OBS's clock when
+the playhead reaches it. In slow motion it declares a lower sample rate and OBS's
+resampler does the rest, so the pitch drops with the speed. There is no audio backwards,
+in a scrub, below 0.25x or above 1x. Where it starts, stops or jumps it fades for 10 ms.
+
+The replay source is private, so OBS's mixer does not list it, it has no hotkeys, and
+nothing changes its volume. libobs plays the first audio of a source that gave it none for
+over two seconds as it comes instead of at its time, so the source leads it in with
+silence.
+
+The level is applied to the samples before OBS gets them. It is the fader of the source the
+replay audio comes from, as it stands when the replay goes on air, times the replay volume
+of the settings. Muting that source does not count, as it may be muted just to hear the
+replay. When OBS does not have the source, only the replay volume counts.
+
 ### The GPU path and its fallback
 
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
@@ -513,6 +570,16 @@ next clip. The picture on screen stays until that one has its first, however lon
 footage takes to read and decode, and goes at once with the replay. The intro gives way
 to a picture as well, since the first source is loaded as the intro starts, or again when
 the user changes which one is first, and waits paused until the intro is over.
+
+A replay goes on air silent. The sequence's `startAudio()` has it play its audio from then
+on, through its sources and speeds, until `stopAudio()` or the end of its last source. A
+cued replay never does. Nothing in the plugin asks for it yet.
+
+After its last source, a replay that plays its audio stays on the channel until that has
+faded out and OBS has mixed it, which takes about a tenth of a second and the audio
+buffering OBS has. The outro and the way back come then. Nothing waits when another
+source takes the channel, the program goes black, the scene collection changes or OBS
+closes: the sound is cut with the picture.
 
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the
@@ -609,7 +676,7 @@ profile change loads the bindings again.
 | Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
 | Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
-| libobs harness | `tests/obs` | Captures, decoding, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
+| libobs harness | `tests/obs` | Captures, decoding, encoding and decoding audio, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
 | Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
 | clang-tidy | | `src/core`, `src/decode` and `src/obs` with `.clang-tidy`; the core tests and the fuzzers for braces only | the Analyze workflow |
 

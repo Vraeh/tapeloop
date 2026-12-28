@@ -35,6 +35,17 @@ inline constexpr std::chrono::milliseconds kMinImageTime{500};
 inline constexpr std::chrono::milliseconds kMaxImageTime{60000};
 inline constexpr std::chrono::milliseconds kDefaultImageTime{3000};
 
+// The lower bound is silence, as the bottom of OBS's faders is. The upper one is how far over
+// full scale the player keeps audio: more would mostly clip.
+inline constexpr double kMinReplayVolumeDb = -96.0;
+inline constexpr double kMaxReplayVolumeDb = 12.0;
+
+// What a replay plays its audio with. The gain is linear, and zero is silence.
+struct ReplayLevel {
+	float gain = 0.0f;
+	bool slowMotion = false;
+};
+
 enum class AirMediaKind { None, Video, Image };
 
 // An intro or an outro: a video played to its end, or an image shown for a time.
@@ -124,6 +135,9 @@ struct BufferSettings {
 	// this machine allows, as settings travel with the scene collection, so it is bounded
 	// where it is used.
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
+	// On top of the fader of the source replay audio comes from.
+	double replayVolumeDb = 0.0;
+	bool slowMotionAudio = false;
 	std::map<std::string, SourceSettings> sources;
 	// The order the dock lists sources in and whether a replay shows each, by UUID.
 	// Sources it leaves out come after them, shown, by name.
@@ -136,6 +150,9 @@ struct BufferSettings {
 	std::vector<std::string> selectedSources() const;
 	// What the encoder candidates are chosen by.
 	EncoderPreferences encoderPreferences() const;
+	// With the fader of the source replay audio comes from, as obs_source_get_volume() gives
+	// it. One that is negative or not finite is silence.
+	ReplayLevel replayLevel(float fader) const noexcept;
 
 	bool operator==(const BufferSettings &) const = default;
 };
@@ -197,6 +214,8 @@ struct SavedSettings {
 	std::string airAudioMode = "mute_program";
 	int64_t bufferMemoryMiB = 0;
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
+	double replayVolumeDb = 0.0;
+	bool slowMotionAudio = false;
 	std::vector<SavedSource> sources;
 	std::vector<SavedSequenceEntry> sequence;
 	SavedMedia intro;

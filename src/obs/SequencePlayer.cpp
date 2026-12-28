@@ -11,6 +11,7 @@
 #include "obs/ReplaySource.hpp"
 
 #include <util/base.h>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <cctype>
@@ -22,6 +23,10 @@
 
 namespace tapeloop::obs {
 namespace {
+
+// How much longer than OBS buffers its audio the end of a replay's sound may take, before the
+// replay leaves the air without it.
+constexpr uint64_t kSoundSlack = 2'000'000'000;
 
 std::string lowered(std::string_view name)
 {
@@ -200,6 +205,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	// Copied before the replay starts, since running out of memory after that would leave it
 	// partly on air.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live = ahead ? ahead_.live : replay->live;
+	std::vector<std::vector<LiveAudioBlock>> liveAudio = ahead ? ahead_.liveAudio : replay->liveAudio;
 	// Read before anything changes the list, whose first source the cue follows.
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
@@ -240,6 +246,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	files_ = std::move(files);
 	index_ = std::move(index);
 	live_ = std::move(live);
+	liveAudio_ = std::move(liveAudio);
 	playable_ = std::move(playable);
 	anyLoaded_ = false;
 	follow();
@@ -311,6 +318,27 @@ void SequencePlayer::skip()
 	follow();
 }
 
+void SequencePlayer::startAudio(float gain, bool slowMotion) noexcept
+{
+	const AirPhase phase = state_.phase();
+	if (phase != AirPhase::Intro && phase != AirPhase::Source) {
+		return;
+	}
+	if (soundDeadline_ != 0) {
+		audioAhead_ = {gain, slowMotion};
+	} else {
+		player_->startAudio(gain, slowMotion);
+	}
+}
+
+void SequencePlayer::stopAudio() noexcept
+{
+	audioAhead_.reset();
+	if (player_) {
+		player_->stopAudio();
+	}
+}
+
 void SequencePlayer::programWentBlack()
 {
 	air_.cut();
@@ -351,9 +379,48 @@ void SequencePlayer::destroyAir()
 	air_.destroy();
 }
 
+bool SequencePlayer::awaitSound() noexcept
+{
+	if (!player_) {
+		return false;
+	}
+	if (state_.phase() != AirPhase::Intro) {
+		audioAhead_.reset();
+	}
+	player_->stopAudio();
+	uint64_t deadline = soundDeadline_;
+	const uint64_t now = os_gettime_ns();
+	if (deadline == 0) {
+		obs_audio_info2 audio = {};
+		obs_get_audio_info2(&audio);
+		deadline = now + audio.max_buffering_ms * uint64_t{1'000'000} + kSoundSlack;
+	}
+	const bool waits = air_.shown() == AirPhase::Source && now < deadline && !soundOver();
+	soundDeadline_ = waits ? deadline : 0;
+	return waits;
+}
+
+bool SequencePlayer::soundOver() const noexcept
+{
+	const std::optional<Nanoseconds> end = player_->audioEnd();
+	if (!end || *end == Nanoseconds::min()) {
+		return end.has_value();
+	}
+	// OBS mixes behind the frames, by as much as it buffers its audio, and drops what a source
+	// has left once it leaves the program. A source is pending when there is nothing left of
+	// it to mix.
+	return static_cast<int64_t>(obs_get_video_frame_time()) >= end->count() && obs_source_audio_pending(source_);
+}
+
 void SequencePlayer::follow()
 {
 	while (state_.token() != token_) {
+		if (state_.phase() == AirPhase::Source) {
+			soundDeadline_ = 0;
+		} else if (awaitSound()) {
+			watching_.store(false, std::memory_order_relaxed);
+			return;
+		}
 		const uint64_t token = state_.token();
 		token_ = token;
 		const AirPhase phase = state_.phase();
@@ -368,6 +435,7 @@ void SequencePlayer::follow()
 			carriedClip_ = 0;
 			carriedSource_.clear();
 			if (clip_ != 0) {
+				startAudioAhead();
 				anyLoaded_ = true;
 				watching_.store(true, std::memory_order_relaxed);
 				air_.show(phase);
@@ -399,6 +467,7 @@ void SequencePlayer::follow()
 			files_.reset();
 			index_.reset();
 			live_.clear();
+			liveAudio_.clear();
 			continue;
 		}
 		air_.show(phase);
@@ -418,6 +487,15 @@ void SequencePlayer::follow()
 		cueCurrent();
 	} else if (state_.phase() == AirPhase::Intro) {
 		carryFirst();
+		startAudioAhead();
+	}
+}
+
+void SequencePlayer::startAudioAhead() noexcept
+{
+	if (audioAhead_) {
+		player_->startAudio(audioAhead_->gain, audioAhead_->slowMotion);
+		audioAhead_.reset();
 	}
 }
 
@@ -477,6 +555,7 @@ void SequencePlayer::lookAhead()
 	if (index) {
 		ahead_.files = filesOf(*replay, index);
 		ahead_.live = replay->live;
+		ahead_.liveAudio = replay->liveAudio;
 	}
 	const bool refused = refusal_ == AirRefusal::NotReady || (ahead_.failed && refusal_ == AirRefusal::Unreadable);
 	ahead_.read.reset();
@@ -497,8 +576,8 @@ void SequencePlayer::cueCurrent()
 		return;
 	}
 	lookAhead();
-	// During the way back the replay source still shows the last frame on air.
-	if (state_.phase() != AirPhase::Live || air_.leaving()) {
+	// Until the way back is over the replay source still shows the last replay.
+	if (state_.phase() != AirPhase::Live || leaving()) {
 		return;
 	}
 	const uint64_t id = library_.current();
@@ -513,6 +592,7 @@ void SequencePlayer::cueCurrent()
 			return;
 		}
 		live_ = ahead_.live;
+		liveAudio_ = ahead_.liveAudio;
 		files_ = ahead_.files;
 		index_ = ahead_.index;
 		playable_ = playableOf(*index_);
@@ -544,7 +624,7 @@ std::span<const ReplaySource> SequencePlayer::replaySources() const noexcept
 {
 	// One that was not saved stays cued once the buffers let go of it, though it can no longer
 	// go on air.
-	if (state_.phase() == AirPhase::Live && !air_.leaving() && replay_ != ahead_.replay) {
+	if (state_.phase() == AirPhase::Live && !leaving() && replay_ != ahead_.replay) {
 		return {};
 	}
 	return playable_;
@@ -568,6 +648,7 @@ void SequencePlayer::uncue() noexcept
 	files_.reset();
 	index_.reset();
 	live_.clear();
+	liveAudio_.clear();
 	playable_.clear();
 }
 
@@ -611,7 +692,9 @@ uint64_t SequencePlayer::load(std::string_view sourceKey, UntilReady untilReady)
 			if (i < live_.size()) {
 				loading.live = live_[i];
 			}
-			gops = std::make_unique<StoredGops>(files_, source, loading.live);
+			gops = std::make_unique<StoredGops>(files_, source, loading.live, kDefaultGopCacheBytes,
+							    i < liveAudio_.size() ? liveAudio_[i]
+										  : std::vector<LiveAudioBlock>());
 		} catch (const std::bad_alloc &) {
 			return 0;
 		}
@@ -637,7 +720,8 @@ uint64_t SequencePlayer::playbackBytes() const
 	const std::shared_ptr<const ReplayFiles::Files> written = loaded_.files ? loaded_.files->get() : nullptr;
 	const StoredSource *stored = written ? sourceIn(*written->index, loaded_.source) : nullptr;
 	return tapeloop::playbackBytes(stored ? std::span<const StoredGop>(stored->gops) : std::span<const StoredGop>(),
-				       loaded_.live);
+				       loaded_.live) +
+	       (player_ ? player_->audioBytes() : 0);
 }
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)
@@ -695,7 +779,7 @@ void SequencePlayer::programReturns() noexcept
 
 void SequencePlayer::wentOffAir()
 {
-	if (state_.phase() == AirPhase::Live) {
+	if (state_.phase() == AirPhase::Live && soundDeadline_ == 0) {
 		// The way back is over, or the program went black with nothing on air and the cue
 		// stays.
 		if (cued_ == 0) {
@@ -704,7 +788,8 @@ void SequencePlayer::wentOffAir()
 		cueCurrent();
 		return;
 	}
-	// Another source took the channel: the replay is over, with nothing more to show.
+	// Another source took the channel, or the program went black: the replay is over, with
+	// nothing more to show and no one to wait for the end of its sound.
 	keepRate();
 	while (state_.phase() != AirPhase::Live) {
 		state_.cutShort();
@@ -742,6 +827,11 @@ void SequencePlayer::handleTick(void *data, float) noexcept
 	if (reads != self.seenReads_ && self.queue(runRead, 0)) {
 		self.seenReads_ = reads;
 	}
+	// Handed over at each tick until the UI thread has gone on.
+	const uint64_t deadline = self.soundDeadline_;
+	if (deadline != 0 && (self.soundOver() || os_gettime_ns() >= deadline)) {
+		self.soundEnded_ = true;
+	}
 	if (!self.watching_.load(std::memory_order_relaxed)) {
 		return;
 	}
@@ -764,6 +854,9 @@ void SequencePlayer::handOver() noexcept
 	// Should it fail, the next tick or pass tries again.
 	if (endedClip_ != 0 && queue(runEnded, endedClip_)) {
 		endedClip_ = 0;
+	}
+	if (soundEnded_ && queue(runSoundOver, 0)) {
+		soundEnded_ = false;
 	}
 }
 
@@ -790,6 +883,19 @@ void SequencePlayer::runRead(void *param) noexcept
 		task->player->onRead();
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Taking what was read from disk failed");
+	}
+}
+
+void SequencePlayer::runSoundOver(void *param) noexcept
+{
+	const std::unique_ptr<Task> task(static_cast<Task *>(param));
+	if (!task->alive.lock()) {
+		return;
+	}
+	try {
+		task->player->follow();
+	} catch (...) {
+		blog(LOG_ERROR, "[tapeloop] Going on after the sound of a replay failed");
 	}
 }
 

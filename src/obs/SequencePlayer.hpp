@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/AirAudioChoice.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/BufferSettings.hpp"
 #include "core/Gop.hpp"
 #include "core/ReplayFormat.hpp"
@@ -126,10 +127,18 @@ public:
 	// it cannot be, which goes in turn once a later read works. The replay goes on air only
 	// when asked again.
 	AirRefusal airRefusal() const noexcept;
-	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
+	// Takes the replay off air early, as ReplayPlayerState's cutShort() says. The state is the
+	// next part's at once. A replay that plays its audio still shows until that has faded out
+	// and OBS has mixed it, as at any other end of its last source; air() says what shows.
 	void takeOffAir();
 	// Ends the part on air as if it had played out.
 	void skip();
+	// Plays the audio of the replay on air from now on, through its sources and speeds, as
+	// ReplayPlayer's startAudio() says. It lasts until stopAudio() or the end of the last
+	// source: each replay goes on air silent. Nothing off air.
+	void startAudio(float gain, bool slowMotion = false) noexcept;
+	void startAudio(const ReplayLevel &level) noexcept { startAudio(level.gain, level.slowMotion); }
+	void stopAudio() noexcept;
 	// For a program already black: takes the replay off air at once, without an outro or a
 	// way back, so that the whole output is black. The list stays, for the next replay.
 	void programWentBlack();
@@ -167,7 +176,8 @@ public:
 	uint64_t replayPlaying() const noexcept { return replay_ != 0 ? replay_ : loaded_.replay; }
 
 	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
-	// tapeloop::playbackBytes() counts it; zero with none loaded.
+	// tapeloop::playbackBytes() counts it, with the audio the player holds decoded; zero with
+	// none loaded.
 	uint64_t playbackBytes() const;
 
 private:
@@ -179,6 +189,7 @@ private:
 		std::shared_ptr<const ReplayIndex> index;
 		std::shared_ptr<const ReplayFiles> files;
 		std::vector<std::vector<std::weak_ptr<const Gop>>> live;
+		std::vector<std::vector<LiveAudioBlock>> liveAudio;
 		// While the store reads the index. Dropped with the rest once another replay is the
 		// current one, so what comes late goes nowhere.
 		std::shared_ptr<const StoreRead> read;
@@ -208,8 +219,15 @@ private:
 	void refuseChannel(uint64_t replay);
 	// What follows the state's part on air, if it changed: the clip of a source, during
 	// the intro the one that comes after it, or else nothing loaded, and the cue once the
-	// replay is live.
+	// replay is live. After the last source it waits for the end of its sound, and is called
+	// again then.
 	void follow();
+	// Fades the audio out, and says whether the replay stays on air until it has ended.
+	bool awaitSound() noexcept;
+	bool soundOver() const noexcept;
+	// Whether the last replay still shows, with the state live already.
+	bool leaving() const noexcept { return air_.leaving() || soundDeadline_ != 0; }
+	void startAudioAhead() noexcept;
 	// Loads the clip of the source the intro leads to, unless it is the one carried.
 	void carryFirst() noexcept;
 	// Unloads the cue; uncue() also forgets the replay it looked at.
@@ -225,7 +243,7 @@ private:
 	// Keeps the speed of the source on air for the next one, before anything that may
 	// change sources.
 	void keepRate() noexcept;
-	// Gives the UI thread the end the tick saw once the pass that follows the tick is drawn,
+	// Gives the UI thread the ends the tick saw once the pass that follows the tick is drawn,
 	// for the reason AirComposition's handOver() has: the part after it can be an outro or
 	// the way back.
 	void handOver() noexcept;
@@ -240,6 +258,7 @@ private:
 	bool queue(obs_task_t run, uint64_t clip) noexcept;
 	static void runEnded(void *param) noexcept;
 	static void runRead(void *param) noexcept;
+	static void runSoundOver(void *param) noexcept;
 
 	const ReplayLibrary &library_;
 	ReplayStore &store_;
@@ -264,6 +283,7 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	std::vector<std::vector<LiveAudioBlock>> liveAudio_;
 	// What replaySources() gives. Outlives index_ during the way back.
 	std::vector<ReplaySource> playable_;
 	LoadedClip loaded_;
@@ -273,6 +293,15 @@ private:
 	// put on air was cued and shows that source first, or one loaded for it.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
+	// What startAudio() asked for a replay whose intro waits for the sound of the one before.
+	struct Audio {
+		float gain = 0.0f;
+		bool slowMotion = false;
+	};
+	std::optional<Audio> audioAhead_;
+	// While follow() waits for the end of the sound: when it goes on without it, on
+	// os_gettime_ns' clock. Zero while it does not wait. The UI thread sets it.
+	std::atomic<uint64_t> soundDeadline_{0};
 	// Whether a source of the replay on air has had its clip.
 	bool anyLoaded_ = false;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
@@ -287,6 +316,8 @@ private:
 	bool seenEnded_ = false;
 	// The clip whose end handOver() gives next; zero for none.
 	uint64_t endedClip_ = 0;
+	// The sound follow() waits for has ended, for handOver() too.
+	bool soundEnded_ = false;
 	uint64_t seenReads_ = 0;
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

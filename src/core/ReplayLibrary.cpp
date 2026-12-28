@@ -200,6 +200,7 @@ uint64_t ReplayLibrary::addCaptured(const ReplayCapture &capture, std::string br
 		}
 		std::vector<std::weak_ptr<const Gop>> gops(source.clip.gops().begin(), source.clip.gops().end());
 		replay.live.push_back(std::move(gops));
+		replay.liveAudio.push_back(liveAudioOf(source.clip.audio()));
 	}
 	for (const StoredSource &source : index.sources) {
 		replay.sources.push_back({source.key, source.name});
@@ -368,6 +369,7 @@ size_t ReplayLibrary::releaseExpired()
 		if (!held) {
 			replay.index.reset();
 			replay.live = {};
+			replay.liveAudio = {};
 			replay.files.reset();
 			++released;
 		}

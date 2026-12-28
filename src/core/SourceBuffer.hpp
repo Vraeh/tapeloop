@@ -12,6 +12,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -81,6 +82,9 @@ public:
 	Clip clip(Nanoseconds from, Nanoseconds to) const;
 
 	SourceBufferStats stats() const;
+	// When the oldest GOP held starts, counting the one being built. Empty when the buffer
+	// holds nothing.
+	std::optional<Nanoseconds> oldestStart() const;
 	// Whether the GOP is one the buffer holds: one it sealed and has not let go of. A copy
 	// of the GOP being built is not.
 	bool holds(const Gop &gop) const;
@@ -106,6 +110,7 @@ private:
 	void evictLocked(Nanoseconds newest);
 	void dropEndingByLocked(Nanoseconds start);
 	void dropFromLocked(Nanoseconds time);
+	std::optional<Nanoseconds> oldestStartLocked() const noexcept;
 	Nanoseconds newestTimeLocked() const noexcept;
 
 	const SourceBufferConfig config_;

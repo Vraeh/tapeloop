@@ -376,6 +376,11 @@ int64_t replayBitrateKbps(const ReplayEncoderParams &params, std::string_view co
 	return std::clamp<int64_t>(scaled, 1, std::max(params.maxBitrateKbps, 1));
 }
 
+int64_t replayAudioBitrateKbps(uint32_t channels) noexcept
+{
+	return int64_t{channels} * (channels <= 2 ? 96 : 64);
+}
+
 size_t replayByteBudget(int64_t bitrateKbps, Nanoseconds length)
 {
 	// kbps times nanoseconds is 10^-6 bits; over 8 bits per byte and times 3/2 for the

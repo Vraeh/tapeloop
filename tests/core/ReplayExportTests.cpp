@@ -10,6 +10,7 @@
 #include "core/ReplayWriter.hpp"
 
 #include "AllocationCounter.hpp"
+#include "AudioRecording.hpp"
 #include "ClaimHookScope.hpp"
 #include "StoredReplays.hpp"
 #include "TempDirectory.hpp"
@@ -27,6 +28,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -45,17 +47,21 @@ using tapeloop::Nanoseconds;
 using tapeloop::ReplayExporter;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayWriter;
+using tapeloop::StoredGop;
 using tapeloop::StoredSource;
 using tapeloop::VideoCodec;
 using tapeloop::WrittenReplay;
 using tapeloop::test::captureOf;
 using tapeloop::test::Gops;
 using tapeloop::test::makeGops;
+using tapeloop::test::Recording;
+using tapeloop::test::sameAudio;
 using tapeloop::test::sameGop;
 using tapeloop::test::sourceOf;
 using tapeloop::test::TempDirectory;
 
 namespace fs = std::filesystem;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -546,6 +552,104 @@ TEST_CASE("an export reads the buffers' own GOPs while they last")
 	CHECK(tapeloop::readReplayIndex(result.files.front()));
 }
 
+TEST_CASE("a self-contained export has the audio stored with each GOP, whole", "[audio]")
+{
+	TempDirectory dir;
+	// The second GOP has the audio of the gap after it.
+	Gops gops = makeGops(2);
+	const Gops after = makeGops(4, 30);
+	gops.insert(gops.end(), after.begin(), after.end());
+	Recording audio(gops[1]->startTime() + 1ms);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	ReplayWriter writer;
+	const auto cut = [&](size_t to) {
+		return audio.addedTo({"a", "Camera a", Clip(gops, gops[0]->startTime(), gops[to]->packets()[1].time)});
+	};
+	// The next capture shares its GOPs, so what it has for the last one goes on after its clip.
+	writer.write(captureOf(dir.path(), {cut(5)}));
+	const WrittenReplay written = writer.write(captureOf(dir.path(), {cut(3), sourceOf("b", makeGops(2))}));
+	const std::vector<uint8_t> segment = tapeloop::test::fileBytes(dir.path() / "data" / "a-000001.tpls");
+	const Clip clip = cut(3).clip;
+
+	ReplayExporter exporter;
+	const ExportResult result = exportOnce(exporter, requestFor(written, ExportFormat::Replay));
+	REQUIRE(result.error.empty());
+	fs::remove_all(dir.path() / "data");
+	const fs::path &exported = result.files.front();
+	const std::vector<uint8_t> copy = tapeloop::test::fileBytes(exported);
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(exported);
+	REQUIRE(index);
+	REQUIRE(index->sources.size() == 2);
+	for (size_t g = 0; g < 4; ++g) {
+		CAPTURE(g);
+		const StoredGop &from = written.index.sources[0].gops[g];
+		const StoredGop &to = index->sources[0].gops[g];
+		CHECK((from.audioSize > 0) == (g > 0));
+		REQUIRE(to.audioSize == from.audioSize);
+		if (to.audioSize == 0) {
+			CHECK(to.audioHeaderCrc == 0);
+			continue;
+		}
+		const auto chunkIn = [&](const std::vector<uint8_t> &bytes, const StoredGop &gop) {
+			return std::span(bytes).subspan(static_cast<size_t>(tapeloop::audioOffsetOf(gop)),
+							gop.audioSize);
+		};
+		const auto was = chunkIn(segment, from);
+		const auto is = chunkIn(copy, to);
+		CHECK(std::ranges::equal(is.subspan(tapeloop::kChunkHeaderSize),
+					 was.subspan(tapeloop::kChunkHeaderSize)));
+		// Its number means nothing here, as with the other chunks.
+		CHECK(std::ranges::all_of(is.subspan(20, 4), [](uint8_t byte) { return byte == 0; }));
+	}
+	CHECK(index->sources[1].gops[0].audioSize == 0);
+
+	tapeloop::StoredGops played(exported, index->sources[0], {});
+	const tapeloop::AudioRead read = played.readAudio(clip.startTime(), clip.endTime());
+	CHECK_FALSE(read.damaged);
+	CHECK_FALSE(read.slice.empty());
+	CHECK(sameAudio(read.slice, tapeloop::sliceAudio(clip.audio(), clip.startTime(), clip.endTime())));
+	for (size_t g = 0; g < 4; ++g) {
+		CHECK(played.read(g));
+	}
+}
+
+TEST_CASE("a self-contained export leaves out audio that is damaged, and fails if it cannot read it", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(3);
+	Recording audio(gops.front()->startTime());
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	const fs::path segment = dir.path() / "data" / "a-000001.tpls";
+	const StoredGop &second = written.index.sources[0].gops[1];
+	File(segment, File::Mode::ReadWrite)
+		.writeAt(tapeloop::audioOffsetOf(second) + second.audioSize - 1, std::vector<uint8_t>{0x5A});
+	ReplayExporter exporter;
+	const ExportResult result = exportOnce(exporter, requestFor(written, ExportFormat::Replay));
+	REQUIRE(result.error.empty());
+	const std::optional<ReplayIndex> index = tapeloop::readReplayIndex(result.files.front());
+	REQUIRE(index);
+	GopReader reader;
+	for (size_t g = 0; g < 3; ++g) {
+		CAPTURE(g);
+		const tapeloop::StoredAudio read = reader.readAudio(result.files.front(), index->sources[0], g);
+		CHECK_FALSE(read.failure);
+		CHECK((read.blocks != nullptr) == (g != 1));
+		CHECK(reader.read(result.files.front(), index->sources[0], g));
+	}
+	fs::remove(result.files.front());
+
+	// The buffer has the pictures, and the audio cannot be read.
+	fs::remove(segment);
+	ExportRequest request = requestFor(written, ExportFormat::Replay);
+	request.index = std::make_shared<const ReplayIndex>(written.index);
+	request.live = {{gops.begin(), gops.end()}};
+	const ExportResult failed = exportOnce(exporter, request);
+	CHECK(failed.error == "cannot read the audio of Camera a from " + tapeloop::utf8FromPath(dir.path()));
+	CHECK(failed.files.empty());
+	CHECK(namesIn(dir.path() / "Export").empty());
+}
+
 TEST_CASE("an export refuses a replay that lists one GOP for two sources")
 {
 	TempDirectory dir;
@@ -751,7 +855,11 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 	}
 	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
 		TempDirectory dir;
-		const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {sourceOf("a", makeGops(2))}));
+		const Gops gops = makeGops(2);
+		Recording audio(gops.front()->startTime());
+		audio.recordUntil(gops.back()->endTime() + 1s);
+		const WrittenReplay written =
+			ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
 		// Not before, since the replay's own files are made on this thread.
 		const tapeloop::test::ClaimHookScope hook(failOnceCreated);
 		// Fails in turn each allocation the export thread makes once its file exists,
@@ -784,6 +892,7 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 			CHECK(result.files.size() == (done ? 1 : 0));
 			CHECK(namesIn(dir.path() / "Export").size() == (done ? 1 : 0));
 			// The recorded MP4 is one byte long whatever it holds, so its size says nothing.
+			// That of a replay is the same with all its audio, and not without.
 			if (done && format == ExportFormat::Mp4) {
 				REQUIRE(files.size() == 1);
 				CHECK(files.front().finished);

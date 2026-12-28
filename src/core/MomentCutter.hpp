@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioRing.hpp"
 #include "core/Clip.hpp"
 #include "core/MediaTime.hpp"
 #include "core/SourceBuffer.hpp"
@@ -45,6 +46,11 @@ struct MomentCut {
 // came before the buffer stopped or before an outage. Each clip covers the part of its
 // range the buffer holds and records its own in and out frames; the moment's start and
 // end are the range asked for, not the part the clips cover.
-MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll);
+//
+// Each clip takes from `audio` that of its own span, what the ring still holds of it by then:
+// it is asked after the buffer, and neither waits for the other. Null when no source is chosen
+// for the audio.
+MomentCut cutMoment(std::span<const MomentSource> sources, Nanoseconds anchor, Nanoseconds preRoll,
+		    const AudioRing *audio = nullptr);
 
 } // namespace tapeloop

@@ -16,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -309,6 +310,40 @@ TEST_CASE("SourceBuffer that gets no packets lets go of what ends before the win
 	}
 	pushFrames(buffer, encoder, 1);
 	CHECK(buffer.stats().oldestTime == encoder.timeOf(360));
+}
+
+TEST_CASE("SourceBuffer says when the oldest GOP it holds starts")
+{
+	SyntheticEncoder encoder({});
+	SourceBuffer buffer(makeConfig(encoder, 2s, kUnlimited));
+	CHECK(buffer.oldestStart() == std::nullopt);
+
+	// The GOP being built counts, and one that starts at zero is not none.
+	pushFrames(buffer, encoder, 10);
+	CHECK(buffer.oldestStart() == 0ns);
+	pushFrames(buffer, encoder, 50);
+	CHECK(buffer.oldestStart() == 0ns);
+
+	// It follows the window, the byte budget and what expires.
+	pushFrames(buffer, encoder, 150);
+	CHECK(buffer.oldestStart() == encoder.timeOf(60));
+	buffer.setByteBudget(2 * kGopBytes);
+	pushFrames(buffer, encoder, 1);
+	CHECK(buffer.oldestStart() == encoder.timeOf(150));
+	buffer.expire(encoder.timeOf(300));
+	CHECK(buffer.oldestStart() == encoder.timeOf(180));
+	buffer.expire(encoder.timeOf(330));
+	CHECK(buffer.oldestStart() == encoder.timeOf(210));
+	buffer.expire(encoder.timeOf(331));
+	CHECK(buffer.oldestStart() == std::nullopt);
+
+	// A frame that waits for a keyframe is not held.
+	pushFrames(buffer, encoder, 20);
+	CHECK(buffer.oldestStart() == std::nullopt);
+	pushFrames(buffer, encoder, 10);
+	CHECK(buffer.oldestStart() == encoder.timeOf(240));
+	buffer.clear();
+	CHECK(buffer.oldestStart() == std::nullopt);
 }
 
 TEST_CASE("SourceBuffer evicts old GOPs to stay within its byte budget")

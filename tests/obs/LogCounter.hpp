@@ -19,6 +19,8 @@ namespace tapeloop::test {
 struct LogCounter {
 	const char *text;
 	int lines = 0;
+	// Of the last one.
+	int level = 0;
 	mutable std::mutex lastMutex;
 	// Not a string: a line may be logged where a test allows no allocation.
 	std::array<char, 1024> last{};
@@ -45,18 +47,19 @@ struct LogCounter {
 		return last.data();
 	}
 
-	static void count(int level, const char *format, va_list args, void *param)
+	static void count(int lineLevel, const char *format, va_list args, void *param)
 	{
 		auto *counter = static_cast<LogCounter *>(param);
 		if (std::strstr(format, counter->text)) {
 			++counter->lines;
+			counter->level = lineLevel;
 			const std::lock_guard lock(counter->lastMutex);
 			va_list copy;
 			va_copy(copy, args);
 			std::vsnprintf(counter->last.data(), counter->last.size(), format, copy);
 			va_end(copy);
 		}
-		counter->previous(level, format, args, counter->previousParam);
+		counter->previous(lineLevel, format, args, counter->previousParam);
 	}
 };
 

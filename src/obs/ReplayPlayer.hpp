@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include "core/AudioDecoder.hpp"
+#include "core/AudioFiller.hpp"
+#include "core/AudioTimeline.hpp"
+#include "core/AudioWindow.hpp"
 #include "core/DecodeFallback.hpp"
 #include "core/DecodePlanner.hpp"
 #include "core/FailurePacer.hpp"
@@ -82,6 +86,16 @@ struct PlayerMemory {
 	FrameMemory onGpu = FrameMemory::System;
 };
 
+// The frame of video that a tick is for, and where its audio goes.
+struct AudioOutput {
+	// OBS's own, of the frame and between two of them.
+	Nanoseconds videoTime{0};
+	Nanoseconds interval{0};
+	// Called inside tick() with the audio locked, so it must not wait for the decoding thread,
+	// nor call the player.
+	AudioSink *sink = nullptr;
+};
+
 // Plays one clip at a time. tick() moves the playhead by the elapsed time it is given,
 // the decoder decodes the frame the playhead is on, and render() draws the last frame
 // decoded for the current clip. Decoding runs on a thread of the player's own once
@@ -123,6 +137,11 @@ struct PlayerMemory {
 // every kGopRetryInterval, or less often when a read takes long to fail, so that a paused
 // replay shows it without anyone touching the controls. What cannot be read is logged at
 // most once a minute, and what is damaged apart from what may still be read.
+//
+// A clip is silent, and nothing of its audio is read, until startAudio(). From then on the
+// decoding side keeps about a second of it ready past the playhead, paused too, a piece at a
+// time between two pictures, and tick() pushes it. Audio that is not ready is silent and holds
+// no picture back.
 class ReplayPlayer {
 public:
 	// Makes the decoder on the decoding thread, the first time a clip needs one, so
@@ -130,12 +149,15 @@ public:
 	// whether its pictures may stay on the GPU; false asks for pictures in memory. Null,
 	// or an exception, leaves the clip without pictures, and the next load() tries again.
 	using DecoderFactory = std::function<std::unique_ptr<decode::PictureDecoder>(bool onGpu)>;
+	// The same for the first clip that plays audio. Null, or an exception, leaves the clip
+	// without audio, except for std::bad_alloc: that is tried again while the clip is loaded.
+	using AudioDecoderFactory = std::function<std::unique_ptr<AudioDecoder>()>;
 
 	// The GpuPictures, if any, outlives the player, and is asked here for its refusal().
 	// The clock says when to ask again for what could not be read, to the planner and to
 	// the player's wait alike.
 	explicit ReplayPlayer(DecoderFactory decoders, PlayerMemory memory = {}, GpuPictures *gpu = nullptr,
-			      Nanoseconds (*clock)() noexcept = steadyTime);
+			      Nanoseconds (*clock)() noexcept = steadyTime, AudioDecoderFactory audioDecoders = {});
 	// Calls stop(). The player holds nothing of the graphics context.
 	~ReplayPlayer();
 
@@ -148,8 +170,8 @@ public:
 	// False when the thread cannot be created, or after stop(). start() and stop() come
 	// from the thread that owns the player.
 	bool start() noexcept;
-	// Waits for the frame being decoded and ends the decoding thread, which closes the
-	// decoder it opened. Nothing is decoded after it.
+	// Waits for the frame or the piece of audio being decoded and ends the decoding thread,
+	// which closes the decoders it opened. Nothing is decoded after it.
 	void stop() noexcept;
 
 	// Starts over with another clip, paused on its first frame at the speed the
@@ -165,8 +187,12 @@ public:
 	// The sizes this machine allows, by the memory the last picture decoded was in. Before
 	// the first, a player with GpuPictures expects them on the GPU.
 	DecodedCacheBounds cacheBounds() const noexcept;
-	// What the clip the decoder took last may take, in bytes; zero before the first.
-	size_t cacheBytes() const noexcept { return cacheBytes_; }
+	// What the clip the decoder took last may take, in bytes, with what its audio takes; zero
+	// before the first.
+	size_t cacheBytes() const noexcept { return cacheBytes_ + audioBytes(); }
+	// The audio's part of it: zero until startAudio(), and again once a clip loads after
+	// stopAudio().
+	size_t audioBytes() const noexcept { return window_.bytes(); }
 
 	void play() noexcept;
 	void pause() noexcept;
@@ -192,8 +218,27 @@ public:
 	void holdScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 	void releaseScrub(ScrubHolder holder, ScrubDirection direction) noexcept;
 
-	// Not with a lock held that a thread inside the graphics context may wait for.
-	void tick(Nanoseconds elapsed) noexcept;
+	// The audio of an airing, which is off until this. From any thread and at the next tick, as
+	// the two below. Before play(), it gives the audio the time to be ready. The gain is
+	// linear, and slowMotion plays the audio of slow motion too.
+	void startAudio(float gain, bool slowMotion = false) noexcept;
+	void setAudioGain(float gain) noexcept;
+	// The next tick fades the audio out. The player has to be ticked until audioEnd() has
+	// passed, or the end is cut.
+	void stopAudio() noexcept;
+	// When all that was pushed has played, on the clock of AudioOutput::videoTime. Null while
+	// the audio is on, or its fade is yet to be pushed. In the past if nothing was pushed.
+	// A tick without an output ends the wait for the fade: the next one that has an output
+	// still pushes it, which makes this later.
+	std::optional<Nanoseconds> audioEnd() const noexcept;
+	// Before the first tick that is to play audio, and again only when OBS's audio is reset: it
+	// forgets what was pushed. On the thread of tick(). False, with nothing changed, when
+	// memory runs out.
+	bool resetAudio(uint32_t outputRate) noexcept;
+
+	// Not with a lock held that a thread inside the graphics context may wait for. Without
+	// an output there is no audio.
+	void tick(Nanoseconds elapsed, const AudioOutput *output = nullptr) noexcept;
 	// Inside the graphics context. Draws the picture as large as fits width by height,
 	// centered, at the origin of the current matrix, or at its own size when both are zero;
 	// false when there is nothing to draw. Whoever draws has placed the source by the size
@@ -201,7 +246,7 @@ public:
 	// renderer is the same on every call.
 	bool render(PictureRenderer &renderer, uint32_t width, uint32_t height) noexcept;
 	// Decodes what changed since the last call, or the frame that is due to be asked for
-	// again. False when there was nothing to do.
+	// again, and then a piece of audio if there is one to do. False when there was neither.
 	bool decodeNext() noexcept;
 
 	PlayerState state() const noexcept;
@@ -244,9 +289,17 @@ private:
 		bool onGpu = false;
 		DecodeFallback fallback = DecodeFallback::None;
 	};
+	struct Airing {
+		bool withAudio = false;
+		bool slowMotion = false;
+		float gain = 0.0f;
+	};
 	// What the decoding side takes in one go. republish asks for the frame on screen
 	// again, and inMemory for pictures in memory from now on.
 	struct Request {
+		bool forPictures = false;
+		bool forAudio = false;
+		bool withAudio = false;
 		bool newClip = false;
 		uint64_t clip = 0;
 		std::unique_ptr<GopSource> gops;
@@ -276,8 +329,12 @@ private:
 
 	void command(Control control, int64_t value, std::optional<uint64_t> clip = std::nullopt) noexcept;
 	static void apply(Playhead &playhead, const Command &command) noexcept;
+	void tickAudio(const Airing &airing, const AudioOutput *output) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
+	void serve(Request &request) noexcept;
 	void decode(Request &request) noexcept;
+	void fillAudio() noexcept;
+	void sayUnheard(const AudioFill &fill) noexcept;
 	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
 	void askAgainSoon() noexcept;
 	void setCacheBytes(size_t bytes) noexcept;
@@ -297,15 +354,16 @@ private:
 	void decodeLoop() noexcept;
 
 	DecoderFactory decoders_;
+	AudioDecoderFactory audioDecoders_;
 	PlayerMemory memory_;
 	GpuPictures *gpu_;
 	Nanoseconds (*clock_)() noexcept;
 	// Why the GpuPictures takes no picture at all, if it said so as the player was made.
 	const DecodeFallback neverOnGpu_;
 
-	// Under mutex_: the controls given since the last tick and the pace of the log line
-	// for those dropped, the clip loaded last, what the decoding side is asked for, and
-	// the state.
+	// Under mutex_, which nobody holds while it waits for the window's: the controls given
+	// since the last tick and the pace of the log line for those dropped, the clip loaded
+	// last, what the decoding side is asked for, and the state.
 	mutable std::mutex mutex_;
 	std::condition_variable wake_;
 	std::array<Command, kCommandRoom> commands_{};
@@ -334,6 +392,14 @@ private:
 	// Takes every control and load as it is given, without a clip, so its rate is the one
 	// the playhead will have once a tick applies them.
 	Playhead ahead_;
+	Airing airing_;
+	// Whether the last tick had the audio on, or the one that is running does.
+	bool audioWasOn_ = false;
+	// As of the last tick.
+	Nanoseconds audioEnd_ = Nanoseconds::min();
+	bool audioDue_ = false;
+	// The clip that has no audio to play, as the decoding side found.
+	uint64_t silentClip_ = 0;
 
 	// tick() only. The clip goes to render() through state_.
 	Playhead playhead_;
@@ -343,6 +409,9 @@ private:
 	size_t frames_ = 0;
 	bool ended_ = false;
 	std::optional<Wanted> posted_;
+	std::optional<AudioTimeline> timeline_;
+	// The clip whose audio the last tick had on, or zero.
+	uint64_t heardClip_ = 0;
 
 	// render() only. The frame the renderer or the GpuPictures holds, and its clip.
 	std::optional<Shown> onScreen_;
@@ -360,6 +429,7 @@ private:
 	// read only once, out of the log.
 	FailurePacer damagedReads_;
 	FailurePacer unavailableReads_;
+	FailurePacer unavailableAudio_;
 
 	// The decoding side only. The clip is held here as well as by the planner, so that a
 	// planner made for another decoder can take it over; the planner goes before the
@@ -379,6 +449,18 @@ private:
 	// When to ask for the frame wanted again, on clock_. decoded_ is null while this
 	// is set.
 	std::optional<Nanoseconds> retryAt_;
+
+	// Filled by the decoding side and read by tick().
+	AudioWindow window_;
+	// The decoding side only. The filler is of the clip being decoded, and goes before what it
+	// uses. A decoder of pictures made anew leaves them alone.
+	std::unique_ptr<AudioDecoder> audioDecoder_;
+	std::unique_ptr<GopSource> audioGops_;
+	std::optional<AudioFiller> filler_;
+	// When to make the filler again after memory ran out, on clock_.
+	std::optional<Nanoseconds> fillerRetryAt_;
+	bool moreAudio_ = false;
+	bool saidUnheard_ = false;
 
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has
