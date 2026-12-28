@@ -128,18 +128,6 @@ std::vector<uint64_t> ticketsOf(const std::vector<StoreResult> &results)
 	return tickets;
 }
 
-// Asks for a capture that holds up the store's jobs once it is written, and returns when
-// it does: the jobs asked for next wait.
-void stallStore(ReplayStore &store, const StoreStall &stall, const fs::path &folder)
-{
-	{
-		Gops gops = makeGops(2);
-		gops.back() = stall.hold(gops.back());
-		store.write(captureOf(folder, {sourceOf("a", gops)}, "stalled"));
-	}
-	stall.waitReached();
-}
-
 } // namespace
 
 TEST_CASE("a capture is written in the background and reported once")
@@ -311,7 +299,7 @@ TEST_CASE("the oldest captures waiting to be written are dropped first")
 	TempDirectory dir;
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	std::vector<std::weak_ptr<const Gop>> held;
 	size_t each = 0;
@@ -391,7 +379,7 @@ TEST_CASE("a capture waiting to be written counts for what its buffer no longer 
 	}
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	// Two sealed GOPs and a copy of the one being built, shared by both captures.
 	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
@@ -447,7 +435,7 @@ TEST_CASE("a capture waiting to be written counts for the audio its ring no long
 	recording.recordUntil(2s);
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	// Three full blocks and a copy of the one being filled, shared by the sources of both
 	// captures. The newest one keeps the GOPs in memory, so only the audio counts.
@@ -521,7 +509,7 @@ TEST_CASE("audio counts once, and for nothing while a capture that stays holds i
 	REQUIRE(audioBytesOf({blocks.begin(), blocks.begin() + 6}) == 6 * each);
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	// The newest one has the GOPs of all of them, so only the audio counts.
 	const auto capture = [&](const std::string &stem, const Blocks &audio) {
@@ -550,7 +538,7 @@ TEST_CASE("the capture that goes is chosen by its audio too, and lets go of it a
 	const Gops gops = makeGops(30);
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 24, 28))}, "silent"));
 	uint64_t loud = 0;
@@ -589,7 +577,7 @@ TEST_CASE("a capture is not dropped for GOPs another keeps in memory")
 	const size_t each = gops[1]->byteSize();
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	SECTION("the newest")
 	{
@@ -631,7 +619,7 @@ TEST_CASE("one capture goes when what it frees is just enough")
 	const size_t each = gops[1]->byteSize();
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	const auto capture = [&](size_t from, size_t to) {
 		return store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, from, to))}, std::to_string(from)));
@@ -650,7 +638,7 @@ TEST_CASE("the captures that still fit stay when dropping one is not enough")
 	const size_t each = gops[1]->byteSize();
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	const auto capture = [&](size_t from, size_t to) {
 		return store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, from, to))}, std::to_string(from)));
@@ -707,8 +695,7 @@ TEST_CASE("captures cut from a buffer are dropped by what each frees, however mu
 	ReplayStore store;
 	StoreStall stall;
 	// Holds up the first capture in the middle of its write.
-	auto files = std::make_shared<tapeloop::ReplayFiles>();
-	files->set({}, stall.hold(std::make_shared<const tapeloop::ReplayIndex>()));
+	std::shared_ptr<tapeloop::ReplayFiles> files = stall.files();
 
 	std::vector<uint64_t> tickets;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> held;
@@ -772,7 +759,7 @@ TEST_CASE("a buffer takes packets while the store looks for what it holds")
 	TempDirectory dir;
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 	const Clip clip = buffer.clip(Nanoseconds::min(), Nanoseconds::max());
 	store.write(captureOf(dir.path(), {{"a", "Camera a", clip}}, "older"));
 	store.write(captureOf(dir.path(), {sourceOf("b", makeGops(2, 5000))}, "newest"));
@@ -801,7 +788,7 @@ TEST_CASE("a ring takes audio while the store looks for what it holds")
 	TempDirectory dir;
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 	const Gops gops = makeGops(24);
 	store.write(captureOf(dir.path(), {recording.addedTo(sourceOf("a", gops))}, "older"));
 	store.write(captureOf(dir.path(), {sourceOf("b", gops)}, "newest"));
@@ -832,7 +819,7 @@ TEST_CASE("a capture asked to be kept is never dropped")
 	const Gops gops = makeGops(8);
 	ReplayStore store;
 	StoreStall stall;
-	stallStore(store, stall, dir.path());
+	stall.stop(store, dir.path());
 
 	const uint64_t kept = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 3))}, "kept"));
 	const uint64_t other = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 2, 5))}, "other"));
@@ -855,11 +842,7 @@ TEST_CASE("the capture being written keeps its GOPs in memory")
 	const Gops gops = makeGops(8);
 	ReplayStore store;
 	StoreStall stall;
-	// The store lets go of the index these files had when it sets them, which stops it in
-	// the middle of the write.
-	const auto files = std::make_shared<tapeloop::ReplayFiles>();
-	files->set({}, stall.hold(std::make_shared<const tapeloop::ReplayIndex>()));
-	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "written"), files);
+	store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 0, 4))}, "written"), stall.files());
 	stall.waitReached();
 
 	const uint64_t waiting = store.write(captureOf(dir.path(), {sourceOf("a", slice(gops, 1, 5))}, "waiting"));

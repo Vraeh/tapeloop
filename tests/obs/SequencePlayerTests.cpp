@@ -1058,15 +1058,7 @@ void pickEdited(AirSetup &setup, const std::vector<std::string> &keys,
 
 // A store whose jobs a capture before the test's holds up, as a disk that falls behind.
 struct HeldStore {
-	explicit HeldStore(const TempDirectory &folder)
-	{
-		{
-			Gops gops = makeGops(2, 5000);
-			gops.back() = stall.hold(gops.back());
-			store.write(captureOf(folder.path(), {sourceOf("b", gops)}, "held"));
-		}
-		stall.waitReached();
-	}
+	explicit HeldStore(const TempDirectory &folder) { stall.stop(store, folder.path()); }
 
 	tapeloop::ReplayStore store;
 	tapeloop::test::StoreStall stall;
