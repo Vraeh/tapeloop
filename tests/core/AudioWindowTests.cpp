@@ -1076,6 +1076,21 @@ TEST_CASE("AudioWindow does not count what it did not cover as read")
 	      std::nullopt);
 }
 
+TEST_CASE("AudioWindow counts what it covered of a read past it")
+{
+	AudioWindow window;
+	const AudioTick tick = tickAt(0);
+	start(window, tick);
+	give(window, 0, 2'000);
+	REQUIRE(covered(window, tick).end == 2'000 - kFade);
+	read(window, tick, {0, 1'700});
+	give(window, 2'000, 3'000);
+	// The fade out starts where the audio read ends, not where the read does.
+	give(window, 1'800, 3'000, 50'000);
+	CHECK(firstWrong(window, tick, {stretch(0, 2'000, false, true), {2'000, 4'800, true, false, 50'200}}) ==
+	      std::nullopt);
+}
+
 namespace {
 
 // The gain of some reads that follow each other, which is the same for every channel.
