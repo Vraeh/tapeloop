@@ -195,9 +195,11 @@ void ProgramMuter::poll() noexcept
 		tellNotices();
 		logChanges();
 	}
-	// After a crash the load would open what the user has muted since.
-	saveNeeded_ = saveNeeded_ || std::any_of(journaled_.begin(), journaled_.end(),
-						 [&](const std::string &uuid) { return !policy_.holds(uuid); });
+	// After a crash the load would open what the user has muted since, or find muted what they
+	// have opened.
+	saveNeeded_ = saveNeeded_ || policy_.marksChanged() ||
+		      std::any_of(journaled_.begin(), journaled_.end(),
+				  [&](const std::string &uuid) { return !policy_.holds(uuid); });
 	askForSave();
 }
 

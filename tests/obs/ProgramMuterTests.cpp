@@ -2935,6 +2935,74 @@ TEST_CASE_METHOD(ObsFixture, "a source left muted on air stays so after a crash"
 	CHECK(muted() == expected);
 }
 
+TEST_CASE_METHOD(ObsFixture, "what the user does to a source left muted stays after a crash", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file;
+	Names expected;
+	{
+		const Match match;
+		int saves = 0;
+		ProgramMuter muter(kAirChannel, [&] { ++saves; });
+		// Once saved, nothing more is asked for.
+		const auto savesIfAsked = [&] {
+			saves = 0;
+			muter.poll();
+			if (saves == 0) {
+				return false;
+			}
+			file.save(muter);
+			saves = 0;
+			muter.poll();
+			CHECK(saves == 0);
+			return true;
+		};
+		muter.start();
+		leaveMuted(muter, match.camera);
+		REQUIRE(savesIfAsked());
+		REQUIRE(journalIn(file.data()) == Names{"Desktop", "Guest"});
+		SECTION("when they open it")
+		{
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it while OBS saves")
+		{
+			file.save([&](obs_data_t *data) {
+				doOn(true, [&] { obs_source_set_muted(match.camera, false); });
+				muter.save(data);
+			});
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it once the replay is over")
+		{
+			muter.restore();
+			REQUIRE(savesIfAsked());
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it and mute it again")
+		{
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+			obs_source_set_muted(match.camera, true);
+			CHECK(savesIfAsked());
+			expected = {"Camera"};
+		}
+		SECTION("when they do both before the muter hears of it")
+		{
+			obs_source_set_muted(match.camera, false);
+			obs_source_set_muted(match.camera, true);
+			CHECK_FALSE(savesIfAsked());
+			expected = {"Camera"};
+		}
+	}
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == expected);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a source left muted stays so when its collection ends", "[obs][mute]")
 {
 	const UiThread ui;

@@ -1985,6 +1985,75 @@ TEST_CASE("a mark given back can be taken back")
 	CHECK_FALSE(program.sources.isMuted("copy"));
 }
 
+TEST_CASE("a mark that the user takes away or gives back asks for a save")
+{
+	Program program;
+	program.sources.add(privateInput("copy 1", "name of a"));
+	program.sources.add(privateInput("copy 2", "name of a"));
+	program.mute.start(program.sources.walk({"a", "b", "copy 1", "copy 2"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	SECTION("each time, until one is made")
+	{
+		for (const bool muted : {false, true, false}) {
+			program.changeOutside("a", muted);
+			CHECK(program.mute.marksChanged());
+			CHECK(program.mute.marksChanged());
+			program.mute.saved();
+			CHECK_FALSE(program.mute.marksChanged());
+		}
+	}
+	SECTION("also once the replay is over")
+	{
+		program.mute.restore({});
+		REQUIRE_FALSE(program.mute.marksChanged());
+		program.changeOutside("a", false);
+		CHECK(program.mute.marksChanged());
+	}
+	SECTION("also when a walk finds the source open before that is told")
+	{
+		program.sources.set("a", false);
+		program.mute.walkAgain(program.sources.walk({"a", "b", "copy 1", "copy 2"}));
+		program.mute.changedOutside("a", false);
+		CHECK(program.mute.marksChanged());
+	}
+	SECTION("whatever they do after it")
+	{
+		program.changeOutside("a", false);
+		program.changeOutside("b", false);
+		program.changeOutside("b", true);
+		CHECK(program.mute.marksChanged());
+		program.changeOutside("a", true);
+		CHECK(program.mute.marksChanged());
+	}
+	SECTION("but not when both changes are told as one")
+	{
+		program.changeOutside("a", true);
+		CHECK_FALSE(program.mute.marksChanged());
+	}
+	SECTION("nor for a copy or a source without a mark")
+	{
+		program.changeOutside("copy 1", false);
+		program.changeOutside("copy 1", true);
+		program.changeOutside("b", false);
+		program.changeOutside("b", true);
+		CHECK_FALSE(program.mute.marksChanged());
+	}
+	SECTION("nor for a collection that is gone")
+	{
+		program.changeOutside("a", false);
+		REQUIRE(program.mute.marksChanged());
+		SECTION("with another one loaded")
+		{
+			program.mute.load({}, program.sources.all());
+		}
+		SECTION("with none loaded yet")
+		{
+			program.mute.forget();
+		}
+		CHECK_FALSE(program.mute.marksChanged());
+	}
+}
+
 TEST_CASE("a mark goes and returns without memory")
 {
 	if (!kAllocationFailures) {

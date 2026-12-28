@@ -247,10 +247,12 @@ void ProgramMute::handToUser(const std::string &uuid, bool muted)
 	    (!isCopy || std::none_of(held_.begin(), held_.end(),
 				     [&](const std::string &other) { return originalOf(other) == original; }))) {
 		opened_.insert(marked_.extract(original));
+		marksChanged_ = true;
 	} else if (muted && !isCopy) {
 		// Of two changes that come close together only this one is told, and the mark was
 		// never gone.
-		marked_.insert(opened_.extract(original));
+		const bool returned = marked_.insert(opened_.extract(original)).inserted;
+		marksChanged_ = marksChanged_ || returned;
 	}
 }
 
@@ -434,6 +436,7 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 	users_.clear();
 	marked_.clear();
 	opened_.clear();
+	marksChanged_ = false;
 	mutesInFile_ = !journal.empty();
 	giveBack();
 	return mutesInFile_;
@@ -448,6 +451,7 @@ void ProgramMute::forget() noexcept
 	users_.clear();
 	marked_.clear();
 	opened_.clear();
+	marksChanged_ = false;
 	mutesInFile_ = false;
 }
 
@@ -470,6 +474,7 @@ void ProgramMute::saved()
 	mutesInFile_ = std::any_of(held_.begin(), held_.end(), [&](const std::string &uuid) {
 		return !muted_.at(uuid).isPrivate && !leavesMuted(uuid);
 	});
+	marksChanged_ = false;
 }
 
 } // namespace tapeloop

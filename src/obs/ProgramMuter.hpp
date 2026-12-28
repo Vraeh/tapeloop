@@ -67,7 +67,8 @@ public:
 	void load(obs_data_t *collection) noexcept;
 	// Does not give the program back, so a restore() comes first.
 	void release() noexcept;
-	// A change that waits to be told counts already. Can throw std::bad_alloc.
+	// A change that waits to be told counts already, but for the mark of the source's copies.
+	// Can throw std::bad_alloc.
 	std::vector<HeldSource> held() const;
 	void leaveMuted(const std::string &original, bool leave) noexcept;
 

@@ -157,6 +157,9 @@ public:
 	std::vector<MuteJournalEntry> journal() const;
 	// With the journal as it is now.
 	void saved();
+	// Since the last save the user has opened a source that was to be left muted, or muted it
+	// again, so the file may not have it as they left it.
+	bool marksChanged() const noexcept { return marksChanged_; }
 	// Also when it is to be left muted.
 	bool holds(const std::string &uuid) const noexcept { return held_.contains(uuid); }
 	bool leavesMuted(const std::string &uuid) const noexcept;
@@ -201,6 +204,7 @@ private:
 	// The marks that an opening took away. Moving one from set to set takes no memory, so what
 	// listens to a mute cannot lose it.
 	std::set<std::string> opened_;
+	bool marksChanged_ = false;
 	bool mutesInFile_ = false;
 };
 
