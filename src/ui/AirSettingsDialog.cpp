@@ -37,6 +37,9 @@ constexpr auto kImagePatterns = "*.bmp *.tga *.png *.jpeg *.jpg *.gif *.psd *.we
 constexpr int kDurationStep = 50;
 // Shows the names OBS gives its audio sources, marked as not found, to the end.
 constexpr int kAudioSourceWidth = 40;
+// Shows the names of OBS's own transitions, marked as not found, to the end. The box of the file, above
+// it, gets its width from it too.
+constexpr int kTransitionWidth = 22;
 
 // Opens as wide as its entries, up to the screen. Qt does that by itself only in some styles,
 // and not in the ones of Windows.
@@ -93,6 +96,23 @@ QString toolTipOf(const QString &shown)
 			       : "<p style=\"white-space: pre-wrap\">" + breakLongWords(shown).toHtmlEscaped() + "</p>";
 }
 
+// For a list of names of any length, once it is filled: one long name must not widen the dialog
+// past the screen.
+void keepWidth(QComboBox &list, int characters)
+{
+	list.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	list.setMinimumContentsLength(characters);
+	// The closed list cuts a longer name, and with it the mark of a missing one.
+	const auto follow = [&list] {
+		const QString shown = list.currentText();
+		list.setToolTip(toolTipOf(shown));
+		// Or a screen reader gets the tooltip, with its markup.
+		list.setAccessibleDescription(shown);
+	};
+	follow();
+	QObject::connect(&list, &QComboBox::currentIndexChanged, &list, follow);
+}
+
 } // namespace
 
 AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vector<std::string> &transitions,
@@ -106,10 +126,13 @@ AirSettingsDialog::AirSettingsDialog(const AirSettings &current, const std::vect
 	setWindowTitle(text("AirSettings.Title"));
 
 	auto *layout = new QVBoxLayout(this);
-	layout->addWidget(addPart(intro_, QStringLiteral("intro"), text("AirSettings.OnAir"), text("AirSettings.Intro"),
-				  current.intro, current.into, transitions, text));
-	layout->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
-				  text("AirSettings.Outro"), current.outro, current.back, transitions, text));
+	// Side by side, or with OBS's theme the dialog is higher than a small screen.
+	auto *parts = new QHBoxLayout;
+	layout->addLayout(parts);
+	parts->addWidget(addPart(intro_, QStringLiteral("intro"), text("AirSettings.OnAir"), text("AirSettings.Intro"),
+				 current.intro, current.into, transitions, text));
+	parts->addWidget(addPart(outro_, QStringLiteral("outro"), text("AirSettings.BackToLive"),
+				 text("AirSettings.Outro"), current.outro, current.back, transitions, text));
 	layout->addWidget(addReplayAudio(audio, text));
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
 	connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -146,9 +169,10 @@ QGroupBox *AirSettingsDialog::addPart(Part &part, const QString &name, const QSt
 	part.savedImageTime = media.imageTime;
 	part.shownImageTime = std::chrono::milliseconds(std::lround(part.imageTime->value() * 1000));
 
-	part.transition = new QComboBox(box);
+	part.transition = new WideList(box);
 	part.transition->setObjectName(name + "Transition");
 	addTransitions(*part.transition, transition.name, transitions, text);
+	keepWidth(*part.transition, kTransitionWidth);
 
 	part.duration = new QSpinBox(box);
 	part.duration->setObjectName(name + "Duration");
@@ -198,9 +222,6 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	auto *box = new QGroupBox(text("AirSettings.ReplayAudio"), this);
 	audioSource_ = new WideList(box);
 	audioSource_->setObjectName("replayAudioSource");
-	// Any input can be here, so one long name must not widen the dialog past the screen.
-	audioSource_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-	audioSource_->setMinimumContentsLength(kAudioSourceWidth);
 	audioSource_->addItem(text("AirSettings.None"), QString());
 	for (const AudioSourceChoice &source : audio.sources) {
 		const QString name = cutName(shownSourceName(source.name, text));
@@ -212,15 +233,7 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	audioSources_ = audio.sources;
 	currentAudio_ = audio.current;
 	currentAudioIndex_ = audioSource_->currentIndex();
-	// The closed list cuts a longer name, and with it the mark of a missing source.
-	const auto followSource = [this] {
-		const QString shown = audioSource_->currentText();
-		audioSource_->setToolTip(toolTipOf(shown));
-		// Or a screen reader gets the tooltip, with its markup.
-		audioSource_->setAccessibleDescription(shown);
-	};
-	followSource();
-	connect(audioSource_, &QComboBox::currentIndexChanged, this, followSource);
+	keepWidth(*audioSource_, kAudioSourceWidth);
 
 	auto *form = new QFormLayout(box);
 	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);

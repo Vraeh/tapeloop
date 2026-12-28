@@ -41,6 +41,7 @@
 #include <QSpinBox>
 #include <QStyle>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionFrame>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -118,6 +119,34 @@ public:
 private:
 	const QString before_ = QApplication::style()->name();
 };
+
+// The style sheet of the whole application, as OBS sets its theme, until the end of a test.
+class ApplicationStyleSheet {
+public:
+	explicit ApplicationStyleSheet(const QString &sheet) { qApp->setStyleSheet(sheet); }
+	~ApplicationStyleSheet() { qApp->setStyleSheet({}); }
+	ApplicationStyleSheet(const ApplicationStyleSheet &) = delete;
+	ApplicationStyleSheet &operator=(const ApplicationStyleSheet &) = delete;
+};
+
+// The room OBS's own theme gives a control with the largest font and spacing it offers.
+constexpr auto kThemeMeasures = R"(
+QWidget { font-size: 12pt; }
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { height: 28px; padding: 5px 9px; border: 1px solid; }
+QPushButton { height: 28px; padding: 5px 18px; border: 1px solid; }
+QComboBox, QSpinBox, QDoubleSpinBox, QPushButton, QCheckBox { margin-top: 2px; margin-bottom: 2px; }
+QGroupBox { padding-top: 38px; padding-bottom: 5px; margin-bottom: 4px; }
+QGroupBox::title { subcontrol-origin: margin; }
+)";
+
+// The texts as in a language that needs 1.4 times as many letters.
+tapeloop::ui::TextLookup longerText()
+{
+	return [text = localeText()](const char *key) {
+		const QString shown = text(key);
+		return shown + QString(shown.size() * 2 / 5, 'e');
+	};
+}
 
 // The dialog has no Q_OBJECT, so it is found as a QDialog.
 tapeloop::ui::SourceSettingsDialog *sourceDialog(const QWidget &dock)
@@ -2386,6 +2415,21 @@ TEST_CASE("a long name of an audio source does not widen the on-air settings dia
 	CHECK(dialog.chosenAudio() == current);
 }
 
+namespace {
+
+// Whether the closed list shows its entry to the end, where the mark of a missing one is.
+bool showsAsMissing(const QComboBox &combo)
+{
+	QStyleOptionComboBox option;
+	option.initFrom(&combo);
+	const QRect field =
+		combo.style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, &combo);
+	const QString shown = combo.currentText();
+	return shown.endsWith("(not found)") && field.width() > combo.fontMetrics().horizontalAdvance(shown);
+}
+
+} // namespace
+
 TEST_CASE("the closed list shows that an audio source OBS named is missing")
 {
 	const auto *const styleName = GENERATE("Fusion", "Windows");
@@ -2397,15 +2441,25 @@ TEST_CASE("the closed list shows that an audio source OBS named is missing")
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
 	dialog.resize(dialog.sizeHint());
 	dialog.show();
-	// Half of a screen 1280 points wide.
-	CHECK(dialog.width() <= 640);
+	CHECK(dialog.width() == AirSettingsDialog({}, {}, localeText(), {}).sizeHint().width());
+	CHECK(showsAsMissing(*combo));
+}
 
-	QStyleOptionComboBox option;
-	option.initFrom(combo);
-	const QRect field =
-		combo->style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
-	REQUIRE(combo->currentText().endsWith("(not found)"));
-	CHECK(field.width() > combo->fontMetrics().horizontalAdvance(combo->currentText()));
+TEST_CASE("the closed list shows that a transition is missing")
+{
+	const auto *const styleName = GENERATE("Fusion", "Windows");
+	const std::string name = GENERATE("Fade to Color", "Replay Stinger", "Stinger to replay");
+	CAPTURE(styleName, name);
+	const ApplicationStyle style(styleName);
+	const ApplicationStyleSheet sheet(GENERATE("", kThemeMeasures));
+	AirSettings air;
+	air.into.name = name;
+	air.back.name = name;
+	AirSettingsDialog dialog(air, {"Cut"}, localeText(), {});
+	dialog.resize(dialog.sizeHint());
+	dialog.show();
+	CHECK(showsAsMissing(*child<QComboBox>(dialog, "introTransition")));
+	CHECK(showsAsMissing(*child<QComboBox>(dialog, "outroTransition")));
 }
 
 TEST_CASE("the list of audio sources has the whole current entry as its tooltip")
@@ -2439,20 +2493,72 @@ TEST_CASE("the list of audio sources has the whole current entry as its tooltip"
 	CHECK(child<QComboBox>(unlisted, "replayAudioSource")->toolTip().isEmpty());
 }
 
-TEST_CASE("the opened list of audio sources is wide enough for their names")
+TEST_CASE("a long name of a transition does not widen the on-air settings dialog")
+{
+	const std::string longest(170, 'W');
+	const AirSettingsDialog plain({}, {}, localeText(), {});
+	AirSettings current;
+	current.into.name = longest;
+	current.back.name = longest;
+	const AirSettingsDialog dialog(current, {"Cut"}, localeText(), {});
+	CHECK(dialog.minimumSizeHint().width() == plain.minimumSizeHint().width());
+	CHECK(dialog.sizeHint().width() == plain.sizeHint().width());
+	CHECK(dialog.chosen() == current);
+
+	// What the closed list cuts is in its tooltip.
+	for (const char *name : {"introTransition", "outroTransition"}) {
+		CAPTURE(name);
+		auto *combo = child<QComboBox>(dialog, name);
+		CHECK(combo->accessibleDescription().toStdString() == longest + " (not found)");
+		QTextDocument tip;
+		tip.setHtml(combo->toolTip());
+		CHECK(tip.toPlainText().remove(QChar(0x200B)).toStdString() == longest + " (not found)");
+		combo->setCurrentIndex(1);
+		CHECK(combo->accessibleDescription() == "Cut");
+		tip.setHtml(combo->toolTip());
+		CHECK(tip.toPlainText() == "Cut");
+	}
+}
+
+TEST_CASE("the on-air settings dialog fits a small screen in OBS's theme")
+{
+	const bool longer = GENERATE(false, true);
+	const bool supported = GENERATE(true, false);
+	CAPTURE(longer, supported);
+	const ApplicationStyle style("Fusion");
+	const ApplicationStyleSheet sheet(kThemeMeasures);
+	AirSettings current;
+	current.intro = {AirMediaKind::Video, "C:/Users/Club/Videos/Intro replay 2026.webm"};
+	AirSettingsDialog dialog(current, {}, longer ? longerText() : localeText(), {{}, {}, supported});
+	dialog.show();
+	QCoreApplication::processEvents();
+	// A screen 1280 points wide and 720 high, less the taskbar, the title bar and the frame.
+	CHECK(dialog.width() <= 1260);
+	CHECK(dialog.height() <= 640);
+	// The end of the path is what the box shows, and it has the name of the file.
+	const auto *file = child<QLineEdit>(dialog, "introFile");
+	QStyleOptionFrame option;
+	option.initFrom(file);
+	const QRect shown = file->style()->subElementRect(QStyle::SE_LineEditContents, &option, file);
+	CHECK(shown.width() > file->fontMetrics().horizontalAdvance("Intro replay 2026.webm"));
+}
+
+TEST_CASE("the opened lists of names in the on-air settings dialog are wide enough")
 {
 	// OBS sets Fusion on Linux only. "Windows" does not widen the list by itself, and neither
 	// do the styles Qt has on Windows.
 	const auto *const styleName = GENERATE("Fusion", "Windows");
 	CAPTURE(styleName);
 	const ApplicationStyle style(styleName);
-	const int length = GENERATE(80, 170);
+	const int length = GENERATE(110, 170);
 	const std::string name(static_cast<size_t>(length), 'x');
 	// Enough of them for a scroll bar, with the long one out of view.
 	std::vector<AudioSourceChoice> sources(30, {"uuid-mic", "Mic"});
 	sources.push_back({"uuid-long", name});
-	AirSettingsDialog dialog({}, {}, localeText(), {{}, sources});
-	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	std::vector<std::string> transitions(30, "Cut");
+	transitions.push_back(name);
+	AirSettingsDialog dialog({}, transitions, localeText(), {{}, sources});
+	auto *combo = child<QComboBox>(dialog, GENERATE("replayAudioSource", "introTransition", "outroTransition"));
 	dialog.resize(dialog.minimumSizeHint());
 	dialog.show();
 	const int needed = combo->fontMetrics().horizontalAdvance(QString::fromStdString(name));
