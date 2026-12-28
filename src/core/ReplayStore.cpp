@@ -212,17 +212,25 @@ void ReplayStore::takeAudio(bool all) noexcept
 			continue;
 		}
 		job.awaitsAudio = false;
+		std::vector<std::vector<std::shared_ptr<const AudioBlock>>> audio;
+		std::shared_ptr<std::vector<ReplayFiles::SourceAudio>> played;
 		try {
-			std::vector<std::vector<std::shared_ptr<const AudioBlock>>> audio;
 			audio.reserve(job.capture.sources.size());
+			played = std::make_shared<std::vector<ReplayFiles::SourceAudio>>();
 			for (const CaptureSource &source : job.capture.sources) {
 				audio.push_back(audio_->clip(source.clip.startTime(), source.clip.endTime()));
+				played->push_back({source.key, liveAudioOf(audio.back())});
 			}
-			for (size_t i = 0; i < audio.size(); ++i) {
-				job.capture.sources[i].clip.setAudio(std::move(audio[i]));
-			}
-			// NOLINTNEXTLINE(bugprone-empty-catch): with no memory for it the capture keeps the audio it came with.
 		} catch (const std::exception &) {
+			// With no memory for it the capture keeps the audio it came with.
+			audio.clear();
+			played.reset();
+		}
+		if (job.files) {
+			job.files->endAudioWait(std::move(played));
+		}
+		for (size_t i = 0; i < audio.size(); ++i) {
+			job.capture.sources[i].clip.setAudio(std::move(audio[i]));
 		}
 	}
 }
@@ -269,6 +277,9 @@ size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffe
 		result.kind = job.kind;
 		result.error = kDropped;
 		released.push_back(std::move(job.capture.sources));
+		if (std::exchange(job.awaitsAudio, false) && job.files) {
+			job.files->endAudioWait(nullptr);
+		}
 		++dropped_;
 		results_.splice(results_.end(), job.slot);
 	}
@@ -293,6 +304,13 @@ uint64_t ReplayStore::enqueue(Job job)
 		ticket = nextTicket_++;
 		job.ticket = ticket;
 		jobs_.push_back(std::move(job));
+		if (const Job &added = jobs_.back(); added.awaitsAudio) {
+			if (added.files) {
+				added.files->awaitAudio();
+			}
+			// One with nothing to wait for does not even wait for the jobs before it.
+			takeAudio(false);
+		}
 	}
 	wake_.notify_one();
 	return ticket;

@@ -78,12 +78,22 @@ struct WrittenReplay {
 };
 
 // Where the files of a replay are, for one played while they are being written: set once
-// they are written, and read on the threads that play it.
+// they are written, and read on the threads that play it. Before that, whether its last sound
+// may still come, and the audio it was cut with once it had.
 class ReplayFiles {
 public:
 	struct Files {
 		std::filesystem::path manifest;
 		std::shared_ptr<const ReplayIndex> index;
+	};
+	struct SourceAudio {
+		std::string key;
+		std::vector<LiveAudioBlock> blocks;
+	};
+	struct Audio {
+		bool awaited = false;
+		// Null while the replay has no other audio than what it was captured with.
+		std::shared_ptr<const std::vector<SourceAudio>> sources;
 	};
 
 	// The index is the manifest's, and not null.
@@ -91,9 +101,18 @@ public:
 	// Null until set.
 	std::shared_ptr<const Files> get() const;
 
+	// Whoever calls this has to end the wait whatever happens: until then what is missing at
+	// the end of the replay counts as audio that cannot be read just now.
+	void awaitAudio() noexcept;
+	// sources is all the audio of the replay, null if it keeps what it was captured with. It
+	// has to be given before that goes.
+	void endAudioWait(std::shared_ptr<const std::vector<SourceAudio>> sources) noexcept;
+	Audio audio() const noexcept;
+
 private:
 	mutable std::mutex mutex_;
 	std::shared_ptr<const Files> files_;
+	Audio audio_;
 };
 
 struct ReplayWriterConfig {

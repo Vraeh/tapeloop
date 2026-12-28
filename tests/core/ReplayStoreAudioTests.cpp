@@ -4,7 +4,9 @@
 #include "core/ReplayStore.hpp"
 
 #include "core/AudioFeed.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/AudioTail.hpp"
+#include "core/GopReader.hpp"
 
 #include "AllocationCounter.hpp"
 #include "AudioRecording.hpp"
@@ -38,6 +40,7 @@ using tapeloop::AudioEncodeStatus;
 using tapeloop::AudioFeed;
 using tapeloop::AudioFormat;
 using tapeloop::AudioPacketSink;
+using tapeloop::AudioRead;
 using tapeloop::AudioRing;
 using tapeloop::AudioRun;
 using tapeloop::AudioSlice;
@@ -50,8 +53,10 @@ using tapeloop::kAudioRunIdle;
 using tapeloop::kAudioTailLimit;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayCapture;
+using tapeloop::ReplayFiles;
 using tapeloop::ReplayIndex;
 using tapeloop::ReplayStore;
+using tapeloop::StoredGops;
 using tapeloop::StoredSource;
 using tapeloop::StoreResult;
 using tapeloop::test::AllocationFailure;
@@ -65,6 +70,7 @@ using tapeloop::test::makeGops;
 using tapeloop::test::readAudioBack;
 using tapeloop::test::readManifest;
 using tapeloop::test::Recording;
+using tapeloop::test::sameAudio;
 using tapeloop::test::sourceOf;
 using tapeloop::test::StoreStall;
 using tapeloop::test::TempDirectory;
@@ -291,6 +297,30 @@ fs::path writtenBy(ReplayStore &store, const std::string &stem = "replay")
 	return manifestOf(store.poll(), stem);
 }
 
+// A replay played from the moment it is asked for, with no picture of the buffer's left.
+struct Played {
+	Played(Studio &studio, const std::string &stem = "replay")
+		: Played(captureAt(studio.now(), studio.dir.path(), studio.ring, stem), *studio.store)
+	{
+	}
+
+	Played(ReplayCapture capture, ReplayStore &store)
+		: start(capture.sources.front().clip.startTime()),
+		  end(capture.sources.front().clip.endTime()),
+		  gops(files, tapeloop::indexOf(capture).sources.front(), {}, tapeloop::kDefaultGopCacheBytes,
+		       tapeloop::liveAudioOf(capture.sources.front().clip.audio()))
+	{
+		store.write(std::move(capture), files);
+	}
+
+	AudioRead last() { return gops.readAudio(end - 1s, end); }
+
+	std::shared_ptr<ReplayFiles> files = std::make_shared<ReplayFiles>();
+	Nanoseconds start;
+	Nanoseconds end;
+	StoredGops gops;
+};
+
 } // namespace
 
 TEST_CASE("A replay waits for its last sound as long as the encoder holds it back")
@@ -484,13 +514,27 @@ TEST_CASE("Each source of a replay has the last sound of its own window")
 	Clip shorter(last, last.front()->startTime(), whole.out());
 	shorter.setAudio(studio.ring.clip(shorter.startTime(), shorter.endTime()));
 	capture.sources[0].clip = std::move(shorter);
+	const ReplayIndex captured = tapeloop::indexOf(capture);
+	const auto files = std::make_shared<ReplayFiles>();
 	std::vector<StoredSound> windows;
-	for (const CaptureSource &source : capture.sources) {
-		windows.push_back({source.clip.startTime(), source.clip.endTime()});
+	std::vector<std::unique_ptr<StoredGops>> played;
+	for (size_t i = 0; i < capture.sources.size(); ++i) {
+		const Clip &clip = capture.sources[i].clip;
+		windows.push_back({clip.startTime(), clip.endTime()});
+		played.push_back(std::make_unique<StoredGops>(
+			files, captured.sources[i], std::vector<std::weak_ptr<const Gop>>{},
+			tapeloop::kDefaultGopCacheBytes, tapeloop::liveAudioOf(clip.audio())));
 	}
 	REQUIRE(windows[0].from > windows[1].from + 1s);
-	studio.store->write(std::move(capture));
+	studio.store->write(std::move(capture), files);
 	studio.playUntilSettled();
+	for (size_t i = 0; i < windows.size(); ++i) {
+		const AudioRead read = played[i]->readAudio(windows[i].from, windows[i].until);
+		CHECK_FALSE(read.unavailable);
+		REQUIRE_FALSE(read.slice.empty());
+		CHECK(read.slice.packets.front().time <= windows[i].from);
+		CHECK(read.slice.endTime >= windows[i].until - kRounding);
+	}
 
 	const fs::path manifest = writtenBy(*studio.store);
 	const std::optional<ReplayIndex> index = readManifest(manifest);
@@ -564,20 +608,6 @@ TEST_CASE("A replay behind a slow write takes its last sound when it is there")
 		stall.release();
 		CHECK(soundUntil(writtenBy(*studio.store)) >= end - kRounding);
 	}
-	SECTION("or, with no memory for it, keeps the sound it came with")
-	{
-		if (!tapeloop::test::kAllocationFailures) {
-			SKIP("no allocation can fail here");
-		}
-		studio.play(kUsualWait);
-		{
-			const AllocationFailure failure;
-			CHECK_FALSE(studio.store->settleAudio());
-			CHECK(failure.triggered());
-		}
-		stall.release();
-		CHECK(soundUntil(writtenBy(*studio.store)) == asked.sources.front().clip.audio().back()->endTime());
-	}
 	SECTION("unless it is dropped")
 	{
 		studio.capture("newest");
@@ -613,6 +643,183 @@ TEST_CASE("Replays that wait take the sound there is when told to")
 		const Nanoseconds until = soundUntil(manifestOf(results, stem));
 		CHECK(until > asked - 300ms - kUsualWait);
 		CHECK(until < asked - 300ms + kPacket);
+	}
+}
+
+TEST_CASE("A replay played while it waits has its last sound once it is there")
+{
+	Studio studio;
+	StoreStall stall;
+	studio.offset = -500ms;
+	stall.stop(*studio.store, studio.dir.path());
+	studio.play(4s);
+	const std::vector<std::shared_ptr<const tapeloop::AudioBlock>> held =
+		studio.ring.clip(studio.now() - 2s, studio.now());
+	Played played(studio);
+	const Nanoseconds known = held.back()->endTime();
+	const auto whole = [&](const AudioRead &read) {
+		return !read.unavailable && !read.damaged && read.slice.endTime >= played.end - kRounding;
+	};
+
+	SECTION("and until then what it was asked for with")
+	{
+		// More often than one whose files never come is tried.
+		for (int i = 0; i < 100; ++i) {
+			const AudioRead read = played.last();
+			REQUIRE(read.unavailable);
+			REQUIRE(read.slice.empty());
+			REQUIRE(std::string(read.reason) == "its last sound has not come yet");
+		}
+		const AudioRead read = played.gops.readAudio(played.start, known);
+		CHECK_FALSE(read.unavailable);
+		CHECK(sameAudio(read.slice,
+				tapeloop::sliceAudio(studio.ring.clip(played.start, known), played.start, known)));
+
+		studio.playUntilSettled();
+		studio.ring.clear();
+		const AudioRead live = played.last();
+		CHECK(whole(live));
+		stall.release();
+		studio.store->waitUntilIdle();
+		const AudioRead stored = played.last();
+		CHECK(whole(stored));
+		CHECK(sameAudio(live.slice, stored.slice));
+	}
+	SECTION("also if its files come before it is asked for any")
+	{
+		studio.playUntilSettled();
+		stall.release();
+		studio.store->waitUntilIdle();
+		REQUIRE(played.gops.read(0));
+		CHECK(whole(played.last()));
+	}
+}
+
+TEST_CASE("A replay asked for before any sound came has it once it does")
+{
+	Studio studio(15);
+	StoreStall stall;
+	stall.stop(*studio.store, studio.dir.path());
+	studio.play(200ms);
+	Played played(studio);
+	CHECK(studio.ring.clip(played.start, played.end).empty());
+	CHECK(played.last().unavailable);
+
+	studio.playUntilSettled();
+	const AudioRead read = played.last();
+	CHECK_FALSE(read.unavailable);
+	CHECK(read.slice.endTime >= played.end - kRounding);
+}
+
+TEST_CASE("The sound of a replay that waits for none can be read at once")
+{
+	Studio studio;
+	StoreStall stall;
+	stall.stop(*studio.store, studio.dir.path());
+	SECTION("as its source fell silent long before")
+	{
+		studio.play(4s);
+		studio.sending = false;
+		studio.play(1s);
+		Played played(studio);
+		CHECK_FALSE(played.last().unavailable);
+		CHECK_FALSE(played.gops.readAudio(played.start, played.end).slice.empty());
+	}
+	SECTION("as it has no source")
+	{
+		studio.sending = false;
+		studio.play(1s);
+		Played played(studio);
+		const AudioRead read = played.last();
+		CHECK_FALSE(read.unavailable);
+		CHECK(read.slice.empty());
+	}
+}
+
+TEST_CASE("The sound of a replay whose wait ends without its last sound can be read")
+{
+	Studio studio;
+	StoreStall stall;
+	studio.offset = -500ms;
+	stall.stop(*studio.store, studio.dir.path());
+	studio.play(4s);
+	Played played(studio);
+	const Nanoseconds known = studio.ring.clip(played.start, played.end).back()->endTime();
+	REQUIRE(played.last().unavailable);
+
+	SECTION("as it was told to end")
+	{
+		studio.play(200ms);
+		studio.store->endAudioWaits();
+		const AudioRead read = played.last();
+		CHECK_FALSE(read.unavailable);
+		CHECK(read.slice.endTime > known + 100ms);
+	}
+	SECTION("as it was dropped, for as long as the ring has it")
+	{
+		studio.capture("newest");
+		REQUIRE(studio.store->dropWaiting(0, {}, nullptr) == 1);
+		int tries = 0;
+		while (played.last().unavailable) {
+			REQUIRE(++tries < 100);
+		}
+	}
+}
+
+TEST_CASE("A replay with no memory for its last sound keeps all it was asked for with")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("no allocation can fail here");
+	}
+	Studio studio;
+	studio.offset = -500ms;
+	StoreStall stall;
+	stall.stop(*studio.store, studio.dir.path());
+	studio.play(4s);
+	std::vector<Nanoseconds> known;
+	for (bool failed = true; failed;) {
+		Played played(studio, "replay " + std::to_string(known.size()));
+		known.push_back(studio.ring.clip(played.start, played.end).back()->endTime());
+		studio.play(200ms);
+		{
+			const AllocationFailure failure(known.size() - 1);
+			studio.store->endAudioWaits();
+			failed = failure.triggered();
+		}
+		const AudioRead read = played.last();
+		REQUIRE_FALSE(read.unavailable);
+		REQUIRE((read.slice.endTime == known.back()) == failed);
+	}
+	CHECK(known.size() > 4);
+
+	stall.release();
+	studio.store->waitUntilIdle();
+	const std::vector<StoreResult> results = studio.store->poll();
+	for (size_t i = 0; i + 1 < known.size(); ++i) {
+		CHECK(soundUntil(manifestOf(results, "replay " + std::to_string(i))) == known[i]);
+	}
+}
+
+TEST_CASE("Replays are played on another thread while their last sound comes")
+{
+	Studio studio;
+	studio.offset = -100ms;
+	studio.play(4s);
+	for (int i = 0; i < 20; ++i) {
+		Played played(studio, "replay " + std::to_string(i));
+		std::atomic<bool> heard{false};
+		std::thread player([&] {
+			while (played.last().unavailable) {
+				std::this_thread::yield();
+			}
+			heard = true;
+		});
+		while (!heard) {
+			studio.step();
+			studio.store->settleAudio();
+		}
+		player.join();
+		CHECK(played.last().slice.endTime >= played.end - kRounding);
 	}
 }
 

@@ -267,6 +267,24 @@ std::shared_ptr<const ReplayFiles::Files> ReplayFiles::get() const
 	return files_;
 }
 
+void ReplayFiles::awaitAudio() noexcept
+{
+	const std::lock_guard lock(mutex_);
+	audio_.awaited = true;
+}
+
+void ReplayFiles::endAudioWait(std::shared_ptr<const std::vector<SourceAudio>> sources) noexcept
+{
+	const std::lock_guard lock(mutex_);
+	audio_ = {.awaited = false, .sources = std::move(sources)};
+}
+
+ReplayFiles::Audio ReplayFiles::audio() const noexcept
+{
+	const std::lock_guard lock(mutex_);
+	return audio_;
+}
+
 size_t ReplayWriter::GopKeyHash::operator()(const GopKey &key) const noexcept
 {
 	size_t hash = std::hash<uint64_t>{}(uint64_t{key.runKey} << 32 | key.packetCount);

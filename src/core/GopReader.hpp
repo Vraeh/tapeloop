@@ -161,8 +161,9 @@ public:
 	// has set the files, so each is in the buffer or in the files; should it run out of
 	// memory setting them, the library sets them at its next poll. A capture the store
 	// drops never gets its files, and plays only what the buffers still hold. source may
-	// be the capture's, which lists the GOPs the files list. The same goes for its audio. An
-	// empty liveAudio means it was captured without, so it is silent until the files are set.
+	// be the capture's, which lists the GOPs the files list. The same goes for its audio. While
+	// its last sound may still come, what liveAudio does not reach is unavailable; after that an
+	// empty one means it was captured without, so it is silent until the files are set.
 	StoredGops(std::shared_ptr<const ReplayFiles> files, StoredSource source,
 		   std::vector<std::weak_ptr<const Gop>> live, size_t cacheBytes = kDefaultGopCacheBytes,
 		   std::vector<LiveAudioBlock> liveAudio = {});
@@ -182,17 +183,29 @@ public:
 private:
 	// Takes the files of the replay, if they are set by now.
 	void takeFiles();
+	// Takes the audio of the replay with its last sound, if that has come by now, and looks up
+	// to where there is any if it has not.
+	void takeLastSound() noexcept;
 	// Throws std::bad_alloc.
 	AudioRead readParts(Nanoseconds from, Nanoseconds to);
 	// Null if any block it needs is gone.
 	std::optional<AudioSlice> sliceLive(Nanoseconds from, Nanoseconds to) const;
 	const std::filesystem::path &manifest() const noexcept { return written_ ? written_->manifest : manifest_; }
 	const StoredSource &source() const noexcept { return stored_ ? *stored_ : source_; }
+	const std::vector<LiveAudioBlock> &liveAudio() const noexcept
+	{
+		return liveWithLastSound_ ? *liveWithLastSound_ : liveAudio_;
+	}
 
 	std::filesystem::path manifest_;
 	StoredSource source_;
 	std::vector<std::weak_ptr<const Gop>> live_;
 	std::vector<LiveAudioBlock> liveAudio_;
+	// Up to where a replay that waits for its last sound has any. None for one that does not.
+	std::optional<Nanoseconds> soundUntil_;
+	// Once the last sound is taken: the audio of all the sources, and this one's in it.
+	std::shared_ptr<const std::vector<ReplayFiles::SourceAudio>> lastSound_;
+	const std::vector<LiveAudioBlock> *liveWithLastSound_ = nullptr;
 	GopReader reader_;
 	// Null once the files are taken, or when the manifest was known from the start.
 	std::shared_ptr<const ReplayFiles> files_;

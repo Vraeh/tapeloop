@@ -24,6 +24,7 @@ namespace tapeloop {
 namespace {
 
 constexpr const char *kNoFiles = "it has no files yet";
+constexpr const char *kSoundToCome = "its last sound has not come yet";
 constexpr const char *kNotListed = "its index does not say where they are";
 constexpr const char *kNoMemory = "out of memory";
 constexpr const char *kNeverSaved = "it was never saved";
@@ -502,6 +503,13 @@ AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
 	}
 	from = std::max(from, times.front());
 	to = std::min(to, endOf(source_));
+	if (files_) {
+		takeLastSound();
+	}
+	// It ends by itself, so it uses up none of the tries of what may never come.
+	if (soundUntil_ && from < to && to > *soundUntil_) {
+		return {.slice = {}, .unavailable = true, .reason = kSoundToCome};
+	}
 	if (std::optional<AudioSlice> live = sliceLive(from, to)) {
 		return {.slice = std::move(*live)};
 	}
@@ -526,7 +534,7 @@ AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
 			takeFiles();
 		}
 		if (!part && files_) {
-			if (liveAudio_.empty()) {
+			if (liveAudio().empty()) {
 				return {};
 			}
 			if (audioMissesWithoutFiles_ < kMaxMissesWithoutFiles) {
@@ -569,11 +577,11 @@ AudioRead StoredGops::readParts(Nanoseconds from, Nanoseconds to)
 
 std::optional<AudioSlice> StoredGops::sliceLive(Nanoseconds from, Nanoseconds to) const
 {
-	if (liveAudio_.empty()) {
+	if (liveAudio().empty()) {
 		return std::nullopt;
 	}
 	std::vector<std::shared_ptr<const AudioBlock>> held;
-	for (const LiveAudioBlock &live : liveAudio_) {
+	for (const LiveAudioBlock &live : liveAudio()) {
 		if (!live.neededBy(from, to)) {
 			continue;
 		}
@@ -596,11 +604,36 @@ void StoredGops::takeFiles()
 	if (!files) {
 		return;
 	}
+	// The wait for it ends before the files are set.
+	takeLastSound();
 	files_.reset();
 	for (const StoredSource &source : files->index->sources) {
 		if (source.key == source_.key) {
 			stored_ = &source;
 			written_ = std::move(files);
+			return;
+		}
+	}
+}
+
+void StoredGops::takeLastSound() noexcept
+{
+	ReplayFiles::Audio audio = files_->audio();
+	soundUntil_.reset();
+	if (audio.awaited) {
+		soundUntil_ = Nanoseconds::min();
+		for (const LiveAudioBlock &live : liveAudio_) {
+			soundUntil_ = std::max(*soundUntil_, live.until);
+		}
+		return;
+	}
+	if (!audio.sources || audio.sources == lastSound_) {
+		return;
+	}
+	for (const ReplayFiles::SourceAudio &source : *audio.sources) {
+		if (source.key == source_.key) {
+			liveWithLastSound_ = &source.blocks;
+			lastSound_ = std::move(audio.sources);
 			return;
 		}
 	}
