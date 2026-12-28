@@ -1966,6 +1966,43 @@ TEST_CASE("a load forgets the marks of the collection before it")
 	CHECK_FALSE(program.mute.leavesMuted("a"));
 }
 
+TEST_CASE("a mark covers no copy by a name that its source had before")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "b";
+	program.sources.add(copy);
+	program.mute.start(program.sources.walk({"a", "b"}));
+	const auto rename = [&] {
+		program.sources.rename("a", "new name of a");
+		program.sources.rename("b", "name of a");
+	};
+	SECTION("in the replay before")
+	{
+		program.mute.restore({});
+		rename();
+		program.mute.start(program.sources.walk({"a"}));
+	}
+	SECTION("in the collection before, by a replay that starts as the next one loads")
+	{
+		rename();
+		program.sources.onSignal = [&](const std::string &, bool) {
+			program.sources.onSignal = nullptr;
+			program.mute.start(program.sources.walk({"a", "b"}));
+		};
+		program.mute.load(Journal{entryOf("a"), entryOf("b")}, program.sources.all());
+	}
+	REQUIRE(program.mute.leaveMuted("a", true));
+	// Once there is a mark. One met before goes by its source already.
+	program.mute.walkAgain(program.sources.walk({"a", "copy"}));
+	CHECK(program.sources.isMuted("copy"));
+	CHECK(program.mute.originalOf("copy") == "b");
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("b"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
 TEST_CASE("a collection that goes takes its marks with it")
 {
 	Program program;
