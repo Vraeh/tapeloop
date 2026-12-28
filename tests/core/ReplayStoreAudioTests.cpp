@@ -281,14 +281,13 @@ StoredSound soundOf(const fs::path &manifest, const StoredSource &source)
 
 fs::path manifestOf(const std::vector<StoreResult> &results, const std::string &stem)
 {
-	for (const StoreResult &result : results) {
-		if (result.written && result.written->manifest.stem() == stem) {
-			CHECK(result.error.empty());
-			return result.written->manifest;
-		}
-	}
-	FAIL("nothing written for " << stem);
-	return {};
+	const auto found = std::find_if(results.begin(), results.end(), [&](const StoreResult &result) {
+		return result.written && result.written->manifest.stem() == stem;
+	});
+	INFO("the replay " << stem);
+	REQUIRE(found != results.end());
+	CHECK(found->error.empty());
+	return found->written->manifest;
 }
 
 fs::path writtenBy(ReplayStore &store, const std::string &stem = "replay")
