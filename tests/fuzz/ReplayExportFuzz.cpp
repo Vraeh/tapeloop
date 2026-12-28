@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "core/GopReader.hpp"
+#include "core/MediaTime.hpp"
 #include "core/ReplayExport.hpp"
 #include "core/ReplayWriter.hpp"
 #include "decode/FFmpegVersion.hpp"
@@ -17,19 +18,23 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <vector>
 
+using tapeloop::AudioFormat;
 using tapeloop::AudioSlice;
 using tapeloop::ExportFormat;
 using tapeloop::ExportRequest;
 using tapeloop::ExportResult;
+using tapeloop::Gop;
 using tapeloop::GopReader;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayExporter;
 using tapeloop::ReplayIndex;
 using tapeloop::StoredAudio;
 using tapeloop::StoredGop;
+using tapeloop::VideoFileWriter;
 using tapeloop::decode::Mp4Writer;
 using tapeloop::fuzz::FuzzInput;
 using tapeloop::fuzz::require;
@@ -37,6 +42,62 @@ using tapeloop::fuzz::sameAudio;
 using tapeloop::test::TempDirectory;
 
 namespace {
+
+// Writes MP4 files, their sound as a muxer that knows nothing of times needs it: whole packets
+// one after another from right before the first frame, and at least one.
+class CheckedMp4Writer final : public VideoFileWriter {
+public:
+	void open(const std::filesystem::path &path, const Gop &first, const std::optional<AudioFormat> &audio) override
+	{
+		mp4_.open(path, first, audio);
+		audio_ = audio;
+		firstPicture_.reset();
+		first_.reset();
+		last_.reset();
+	}
+
+	bool fits(const Gop &gop) const override { return mp4_.fits(gop); }
+
+	void write(const Gop &gop, size_t packet, Nanoseconds time) override
+	{
+		if (!firstPicture_) {
+			firstPicture_ = time;
+		}
+		mp4_.write(gop, packet, time);
+	}
+
+	void writeAudio(std::span<const uint8_t> packet, int64_t sample) override
+	{
+		require(audio_ && !packet.empty());
+		if (last_) {
+			require(sample > *last_ && (sample - *last_) % kPacketSamples == 0);
+		} else {
+			first_ = sample;
+		}
+		last_ = sample;
+		mp4_.writeAudio(packet, sample);
+	}
+
+	void finish() override
+	{
+		require(first_.has_value() == audio_.has_value());
+		if (audio_ && firstPicture_) {
+			const int64_t picture = tapeloop::rescale(firstPicture_->count(), tapeloop::kNanosecondTimebase,
+								  {1, static_cast<int32_t>(audio_->sampleRate)});
+			require(*first_ <= picture - kPacketSamples && *first_ > picture - 2 * kPacketSamples);
+		}
+		mp4_.finish();
+	}
+
+private:
+	static constexpr int64_t kPacketSamples = 1024;
+
+	Mp4Writer mp4_;
+	std::optional<AudioFormat> audio_;
+	std::optional<Nanoseconds> firstPicture_;
+	std::optional<int64_t> first_;
+	std::optional<int64_t> last_;
+};
 
 // A replay exported again holds the frames of the one it came from, and all of them read. So
 // does its audio, but that of the GOPs whose own cannot be read is left out.
@@ -96,7 +157,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	std::vector<ExportResult> results;
 	{
-		ReplayExporter exporter([] { return std::make_unique<Mp4Writer>(); });
+		ReplayExporter exporter([] { return std::make_unique<CheckedMp4Writer>(); });
 		exporter.exportReplay(request);
 		exporter.waitUntilIdle();
 		results = exporter.poll();

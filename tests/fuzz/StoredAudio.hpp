@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AacConfig.hpp"
 #include "core/AudioBlock.hpp"
 #include "core/AudioRing.hpp"
 #include "core/AudioRun.hpp"
@@ -70,8 +71,14 @@ inline AudioBlocks readAudioBlocks(FuzzInput &input, Nanoseconds from, Nanosecon
 		const uint8_t shape = input.byte();
 		if (shape & 1) {
 			like.format = kFormats[shape / 2 % 4];
-			const std::span<const uint8_t> config = input.bytes(input.byte() % 8);
-			like.config.assign(config.begin(), config.end());
+			// An encoder's own, without which no sound goes to MP4, or the input's.
+			const uint8_t length = input.byte();
+			if (const auto real = aacLcConfig(like.format); real && length >= 128) {
+				like.config.assign(real->begin(), real->end());
+			} else {
+				const std::span<const uint8_t> config = input.bytes(length % 8);
+				like.config.assign(config.begin(), config.end());
+			}
 		}
 		like.start = readRunStart(input, end, to);
 		const auto run = std::make_shared<const AudioRun>(like);
