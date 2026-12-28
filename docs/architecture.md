@@ -572,8 +572,9 @@ to a picture as well, since the first source is loaded as the intro starts, or a
 the user changes which one is first, and waits paused until the intro is over.
 
 A replay goes on air silent. The sequence's `startAudio()` has it play its audio from then
-on, through its sources and speeds, until `stopAudio()` or the end of its last source. A
-cued replay never does. Nothing in the plugin asks for it yet.
+on, through its sources and speeds, until `stopAudio()` or the end of its last source. Only
+AirAudio, below, calls it, right after the replay went on air. A cued replay never plays
+its audio.
 
 After its last source, a replay that plays its audio stays on the channel until that has
 faded out and OBS has mixed it, which takes about a tenth of a second and the audio
@@ -607,15 +608,17 @@ missing. If another source takes the channel, the composition leaves it and goes
 
 AirAudio puts the current replay on air with its audio. It asks whether the replay has
 audio to play before it mutes anything: with none, the replay goes on air as any other
-and the dock says why, where it says why a replay did not go on air. Whether the program
-is muted or the replay plays over it is a setting, "With audio" in the on-air settings
-dialog, which the operator can change for one replay only in the list under the dock's
-"Put on air with audio" button. The SequencePlayer holds that choice, which is never
-saved, until a replay goes on air with its audio or the scene collection goes. The
-dock's buttons run the actions of the hotkeys. No replay is written with audio yet, so
-today this mutes nothing. An intro or outro that does not open gives way after two
-seconds in a replay with audio, and after five otherwise. The intro is already on air
-when the replay is asked, so its wait is shortened then.
+and the dock says why, where it says why a replay did not go on air. It has audio when a
+source it shows does, in the buffers or in its files, as its index says. The files are only
+read as the replay plays, so audio that turns out damaged is not heard, and only the log
+says so. Whether the program is muted or the replay plays over it is a setting, "With
+audio" in the on-air settings dialog, which the operator can change for one replay only in
+the list under the dock's "Put on air with audio" button. The SequencePlayer holds that
+choice, which is never saved, until a replay goes on air with its audio or the scene
+collection goes. The dock's buttons run the actions of the hotkeys. The captures store no
+audio yet, so today this mutes nothing. An intro or outro that does not open gives way
+after two seconds in a replay with audio, and after five otherwise. The intro is already on
+air when the replay is asked, so its wait is shortened then.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases

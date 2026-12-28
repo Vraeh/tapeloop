@@ -288,7 +288,7 @@ bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio
 	if (!putOnAir(id)) {
 		return false;
 	}
-	silence_ = audio.missing(*index_);
+	silence_ = audio.missing(hasAudio());
 	if (silence_ != AirSilence::None) {
 		return true;
 	}
@@ -300,6 +300,28 @@ bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio
 	audio.play();
 	choice_.forget();
 	return true;
+}
+
+bool SequencePlayer::hasAudio() const noexcept
+{
+	const ReplaySequence &sequence = state_.sequence();
+	return std::ranges::any_of(playable_, [&](const ReplaySource &played) {
+		const std::optional<size_t> entry = sequence.indexOf(played.key);
+		if (!entry || !sequence.entries()[*entry].shown) {
+			return false;
+		}
+		// The blocks are looked at before the files: the store holds them until it has set those.
+		const auto index = static_cast<size_t>(sourceIn(*index_, played.key) - index_->sources.data());
+		if (index < liveAudio_.size() && std::ranges::any_of(liveAudio_[index], [](const LiveAudioBlock &live) {
+			    return !live.block.expired();
+		    })) {
+			return true;
+		}
+		const std::shared_ptr<const ReplayFiles::Files> written = files_->get();
+		const StoredSource *stored = written ? sourceIn(*written->index, played.key) : nullptr;
+		return stored &&
+		       std::ranges::any_of(stored->gops, [](const StoredGop &gop) { return gop.audioSize != 0; });
+	});
 }
 
 void SequencePlayer::takeOffAir()

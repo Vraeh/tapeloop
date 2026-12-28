@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "core/ReplayFormat.hpp"
 #include "core/ReplayPlayerState.hpp"
 
 namespace tapeloop::obs {
@@ -23,8 +22,9 @@ public:
 	AirAudio(AirAudio &&) = delete;
 	AirAudio &operator=(AirAudio &&) = delete;
 
-	// None if there is audio to play. Reads nothing from disk.
-	virtual AirSilence missing(const ReplayIndex &replay) const noexcept = 0;
+	// None if there is audio to play. inReplay is whether the replay has any, as far as memory
+	// tells: what is on disk is only read as it plays.
+	virtual AirSilence missing(bool inReplay) const noexcept = 0;
 	// Until the replay just put on air leaves it. The next one is silent unless asked again.
 	virtual void play() noexcept = 0;
 };

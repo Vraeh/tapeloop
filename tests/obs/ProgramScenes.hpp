@@ -90,4 +90,8 @@ OBSSourceAutoRelease silence(const char *name);
 // A transition without sound, in place of OBS's, which the harness does not load.
 OBSSourceAutoRelease plainTransition(const char *name);
 
+// Stands in for OBS's fade, which the harness does not load: it draws nothing while it
+// runs and stops once its time is up, as OBS's own transitions do.
+void registerFade();
+
 } // namespace tapeloop::test

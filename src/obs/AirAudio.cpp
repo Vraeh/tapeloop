@@ -12,33 +12,31 @@ namespace {
 
 class ReplayAudio final : public AirAudio {
 public:
-	explicit ReplayAudio(const CaptureManager &manager) : manager_(manager) {}
+	ReplayAudio(const CaptureManager &manager, SequencePlayer &sequence) : manager_(manager), sequence_(sequence) {}
 
-	AirSilence missing(const ReplayIndex & /*replay*/) const noexcept override
+	AirSilence missing(bool inReplay) const noexcept override
 	{
 		if constexpr (!kReplayAudioSupported) {
 			return AirSilence::Unsupported;
 		} else if (!manager_.settings().replayAudio.chosen()) {
 			return AirSilence::NoAudioSource;
 		} else {
-			// The audio is captured, but no replay is written with it.
-			return AirSilence::NotInReplay;
+			return inReplay ? AirSilence::None : AirSilence::NotInReplay;
 		}
 	}
 
-	// Never asked for while missing() has a reason for every replay. Once it has not, this
-	// has to play the audio, since the program may be muted for it.
-	void play() noexcept override {}
+	void play() noexcept override { sequence_.startAudio(manager_.replayLevel()); }
 
 private:
 	const CaptureManager &manager_;
+	SequencePlayer &sequence_;
 };
 
 } // namespace
 
 bool putOnAirWithAudio(const CaptureManager &manager, SequencePlayer &sequence)
 {
-	ReplayAudio audio(manager);
+	ReplayAudio audio(manager, sequence);
 	return putOnAirWithAudio(manager, sequence, audio);
 }
 

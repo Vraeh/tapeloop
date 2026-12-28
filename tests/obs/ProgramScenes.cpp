@@ -78,6 +78,40 @@ bool renderTransitionAudio(void *, uint64_t *, obs_source_audio_mix *, uint32_t,
 	return false;
 }
 
+const char *fadeName(void *) noexcept
+{
+	return "Tapeloop test fade";
+}
+
+void *createFade(obs_data_t *, obs_source_t *source) noexcept
+{
+	return source;
+}
+
+void destroyFade(void *) noexcept {}
+
+void renderFade(void *data, gs_effect_t *) noexcept
+{
+	obs_transition_video_render(static_cast<obs_source_t *>(data), nullptr);
+}
+
+float fadeFrom(void *, float t) noexcept
+{
+	return 1.0f - t;
+}
+
+float fadeTo(void *, float t) noexcept
+{
+	return t;
+}
+
+bool renderFadeAudio(void *data, uint64_t *time, obs_source_audio_mix *audio, uint32_t mixers, size_t channels,
+		     size_t sampleRate) noexcept
+{
+	return obs_transition_audio_render(static_cast<obs_source_t *>(data), time, audio, mixers, channels, sampleRate,
+					   fadeFrom, fadeTo);
+}
+
 } // namespace
 
 Scene::Scene(const char *name) : scene_(obs_scene_create(name))
@@ -173,6 +207,19 @@ OBSSourceAutoRelease plainTransition(const char *name)
 	OBSSourceAutoRelease transition = obs_source_create_private(kTransitionId, name, nullptr);
 	REQUIRE(transition);
 	return transition;
+}
+
+void registerFade()
+{
+	obs_source_info info = {};
+	info.id = "fade_transition";
+	info.type = OBS_SOURCE_TYPE_TRANSITION;
+	info.get_name = fadeName;
+	info.create = createFade;
+	info.destroy = destroyFade;
+	info.video_render = renderFade;
+	info.audio_render = renderFadeAudio;
+	obs_register_source(&info);
 }
 
 } // namespace tapeloop::test

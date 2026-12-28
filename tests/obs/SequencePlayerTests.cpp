@@ -117,6 +117,7 @@ using tapeloop::test::kToneId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::OnChannel;
+using tapeloop::test::registerFade;
 using tapeloop::test::silence;
 using tapeloop::test::sourceOf;
 #ifdef __linux__
@@ -685,55 +686,6 @@ std::vector<std::string> keysOf(const SequencePlayer &sequence)
 	return keys;
 }
 
-const char *fadeName(void *) noexcept
-{
-	return "Tapeloop test fade";
-}
-
-void *createFade(obs_data_t *, obs_source_t *source) noexcept
-{
-	return source;
-}
-
-void destroyFade(void *) noexcept {}
-
-void renderFade(void *data, gs_effect_t *) noexcept
-{
-	obs_transition_video_render(static_cast<obs_source_t *>(data), nullptr);
-}
-
-float fadeFrom(void *, float t) noexcept
-{
-	return 1.0f - t;
-}
-
-float fadeTo(void *, float t) noexcept
-{
-	return t;
-}
-
-bool renderFadeAudio(void *data, uint64_t *time, obs_source_audio_mix *audio, uint32_t mixers, size_t channels,
-		     size_t sampleRate) noexcept
-{
-	return obs_transition_audio_render(static_cast<obs_source_t *>(data), time, audio, mixers, channels, sampleRate,
-					   fadeFrom, fadeTo);
-}
-
-// Stands in for OBS's fade, which the harness does not load: it draws nothing while it
-// runs and stops once its time is up, as OBS's own transitions do.
-void registerFade()
-{
-	obs_source_info info = {};
-	info.id = "fade_transition";
-	info.type = OBS_SOURCE_TYPE_TRANSITION;
-	info.get_name = fadeName;
-	info.create = createFade;
-	info.destroy = destroyFade;
-	info.video_render = renderFade;
-	info.audio_render = renderFadeAudio;
-	obs_register_source(&info);
-}
-
 constexpr const char *kStingerId = "tapeloop_test_stinger";
 
 // Stands in for how OBS's stinger gets its length, which the harness does not load. Its
@@ -828,8 +780,14 @@ void renderStinger(void *data, gs_effect_t *) noexcept
 bool renderStingerAudio(void *data, uint64_t *time, obs_source_audio_mix *audio, uint32_t mixers, size_t channels,
 			size_t sampleRate) noexcept
 {
+	const auto from = [](void *, float t) noexcept {
+		return 1.0f - t;
+	};
+	const auto to = [](void *, float t) noexcept {
+		return t;
+	};
 	return obs_transition_audio_render(static_cast<Stinger *>(data)->source, time, audio, mixers, channels,
-					   sampleRate, fadeFrom, fadeTo);
+					   sampleRate, from, to);
 }
 
 void registerStinger()
@@ -1116,16 +1074,16 @@ class NotedAudio final : public AirAudio {
 public:
 	explicit NotedAudio(const MutableProgram &program) : program_(program) {}
 
-	AirSilence missing(const ReplayIndex &replay) const noexcept override
+	AirSilence missing(bool inReplay) const noexcept override
 	{
-		askedOf.push_back(replay.sources.size());
+		told.push_back(inReplay);
 		return silence;
 	}
 	void play() noexcept override { played.push_back(program_.muted()); }
 
 	AirSilence silence = AirSilence::None;
-	// How many sources each replay had, and whether the program was muted at each play().
-	mutable std::vector<size_t> askedOf;
+	// Whether each replay had audio, and whether the program was muted at each play().
+	mutable std::vector<bool> told;
 	std::vector<bool> played;
 
 private:
@@ -5912,7 +5870,6 @@ TEST_CASE_METHOD(ObsFixture, "a replay with its audio mutes the program or plays
 {
 	registerFade();
 	AudioSetup setup;
-	// The one asked about is the one that goes on air.
 	const Captured two(setup.library, {"a", "b"}, 120);
 	const bool mutes = GENERATE(true, false);
 	const auto mode = mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
@@ -5920,7 +5877,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay with its audio mutes the program or plays
 	REQUIRE(setup.sequence->putOnAirWithAudio(two.id(), mode, setup.audio));
 	CHECK(setup.phase() == AirPhase::Source);
 	CHECK(setup.sequence->replayPlaying() == two.id());
-	CHECK(setup.audio.askedOf == std::vector<size_t>{2});
+	CHECK(setup.audio.told == std::vector<bool>{false});
 	CHECK(setup.muted() == mutes);
 	// The program is silent by the time the replay sounds.
 	CHECK(setup.audio.played == std::vector<bool>{mutes});
@@ -6023,7 +5980,7 @@ TEST_CASE_METHOD(ObsFixture, "a replay refused with its audio mutes nothing and 
 	CHECK(setup.sequence->airRefusal() == refusal);
 	CHECK(setup.sequence->airSilence() == AirSilence::None);
 	CHECK_FALSE(setup.muted());
-	CHECK(setup.audio.askedOf.empty());
+	CHECK(setup.audio.told.empty());
 	CHECK(setup.audio.played.empty());
 	CHECK(setup.sequence->airAudio(AirAudioMode::PlayOver) == AirAudioMode::MuteProgram);
 	if (other) {

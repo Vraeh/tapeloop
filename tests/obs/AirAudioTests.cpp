@@ -9,7 +9,6 @@
 
 #include "core/BufferSettings.hpp"
 #include "core/FileIo.hpp"
-#include "core/ReplayFormat.hpp"
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayWriter.hpp"
 #include "obs/AirAudio.hpp"
@@ -32,7 +31,6 @@ using tapeloop::AirAudioMode;
 using tapeloop::AirPhase;
 using tapeloop::AirSilence;
 using tapeloop::BufferSettings;
-using tapeloop::ReplayIndex;
 using tapeloop::obs::AirAudio;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::kAirChannel;
@@ -55,7 +53,7 @@ namespace {
 // Has audio for every replay.
 class EveryReplayHasAudio final : public AirAudio {
 public:
-	AirSilence missing(const ReplayIndex & /*replay*/) const noexcept override { return AirSilence::None; }
+	AirSilence missing(bool /*inReplay*/) const noexcept override { return AirSilence::None; }
 	void play() noexcept override { ++played; }
 
 	int played = 0;
@@ -128,7 +126,6 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air with its audio mutes the progr
 	CHECK(obs_source_muted(setup.desktop) == mutes);
 }
 
-// Whoever writes replays with their audio, and plays it, changes this one.
 TEST_CASE_METHOD(ObsFixture, "the program is not muted for a replay that has no audio", "[obs][air][mute]")
 {
 	StoredSetup setup;

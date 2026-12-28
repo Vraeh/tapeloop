@@ -228,6 +228,9 @@ private:
 	// Whether the last replay still shows, with the state live already.
 	bool leaving() const noexcept { return air_.leaving() || soundDeadline_ != 0; }
 	void startAudioAhead() noexcept;
+	// Whether any source shown of the replay just put on air has audio, in the buffers or in
+	// its files, as far as memory tells.
+	bool hasAudio() const noexcept;
 	// Loads the clip of the source the intro leads to, unless it is the one carried.
 	void carryFirst() noexcept;
 	// Unloads the cue; uncue() also forgets the replay it looked at.
