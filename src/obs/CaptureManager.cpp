@@ -74,13 +74,13 @@ bool addInput(void *param, obs_source_t *source) noexcept
 	return true;
 }
 
-// Those left out for a lack of memory would be taken for sources that are gone, so it throws.
-std::vector<SourceIdentity> publicInputs()
+// None without the memory for all of them: one left out would be taken for a source that is gone.
+std::optional<std::vector<SourceIdentity>> publicInputs()
 {
 	ListedInputs listed;
 	obs_enum_sources(addInput, &listed);
 	if (listed.outOfMemory) {
-		throw std::bad_alloc();
+		return std::nullopt;
 	}
 	return std::move(listed.inputs);
 }
@@ -357,7 +357,14 @@ void CaptureManager::save(obs_data_t *collection)
 {
 	// OBS saves after a rename and after its audio devices change, so this is when to look. It
 	// comes first because replays use the list also when these settings are not to be saved.
-	followKeptSources(settings_.keptSources, publicInputs());
+	try {
+		if (const std::optional<std::vector<SourceIdentity>> inputs = publicInputs()) {
+			followKeptSources(settings_.keptSources, *inputs);
+		}
+		// Failing here would save none of the settings.
+		// NOLINTNEXTLINE(bugprone-empty-catch): the list is as it was, and the next save tries again.
+	} catch (const std::bad_alloc &) {
+	}
 	if (foreignSettings_) {
 		obs_data_set_obj(collection, kSettingsKey, foreignSettings_);
 		return;
@@ -412,13 +419,18 @@ void CaptureManager::load(obs_data_t *collection)
 		}
 	}
 
-	const std::vector<SourceIdentity> inputs = publicInputs();
-	for (const auto &move : matchSourcesByName(settings, savedNames_, inputs)) {
-		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
-		     savedNames_.at(move.first).c_str());
+	if (const std::optional<std::vector<SourceIdentity>> inputs = publicInputs()) {
+		for (const auto &move : matchSourcesByName(settings, savedNames_, *inputs)) {
+			blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
+			     savedNames_.at(move.first).c_str());
+		}
+		matchSequenceByName(settings.sequence, listedNames, *inputs);
+		findKeptSources(settings.keptSources, *inputs);
+	} else {
+		// A failed load would be worse: the next save would write the defaults over the settings.
+		blog(LOG_WARNING, "[tapeloop] Out of memory looking for the sources of the saved settings; "
+				  "none was looked for by its name");
 	}
-	matchSequenceByName(settings.sequence, listedNames, inputs);
-	findKeptSources(settings.keptSources, inputs);
 
 	settings_ = std::move(settings);
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());

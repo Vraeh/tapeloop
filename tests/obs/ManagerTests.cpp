@@ -29,6 +29,7 @@
 #include "obs/SettingsData.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 #include <util/platform.h>
 
@@ -1552,10 +1553,12 @@ TEST_CASE_METHOD(ObsFixture, "a load without memory does not take sources for go
 	obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
 	const std::vector<SequenceEntry> listed = {{uuidOf(desktop), true}, {uuidOf(mic), false}};
 
+	LogCounter incomplete("none was looked for by its name");
 	for (size_t skip = 0;; ++skip) {
 		CAPTURE(skip);
 		FakeHost host;
 		CaptureManager manager(host);
+		const int before = incomplete.lines;
 		bool threw = false;
 		bool triggered = false;
 		{
@@ -1568,6 +1571,9 @@ TEST_CASE_METHOD(ObsFixture, "a load without memory does not take sources for go
 			}
 			triggered = failure.triggered();
 		}
+		if (incomplete.lines != before) {
+			CHECK_FALSE(threw);
+		}
 		if (!threw) {
 			CHECK(manager.settings().keptSources == saved.keptSources);
 			CHECK(manager.settings().sequence == listed);
@@ -1577,6 +1583,78 @@ TEST_CASE_METHOD(ObsFixture, "a load without memory does not take sources for go
 			break;
 		}
 	}
+	CHECK(incomplete.lines > 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a save without memory for the list to keep writes the settings", "[obs][manager]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	const bool foreign = GENERATE(false, true);
+	CAPTURE(foreign);
+	OBSDataAutoRelease loaded = obs_data_create();
+	if (foreign) {
+		OBSDataAutoRelease data = obs_data_create();
+		obs_data_set_int(data, "version", 1000);
+		obs_data_set_obj(loaded, tapeloop::obs::kSettingsKey, data);
+	}
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	OBSSourceAutoRelease desktop = obs_source_create(tapeloop::test::kSilenceId, "Desktop", nullptr, nullptr);
+	BufferSettings settings;
+	settings.keptSources = {{uuidOf(mic), "Mic"}, {uuidOf(desktop), "Desktop"}};
+	const std::vector<KeptSource> followed = {{uuidOf(mic), "Commentator", {"Mic"}},
+						  {uuidOf(desktop), "Music", {"Desktop"}}};
+	obs_source_set_name(mic, "Commentator");
+	obs_source_set_name(desktop, "Music");
+
+	int notFollowed = 0;
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		FakeHost host;
+		CaptureManager manager(host);
+		manager.load(loaded);
+		manager.setSettings(settings);
+		OBSDataAutoRelease collection = obs_data_create();
+		bool threw = false;
+		bool triggered = false;
+		{
+			// Nothing of the test's own may allocate in here.
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				manager.save(collection);
+			} catch (...) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		const std::vector<KeptSource> kept = manager.settings().keptSources;
+		if (kept != followed) {
+			++notFollowed;
+			CHECK(kept == settings.keptSources);
+			CHECK_FALSE(threw);
+		}
+		if (foreign) {
+			CHECK_FALSE(threw);
+		}
+		if (!threw) {
+			OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
+			REQUIRE(written);
+			CHECK(obs_data_get_int(written, "version") == (foreign ? 1000 : tapeloop::kSettingsVersion));
+			if (!foreign) {
+				const std::vector<KeptSource> saved = readSettingsData(written).keptSources;
+				REQUIRE(saved.size() == kept.size());
+				CHECK(saved[0] == KeptSource{kept[0].uuid, kept[0].name});
+				CHECK(saved[1] == KeptSource{kept[1].uuid, kept[1].name});
+			}
+		}
+		if (!triggered) {
+			CHECK_FALSE(threw);
+			CHECK(kept == followed);
+			break;
+		}
+	}
+	CHECK(notFollowed > 0);
 }
 
 TEST_CASE_METHOD(ObsFixture, "what a replay mutes is read from settings edited by hand", "[obs][manager]")

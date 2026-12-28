@@ -3,12 +3,15 @@
 
 #include "core/BufferSettings.hpp"
 
+#include "AllocationCounter.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,6 +29,7 @@ using tapeloop::SavedSource;
 using tapeloop::SequenceEntry;
 using tapeloop::SourceIdentity;
 using tapeloop::SourceSettings;
+using tapeloop::test::AllocationFailure;
 
 TEST_CASE("buffer settings start from the defaults")
 {
@@ -564,6 +568,44 @@ TEST_CASE("the list to keep follows its sources from one save to the next")
 		follow({{"twin-1", "Mic", false}, {"twin-2", "Mic", false}, desktop});
 		CHECK(kept == before);
 	}
+}
+
+TEST_CASE("the list to keep stays as it was without the memory to follow its sources")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	const std::vector<KeptSource> before = {{"mic", "Mic"}, {"gone", "Guest"}, {"desktop", "Desktop"}};
+	const std::vector<SourceIdentity> sources = {{"mic", "Commentator", false},
+						     {"again", "Guest", false},
+						     {"desktop", "Music", false}};
+	size_t failures = 0;
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		std::vector<KeptSource> kept = before;
+		bool threw = false;
+		bool triggered = false;
+		{
+			const AllocationFailure failure(skip);
+			try {
+				tapeloop::followKeptSources(kept, sources);
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		CHECK(threw == triggered);
+		if (!triggered) {
+			CHECK(kept == std::vector<KeptSource>{{"mic", "Commentator", {"Mic"}},
+							      {"gone", ""},
+							      {"again", "Guest"},
+							      {"desktop", "Music", {"Desktop"}}});
+			break;
+		}
+		++failures;
+		CHECK(kept == before);
+	}
+	CHECK(failures > 0);
 }
 
 TEST_CASE("a source to keep is not taken for another one that has its old name")
