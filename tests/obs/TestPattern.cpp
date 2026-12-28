@@ -25,6 +25,9 @@ constexpr uint32_t kBarWidth = 16;
 constexpr uint32_t kBarStep = 8;
 constexpr uint32_t kFileWidth = 320;
 constexpr uint32_t kFileHeight = 180;
+constexpr uint32_t kToneRate = 48000;
+// The most that one tick writes.
+constexpr size_t kToneBlock = kToneRate / 10;
 
 // The size changes on the thread that updates the settings while the graphics thread
 // draws.
@@ -40,6 +43,8 @@ struct TestPattern {
 	std::atomic<bool> restartOnActivate{false};
 	std::atomic<int64_t> durationMs{0};
 	std::atomic<uint64_t> opensAt{0};
+	std::atomic<float> toneLevel{0.0f};
+	std::vector<float> toneSamples = std::vector<float>(kToneBlock);
 	std::atomic<obs_media_state> state{OBS_MEDIA_STATE_NONE};
 	bool playable = true;
 	bool pictured = true;
@@ -82,6 +87,7 @@ void update(void *data, obs_data_t *settings) noexcept
 	pattern->sizeOnlyWhenActive = obs_data_get_bool(settings, "size_only_when_active");
 	pattern->restartOnActivate = obs_data_get_bool(settings, "restart_on_activate");
 	pattern->durationMs = obs_data_get_int(settings, "duration_ms");
+	pattern->toneLevel = static_cast<float>(obs_data_get_double(settings, "tone_level"));
 	const auto openAfter =
 		static_cast<uint64_t>(std::max<long long>(obs_data_get_int(settings, "open_after_ms"), 0));
 	pattern->opensAt = os_gettime_ns() + openAfter * 1'000'000;
@@ -229,6 +235,21 @@ uint32_t mediaHeight(void *data) noexcept
 	return hasPicture(*static_cast<TestPattern *>(data)) ? height(data) : 0;
 }
 
+// The audio of one tick.
+void outputTone(obs_source_t *source, const std::vector<float> &samples, float seconds) noexcept
+{
+	const auto frames = std::min<size_t>(static_cast<size_t>(std::lround(seconds * kToneRate)), samples.size());
+	obs_source_audio audio = {};
+	audio.data[0] = reinterpret_cast<const uint8_t *>(samples.data());
+	audio.data[1] = audio.data[0];
+	audio.frames = static_cast<uint32_t>(frames);
+	audio.speakers = SPEAKERS_STEREO;
+	audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	audio.samples_per_sec = kToneRate;
+	audio.timestamp = os_gettime_ns();
+	obs_source_output_audio(source, &audio);
+}
+
 // Ticks run once per frame on the graphics thread, before any view renders the frame.
 void tick(void *data, float) noexcept
 {
@@ -237,6 +258,18 @@ void tick(void *data, float) noexcept
 	if (obs_source_showing(pattern->source)) {
 		pattern->shownWidth = pattern->width.load();
 		pattern->shownHeight = pattern->height.load();
+	}
+}
+
+// As OBS's media source, which has audio only while it plays.
+void mediaTick(void *data, float seconds) noexcept
+{
+	tick(data, seconds);
+	auto *pattern = static_cast<TestPattern *>(data);
+	const float level = pattern->toneLevel;
+	if (level != 0.0f && pattern->state == OBS_MEDIA_STATE_PLAYING && obs_source_active(pattern->source)) {
+		std::fill(pattern->toneSamples.begin(), pattern->toneSamples.end(), level);
+		outputTone(pattern->source, pattern->toneSamples, seconds);
 	}
 }
 
@@ -273,12 +306,11 @@ void mediaRender(void *data, gs_effect_t *effect) noexcept
 // A white frame with a steady tone, written as one block of audio per tick.
 constexpr uint32_t kToneWidth = 320;
 constexpr uint32_t kToneHeight = 180;
-constexpr uint32_t kToneRate = 48000;
 constexpr float kToneLevel = 0.5f;
 
 struct Tone {
 	obs_source_t *source = nullptr;
-	std::vector<float> samples = std::vector<float>(kToneRate / 10, kToneLevel);
+	std::vector<float> samples = std::vector<float>(kToneBlock, kToneLevel);
 };
 
 const char *toneName(void *) noexcept
@@ -312,18 +344,8 @@ uint32_t toneHeight(void *) noexcept
 
 void toneTick(void *data, float seconds) noexcept
 {
-	Tone &tone = *static_cast<Tone *>(data);
-	const auto frames =
-		std::min<size_t>(static_cast<size_t>(std::lround(seconds * kToneRate)), tone.samples.size());
-	obs_source_audio audio = {};
-	audio.data[0] = reinterpret_cast<const uint8_t *>(tone.samples.data());
-	audio.data[1] = audio.data[0];
-	audio.frames = static_cast<uint32_t>(frames);
-	audio.speakers = SPEAKERS_STEREO;
-	audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
-	audio.samples_per_sec = kToneRate;
-	audio.timestamp = os_gettime_ns();
-	obs_source_output_audio(tone.source, &audio);
+	const Tone &tone = *static_cast<Tone *>(data);
+	outputTone(tone.source, tone.samples, seconds);
 }
 
 void toneRender(void *, gs_effect_t *) noexcept
@@ -385,12 +407,13 @@ void registerTestPattern()
 	media.get_name = mediaName;
 	media.get_defaults = mediaDefaults;
 	media.create = createMedia;
-	media.output_flags |= OBS_SOURCE_CONTROLLABLE_MEDIA;
+	media.output_flags |= OBS_SOURCE_AUDIO | OBS_SOURCE_CONTROLLABLE_MEDIA;
 	media.activate = mediaActivate;
 	media.media_restart = mediaRestart;
 	media.media_get_duration = mediaDuration;
 	media.media_get_time = mediaTime;
 	media.media_get_state = mediaState;
+	media.video_tick = mediaTick;
 	media.get_width = mediaWidth;
 	media.get_height = mediaHeight;
 	media.video_render = mediaRender;

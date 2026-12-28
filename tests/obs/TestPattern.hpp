@@ -28,7 +28,8 @@ inline constexpr const char *kTestPatternId = "tapeloop_test_pattern";
 // anything. Made with a "local_file", it has no size before that, and none at all when the
 // file holds kSoundOnlyFile, as OBS's has none without a picture. When the file is not there
 // or holds kUnplayableFile it has no time either and is made ended, as OBS's ends when it
-// cannot open its file. Like OBS's, it does not look at the file again.
+// cannot open its file. Like OBS's, it does not look at the file again. While it plays on
+// air it has a steady tone as loud as its "tone_level" setting, which is 0 by default.
 inline constexpr const char *kMediaStandInId = "ffmpeg_source";
 inline constexpr const char *kUnplayableFile = "unplayable";
 inline constexpr const char *kSoundOnlyFile = "sound only";

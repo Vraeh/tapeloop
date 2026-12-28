@@ -37,10 +37,12 @@
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <obs.h>
 #include <obs.hpp>
+#include <util/platform.h>
 
 #include <algorithm>
 #include <array>
@@ -53,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -110,6 +113,7 @@ using tapeloop::test::Gops;
 using tapeloop::test::HeldRead;
 using tapeloop::test::HeldWrites;
 using tapeloop::test::kMediaStandInId;
+using tapeloop::test::kToneId;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::OnChannel;
@@ -6532,4 +6536,225 @@ TEST_CASE_METHOD(ObsFixture, "an image keeps its time in a replay with its audio
 	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
 	CHECK(holdsFor(900ms, [&] { return setup.phase() == AirPhase::Intro; }));
 	CHECK(runUntil([&] { return setup.phase() == AirPhase::Source; }));
+}
+
+// The loudest sample on each side of a stretch of the program's mix.
+struct Heard {
+	float program = 0.0f;
+	float air = 0.0f;
+};
+
+void checkHeard(const Heard &heard, float program, float air)
+{
+	CHECK(heard.program == Catch::Approx(program).margin(0.0001));
+	CHECK(heard.air == Catch::Approx(air).margin(0.0001));
+}
+
+// Listens to a track of the program as an output does, with the program's own sound on the
+// left and that of what is on the air channel on the right.
+class ProgramMix {
+public:
+	explicit ProgramMix(size_t track) : track_(track)
+	{
+		obs_add_raw_audio_callback(track_, nullptr, onAudio, this);
+	}
+	~ProgramMix() { obs_remove_raw_audio_callback(track_, onAudio, this); }
+
+	ProgramMix(const ProgramMix &) = delete;
+	ProgramMix &operator=(const ProgramMix &) = delete;
+	ProgramMix(ProgramMix &&) = delete;
+	ProgramMix &operator=(ProgramMix &&) = delete;
+
+	// Between two times of os_gettime_ns(). The mix comes late by as much as OBS buffers.
+	Heard between(uint64_t from, uint64_t to) const
+	{
+		REQUIRE(runUntil([&] {
+			const std::lock_guard lock(mutex_);
+			return heardUntil_ >= to;
+		}));
+		const std::lock_guard lock(mutex_);
+		Heard loudest;
+		for (const Block &block : blocks_) {
+			for (size_t i = 0; i < block.program.size(); ++i) {
+				const uint64_t time = block.time + timeOf(i);
+				if (time >= from && time < to) {
+					loudest.program = std::max(loudest.program, std::abs(block.program[i]));
+					loudest.air = std::max(loudest.air, std::abs(block.air[i]));
+				}
+			}
+		}
+		return loudest;
+	}
+
+private:
+	struct Block {
+		uint64_t time = 0;
+		std::vector<float> program;
+		std::vector<float> air;
+	};
+
+	static uint64_t timeOf(size_t frames)
+	{
+		return frames * 1000000000ULL / audio_output_get_sample_rate(obs_get_audio());
+	}
+
+	static void onAudio(void *param, size_t, audio_data *audio) noexcept
+	{
+		auto *mix = static_cast<ProgramMix *>(param);
+		const auto side = [&](size_t channel) {
+			const auto *samples = reinterpret_cast<const float *>(audio->data[channel]);
+			return std::vector<float>(samples, samples + audio->frames);
+		};
+		const std::lock_guard lock(mix->mutex_);
+		mix->blocks_.push_back({audio->timestamp, side(0), side(1)});
+		mix->heardUntil_ = audio->timestamp + timeOf(audio->frames);
+	}
+
+	const size_t track_;
+	mutable std::mutex mutex_;
+	std::vector<Block> blocks_;
+	uint64_t heardUntil_ = 0;
+};
+
+// How loud the stand-ins of the program, the intro and the outro are.
+constexpr float kProgramLevel = 0.5f;
+constexpr float kIntroLevel = 0.25f;
+constexpr float kOutroLevel = 0.125f;
+
+// A program with a tone, and an intro and an outro with others.
+struct HeardSetup : AudioSetup {
+	explicit HeardSetup(AirMediaKind kind = AirMediaKind::Video, bool withSound = true)
+	{
+		obs_source_set_balance_value(program, 0.0f);
+		AirSettings air;
+		air.intro = {kind, fileIn(folder, "intro"), 20000ms};
+		air.outro = {kind, fileIn(folder, "outro"), 20000ms};
+		air.into = {"", 300ms};
+		air.back = {"", 300ms};
+		setAir(*sequence, air);
+		for (const AirPhase part : {AirPhase::Intro, AirPhase::Outro}) {
+			obs_source_t *media = sequence->air().partSource(part);
+			REQUIRE(media);
+			obs_source_set_balance_value(media, 1.0f);
+			if (withSound) {
+				const OBSDataAutoRelease settings = obs_data_create();
+				obs_data_set_double(settings, "tone_level",
+						    part == AirPhase::Intro ? kIntroLevel : kOutroLevel);
+				obs_source_update(media, settings);
+			}
+		}
+	}
+
+	// Lets what is on now play for a while, and returns when that ended.
+	static uint64_t play(std::chrono::milliseconds time = 1000ms)
+	{
+		holdsFor(time, [] { return true; });
+		return os_gettime_ns();
+	}
+	// Ends the part on air, and returns when the next one was on.
+	uint64_t toNext()
+	{
+		sequence->skip();
+		return os_gettime_ns();
+	}
+
+	const OBSSourceAutoRelease program = obs_source_create(kToneId, "Program", nullptr, nullptr);
+	const OnChannel programChannel{4, program};
+	const ProgramMix mix{0};
+};
+
+TEST_CASE_METHOD(ObsFixture, "a muted program is not heard from an intro to the end of its outro",
+		 "[obs][sequence][air]")
+{
+	const bool fade = GENERATE(true, false);
+	if (fade) {
+		registerFade();
+	}
+	HeardSetup setup;
+	const uint64_t live = os_gettime_ns();
+	const uint64_t liveEnd = HeardSetup::play();
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	const uint64_t intro = os_gettime_ns();
+	const uint64_t introEnd = HeardSetup::play();
+	const uint64_t replay = setup.toNext();
+	REQUIRE(setup.phase() == AirPhase::Source);
+	const uint64_t replayEnd = HeardSetup::play();
+	const uint64_t outro = setup.toNext();
+	REQUIRE(setup.phase() == AirPhase::Outro);
+	const uint64_t outroEnd = HeardSetup::play();
+	const uint64_t back = setup.toNext();
+	REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	const uint64_t off = os_gettime_ns();
+	const uint64_t end = HeardSetup::play();
+
+	checkHeard(setup.mix.between(live, liveEnd), kProgramLevel, 0.0f);
+	checkHeard(setup.mix.between(intro, introEnd), 0.0f, kIntroLevel);
+	checkHeard(setup.mix.between(replay, replayEnd), 0.0f, 0.0f);
+	checkHeard(setup.mix.between(outro, outroEnd), 0.0f, kOutroLevel);
+	checkHeard(setup.mix.between(off, end), kProgramLevel, 0.0f);
+	if (fade) {
+		// From the first half of the way back, with the outro still going.
+		const Heard both = setup.mix.between(back, back + 150000000);
+		CHECK(both.program == Catch::Approx(kProgramLevel).margin(0.0001));
+		CHECK(both.air > 0.0f);
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "nothing is heard under an intro without sound when the program is muted",
+		 "[obs][sequence][air]")
+{
+	HeardSetup setup(GENERATE(AirMediaKind::Image, AirMediaKind::Video), false);
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	const uint64_t intro = os_gettime_ns();
+	const uint64_t introEnd = HeardSetup::play();
+	REQUIRE(setup.phase() == AirPhase::Intro);
+	checkHeard(setup.mix.between(intro, introEnd), 0.0f, 0.0f);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an intro and an outro sound over a program that is not muted", "[obs][sequence][air]")
+{
+	HeardSetup setup;
+	HeardSetup::play();
+	SECTION("in a replay that plays over the program")
+	{
+		REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::PlayOver, setup.audio));
+	}
+	SECTION("in a replay without audio")
+	{
+		setup.audio.silence = AirSilence::NotInReplay;
+		REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	}
+	SECTION("in a replay put on air without its audio")
+	{
+		setup.putOnAir();
+	}
+	const uint64_t intro = os_gettime_ns();
+	const uint64_t introEnd = HeardSetup::play();
+	const uint64_t replay = setup.toNext();
+	const uint64_t replayEnd = HeardSetup::play();
+	const uint64_t outro = setup.toNext();
+	const uint64_t outroEnd = HeardSetup::play();
+
+	checkHeard(setup.mix.between(intro, introEnd), kProgramLevel, kIntroLevel);
+	checkHeard(setup.mix.between(replay, replayEnd), kProgramLevel, 0.0f);
+	checkHeard(setup.mix.between(outro, outroEnd), kProgramLevel, kOutroLevel);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an intro sounds as loud as its file on every track", "[obs][sequence][air]")
+{
+	HeardSetup setup;
+	// The replay's own.
+	obs_source_set_volume(setup.sequence->source(), 0.1f);
+	std::list<ProgramMix> tracks;
+	for (size_t track = 1; track < MAX_AUDIO_MIXES; ++track) {
+		tracks.emplace_back(track);
+	}
+	HeardSetup::play();
+	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
+	const uint64_t intro = os_gettime_ns();
+	const uint64_t introEnd = HeardSetup::play();
+	checkHeard(setup.mix.between(intro, introEnd), 0.0f, kIntroLevel);
+	for (const ProgramMix &track : tracks) {
+		checkHeard(track.between(intro, introEnd), 0.0f, kIntroLevel);
+	}
 }
