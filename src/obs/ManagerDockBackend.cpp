@@ -260,6 +260,7 @@ void ManagerDockBackend::setSettings(const BufferSettings &settings)
 	if (sequence_) {
 		sequence_->setDecodedCache(manager_.settings().decodedCacheMiB);
 		sequence_->setAudioTracks(manager_.settings().replayTracks);
+		sequence_->setMonitoring(manager_.settings().replayMonitoring);
 		sequence_->setAir(manager_.settings().air);
 	}
 }

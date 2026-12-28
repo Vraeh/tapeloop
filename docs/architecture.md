@@ -593,6 +593,11 @@ The tracks a replay plays on are those of the replay source in OBS, which reads 
 each block it mixes. A change on air takes the audio already pushed with it, without a
 fade.
 
+When the settings ask for it, OBS monitors the replay source as well as mixing it. The
+monitoring gets each push on the graphics thread, and only while the source is active, so a
+cue is never heard there. A change opens or closes the monitoring device on the UI thread,
+as in OBS's own audio properties, and the picture does not wait for it.
+
 ### The GPU path and its fallback
 
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay

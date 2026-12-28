@@ -138,8 +138,10 @@ struct BufferSettings {
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
 	// The tracks of OBS's audio a replay plays on, as kAllReplayTracks has them. With none
-	// it is not heard anywhere.
+	// it is on no stream or recording.
 	uint32_t replayTracks = kAllReplayTracks;
+	// Replays play in OBS's audio monitoring as well.
+	bool replayMonitoring = false;
 	std::map<std::string, SourceSettings> sources;
 	// The order the dock lists sources in and whether a replay shows each, by UUID.
 	// Sources it leaves out come after them, shown, by name.
@@ -218,6 +220,7 @@ struct SavedSettings {
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
 	int64_t replayTracks = kAllReplayTracks;
+	bool replayMonitoring = false;
 	std::vector<SavedSource> sources;
 	std::vector<SavedSequenceEntry> sequence;
 	SavedMedia intro;

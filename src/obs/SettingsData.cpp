@@ -105,6 +105,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	obs_data_set_double(data, "replay_volume_db", saved.replayVolumeDb);
 	obs_data_set_bool(data, "slow_motion_audio", saved.slowMotionAudio);
 	obs_data_set_int(data, "replay_tracks", saved.replayTracks);
+	obs_data_set_bool(data, "replay_monitoring", saved.replayMonitoring);
 
 	OBSDataArrayAutoRelease sources = obs_data_array_create();
 	for (const SavedSource &source : saved.sources) {
@@ -173,6 +174,7 @@ SavedSettings readSettingsData(obs_data_t *data)
 	saved.replayVolumeDb = obs_data_get_double(data, "replay_volume_db");
 	saved.slowMotionAudio = obs_data_get_bool(data, "slow_motion_audio");
 	readMask(data, "replay_tracks", saved.replayTracks);
+	saved.replayMonitoring = obs_data_get_bool(data, "replay_monitoring");
 
 	OBSDataArrayAutoRelease sources = obs_data_get_array(data, "sources");
 	for (size_t i = 0; i < obs_data_array_count(sources); ++i) {

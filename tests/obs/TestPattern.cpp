@@ -361,6 +361,29 @@ void registerSilence()
 	info.create = createSilence;
 	info.destroy = destroySilence;
 	obs_register_source(&info);
+
+	obs_source_info capture = info;
+	capture.id = kOutputCaptureId;
+	capture.output_flags |= OBS_SOURCE_DO_NOT_SELF_MONITOR;
+	obs_register_source(&capture);
+}
+
+OBSSourceAutoRelease createOutputCapture(const char *name, const char *device)
+{
+	const OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_string(settings, "device_id", device);
+	return obs_source_create(kOutputCaptureId, name, settings, nullptr);
+}
+
+void signalMonitoredCapture(obs_source_t *capture)
+{
+	uint8_t stack[128];
+	calldata_t call = {};
+	calldata_init_fixed(&call, stack, sizeof(stack));
+	calldata_set_ptr(&call, "source", capture);
+	signal_handler_signal(obs_get_signal_handler(), "deduplication_changed", &call);
+	// libobs takes it on its audio thread, after this.
+	obs_queue_task(OBS_TASK_AUDIO, [](void *) {}, nullptr, true);
 }
 
 void registerTestPattern()

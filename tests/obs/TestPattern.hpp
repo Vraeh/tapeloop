@@ -46,8 +46,16 @@ void registerTestPattern();
 
 // An input with audio only and no samples, to show what video-only code leaves out.
 inline constexpr const char *kSilenceId = "tapeloop_test_silence";
+// The same as an audio output capture, as OBS's Desktop Audio is one, of the device in its
+// "device_id" setting.
+inline constexpr const char *kOutputCaptureId = "tapeloop_test_output_capture";
 
 void registerSilence();
+
+OBSSourceAutoRelease createOutputCapture(const char *name, const char *device);
+// Says as OBS does which capture is on the device it monitors on, or null for none. OBS mixes
+// with it until told otherwise, which has to be before the capture is gone.
+void signalMonitoredCapture(obs_source_t *capture);
 
 // A white frame and a steady tone, to tell whether a source reaches the program picture
 // or the program audio.

@@ -76,6 +76,13 @@ public:
 	// The tracks of OBS's audio that replays play on, as kAllReplayTracks has them. On air it
 	// counts from the next audio OBS mixes, what it already waits to mix included.
 	void setAudioTracks(uint32_t tracks) noexcept { obs_source_set_audio_mixers(source_, tracks); }
+	// Whether replays play in OBS's audio monitoring as well as on their tracks. UI thread,
+	// which a change can keep waiting for the monitoring device to open or close.
+	void setMonitoring(bool on) noexcept
+	{
+		obs_source_set_monitoring_type(source_,
+					       on ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT : OBS_MONITORING_TYPE_NONE);
+	}
 	// How the next replay goes on air and back, as AirComposition's setSettings() says.
 	void setAir(const AirSettings &settings) { air_.setSettings(settings); }
 	// The user's transitions; null, or one that outlives the sequence player.

@@ -3016,6 +3016,45 @@ TEST_CASE_METHOD(ObsFixture, "the tracks set for the replays reach the sequence'
 	CHECK(tracks() == 0b100010);
 }
 
+TEST_CASE_METHOD(ObsFixture, "replays play in OBS's monitoring only when set to", "[obs][sequence][audio]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	EventHost host;
+	CaptureManager manager(host);
+	ReplayLibrary library;
+	SequencePlayer sequence(library, manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const auto type = [&] {
+		return obs_source_get_monitoring_type(sequence.source());
+	};
+	CHECK(type() == OBS_MONITORING_TYPE_NONE);
+
+	tapeloop::BufferSettings settings = backend.settings();
+	settings.replayMonitoring = true;
+	backend.setSettings(settings);
+	// Monitored only, a replay would not be in the stream.
+	CHECK(type() == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+	const OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	settings.replayMonitoring = false;
+	backend.setSettings(settings);
+	CHECK(type() == OBS_MONITORING_TYPE_NONE);
+
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(type() == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+	// The next collection starts from the default until it loads its own.
+	handleAirEvent(AirEvent::CollectionChanging, sequence, manager);
+	handleAirEvent(AirEvent::CollectionCleanup, sequence, manager);
+	CHECK(type() == OBS_MONITORING_TYPE_NONE);
+	handleAirEvent(AirEvent::CollectionChanged, sequence, manager);
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(type() == OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+	const OBSDataAutoRelease other = obs_data_create();
+	tapeloop::obs::loadCollection(other, sequence, manager);
+	CHECK(type() == OBS_MONITORING_TYPE_NONE);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay put on air while written plays its next sources from its files",
 		 "[obs][sequence]")
 {

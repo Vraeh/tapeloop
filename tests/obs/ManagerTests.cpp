@@ -1669,6 +1669,7 @@ TEST_CASE_METHOD(ObsFixture, "changing how a replay sounds leaves running captur
 	settings.replayVolumeDb = -12.0;
 	settings.slowMotionAudio = true;
 	settings.replayTracks = 0b100010;
+	settings.replayMonitoring = true;
 	backend.setSettings(settings);
 	CHECK(manager.settings() == settings);
 	manager.poll();
@@ -3974,10 +3975,12 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
 	settings.replayTracks = 0b100010;
+	settings.replayMonitoring = true;
 	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
 	CHECK(obs_data_get_double(data, "replay_volume_db") == -4.5);
 	CHECK(obs_data_get_bool(data, "slow_motion_audio"));
 	CHECK(obs_data_get_int(data, "replay_tracks") == 0b100010);
+	CHECK(obs_data_get_bool(data, "replay_monitoring"));
 	CHECK(loaded(data) == settings);
 	obs_data_set_int(data, "replay_volume_db", 6);
 	CHECK(loaded(data).replayVolumeDb == 6.0);
@@ -3991,12 +3994,14 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	obs_data_set_string(data, "replay_volume_db", "loud");
 	obs_data_set_string(data, "slow_motion_audio", "yes");
 	obs_data_set_string(data, "replay_tracks", "none");
+	obs_data_set_string(data, "replay_monitoring", "yes");
 	CHECK(loaded(data) == defaults);
 	obs_data_set_double(data, "replay_tracks", 2.0);
 	CHECK(loaded(data) == defaults);
 	obs_data_erase(data, "replay_volume_db");
 	obs_data_erase(data, "slow_motion_audio");
 	obs_data_erase(data, "replay_tracks");
+	obs_data_erase(data, "replay_monitoring");
 	CHECK(loaded(data) == defaults);
 }
 

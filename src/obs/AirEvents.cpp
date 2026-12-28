@@ -49,6 +49,7 @@ void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &ma
 		// cleanup left.
 		sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 		sequence.setAudioTracks(manager.settings().replayTracks);
+		sequence.setMonitoring(manager.settings().replayMonitoring);
 		sequence.setAir(manager.settings().air);
 		break;
 	case AirEvent::CollectionChanged:
@@ -82,6 +83,7 @@ void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureMan
 	manager.load(collection);
 	sequence.setDecodedCache(manager.settings().decodedCacheMiB);
 	sequence.setAudioTracks(manager.settings().replayTracks);
+	sequence.setMonitoring(manager.settings().replayMonitoring);
 	sequence.setAir(manager.settings().air);
 	sequence.setEntries(manager.settings().sequence);
 }

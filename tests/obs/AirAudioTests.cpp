@@ -78,6 +78,7 @@ using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::replayPlayer;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::captureOf;
+using tapeloop::test::createOutputCapture;
 using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeClipAudio;
 using tapeloop::test::Gops;
@@ -86,6 +87,7 @@ using tapeloop::test::LogCounter;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::quadTime;
+using tapeloop::test::signalMonitoredCapture;
 using tapeloop::test::Sound;
 using tapeloop::test::sourceOf;
 using tapeloop::test::TempDirectory;
@@ -331,6 +333,34 @@ public:
 private:
 	std::array<Program, MAX_AUDIO_MIXES> tracks_{Program(0), Program(1), Program(2),
 						     Program(3), Program(4), Program(5)};
+};
+
+// Gets of a source what OBS's own monitoring would, which the harness's libobs does not have.
+class Monitor {
+public:
+	explicit Monitor(obs_source_t *source) : source_(source)
+	{
+		obs_source_add_audio_capture_callback(source_, onAudio, this);
+	}
+	~Monitor() { obs_source_remove_audio_capture_callback(source_, onAudio, this); }
+	Monitor(const Monitor &) = delete;
+	Monitor &operator=(const Monitor &) = delete;
+
+	int64_t frames() const noexcept { return frames_; }
+	int64_t loud() const noexcept { return loud_; }
+
+private:
+	static void onAudio(void *param, obs_source_t *, const audio_data *audio, bool)
+	{
+		auto *monitor = static_cast<Monitor *>(param);
+		const std::span gains(reinterpret_cast<const float *>(audio->data[0]), audio->frames);
+		monitor->frames_ += audio->frames;
+		monitor->loud_ += std::ranges::count_if(gains, [](float gain) { return gain > kLoud; });
+	}
+
+	obs_source_t *source_;
+	std::atomic<int64_t> frames_{0};
+	std::atomic<int64_t> loud_{0};
 };
 
 // What the program played against the playhead. OBS leaves out frames when the machine is
@@ -1268,4 +1298,88 @@ TEST_CASE_METHOD(AirSound, "a replay plays on the tracks chosen, also when they 
 		CAPTURE(track);
 		CHECK(tracks[track].waitForSound(none) - back <= block);
 	}
+}
+
+TEST_CASE_METHOD(AirSound, "a replay is heard in OBS's monitoring only while it is on air", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 4);
+	sequence->setMonitoring(true);
+	const Monitor monitor(sequence->source());
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+	sequence->cueCurrent();
+	REQUIRE(waitFor([&] { return player.state().loaded; }, 30s));
+
+	// Nothing of a cue that plays, nor silence.
+	sequence->startAudio(kGain);
+	player.play();
+	playhead.passTime(500ms);
+	CHECK(player.state().playing);
+	CHECK(monitor.frames() == 0);
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	REQUIRE(waitFor([&] { return monitor.loud() > 0; }, 30s));
+	sequence->takeOffAir();
+	REQUIRE(waitForShown(AirPhase::Live));
+	playhead.pass(2);
+	const int64_t frames = monitor.frames();
+	playhead.passTime(300ms);
+	CHECK(monitor.frames() == frames);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay plays on when its monitoring changes on air", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 10);
+	const Program program;
+	const Playhead playhead(*sequence->player());
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds first = program.waitForSound(0ns);
+	for (const bool on : {true, false, true}) {
+		playhead.passTime(300ms);
+		sequence->setMonitoring(on);
+	}
+	const Nanoseconds last = playhead.passTime(300ms);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.missing(first, last) == 0);
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay that OBS takes out of the program ends as any other", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 10);
+	const SoundReplay current(library, {"a"}, 1);
+	const OBSSourceAutoRelease capture = createOutputCapture("Desktop Audio", "default");
+	obs_source_set_audio_mixers(capture, 0b10);
+	obs_set_output_source(1, capture);
+	signalMonitoredCapture(capture);
+	const Program apart;
+	const Program shared(1);
+	const Playhead playhead(*sequence->player());
+
+	sequence->setMonitoring(true);
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds first = apart.waitForSound(0ns);
+	sequence->takeOffAir();
+	REQUIRE(waitForPhase(AirPhase::Live));
+	CHECK(sequence->air().shown() == AirPhase::Source);
+	const Nanoseconds ended = playhead.pass(1);
+	REQUIRE(waitForShown(AirPhase::Live));
+	const Nanoseconds left = playhead.pass(1);
+	CHECK(left - ended < std::chrono::milliseconds(kBufferingMs) + 1500ms);
+
+	// Only from the tracks of the capture of the device it is monitored on.
+	const Judged played(apart.until(left), playhead.ticks());
+	CHECK(played.heard(first, left) > 0);
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(Judged(shared.until(left), playhead.ticks()).heard(0ns, left) == 0);
+
+	signalMonitoredCapture(nullptr);
+	obs_set_output_source(1, nullptr);
 }

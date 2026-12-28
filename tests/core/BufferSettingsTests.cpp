@@ -37,6 +37,7 @@ TEST_CASE("buffer settings start from the defaults")
 	CHECK(settings.replayVolumeDb == 0.0);
 	CHECK_FALSE(settings.slowMotionAudio);
 	CHECK(settings.replayTracks == 0b111111);
+	CHECK_FALSE(settings.replayMonitoring);
 	CHECK(settings.selectedSources().empty());
 }
 
@@ -94,6 +95,7 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
 	settings.replayTracks = 0b100010;
+	settings.replayMonitoring = true;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
 	settings.sources["c"] = {true, std::nullopt, std::nullopt, std::nullopt};
