@@ -80,6 +80,7 @@ target_sources(
     core/Crc32cTests.cpp
     core/DecodePlannerTests.cpp
     core/EncoderPolicyTests.cpp
+    core/ExportAudioTests.cpp
     core/FailurePacerTests.cpp
     core/FakeAudioEncoder.hpp
     core/FakeDecoder.hpp

@@ -53,6 +53,8 @@ target_sources(
     DecodePlanner.hpp
     EncoderPolicy.cpp
     EncoderPolicy.hpp
+    ExportAudio.cpp
+    ExportAudio.hpp
     FailurePacer.cpp
     FailurePacer.hpp
     FileIo.cpp
