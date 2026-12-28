@@ -79,6 +79,15 @@ struct SourceSettings {
 	bool operator==(const SourceSettings &) const = default;
 };
 
+struct ReplayAudioSource {
+	std::string uuid;
+	// The last one OBS had for it, to find it again when its UUID is gone.
+	std::string name;
+
+	bool chosen() const noexcept { return !uuid.empty(); }
+	bool operator==(const ReplayAudioSource &) const = default;
+};
+
 // Where the dock's player stands, and what of it shows.
 enum class PlayerPlace { Dock, Window };
 enum class PlayerShows { Both, Controls, Picture };
@@ -104,6 +113,7 @@ struct BufferSettings {
 	// Where the player's own window was last, as Qt saves a window's geometry, in
 	// Base64; empty before it was first shown.
 	std::string playerGeometry;
+	ReplayAudioSource replayAudio;
 	// The memory every buffer may hold together, in MiB; zero for the automatic budget.
 	int64_t bufferMemoryMiB = 0;
 	// The memory the replay player may keep decoded frames in, in MiB. It may be more than
@@ -178,6 +188,8 @@ struct SavedSettings {
 	std::string playerPlace = "dock";
 	std::string playerShows = "both";
 	std::string playerGeometry;
+	std::string replayAudioSource;
+	std::string replayAudioSourceName;
 	int64_t bufferMemoryMiB = 0;
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	std::vector<SavedSource> sources;
@@ -202,7 +214,14 @@ struct SourceIdentity {
 	std::string name;
 	// Whether it can be captured, as the dock lists it: an input with video.
 	bool capturable = true;
+	// An input with audio.
+	bool audio = false;
 };
+
+// When `sources` does not have the UUID chosen, takes the one input with audio that has its
+// name. With none or several the choice stays, to be shown as missing and looked for again.
+// Returns whether it changed.
+bool matchReplayAudioByName(ReplayAudioSource &chosen, const std::vector<SourceIdentity> &sources);
 
 // A duplicated scene collection gives every source a new UUID. The settings saved for a
 // UUID that `sources` does not have move to the capturable source with the name saved

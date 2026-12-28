@@ -88,6 +88,7 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
+	void updateReplayAudio(const ReplayAudioSource &chosen);
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
 	void updateDecodedCache(int64_t settingMiB);
@@ -100,6 +101,7 @@ private:
 	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
+	void applyReplayAudio(const ReplayAudioSource &opened, const ReplayAudioSource &chosen);
 	void openAirSettings();
 	void applyAirSettings(const AirSettings &opened, const AirSettings &chosen);
 	// Builds the player again where the settings put it and with what they show, when
@@ -121,6 +123,7 @@ private:
 	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
+	QLabel *replayAudio_;
 	QPushButton *sourceSettings_;
 	QSpinBox *length_;
 	QComboBox *resolution_;
@@ -157,6 +160,9 @@ private:
 	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
 	QLabel *airStatus_;
+	QLabel *noAudioSource_;
+	QWidget *noReplayAudio_;
+	QLabel *noReplayAudioText_;
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;

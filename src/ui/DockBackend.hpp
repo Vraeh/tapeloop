@@ -99,6 +99,22 @@ struct EncoderChoice {
 	std::string name;
 };
 
+struct AudioSourceChoice {
+	std::string uuid;
+	std::string name;
+	// Only the one chosen can be; its name is the one it had last.
+	bool missing = false;
+};
+
+struct DockReplayAudio {
+	Nanoseconds buffered{0};
+	uint64_t bytes = 0;
+	// Some of the buffered time was lost, so replays are silent there.
+	bool gaps = false;
+	// None of what comes is kept.
+	bool notKept = false;
+};
+
 // The controls of the replay player, as its hotkeys have them.
 enum class PlayerControl {
 	PlayPause,
@@ -157,6 +173,13 @@ public:
 	virtual std::vector<EncoderChoice> encoderChoices() const = 0;
 	// The names of the transitions the user has in OBS, in no particular order.
 	virtual std::vector<std::string> transitions() const = 0;
+	// OBS's global audio devices in OBS's order, then every other input with audio, by name
+	// regardless of case, then the one chosen if it is missing.
+	virtual std::vector<AudioSourceChoice> audioSources() const = 0;
+	virtual bool replayAudioSupported() const = 0;
+	// Only while the buffers run, and also when OBS does not have the source chosen.
+	virtual bool noReplayAudioReceived() const = 0;
+	virtual DockReplayAudio replayAudio() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

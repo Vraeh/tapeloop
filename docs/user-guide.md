@@ -297,9 +297,9 @@ The replay is taken off air at once, without an outro or a way back, in these ca
 
 ## Intro and outro
 
-"On-air settings..." sets how a replay goes on air and back. It has two parts, each
-with a kind ("None", "Video" or "Image"), a file ("Browse..." opens the file
-dialog), and a transition.
+"On-air settings..." sets how a replay goes on air and back. Two of its three parts are
+for that, each with a kind ("None", "Video" or "Image"), a file ("Browse..." opens the
+file dialog), and a transition. The third is "Replay audio", described below.
 
 - "Going on air" has an "Intro" and a transition from live into the intro, or into
   the replay when there is no intro.
@@ -328,6 +328,37 @@ needs nothing else. A replay put on air while the last one is still going back t
 does not open it again; the one after does. A file that was only slow to open is kept,
 and plays once it is ready. The dock stops naming a video once it plays, or when you pick
 another.
+
+## Replay audio
+
+Replays have no sound yet. You can already choose the source it will come from. This
+version listens to it from then on, to know when its audio plays in the program. While the
+buffers run, it keeps that audio compressed in memory, beside the video of the same time,
+and checks that some comes. It saves none of it, and nothing you hear changes.
+
+The setting is "Replay audio from", in "On-air settings...". The list has "None", then
+the global audio devices set in OBS's audio settings, then the other sources that can
+have audio, by name. It starts at "None", and until you pick a source the dock says "No
+replay audio source is chosen in the on-air settings." You can change it at any time:
+the buffers keep running and keep what they hold.
+
+While the buffers run, a line below the list of sources says how much of that audio they
+hold, as "Replay audio: %1 s, %2 MB". The seconds go from the oldest audio to the newest,
+so a pause of the source in between counts too. The line ends in "with gaps" while some of
+the audio of that time was lost. If audio comes but none can be kept for 5 seconds, the dock
+says so too. The video is not affected, and the log says what happened once the buffers
+stop.
+
+If nothing comes from the source for 5 seconds while the buffers run, the dock says "No
+audio received from" and its name, until audio comes. That can be normal: a media source
+sends nothing while it is stopped or paused, for instance. A muted source does not cause
+it. See "On air" in [troubleshooting](troubleshooting.md#on-air).
+
+If the source you chose is no longer in OBS, Tapeloop takes the one with audio that has
+the same name, as when you disable an audio device and enable it again. If there is none,
+it keeps the choice, the list shows it as "(not found)" and the dock says that no audio is
+received from it while the buffers run. On macOS the list is disabled and the dock shows
+none of this.
 
 ## Export
 
@@ -371,8 +402,12 @@ moment of its video at first and, as the video leaves the buffers and has to be 
 from disk, up to about 64 MiB. The memory for smooth reverse is counted apart. The
 buffers share the rest, so the dock can show less than you set, and says that the
 current replay takes part of it. The buffers always keep at least half of the memory you
-set. A replay that needs more than the other half still plays, and then the total goes
-over it.
+set, together with the replay audio. A replay that needs more than the other half still
+plays, and then the total goes over it.
+
+Once you choose a source in "Replay audio from", its audio takes part of that memory too:
+about 2 MB for each minute of the longest buffer length in stereo, and up to 6 MB in 7.1.
+The memory the dock says the sources need includes it.
 
 The total can also go over the memory you set while replays wait for a slow disk. The
 older ones take at most a quarter of that memory on top. The one being written, the

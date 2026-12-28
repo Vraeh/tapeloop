@@ -92,6 +92,15 @@ QString shownSourceName(const std::string &name, const TextLookup &text)
 	return std::any_of(codes.begin(), codes.end(), isSeen) ? shown : text("Dock.Source.Unnamed");
 }
 
+QString cutName(const QString &name)
+{
+	if (name.size() <= kLongestName) {
+		return name;
+	}
+	const bool splits = name[kLongestName - 1].isHighSurrogate();
+	return name.left(splits ? kLongestName - 1 : kLongestName) + QChar(0x2026);
+}
+
 QString breakLongWords(const QString &text)
 {
 	QString broken;

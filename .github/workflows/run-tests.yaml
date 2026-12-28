@@ -97,6 +97,12 @@ jobs:
           ../build_tests/linux-clang-fuzz/fuzz/replay-player-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-player" fuzz/corpus/replay-player
 
+      - name: Fuzz the audio timeline
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-timeline" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-timeline-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-timeline" fuzz/corpus/audio-timeline
+
       - name: Fuzz the replay format
         run: |
           mkdir -p "$RUNNER_TEMP/corpus/replay-format" "$RUNNER_TEMP/crashes"
@@ -132,6 +138,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/corpus/replay-export" "$RUNNER_TEMP/crashes"
           ../build_tests/linux-clang-fuzz/fuzz/replay-export-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-export" fuzz/corpus/replay-export
+
+      - name: Fuzz decoding stored audio
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-decode" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-decode-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-decode" fuzz/corpus/audio-decode
 
       - name: Keep the crashing inputs
         if: failure()

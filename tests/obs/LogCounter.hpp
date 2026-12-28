@@ -9,8 +9,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 
 namespace tapeloop::test {
 
@@ -18,6 +20,8 @@ namespace tapeloop::test {
 // every line on.
 struct LogCounter {
 	const char *text;
+	// Run for each of them before the code that logs it goes on. libobs is C: it must not throw.
+	std::function<void()> then;
 	int lines = 0;
 	mutable std::mutex lastMutex;
 	// Not a string: a line may be logged where a test allows no allocation.
@@ -25,7 +29,9 @@ struct LogCounter {
 	log_handler_t previous = nullptr;
 	void *previousParam = nullptr;
 
-	explicit LogCounter(const char *counted) : text(counted)
+	explicit LogCounter(const char *counted, std::function<void()> action = {})
+		: text(counted),
+		  then(std::move(action))
 	{
 		base_get_log_handler(&previous, &previousParam);
 		base_set_log_handler(count, this);
@@ -48,7 +54,8 @@ struct LogCounter {
 	static void count(int level, const char *format, va_list args, void *param)
 	{
 		auto *counter = static_cast<LogCounter *>(param);
-		if (std::strstr(format, counter->text)) {
+		const bool counted = std::strstr(format, counter->text) != nullptr;
+		if (counted) {
 			++counter->lines;
 			const std::lock_guard lock(counter->lastMutex);
 			va_list copy;
@@ -57,6 +64,9 @@ struct LogCounter {
 			va_end(copy);
 		}
 		counter->previous(level, format, args, counter->previousParam);
+		if (counted && counter->then) {
+			counter->then();
+		}
 	}
 };
 

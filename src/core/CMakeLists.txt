@@ -14,17 +14,26 @@ add_library(tapeloop-core STATIC)
 target_sources(
   tapeloop-core
   PRIVATE
+    AacConfig.cpp
+    AacConfig.hpp
     AudioBlock.cpp
     AudioBlock.hpp
     AudioClock.cpp
     AudioClock.hpp
+    AudioDecoder.hpp
     AudioEncoder.hpp
+    AudioFeed.cpp
+    AudioFeed.hpp
+    AudioIntake.cpp
+    AudioIntake.hpp
     AudioRing.cpp
     AudioRing.hpp
     AudioRun.cpp
     AudioRun.hpp
     AudioSlice.cpp
     AudioSlice.hpp
+    AudioTimeline.cpp
+    AudioTimeline.hpp
     BroadcastGroups.cpp
     BroadcastGroups.hpp
     BufferBudget.cpp
@@ -62,6 +71,8 @@ target_sources(
     ParameterSets.hpp
     Playhead.cpp
     Playhead.hpp
+    RawAudioRing.cpp
+    RawAudioRing.hpp
     ReplayExport.cpp
     ReplayExport.hpp
     ReplayFormat.cpp

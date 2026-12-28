@@ -32,6 +32,10 @@ public:
 	uint64_t collectionsOpened() const override { return manager_.collectionsOpened(); }
 	std::vector<ui::EncoderChoice> encoderChoices() const override;
 	std::vector<std::string> transitions() const override;
+	std::vector<ui::AudioSourceChoice> audioSources() const override;
+	bool replayAudioSupported() const override { return kReplayAudioSupported; }
+	bool noReplayAudioReceived() const override { return manager_.noReplayAudioReceived(); }
+	ui::DockReplayAudio replayAudio() const override;
 
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }

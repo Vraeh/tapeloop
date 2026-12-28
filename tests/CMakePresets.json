@@ -140,6 +140,7 @@
       "targets": [
         "source-buffer-fuzz",
         "playhead-fuzz",
+        "audio-timeline-fuzz",
         "decode-planner-fuzz",
         "replay-player-fuzz",
         "replay-format-fuzz",
@@ -147,7 +148,8 @@
         "parameter-sets-fuzz",
         "audio-clock-fuzz",
         "replay-decode-fuzz",
-        "replay-export-fuzz"
+        "replay-export-fuzz",
+        "audio-decode-fuzz"
       ]
     },
     {

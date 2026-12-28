@@ -53,6 +53,7 @@ add_executable(tapeloop-core-tests)
 target_sources(
   tapeloop-core-tests
   PRIVATE
+    core/AacConfigTests.cpp
     core/AllocationCounter.cpp
     core/AllocationCounter.hpp
     core/AllocationCounterTests.cpp
@@ -60,10 +61,13 @@ target_sources(
     core/AudioChunkTests.cpp
     core/AudioClockTests.cpp
     core/AudioEncoderTests.cpp
+    core/AudioFeedTests.cpp
+    core/AudioIntakeTests.cpp
     core/AudioRecording.hpp
     core/AudioRingTests.cpp
     core/AudioRunTests.cpp
     core/AudioSliceTests.cpp
+    core/AudioTimelineTests.cpp
     core/BroadcastGroupsTests.cpp
     core/BufferBudgetTests.cpp
     core/BufferLifecycleTests.cpp
@@ -91,6 +95,7 @@ target_sources(
     core/NalUnitWriter.hpp
     core/ParameterSetsTests.cpp
     core/PlayheadTests.cpp
+    core/RawAudioRingTests.cpp
     core/ReplayExportTests.cpp
     core/ReplayFormatTests.cpp
     core/ReplayLibraryTests.cpp

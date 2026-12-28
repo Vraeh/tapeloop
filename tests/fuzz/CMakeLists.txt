@@ -6,9 +6,9 @@ function(tapeloop_add_fuzzer name)
   tapeloop_core_warnings(${name})
 endfunction()
 
-# The readers of replay files, through to the FFmpeg the plugin decodes with.
+# What replay files hold, through to the FFmpeg the plugin decodes with.
 function(tapeloop_add_ffmpeg_fuzzer name)
-  tapeloop_add_fuzzer(${name} ${ARGN} AudioRingModel.hpp ReplayDamage.hpp StoredAudio.hpp StoredReplay.hpp)
+  tapeloop_add_fuzzer(${name} ${ARGN} ReplayDamage.hpp)
   target_link_libraries(${name} PRIVATE tapeloop-decode)
 endfunction()
 
@@ -16,6 +16,7 @@ tapeloop_add_fuzzer(source-buffer-fuzz SourceBufferFuzz.cpp AudioRingModel.hpp)
 tapeloop_add_fuzzer(playhead-fuzz PlayheadFuzz.cpp)
 tapeloop_add_fuzzer(decode-planner-fuzz DecodePlannerFuzz.cpp)
 tapeloop_add_fuzzer(replay-player-fuzz ReplayPlayerFuzz.cpp)
+tapeloop_add_fuzzer(audio-timeline-fuzz AudioTimelineFuzz.cpp)
 tapeloop_add_fuzzer(
   replay-format-fuzz
   ReplayFormatFuzz.cpp
@@ -26,5 +27,18 @@ tapeloop_add_fuzzer(
 tapeloop_add_fuzzer(audio-chunk-fuzz AudioChunkFuzz.cpp AudioRingModel.hpp ReplayDamage.hpp StoredAudio.hpp)
 tapeloop_add_fuzzer(parameter-sets-fuzz ParameterSetsFuzz.cpp)
 tapeloop_add_fuzzer(audio-clock-fuzz AudioClockFuzz.cpp)
-tapeloop_add_ffmpeg_fuzzer(replay-decode-fuzz ReplayDecodeFuzz.cpp)
-tapeloop_add_ffmpeg_fuzzer(replay-export-fuzz ReplayExportFuzz.cpp)
+tapeloop_add_ffmpeg_fuzzer(
+  replay-decode-fuzz
+  ReplayDecodeFuzz.cpp
+  AudioRingModel.hpp
+  StoredAudio.hpp
+  StoredReplay.hpp
+)
+tapeloop_add_ffmpeg_fuzzer(
+  replay-export-fuzz
+  ReplayExportFuzz.cpp
+  AudioRingModel.hpp
+  StoredAudio.hpp
+  StoredReplay.hpp
+)
+tapeloop_add_ffmpeg_fuzzer(audio-decode-fuzz AudioDecodeFuzz.cpp)
