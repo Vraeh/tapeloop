@@ -296,6 +296,26 @@ through GpuPictures.
 ReplayExporter runs exports on a thread of its own at low I/O priority, one at a time.
 Requests and progress cross under a mutex, so it is safe to call from any thread.
 
+An MP4 export holds one GOP and its audio at a time. The audio stored with a GOP goes on
+until the first frame of the next, so each GOP brings the sound of the video gap after it
+too. ExportAudio in core turns it into the packets of a track, which the exporter writes
+between the frames they play with.
+
+- The packets are copied as they were stored. The track starts where the pictures of the
+  file do, at the keyframe before the in point, and one or two packets earlier, since a
+  packet decodes right only after the one before it. The edit list of the file starts the
+  playback at the in point. A program that ignores edit lists plays both tracks from their
+  first packet, and hears the sound late by no more than those two.
+- A player places the packets of a track by their durations alone. So the holes are filled
+  with silent packets, at most ten minutes of them in a file, and what comes after a hole
+  goes to the nearest whole packet, which puts it up to half a packet off: 11 ms at 48 kHz.
+  Sound with no silence put before it is exact. Where two runs touch, or the second goes
+  back over the first, the first packet of the second can be left out: up to 21 ms.
+- A track has one format, that of the first sound heard after the in point. Only the
+  configuration that our own encoder gives for the format is taken, because the file can
+  come from anywhere: what has another, like audio that is damaged, is silent.
+- Every file of a source has a track if anything is heard in one of them.
+
 ### libobs hotkey and signal threads
 
 libobs calls a hotkey with its hotkey lock held. Its own hotkey thread polls the

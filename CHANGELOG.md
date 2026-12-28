@@ -68,17 +68,16 @@ can still change from one version to the next.
 - An optional intro and outro, each a video or an image, and a transition of your choice
   for going on air and for going back to live. The dock says when the file of one is
   missing, or when a video could not be played.
-- A setting for the source the sound of replays will come from. While the buffers run, the
-  dock says how much of its audio they hold, and when none comes or some is lost. Replays
-  have no sound yet: that audio is kept in memory with the video, but neither played nor
-  saved.
+- A setting for the source the sound of replays comes from. While the buffers run, the
+  dock says how much of its audio they hold, and when none comes or some is lost. It is
+  saved with the replay and goes to its MP4 files, but replays play without it for now.
 - An advanced setting for the memory a replay may use to keep playing in reverse and
   stepping back smooth, 512 MiB by default.
 - Hotkeys for the buffers, capturing, going on and off air, play and pause, reverse,
   speed, frames, scrubbing, skipping to the next source and moving between replays. None
   has a key until you set one in the OBS hotkey settings.
-- Export of a replay to MP4 without encoding it again, one file per source, or more when
-  its codec or picture size changed during the replay.
+- Export of a replay to MP4 with its sound, without encoding it again, one file per
+  source, or more when its codec or picture size changed during the replay.
 - Export of a whole replay with its tags to a single `.tplp` file. Another computer
   lists it when the file is in a folder inside its `Tapeloop` folder and OBS starts.
 - Settings saved with the scene collection, and hotkeys with the OBS profile.
@@ -89,7 +88,7 @@ can still change from one version to the next.
 
 ### Known limitations
 
-- Replays have no audio: not in the player, on air or in the exported MP4 files. The
+- Replays play without audio, in the player and on air, though their MP4 files have it. The
   program audio goes on as it was. The sound of an intro or outro video, or of a
   stinger not set to "Monitor Only (mute output)", is added to it, but this has not been
   tried yet.

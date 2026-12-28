@@ -40,18 +40,18 @@ one version to the next.
   you set.
 - On air: a replay goes on air over the program and back to live, with a transition,
   and an optional intro and outro (video or image) set in the on-air settings.
-- Export: each source of a replay to MP4 without encoding it again, in one file, or
-  in several where its codec or picture size changed during the replay, or the whole
-  replay to a single `.tplp` file. Placed in a folder inside another computer's
-  Tapeloop folder, it is listed the next time OBS starts, without the rest of its
-  broadcast folder. There is no import control.
+- Export: each source of a replay to MP4 with its sound, without encoding it again, in
+  one file, or in several where its codec or picture size changed during the replay,
+  or the whole replay to a single `.tplp` file. Placed in a folder inside another
+  computer's Tapeloop folder, it is listed the next time OBS starts, without the rest
+  of its broadcast folder. There is no import control.
 - Hotkeys, set in the OBS hotkey settings, for starting and stopping the buffers,
   capturing, going on and off air, play and pause, reverse, frames, speed, scrubbing,
   skipping to the next source and moving between replays.
 
 ## Not there yet
 
-- Replay audio. Replays play without sound for now.
+- Replay audio in the player and on air. For now only the MP4 files have it.
 - Overlays on replays.
 - Stream Deck and MIDI controls.
 

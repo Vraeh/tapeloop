@@ -84,9 +84,9 @@ Dock texts:
   source with the same name, and the list has it the next time you open the settings.
   Tapeloop does not find the new source if you had renamed the device, because OBS gives
   it the usual name, or if another source or a scene has that name by then, because OBS
-  adds a number to it, as in "Mic/Aux (2)". Then pick it yourself, or "None". Replays have
-  no sound yet, so nothing else is affected. While the buffers run, the dock also says
-  that no audio is received from the source; see "On air".
+  adds a number to it, as in "Mic/Aux (2)". Then pick it yourself, or "None". Until then
+  the MP4 files of new replays have no sound; nothing else is affected. While the buffers
+  run, the dock also says that no audio is received from the source; see "On air".
 - "This is more than half of this computer's memory: OBS and the other programs may
   run short of it." appears under "Memory for buffers" when the value is too high.
   Lower it. See "Settings and the RAM budget" in the
@@ -421,9 +421,9 @@ In the log:
 
 Dock messages:
 
-- "No replay audio source is chosen in the on-air settings." Nothing is wrong. Replays
-  have no sound yet, whether you choose a source or not. The message goes away when you
-  pick one in "Replay audio from". See "Replay audio" in the
+- "No replay audio source is chosen in the on-air settings." Nothing is wrong, but the
+  MP4 files of the replays have no sound. The message goes away when you pick a source in
+  "Replay audio from". See "Replay audio" in the
   [user guide](user-guide.md#replay-audio).
 - "No audio received from %1, the replay audio source. This is normal while it is
   stopped, paused or has nothing to play. It may also have no audio, or no longer be in
@@ -433,7 +433,8 @@ Dock messages:
   it. If you expect audio, check that the source is still in OBS and that its level moves
   in the audio mixer. If it does and the message stays, look in the log for the `Could not
   start capturing the audio` line below. The message goes when audio comes, and when the
-  buffers stop. Replays have no sound yet, so nothing else is affected.
+  buffers stop. What is missing is silent in the MP4 files of the replays; nothing else is
+  affected.
 - "The audio from %1, the replay audio source, cannot be kept, so replays are left without
   it. Their video is not affected." Audio comes, but for 5 seconds none of it could be
   compressed or stored. A pause of the source between two losses counts in the 5 seconds,
@@ -499,8 +500,8 @@ Log lines:
   stop. If the message about no audio stays in the dock, send the log.
 - `[tapeloop] The replay audio has gaps: %llu packets of it were dropped`: the computer
   was too busy to take all the audio in time. The line comes just after the buffers stop,
-  or when the capture ends. Replays have no sound yet, so you hear nothing missing from
-  them. If it comes back, send the log.
+  or when the capture ends. The MP4 files of the replays are silent for that moment. If it
+  comes back, send the log.
 - `[tapeloop] %.1f s of the replay audio could not be kept: the encoder failed %llu times
   (%s), and %llu parts could not be stored`: the audio came, but some of it could not be
   compressed or stored, and is left out. The video of the replays is not affected. If parts

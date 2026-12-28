@@ -331,10 +331,11 @@ another.
 
 ## Replay audio
 
-Replays have no sound yet. You can already choose the source it will come from. This
-version listens to it from then on, to know when its audio plays in the program. While the
-buffers run, it keeps that audio compressed in memory, beside the video of the same time,
-and checks that some comes. It saves none of it, and nothing you hear changes.
+Replays play without sound for now, but it is saved with them, and the MP4 files you export
+have it. For that, choose the source it comes from. Tapeloop listens to it from then on, to
+know when its audio plays in the program. While the buffers run, it keeps that audio
+compressed in memory, beside the video of the same time, and checks that some comes.
+Nothing you hear in OBS changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
@@ -368,8 +369,13 @@ Both buttons work on the selected replay, once it is saved on disk, and write to
 
 - "Export to MP4" writes each source to an MP4 file without encoding it again. It
   makes one file per source, and more for a source whose codec or picture size
-  changed during the replay. The MP4 files have no audio. The button is not shown
-  where the build has no FFmpeg.
+  changed during the replay. The button is not shown where the build has no FFmpeg.
+
+  Each file has the sound that was saved with the replay (see "Replay audio"), as AAC,
+  and is silent where there is none. A replay without any gives files without a sound
+  track. AAC has no 2.1 or 4.1, so if OBS is set to one of them, other players take the
+  file for 3.0 or 5.0. With 2.1 they play the LFE as the center; with 4.1, the LFE and
+  the rear center as the two back channels.
 - "Export replay file" writes the whole replay with its tags to one `.tplp` file,
   which plays without its broadcast folder.
 
@@ -419,8 +425,7 @@ with the scene collection. Replays are saved in the recording folder.
 
 ## Limits of this alpha
 
-- Replays play without audio. This applies to the player, to going on air and to
-  the MP4 files.
+- Replays play without audio, in the player and on air. The MP4 files you export have it.
 - No overlays on replays yet.
 - No Stream Deck or MIDI controls. Use the OBS hotkeys.
 - Putting on air and taking off air have no dock button.
