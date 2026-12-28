@@ -1787,6 +1787,103 @@ TEST_CASE("a source the user opens is theirs whatever its mark")
 	CHECK_FALSE(program.sources.isMuted("copy"));
 }
 
+TEST_CASE("a source the user opens takes its mark from its copies")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+
+	SECTION("with both on the program")
+	{
+		program.mute.start(program.sources.walk({"a", "copy", "b"}));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", false);
+	}
+	SECTION("with only the copy on it")
+	{
+		program.mute.start(program.sources.walk({"copy", "b"}));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		REQUIRE(program.mute.holds("a"));
+		program.changeOutside("a", false);
+	}
+	SECTION("when a walk finds it first")
+	{
+		program.mute.start(program.sources.walk({"a", "copy", "b"}));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.sources.set("a", false);
+		program.mute.walkAgain(program.sources.walk({"a", "copy", "b"}));
+		program.mute.changedOutside("a", false);
+	}
+	CHECK(program.mute.holds("copy"));
+	CHECK_FALSE(program.mute.leavesMuted("copy"));
+	CHECK(program.mute.journal() == Journal{entryOf("b")});
+
+	// One made before they opened it, and one after.
+	program.sources.add(mutedCopy("old copy", "name of a"));
+	program.sources.add(privateInput("new copy", "name of a"));
+	program.mute.walkAgain(program.sources.walk({"old copy", "new copy"}));
+	CHECK(program.mute.holds("old copy"));
+	CHECK(program.mute.holds("new copy"));
+	program.mute.restore(program.sources.walk({"a", "copy", "old copy", "new copy"}));
+	for (const char *uuid : {"a", "copy", "old copy", "new copy"}) {
+		CAPTURE(uuid);
+		CHECK_FALSE(program.sources.isMuted(uuid));
+	}
+}
+
+TEST_CASE("a source the user had muted takes the mark from its copies when opened")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	program.sources.set("a", true);
+	program.mute.start(program.sources.walk({"copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	REQUIRE_FALSE(program.mute.holds("a"));
+	program.changeOutside("a", false);
+	CHECK_FALSE(program.mute.leavesMuted("copy"));
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a source the user opens and mutes again is the only one left muted")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy"}));
+	program.mute.leaveMuted("a", true);
+	program.changeOutside("a", false);
+	program.changeOutside("a", true);
+	CHECK_FALSE(program.mute.leavesMuted("copy"));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a source the user opened can be marked again for its copies")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy"}));
+	program.mute.leaveMuted("a", true);
+	program.changeOutside("a", false);
+	CHECK(program.mute.leaveMuted("a", true));
+	CHECK(program.mute.leavesMuted("copy"));
+	bool left = true;
+	SECTION("which are left muted") {}
+	SECTION("until they open it again")
+	{
+		program.changeOutside("a", false);
+		left = false;
+	}
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK(program.sources.isMuted("copy") == left);
+}
+
 TEST_CASE("a marked source the user mutes stays muted")
 {
 	Program program;
@@ -1834,6 +1931,33 @@ TEST_CASE("a mark stays while a copy that the user did not open is held")
 	program.mute.restore({});
 	CHECK(program.sources.isMuted("a"));
 	CHECK(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a mark stays when the user opens the copy that the others go by")
+{
+	Program program;
+	program.sources.add(privateInput("copy 1", "gone"));
+	program.sources.add(privateInput("copy 2", "gone"));
+	program.mute.start(program.sources.walk({"copy 1", "copy 2"}));
+	REQUIRE(program.mute.originalOf("copy 2") == "copy 1");
+	program.mute.leaveMuted("copy 1", true);
+	program.changeOutside("copy 1", false);
+	CHECK(program.mute.leavesMuted("copy 2"));
+	SECTION("while another is held")
+	{
+		program.mute.restore({});
+		CHECK_FALSE(program.sources.isMuted("copy 1"));
+		CHECK(program.sources.isMuted("copy 2"));
+	}
+	SECTION("until they open the last one")
+	{
+		program.changeOutside("copy 2", false);
+		program.sources.add(privateInput("copy 3", "gone"));
+		program.mute.walkAgain(program.sources.walk({"copy 1", "copy 2", "copy 3"}));
+		CHECK(program.mute.holds("copy 3"));
+		program.mute.restore({});
+		CHECK_FALSE(program.sources.isMuted("copy 3"));
+	}
 }
 
 TEST_CASE("a marked source that is gone comes back as it was left")

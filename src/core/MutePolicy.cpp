@@ -236,12 +236,15 @@ void ProgramMute::handToUser(const std::string &uuid, bool muted)
 	} else {
 		users_.insert(uuid);
 	}
-	// With another copy still held the mark stays: someone who opens one and mutes it again
-	// would otherwise find the rest open after the airing.
+	const auto known = muted_.find(uuid);
+	const bool isCopy = known != muted_.end() && known->second.isPrivate;
 	const std::string &original = originalOf(uuid);
+	// Opening the source takes the mark away from its copies too. Opening one of them does
+	// not while another is held: someone who opens one and mutes it again would otherwise
+	// find the rest open after the airing.
 	if (!muted && marked_.contains(original) &&
-	    std::none_of(held_.begin(), held_.end(),
-			 [&](const std::string &other) { return originalOf(other) == original; })) {
+	    (!isCopy || std::none_of(held_.begin(), held_.end(),
+				     [&](const std::string &other) { return originalOf(other) == original; }))) {
 		marked_.erase(original);
 	}
 }

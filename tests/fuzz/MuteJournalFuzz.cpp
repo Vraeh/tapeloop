@@ -484,14 +484,16 @@ private:
 			if (source) {
 				hear(*source, notice.muted);
 			}
-			const bool lastOpened = !notice.muted && !anyHeld(original, notice.uuid);
+			// The source itself, or the last of its copies.
+			const bool opensAll = !notice.muted &&
+					      ((source && !source->facts.isPrivate) || !anyHeld(original, notice.uuid));
 			const int eventsBefore = events_;
 			const Notice *before = std::exchange(telling_, &notice);
 			const size_t callsBefore = std::exchange(callsBeforeTelling_, calls_.size());
 			mute_->changedOutside(notice.uuid, notice.muted);
 			telling_ = before;
 			callsBeforeTelling_ = callsBefore;
-			if (!lastOpened) {
+			if (!opensAll) {
 				continue;
 			}
 			if (mute_->holds(notice.uuid)) {

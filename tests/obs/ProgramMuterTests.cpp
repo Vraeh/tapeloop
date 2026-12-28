@@ -1466,12 +1466,26 @@ TEST_CASE_METHOD(ObsFixture, "a source with only a copy on the program can be le
 		CHECK_FALSE(obs_source_muted(later));
 		CHECK(muted() == Names{});
 	}
-	SECTION("but for what the user opens")
+	SECTION("until the user opens the source, in the mixer or with a key")
 	{
-		obs_source_set_muted(microphone, false);
+		const bool withKey = GENERATE(false, true);
+		CAPTURE(withKey);
+		if (withKey) {
+			// Bound to both, one press is one change.
+			pressKey(microphone, {"libobs.mute", "libobs.unmute"});
+		} else {
+			obs_source_set_muted(microphone, false);
+		}
 		muter.poll();
+		CHECK(leftMuted(muter) == NameSet{});
+		const OBSSourceAutoRelease last = obs_source_duplicate(microphone, "Microphone", true);
+		match.scene.add(last);
+		muter.poll();
+		CHECK(obs_source_muted(last));
 		muter.restore();
-		CHECK(obs_source_muted(copy));
+		CHECK_FALSE(obs_source_muted(copy));
+		CHECK_FALSE(obs_source_muted(later));
+		CHECK_FALSE(obs_source_muted(last));
 		CHECK(muted() == Names{});
 	}
 	SECTION("and what the user mutes stays so though that is taken back")
@@ -1645,9 +1659,10 @@ TEST_CASE_METHOD(ObsFixture, "a source opened as it is muted to be left so stays
 	UiThread::runPasses();
 	muter.poll();
 	CHECK_FALSE(obs_source_muted(microphone));
+	CHECK(leftMuted(muter) == NameSet{});
 	muter.restore();
 	CHECK_FALSE(obs_source_muted(microphone));
-	CHECK(obs_source_muted(copy));
+	CHECK_FALSE(obs_source_muted(copy));
 }
 
 TEST_CASE_METHOD(ObsFixture, "only what is held muted can be left so", "[obs][mute]")
