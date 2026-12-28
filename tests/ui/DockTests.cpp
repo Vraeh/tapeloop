@@ -3905,6 +3905,14 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 		dock.refresh();
 		CHECK(dock.grab().save(out.filePath("dock-replays.png")));
 	}
+	backend.current.replayMonitoring = true;
+	backend.monitored = "Desktop Audio";
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.resize(380, 640);
+		dock.refresh();
+		CHECK(dock.grab().save(out.filePath("dock-monitored-capture.png")));
+	}
 
 	SourceSettings current;
 	current.selected = true;
@@ -4540,6 +4548,105 @@ TEST_CASE("the dock says that the replay audio cannot be kept")
 		dock.refresh();
 		CHECK_FALSE(note->isVisible());
 	}
+}
+
+TEST_CASE("the dock says that the stream gets monitored replays through another source")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayMonitoring = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *note = child<QWidget>(dock, "monitoredCapture");
+	const auto *text = child<QLabel>(dock, "monitoredCaptureText");
+	CHECK_FALSE(note->isVisible());
+
+	backend.monitored = "Desktop Audio";
+	dock.refresh();
+	CHECK(note->isVisible());
+	CHECK(text->isVisible());
+	CHECK(text->text() == "Desktop Audio captures OBS's monitoring device. While it is on program and not muted, "
+			      "streams and recordings get the replays through it, late and at its volume. Choose "
+			      "another monitoring device in OBS's audio settings.");
+	const auto *icon = child<QLabel>(dock, "monitoredCaptureIcon");
+	CHECK(icon->isVisible());
+	CHECK_FALSE(icon->pixmap(Qt::ReturnByValue).isNull());
+
+	SECTION("after what it says of the replay audio source")
+	{
+		const QLayout *layout = dock.layout();
+		CHECK(layout->indexOf(note) == layout->indexOf(child<QWidget>(dock, "noReplayAudio")) + 1);
+	}
+	SECTION("until it does not")
+	{
+		backend.monitored.clear();
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK(text->text().isEmpty());
+	}
+	SECTION("under the name the source has now")
+	{
+		backend.monitored = "Speakers";
+		dock.refresh();
+		CHECK(text->text().startsWith("Speakers captures "));
+	}
+	SECTION("only with replays in monitoring")
+	{
+		const auto monitor = [&](bool on) {
+			child<QPushButton>(dock, "airSettings")->click();
+			AirSettingsDialog *dialog = airDialog(dock);
+			REQUIRE(dialog);
+			child<QCheckBox>(*dialog, "replayMonitoring")->setChecked(on);
+			dialog->accept();
+			QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		};
+		monitor(false);
+		CHECK_FALSE(note->isVisible());
+		monitor(true);
+		CHECK(note->isVisible());
+	}
+	SECTION("not where OBS cannot monitor audio")
+	{
+		backend.monitoringSupported = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
+}
+
+TEST_CASE("the dock shows any name of a source on the monitoring device safely")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayMonitoring = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	const auto shown = [&](const std::string &name) {
+		backend.monitored = name;
+		dock.refresh();
+		const auto *text = child<QLabel>(dock, "monitoredCaptureText");
+		REQUIRE(text->isVisible());
+		CHECK(text->textFormat() == Qt::PlainText);
+		// The dock hears of the new size of a label inside the note by an event.
+		QApplication::processEvents();
+		CHECK(dock.minimumSizeHint().width() == width);
+		// Without the places a long name can wrap at.
+		return text->text().remove(QChar(0x200B));
+	};
+	const auto saying = [](const QString &name) {
+		return localeText()("Dock.Air.MonitoredCapture").arg(name);
+	};
+
+	CHECK(shown("<b>Desktop</b> %1") == saying("<b>Desktop</b> %1"));
+	CHECK(shown(" ") == saying("Unnamed source"));
+	const std::string longest(tapeloop::ui::kLongestName, 'W');
+	CHECK(shown(longest + "W") == saying(QString::fromStdString(longest) + QChar(0x2026)));
 }
 
 TEST_CASE("the dock says which intro or outro could not be played")

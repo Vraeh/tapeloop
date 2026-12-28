@@ -20,6 +20,7 @@
 #include "obs/CaptureManager.hpp"
 #include "obs/GpuPictures.hpp"
 #include "obs/ManagerDockBackend.hpp"
+#include "obs/MonitoredCapture.hpp"
 #include "obs/ReplayHotkeys.hpp"
 #include "obs/ReplaySource.hpp"
 #include "obs/SequencePlayer.hpp"
@@ -29,6 +30,7 @@
 #include <obs.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -37,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -49,10 +52,13 @@ using tapeloop::obs::CaptureManager;
 using tapeloop::SequenceEntry;
 using tapeloop::ViewMemoryGate;
 using tapeloop::obs::ManagerDockBackend;
+using tapeloop::obs::MonitoredCapture;
 using tapeloop::obs::SequencePlayer;
 using tapeloop::test::capturing;
+using tapeloop::test::createOutputCapture;
 using tapeloop::test::createTestPattern;
 using tapeloop::test::ObsFixture;
+using tapeloop::test::signalMonitoredCapture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
 using tapeloop::ui::AudioSourceChoice;
@@ -568,6 +574,172 @@ TEST_CASE_METHOD(ObsFixture, "the dock hears that no replay audio is received", 
 	CHECK(backend.noReplayAudioReceived());
 	REQUIRE(manager.manualStop());
 	CHECK_FALSE(backend.noReplayAudioReceived());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock knows the capture OBS says is on the monitoring device", "[obs][dock][audio]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	CHECK(backend.monitoringAvailable() == obs_audio_monitoring_available());
+	CHECK(backend.monitoredCapture().empty());
+
+	// OBS finds the device behind "default", so the ids do not have to be the same.
+	OBSSourceAutoRelease capture = createOutputCapture("Desktop Audio", "headphones");
+	CHECK(backend.monitoredCapture().empty());
+	signalMonitoredCapture(capture);
+	CHECK(backend.monitoredCapture() == "Desktop Audio");
+	obs_source_set_name(capture, "PC sound");
+	CHECK(backend.monitoredCapture() == "PC sound");
+
+	// Its own tracks get what is monitored, whatever tracks replays are on, and while it is off
+	// program or muted it is still the one to change.
+	obs_source_set_audio_mixers(capture, 0b1001);
+	BufferSettings settings = backend.settings();
+	for (const uint32_t tracks : {0b1100U, 0b0110U, 0U}) {
+		CAPTURE(tracks);
+		settings.replayTracks = tracks;
+		backend.setSettings(settings);
+		REQUIRE(manager.settings().replayTracks == tracks);
+		CHECK(backend.monitoredCapture() == "PC sound");
+	}
+	REQUIRE_FALSE(obs_source_active(capture));
+	obs_source_set_muted(capture, true);
+	CHECK(backend.monitoredCapture() == "PC sound");
+
+	signalMonitoredCapture(nullptr);
+	CHECK(backend.monitoredCapture().empty());
+
+	// One that is going says nothing more.
+	signalMonitoredCapture(capture);
+	REQUIRE(backend.monitoredCapture() == "PC sound");
+	obs_source_remove(capture);
+	CHECK(backend.monitoredCapture().empty());
+	signalMonitoredCapture(nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock finds a capture on the monitoring device by itself", "[obs][dock][audio]")
+{
+	const OBSDataAutoRelease onDefault = obs_data_create();
+	obs_data_set_string(onDefault, "device_id", "default");
+	const OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", onDefault, nullptr);
+	const OBSSourceAutoRelease other = createOutputCapture("Other", "speakers");
+	OBSSourceAutoRelease desktop = createOutputCapture("Desktop Audio", "default");
+
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	CHECK(backend.monitoredCapture() == "Desktop Audio");
+
+	const OBSDataAutoRelease onHeadphones = obs_data_create();
+	obs_data_set_string(onHeadphones, "device_id", "headphones");
+	obs_source_update(desktop, onHeadphones);
+	CHECK(backend.monitoredCapture().empty());
+	obs_source_update(desktop, onDefault);
+	CHECK(backend.monitoredCapture() == "Desktop Audio");
+
+	// The one OBS tells of goes first, as only OBS knows what device a default is.
+	signalMonitoredCapture(other);
+	CHECK(backend.monitoredCapture() == "Other");
+
+	// OBS keeps only the last one, so it says there is none with another still on the device,
+	// whose tracks get the replays whether they share one or not.
+	signalMonitoredCapture(nullptr);
+	CHECK(backend.monitoredCapture() == "Desktop Audio");
+	BufferSettings settings = backend.settings();
+	settings.replayTracks = 0b0110;
+	backend.setSettings(settings);
+	obs_source_set_audio_mixers(desktop, 0b1001);
+	CHECK(backend.monitoredCapture() == "Desktop Audio");
+
+	obs_source_remove(desktop);
+	CHECK(backend.monitoredCapture().empty());
+
+	const MonitoredCapture monitored;
+	CHECK(monitored.find("speakers") == other);
+	CHECK(monitored.find("default") == nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock names no capture without a device or a name", "[obs][dock][audio]")
+{
+	// As the capture of one program's audio, which has no device.
+	const OBSSourceAutoRelease program =
+		obs_source_create(tapeloop::test::kOutputCaptureId, "Game", nullptr, nullptr);
+	REQUIRE((obs_source_get_output_flags(program) & OBS_SOURCE_DO_NOT_SELF_MONITOR) != 0);
+	CHECK(MonitoredCapture().find(nullptr) == nullptr);
+
+	OfflineHost host;
+	CaptureManager manager(host);
+	const ManagerDockBackend backend(manager);
+	const OBSSourceAutoRelease unnamed =
+		obs_source_create_private(tapeloop::test::kOutputCaptureId, nullptr, nullptr);
+	REQUIRE_FALSE(obs_source_get_name(unnamed));
+	signalMonitoredCapture(unnamed);
+	CHECK(backend.monitoredCapture().empty());
+	signalMonitoredCapture(nullptr);
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS tells of the monitoring device from any thread", "[obs][dock][audio]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	ManagerDockBackend backend(manager);
+	std::atomic<bool> done = false;
+	std::thread device([&] {
+		for (int i = 0; i < 200; ++i) {
+			const OBSSourceAutoRelease capture = createOutputCapture("Desktop Audio", "headphones");
+			signalMonitoredCapture(capture);
+			signalMonitoredCapture(nullptr);
+		}
+		done = true;
+	});
+	int odd = 0;
+	while (!done) {
+		// OBS adds a number while the last one of that name is still going.
+		const std::string name = backend.monitoredCapture();
+		odd += !name.empty() && !name.starts_with("Desktop Audio") ? 1 : 0;
+	}
+	device.join();
+	CHECK(odd == 0);
+	CHECK(backend.monitoredCapture().empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture of the monitoring device can go at any time", "[obs][dock][audio]")
+{
+	OfflineHost host;
+	CaptureManager manager(host);
+	std::optional<ManagerDockBackend> backend(std::in_place, manager);
+
+	// OBS says that none is left from within the end of the source, on a thread of its own.
+	struct Ended {
+		ManagerDockBackend &backend;
+		std::string name = "never asked";
+		std::atomic<bool> done = false;
+	} ended{*backend};
+	OBSSourceAutoRelease capture = createOutputCapture("Desktop Audio", "headphones");
+	signal_handler_connect(
+		obs_source_get_signal_handler(capture), "destroy",
+		[](void *data, calldata_t *) {
+			auto *end = static_cast<Ended *>(data);
+			end->name = end->backend.monitoredCapture();
+			signalMonitoredCapture(nullptr);
+			end->done = true;
+		},
+		&ended);
+	signalMonitoredCapture(capture);
+	REQUIRE(backend->monitoredCapture() == "Desktop Audio");
+	capture = nullptr;
+	REQUIRE(waitFor([&] { return ended.done.load(); }, std::chrono::seconds(10)));
+	CHECK(ended.name.empty());
+	CHECK(backend->monitoredCapture().empty());
+
+	// Nothing hears it while there is no backend, and the next one starts anew.
+	backend.reset();
+	capture = createOutputCapture("Desktop Audio", "headphones");
+	signalMonitoredCapture(capture);
+	backend.emplace(manager);
+	CHECK(backend->monitoredCapture().empty());
+	signalMonitoredCapture(nullptr);
 }
 
 TEST_CASE_METHOD(ObsFixture, "how a replay goes on air reaches the sequence from the dock", "[obs][dock][air]")

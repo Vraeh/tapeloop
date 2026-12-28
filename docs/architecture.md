@@ -313,6 +313,11 @@ the UI thread for it from the graphics thread. The handlers make no libobs call 
 that mutex is held, because `channel_change` comes with libobs's channel lock held. A
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
+MonitoredCapture listens to libobs's `deduplication_changed`, which comes from the UI
+thread, from the one that ends sources, or from wherever an audio device is set. The
+handler only keeps a weak reference to the source it carries, under a mutex, for the dock's
+poll to ask about.
+
 The plugin runs no code on libobs's audio thread, the one that mixes: the capture views
 mix no audio, the plugin registers no audio processing, the replay audio is taken on the
 thread of its source and a replay's is pushed on the graphics thread.
@@ -597,6 +602,23 @@ When the settings ask for it, OBS monitors the replay source as well as mixing i
 monitoring gets each push on the graphics thread, and only while the source is active, so a
 cue is never heard there. A change opens or closes the monitoring device on the UI thread,
 as in OBS's own audio properties, and the picture does not wait for it.
+
+A capture of the monitoring device, as Desktop Audio often is, takes the monitored replays
+into its own tracks, whatever tracks replays are on. While it is active and not muted libobs
+clears what a monitored source mixes from the tracks the two share. It asks for the source's
+monitoring type and not for a monitor that works, so a device that could not be opened
+leaves those tracks without the replay. A replay ends the same either way, as clearing the
+tracks leaves alone what libobs still has to mix of the source, which is what its end waits
+for.
+
+libobs says which capture that is through `deduplication_changed`, a signal its
+documentation does not have, and MonitoredCapture keeps it for the dock's message. When
+libobs has said none, MonitoredCapture looks for an output capture with the same device id
+as the monitoring. The signal may be missing or have come before the plugin listened. libobs
+also keeps only the last capture it found: when that one goes it says none, though another
+may still be on the device. The other's tracks get the replays all the same, and nothing is
+cleared any more, so a track it shares with them has them twice. The search misses a device
+only one of the two calls the default.
 
 ### The GPU path and its fallback
 

@@ -445,6 +445,26 @@ Dock messages:
   lost. "with gaps" goes when that part is too old for them. The same log lines say how
   much was lost: `could not be kept` in seconds, and the one about gaps in packets, most of
   them of 10 to 20 ms. If it stays or comes back, send the log.
+- "%1 captures OBS's monitoring device. While it is on program and not muted, streams and
+  recordings get the replays through it, late and at its volume.": "Hear replays in
+  monitoring" is on in the on-air settings, and the source named, often Desktop Audio,
+  captures the device OBS monitors on. It does so whatever audio tracks you chose for
+  replays. Choose another "Monitoring Device" under "Audio" in OBS's settings, or untick
+  "Hear replays in monitoring". The message goes when the two are on different devices, or
+  when the source is gone. Muting the source or taking it off program does not take it away.
+  See "Replay audio" in the [user guide](user-guide.md#replay-audio).
+  - If OBS could not open the monitoring device, streams and recordings may have no replay
+    sound at all on the source's audio tracks: OBS leaves the replays out of those tracks
+    even so. See the next entry.
+  - After Windows changes its default device, OBS may not check again which source captures
+    the monitoring device. The message may then be missing or stay when it should not, and
+    on the audio tracks replays share with that source they may be missing or be heard
+    twice. To make OBS check, choose another "Monitoring Device", choose OK, and then choose
+    the first one again. Restarting OBS does it too.
+- "Hear replays in monitoring" is on and nothing is heard on the monitoring device. When
+  OBS could not open it, the log has a line that starts with `[audio monitoring:` and says
+  what failed. OBS does not try again by itself: once the device works, untick "Hear replays
+  in monitoring" and choose OK, then tick it again.
 - "Another source is on the replay's channel, so the replay did not go on air."
   Log: `Another source is on the replay's channel, so replay %llu cannot go on air`.
   Something else uses the output channel the replay needs. See "Putting a replay on

@@ -22,6 +22,8 @@ target_sources(
     GpuPictures.hpp
     ManagerDockBackend.cpp
     ManagerDockBackend.hpp
+    MonitoredCapture.cpp
+    MonitoredCapture.hpp
     ObsEncoders.cpp
     ObsEncoders.hpp
     PictureRenderer.cpp

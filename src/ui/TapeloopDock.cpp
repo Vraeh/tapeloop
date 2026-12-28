@@ -378,6 +378,8 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
 	  noReplayAudio_(new QWidget(this)),
 	  noReplayAudioText_(new QLabel(noReplayAudio_)),
+	  monitoredCapture_(new QWidget(this)),
+	  monitoredCaptureText_(new QLabel(monitoredCapture_)),
 	  mainWindow_(mainWindow),
 	  playerMoved_(new QTimer(this))
 {
@@ -494,8 +496,10 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	noAudioSource_->setWordWrap(true);
 	noAudioSource_->hide();
 	setUpNote(noReplayAudio_, noReplayAudioText_, "noReplayAudio");
-	// It names a source.
+	// Both name a source.
 	noReplayAudioText_->setTextFormat(Qt::PlainText);
+	setUpNote(monitoredCapture_, monitoredCaptureText_, "monitoredCapture");
+	monitoredCaptureText_->setTextFormat(Qt::PlainText);
 	playerPlace_->setObjectName("playerPlace");
 	playerPlace_->addItem(text_("Dock.Player.InDock"));
 	playerPlace_->addItem(text_("Dock.Player.InWindow"));
@@ -577,6 +581,7 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	layout->addWidget(airStatus_);
 	layout->addWidget(noAudioSource_);
 	layout->addWidget(noReplayAudio_);
+	layout->addWidget(monitoredCapture_);
 	layout->addWidget(exportStatus_);
 
 	connect(sources_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
@@ -834,6 +839,7 @@ void TapeloopDock::refresh()
 		startWithOutputs_->setChecked(settings.startWithOutputs);
 		activateOffAir_->setChecked(settings.activateOffAir);
 		updateReplayAudio(settings.replayAudio);
+		updateMonitoredCapture(settings.replayMonitoring);
 		forceH264_->setChecked(settings.forceH264);
 		// A chosen encoder decides the codec itself.
 		forceH264_->setEnabled(settings.replayEncoder.empty());
@@ -1590,6 +1596,22 @@ void TapeloopDock::updateReplayAudio(const ReplayAudioSource &chosen)
 	noReplayAudio_->setVisible(!text.isEmpty());
 	if (noReplayAudioText_->text() != text) {
 		noReplayAudioText_->setText(text);
+	}
+}
+
+void TapeloopDock::updateMonitoredCapture(bool monitoring)
+{
+	std::string name;
+	if (monitoring && backend_.replayAudioSupported() && backend_.monitoringAvailable()) {
+		name = backend_.monitoredCapture();
+	}
+	QString text;
+	if (!name.empty()) {
+		text = breakLongWords(text_("Dock.Air.MonitoredCapture").arg(cutName(shownSourceName(name, text_))));
+	}
+	monitoredCapture_->setVisible(!text.isEmpty());
+	if (monitoredCaptureText_->text() != text) {
+		monitoredCaptureText_->setText(text);
 	}
 }
 

@@ -89,6 +89,7 @@ private:
 	void updateDecodeNote();
 	void updateAirStatus();
 	void updateReplayAudio(const ReplayAudioSource &chosen);
+	void updateMonitoredCapture(bool monitoring);
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
 	void updateDecodedCache(int64_t settingMiB);
@@ -163,6 +164,8 @@ private:
 	QLabel *noAudioSource_;
 	QWidget *noReplayAudio_;
 	QLabel *noReplayAudioText_;
+	QWidget *monitoredCapture_;
+	QLabel *monitoredCaptureText_;
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "obs/CaptureManager.hpp"
+#include "obs/MonitoredCapture.hpp"
 #include "obs/SequencePlayer.hpp"
 #include "ui/DockBackend.hpp"
 
@@ -37,6 +38,7 @@ public:
 	bool noReplayAudioReceived() const override { return manager_.noReplayAudioReceived(); }
 	ui::DockReplayAudio replayAudio() const override;
 	bool monitoringAvailable() const override { return obs_audio_monitoring_available(); }
+	std::string monitoredCapture() const override;
 
 	bool running() const override { return manager_.running(); }
 	bool manualControlEnabled() const override { return manager_.manualControlEnabled(); }
@@ -92,6 +94,7 @@ private:
 
 	CaptureManager &manager_;
 	SequencePlayer *sequence_;
+	MonitoredCapture monitoredCapture_;
 };
 
 } // namespace tapeloop::obs

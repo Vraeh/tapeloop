@@ -30,6 +30,7 @@ public:
 	bool noAudioReceived = false;
 	tapeloop::ui::DockReplayAudio audio;
 	bool monitoringSupported = true;
+	std::string monitored;
 	bool isRunning = false;
 	bool manualEnabled = true;
 	int toggles = 0;
@@ -135,6 +136,7 @@ public:
 	bool noReplayAudioReceived() const override { return noAudioReceived; }
 	tapeloop::ui::DockReplayAudio replayAudio() const override { return audio; }
 	bool monitoringAvailable() const override { return monitoringSupported; }
+	std::string monitoredCapture() const override { return monitored; }
 
 	bool running() const override { return isRunning; }
 	bool manualControlEnabled() const override { return manualEnabled; }

@@ -192,6 +192,10 @@ public:
 	virtual DockReplayAudio replayAudio() const = 0;
 	// Whether OBS can monitor audio on this system.
 	virtual bool monitoringAvailable() const = 0;
+	// The name of a source, as OBS's Desktop Audio, that captures the device OBS monitors on,
+	// empty for none. While it is heard, its tracks get the replays that are monitored too,
+	// whatever tracks replays are on.
+	virtual std::string monitoredCapture() const = 0;
 	// The computer's memory in bytes, zero when it cannot be read.
 	virtual uint64_t physicalMemory() const = 0;
 	// What the selected sources need for their buffer lengths at their bitrates, and what

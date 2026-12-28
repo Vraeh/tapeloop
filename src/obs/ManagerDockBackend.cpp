@@ -454,4 +454,14 @@ std::vector<ui::AudioSourceChoice> ManagerDockBackend::audioSources() const
 	return sources;
 }
 
+std::string ManagerDockBackend::monitoredCapture() const
+{
+	const char *device = nullptr;
+	obs_get_audio_monitoring_device(nullptr, &device);
+	const OBSSourceAutoRelease capture = monitoredCapture_.find(device);
+	// A private source can have no name.
+	const char *name = capture ? obs_source_get_name(capture) : nullptr;
+	return name ? name : "";
+}
+
 } // namespace tapeloop::obs
