@@ -150,6 +150,11 @@ void ProgramMuter::start() noexcept
 	}
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
+	// Whoever heard an unmute or a notice may have given the program back.
+	if (!onAir_) {
+		logChanges();
+		return;
+	}
 	begun_ = true;
 	try {
 		policy_.start(walked, std::move(kept), std::move(sources));

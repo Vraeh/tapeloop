@@ -1362,6 +1362,51 @@ TEST_CASE_METHOD(ObsFixture, "whoever hears a mute of ours can give the program 
 	CHECK(muted() == Names{});
 }
 
+TEST_CASE_METHOD(ObsFixture, "whoever hears a source given back can end the replay as it starts", "[obs][mute]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	const UiThread ui;
+	CollectionFile file = crashOnAir();
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
+	const Scene scene("Match");
+	for (const OBSSourceAutoRelease &source : sources) {
+		scene.add(source);
+	}
+	const OnChannel program(0, scene.source());
+	const OBSSourceAutoRelease camera = obs_get_source_by_name("Camera");
+	int asked = 0;
+	std::vector<KeptSource> kept;
+	ProgramMuter muter(
+		kAirChannel, [] {},
+		[&] {
+			++asked;
+			return kept;
+		});
+	loadWithoutMemory(muter, file.data());
+	REQUIRE(muted() == kLeftByCrash);
+
+	{
+		// The start reads the journal that the load could not.
+		const Answer answer(camera, false, [&] { muter.restore(); });
+		muter.start();
+	}
+	CHECK(muted() == Names{"Music"});
+	muter.poll();
+	muter.poll();
+	CHECK(muted() == Names{"Music"});
+
+	// The next replay is another, with a list of its own.
+	kept = {toKeep(camera)};
+	asked = 0;
+	muter.start();
+	CHECK(asked == 1);
+	CHECK(muted() == Names{"Desktop", "Guest", "Music"});
+	muter.restore();
+	CHECK(muted() == Names{"Music"});
+}
+
 TEST_CASE_METHOD(ObsFixture, "a source brought back by undo during the replay is given back", "[obs][mute]")
 {
 	const bool walkedWithoutIt = GENERATE(false, true);

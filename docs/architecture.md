@@ -426,17 +426,18 @@ into the program from the other channels, or, if the settings say so, all but th
 they name. Nothing in the dock or the hotkeys asks for such a replay yet, nor sets which
 sources to leave alone. Those are saved by UUID and name, and matched as the replay goes
 on air: by UUID, and by name when the source with that UUID is gone or for a copy of one
-that studio mode shows. Until it is over the muter looks at the program again when a transition starts
-or stops, when the scene, studio mode or another channel changes, when a public source
-goes live, and once a second for what none of these tells, like a source given a track.
-It mutes what has come to sound meanwhile. The AirComposition says when the program
-returns, as the way back starts or as the replay is cut for any reason, and the muter
-then gives back what it muted, but for what someone else muted or unmuted meanwhile. OBS
-saves the sources muted here as muted, so the scene collection says which ones they are,
-under `tapeloop_muted`, and loading it gives back what a crash left muted. When the user
-takes over a source that the last save named there, the muter asks for another save, so
-that a crash does not undo what they did. The sources of that list still muted at the
-load are opened, also when somebody muted them on purpose in a run without the plugin.
+that studio mode shows. Until it is over the muter looks at the program again when a
+transition starts or stops, when the scene, studio mode or another channel changes, when
+a public source goes live, and once a second for what none of these tells, like a source
+given a track. It mutes what has come to sound meanwhile. The AirComposition says when
+the program returns, as the way back starts or as the replay is cut for any reason, and
+the muter then gives back what it muted, but for what someone else muted or unmuted
+meanwhile. OBS saves the sources muted here as muted, so the scene collection says which
+ones they are, under `tapeloop_muted`, and loading it gives back what a crash left
+muted. When the user takes over a source that the last save named there, the muter asks
+for another save, so that a crash does not undo what they did. The sources of that list
+still muted at the load are opened, also when somebody muted them on purpose in a run
+without the plugin.
 
 What the sequence answers, all on the UI thread:
 
