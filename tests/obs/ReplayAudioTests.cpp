@@ -664,6 +664,23 @@ struct WholeAiring : AirSound {
 			},
 			30s));
 	}
+	// The same while another one is on air, which only has it read.
+	void readAhead(size_t number)
+	{
+		const std::vector<uint64_t> ids = manager.library().list();
+		REQUIRE(manager.pickReplay(ids[ids.size() - 1 - number]));
+		sequence->cueCurrent();
+		pass(500ms);
+	}
+	// Has the first replay end, its sound still to be mixed, once it played for a while.
+	void endWithSound(const Program &replay)
+	{
+		replay.waitForSound(0ns);
+		readAhead(1);
+		sequence->takeOffAir();
+		REQUIRE(sequence->state().phase() == AirPhase::Live);
+		REQUIRE(sequence->air().shown() == AirPhase::Source);
+	}
 	void setMode(AirAudioMode mode)
 	{
 		settings.airAudioMode = mode;
@@ -1570,6 +1587,58 @@ TEST_CASE_METHOD(WholeAiring, "a replay sounds from its first picture after an i
 	CHECK(played.misplaced() == 0);
 	CHECK(played.cuts() == 0);
 	CHECK(program.loudest(onAir, end) == 0.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay put on air as another ends mutes the program or gives it back",
+		 "[obs][replay][audio][air][mute]")
+{
+	enum class Next { Silent, NoAudio, Over, Mutes };
+	const Next next = GENERATE(Next::Silent, Next::NoAudio, Next::Over, Next::Mutes);
+	CAPTURE(static_cast<int>(next));
+	load({true, next != Next::NoAudio});
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	const Nanoseconds onAir = now();
+	endWithSound(replay);
+	if (next == Next::Silent) {
+		REQUIRE(sequence->putOnAir(manager.library().current()));
+	} else {
+		setMode(next == Next::Over ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram);
+		REQUIRE(putOnAirWithAudio(manager, *sequence));
+	}
+	const Nanoseconds taken = now();
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+	const Nanoseconds end = pass(std::chrono::milliseconds(kBufferingMs) + 1s);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	if (next == Next::Mutes) {
+		CHECK(program.loudest(onAir, end) == 0.0f);
+	} else {
+		CHECK(program.longestSilence(taken, end) < kPause);
+	}
+	CHECK((replay.loudest(end - 500ms, end) > kLoud) == (next == Next::Over || next == Next::Mutes));
+}
+
+TEST_CASE_METHOD(WholeAiring, "a silent replay gives its intro all its time to start after one with sound",
+		 "[obs][replay][audio][air]")
+{
+	load({true, true});
+	setStuckIntro();
+	pick(0);
+	const Program replay;
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	sequence->skip();
+	endWithSound(replay);
+	REQUIRE(sequence->putOnAir(manager.library().current()));
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+
+	REQUIRE(waitForShown(AirPhase::Intro));
+	pass(4s);
+	CHECK(sequence->air().shown() == AirPhase::Intro);
+	CHECK(waitForShown(AirPhase::Source));
 }
 
 TEST_CASE_METHOD(AirSound, "a replay leaves the air when its audio never ends", "[obs][replay][audio][air]")

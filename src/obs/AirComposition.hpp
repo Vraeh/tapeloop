@@ -130,8 +130,8 @@ public:
 	// another source took the channel the composition goes off air instead, and the
 	// listener hears wentOffAir().
 	void show(AirPhase part);
-	// Right after the first show() of a replay that plays its own audio: until it is off air,
-	// an intro or outro that does not open gives way sooner.
+	// After prepare(), for a replay that plays its own audio: until the next one, an intro or
+	// outro that does not open gives way sooner, the one on air too.
 	void shortenStartWait();
 	// Starts the way back to live: the listener hears programReturns() now and wentOffAir()
 	// once it is over. False when nothing is on air, and when there is no transition to go

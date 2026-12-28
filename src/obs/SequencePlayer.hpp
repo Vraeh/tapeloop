@@ -106,7 +106,7 @@ public:
 	bool putOnAir(uint64_t replay);
 	// Mutes the program until the replay on air starts its way back or is cut, for one that
 	// goes on air with its own sound: called right after the putOnAir() that put it there,
-	// which mutes nothing. With nothing on air, or on the way back, it does nothing.
+	// which leaves nothing muted. With nothing on air, or on the way back, it does nothing.
 	void muteProgram() noexcept;
 	// As putOnAir(), and plays the replay's audio, with the program muted or not as airAudio()
 	// says. A replay with no audio to play goes on air as putOnAir() leaves it, and what was
@@ -228,6 +228,8 @@ private:
 	// Whether the last replay still shows, with the state live already.
 	bool leaving() const noexcept { return air_.leaving() || soundDeadline_ != 0; }
 	void startAudioAhead() noexcept;
+	// putOnAir(), but the program stays muted if the sound of the replay before is still ending.
+	bool goOnAir(uint64_t replay);
 	// Whether any source shown of the replay just put on air has audio, in the buffers or in
 	// its files, as far as memory tells.
 	bool hasAudio() const noexcept;

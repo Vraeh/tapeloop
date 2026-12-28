@@ -578,9 +578,10 @@ its audio.
 
 After its last source, a replay that plays its audio stays on the channel until that has
 faded out and OBS has mixed it, which takes about a tenth of a second and the audio
-buffering OBS has. The outro and the way back come then. Nothing waits when another
-source takes the channel, the program goes black, the scene collection changes or OBS
-closes: the sound is cut with the picture.
+buffering OBS has. The outro and the way back come then. Another replay put on air in the
+meantime gives the program back at once, unless it mutes the program too. Nothing waits
+when another source takes the channel, the program goes black, the scene collection
+changes or OBS closes: the sound is cut with the picture.
 
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the

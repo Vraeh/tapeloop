@@ -116,6 +116,7 @@ void AirComposition::setSettings(const AirSettings &settings)
 
 void AirComposition::prepare()
 {
+	startWait_ = kStartWait;
 	applyMedia(true);
 	remakeUnplayable(intro_);
 	remakeUnplayable(outro_);
@@ -154,9 +155,6 @@ void AirComposition::show(AirPhase part)
 	const uint64_t now = os_gettime_ns();
 	const AirMedia &media = part == AirPhase::Intro ? intro_.made : outro_.made;
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
-	if (!onChannel_ || leaving_) {
-		startWait_ = kStartWait;
-	}
 	if (part == AirPhase::Source) {
 		watch(nullptr, nullptr, 0);
 	} else if (video) {

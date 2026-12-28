@@ -142,6 +142,15 @@ bool SequencePlayer::setShown(std::string_view sourceKey, bool shown)
 
 bool SequencePlayer::putOnAir(uint64_t id)
 {
+	if (!goOnAir(id)) {
+		return false;
+	}
+	programReturns();
+	return true;
+}
+
+bool SequencePlayer::goOnAir(uint64_t id)
+{
 	refusal_ = AirRefusal::None;
 	silence_ = AirSilence::None;
 	const Replay *replay = library_.find(id);
@@ -285,20 +294,22 @@ void SequencePlayer::muteProgram() noexcept
 
 bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio &audio)
 {
-	if (!putOnAir(id)) {
+	if (!goOnAir(id)) {
 		return false;
 	}
 	silence_ = audio.missing(hasAudio());
-	if (silence_ != AirSilence::None) {
-		return true;
-	}
-	air_.shortenStartWait();
+	const bool sounds = silence_ == AirSilence::None;
 	// Muted first, so that the program is not heard under the replay's first samples.
-	if (choice_.orElse(usual) == AirAudioMode::MuteProgram) {
+	if (sounds && choice_.orElse(usual) == AirAudioMode::MuteProgram) {
 		muteProgram();
+	} else {
+		programReturns();
 	}
-	audio.play();
-	choice_.forget();
+	if (sounds) {
+		air_.shortenStartWait();
+		audio.play();
+		choice_.forget();
+	}
 	return true;
 }
 
