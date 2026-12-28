@@ -956,7 +956,9 @@ TEST_CASE("a read of audio looks at few places for each of its GOPs, however man
 				sliceAudio(captured.clip.audio(), kVideoStart, end)));
 		const size_t looked = tapeloop::audioPlacesLookedAt() - before;
 		CHECK(looked >= gops.size() - 1);
-		CHECK(looked <= 40 * gops.size());
+		// Some ten for each lookup in a sorted set, whose number depends on the library. A look
+		// at every GOP or entry instead would be hundreds.
+		CHECK(looked <= 100 * gops.size());
 	}
 	CHECK(stored.stats().audioRead == gops.size());
 	CHECK(stored.stats().audioCached == gops.size());
