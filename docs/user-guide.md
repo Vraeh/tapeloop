@@ -349,8 +349,18 @@ it. See "On air" in [troubleshooting](troubleshooting.md#on-air).
 If the source you chose is no longer in OBS, Tapeloop takes the one with audio that has
 the same name, as when you disable an audio device and enable it again. If there is none,
 it keeps the choice, the list shows it as "(not found)" and the dock says that no audio is
-received from it while the buffers run. On macOS the list is disabled and the dock shows
-neither message.
+received from it while the buffers run.
+
+How replays will be heard is set below the list. None of it restarts the buffers:
+
+| Setting | What it does |
+|---|---|
+| Replay volume | How much louder or quieter a replay is than its source in OBS's mixer, 0 dB by default. It goes up to 12 dB, and -96 dB is silence. A change applies from the next replay put on air. |
+| Sound in slow motion | Off by default, so a replay is silent in slow motion. With it on, slow motion sounds lower in pitch, and is still silent below 25% speed. Reverse and speeds above 1x are always silent. A change applies from the next replay put on air. |
+| Audio tracks | Shown only with "Advanced settings" on in the dock. The audio tracks of OBS a replay is heard on, all six by default. With none chosen, replays will not be heard. A change applies at once, on air too. |
+
+On macOS all of these settings are disabled, and the dock says nothing about the audio
+source.
 
 ## Export
 
@@ -381,6 +391,8 @@ replays are listed when the buffers next start.
 | Encode replays in H.264 only | By default replays are HEVC where your card can encode it, which takes less memory and disk, and H.264 elsewhere. Ignored while an encoder is chosen. |
 | Memory for buffers | How much memory the buffers and the current replay share. Automatic is a quarter of the computer's memory. |
 | Memory for smooth reverse | How much memory a replay may use to keep pictures it has already decoded, 512 MiB by default. It keeps playing in reverse and stepping back smooth; with less, they may stutter, first of all in 4K. It can go from 128 MiB to a quarter of the graphics card's own memory, or of the computer's when the card has little or none, or does not decode the replays, and never above 4096 MiB. Until a replay has been loaded the dock goes by the card. A change applies from the next replay loaded. |
+
+It also shows the audio tracks of a replay in "On-air settings...": see "Replay audio".
 
 If the selected sources need more memory than the budget for their lengths, every
 buffer holds less than its length, the same share of it, and the dock says "The

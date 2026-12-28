@@ -4,6 +4,7 @@
 #include "ui/AirSettingsDialog.hpp"
 
 #include <QAbstractItemView>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -21,7 +22,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstddef>
 
 namespace tapeloop::ui {
 namespace {
@@ -237,12 +240,86 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 
 	auto *form = new QFormLayout(box);
 	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);
+	addSound(*form, audio, text);
 	if (!audio.supported) {
 		auto *reason = new QLabel(text("AirSettings.NoReplayAudio"), box);
 		reason->setObjectName("replayAudioReason");
 		form->addRow(reason);
 	}
 	return box;
+}
+
+void AirSettingsDialog::addSound(QFormLayout &form, const ReplayAudioOptions &audio, const TextLookup &text)
+{
+	currentSound_ = audio.sound;
+
+	volume_ = new QDoubleSpinBox(this);
+	volume_->setObjectName("replayVolume");
+	volume_->setDecimals(1);
+	volume_->setSingleStep(0.5);
+	volume_->setRange(kMinReplayVolumeDb, kMaxReplayVolumeDb);
+	volume_->setSuffix(text("AirSettings.DecibelsSuffix"));
+	volume_->setSpecialValueText(text("AirSettings.Silence"));
+	volume_->setToolTip(text("AirSettings.ReplayVolume.Tooltip"));
+	volume_->setValue(audio.sound.volumeDb);
+	volume_->setEnabled(audio.supported);
+	shownVolume_ = volume_->value();
+
+	slowMotion_ = new QCheckBox(text("AirSettings.SlowMotionAudio"), this);
+	slowMotion_->setObjectName("slowMotionAudio");
+	slowMotion_->setToolTip(text("AirSettings.SlowMotionAudio.Tooltip"));
+	slowMotion_->setChecked(audio.sound.slowMotion);
+	slowMotion_->setEnabled(audio.supported);
+	auto *pitch = new QLabel(text("AirSettings.SlowMotionAudio.Pitch"), this);
+	pitch->setObjectName("slowMotionPitch");
+	pitch->setEnabled(audio.supported);
+	// A screen reader does not come to the line by itself, and gets the tooltip only
+	// where there is no description.
+	slowMotion_->setAccessibleDescription(pitch->text() + ' ' + slowMotion_->toolTip());
+
+	form.addRow(text("AirSettings.ReplayVolume"), volume_);
+	auto *slowMotionRow = new QHBoxLayout;
+	slowMotionRow->addWidget(slowMotion_);
+	slowMotionRow->addWidget(pitch, 1);
+	form.addRow(slowMotionRow);
+	if (audio.showTracks) {
+		addTracks(form, audio.supported, text);
+	}
+
+	QString unheard = text("AirSettings.NoTracks");
+	if (!audio.showTracks) {
+		unheard += '\n' + text("AirSettings.NoTracks.Hidden");
+	}
+	auto *noTracks = new QLabel(unheard, this);
+	noTracks->setObjectName("noReplayTracks");
+	form.addRow(noTracks);
+	const auto followTracks = [this, noTracks, supported = audio.supported] {
+		noTracks->setVisible(supported && chosenSound().tracks == 0);
+	};
+	followTracks();
+	for (const QCheckBox *track : tracks_) {
+		connect(track, &QCheckBox::toggled, this, followTracks);
+	}
+}
+
+void AirSettingsDialog::addTracks(QFormLayout &form, bool enabled, const TextLookup &text)
+{
+	auto *row = new QHBoxLayout;
+	for (int i = 0; i < std::popcount(kAllReplayTracks); ++i) {
+		const QString number = QString::number(i + 1);
+		auto *track = new QCheckBox(number, this);
+		track->setObjectName("replayTrack" + number);
+		track->setAccessibleName(text("AirSettings.AudioTrack").arg(number));
+		track->setToolTip(text("AirSettings.AudioTracks.Tooltip"));
+		track->setChecked(((currentSound_.tracks >> i) & 1U) != 0);
+		track->setEnabled(enabled);
+		row->addWidget(track);
+		tracks_.push_back(track);
+	}
+	row->addStretch(1);
+	auto *label = new QLabel(text("AirSettings.AudioTracks"), this);
+	label->setBuddy(tracks_.front());
+	form.addRow(label, row);
 }
 
 void AirSettingsDialog::browse(const Part &part)
@@ -304,6 +381,20 @@ ReplayAudioSource AirSettingsDialog::chosenAudio() const
 	// The text of an entry is not always the name of its source.
 	const AudioSourceChoice &source = audioSources_[static_cast<size_t>(index) - 1];
 	return {source.uuid, source.name};
+}
+
+ReplaySound AirSettingsDialog::chosenSound() const
+{
+	ReplaySound sound = currentSound_;
+	if (volume_->value() != shownVolume_) {
+		sound.volumeDb = volume_->value();
+	}
+	sound.slowMotion = slowMotion_->isChecked();
+	for (size_t i = 0; i < tracks_.size(); ++i) {
+		const uint32_t track = 1U << i;
+		sound.tracks = tracks_[i]->isChecked() ? sound.tracks | track : sound.tracks & ~track;
+	}
+	return sound;
 }
 
 } // namespace tapeloop::ui

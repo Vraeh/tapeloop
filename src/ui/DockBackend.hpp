@@ -107,6 +107,15 @@ struct AudioSourceChoice {
 	bool missing = false;
 };
 
+// The settings of how a replay is heard, as BufferSettings has them.
+struct ReplaySound {
+	double volumeDb = 0.0;
+	bool slowMotion = false;
+	uint32_t tracks = kAllReplayTracks;
+
+	bool operator==(const ReplaySound &) const = default;
+};
+
 // The controls of the replay player, as its hotkeys have them.
 enum class PlayerControl {
 	PlayPause,

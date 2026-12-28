@@ -300,6 +300,11 @@ private:
 	int heightAtPress_ = 0;
 };
 
+ReplaySound soundOf(const BufferSettings &settings)
+{
+	return {settings.replayVolumeDb, settings.slowMotionAudio, settings.replayTracks};
+}
+
 // A wheel turned over the dock does not change a setting that lacks the focus, nor give it
 // the focus: it could cut the buffers short in the middle of a match.
 class WheelGuard : public QObject {
@@ -1664,24 +1669,32 @@ void TapeloopDock::applySourceSettings(const std::string &uuid, const SourceSett
 	refresh();
 }
 
-bool TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &chosen)
+bool TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &source,
+				    const ReplaySound &sound)
 {
 	BufferSettings settings = backend_.settings();
 	// The scene collection can change while the dialog is open. Of the audio source only
 	// the UUID tells, as a rename changes its name.
-	if (settings.air != opened.air || settings.replayAudio.uuid != opened.replayAudio.uuid) {
+	if (settings.air != opened.air || settings.replayAudio.uuid != opened.replayAudio.uuid ||
+	    soundOf(settings) != soundOf(opened)) {
 		return false;
 	}
-	if (chosen == opened.replayAudio) {
+	bool sourceChanged = source != opened.replayAudio;
+	if (sourceChanged && source.chosen()) {
+		// A source picked just now can be gone already, or be another collection's.
+		const std::vector<AudioSourceChoice> sources = backend_.audioSources();
+		sourceChanged = std::any_of(sources.begin(), sources.end(),
+					    [&](const auto &choice) { return choice.uuid == source.uuid; });
+	}
+	if (!sourceChanged && sound == soundOf(opened)) {
 		return true;
 	}
-	// A source picked just now can be gone already, or be another collection's.
-	const std::vector<AudioSourceChoice> sources = backend_.audioSources();
-	if (chosen.chosen() && std::none_of(sources.begin(), sources.end(),
-					    [&](const auto &source) { return source.uuid == chosen.uuid; })) {
-		return true;
+	if (sourceChanged) {
+		settings.replayAudio = source;
 	}
-	settings.replayAudio = chosen;
+	settings.replayVolumeDb = sound.volumeDb;
+	settings.slowMotionAudio = sound.slowMotion;
+	settings.replayTracks = sound.tracks;
 	backend_.setSettings(settings);
 	refresh();
 	return true;
@@ -1692,13 +1705,13 @@ void TapeloopDock::openAirSettings()
 	guarded([&] {
 		const BufferSettings opened = backend_.settings();
 		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
-					       backend_.replayAudioSupported()};
+					       backend_.replayAudioSupported(), soundOf(opened), opened.showAdvanced};
 		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
 		connect(dialog, &QDialog::accepted, this, [this, dialog, opened] {
 			guarded([&] {
-				if (applyReplayAudio(opened, dialog->chosenAudio())) {
+				if (applyReplayAudio(opened, dialog->chosenAudio(), dialog->chosenSound())) {
 					applyAirSettings(opened.air, dialog->chosen());
 				}
 			});
