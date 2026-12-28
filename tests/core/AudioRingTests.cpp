@@ -1427,6 +1427,68 @@ TEST_CASE("AudioRing follows the oldest GOP of the buffers")
 	CHECK(ring.stats().refusedPackets == 0);
 }
 
+TEST_CASE("AudioRing says how far its audio goes")
+{
+	AudioRing ring;
+	Recorder recorder(ring);
+	CHECK(ring.reach().until == Nanoseconds::min());
+
+	// The end of the last packet, which comes two packets after its audio.
+	const std::shared_ptr<const AudioRun> run = recorder.start(kStart);
+	CHECK(ring.reach().until == Nanoseconds::min());
+	recorder.encode(2 * kPacket);
+	recorder.encode(2 * kPacket);
+	CHECK(ring.reach().until == run->timeOf(2 * kPacket));
+	recorder.encode(2 * kAudioBlockPackets * kPacket);
+	recorder.finish();
+	const Nanoseconds end = run->timeOf((2 * kAudioBlockPackets + 4) * kPacket);
+	CHECK(ring.reach().until == end);
+
+	SECTION("What is refused or let go of does not change it")
+	{
+		CHECK_FALSE(ring.push({}));
+		ring.evict(std::nullopt, end + 1h);
+		CHECK(ring.stats().packetCount == 0);
+		CHECK(ring.reach().until == end);
+	}
+	SECTION("A run that starts later only moves it with its packets")
+	{
+		recorder.start(end + 1s);
+		CHECK(ring.reach().until == end);
+		recorder.encode(2 * kPacket);
+		CHECK(ring.reach().until == end + 1s);
+	}
+	SECTION("A run that starts earlier takes it back to its start")
+	{
+		recorder.start(kStart + 10ms);
+		CHECK(ring.reach().until == kStart + 10ms);
+		recorder.encode(4 * kPacket);
+		CHECK(ring.reach().until == recorder.encoder.run()->timeOf(2 * kPacket));
+	}
+	SECTION("Without a run it stays")
+	{
+		ring.startRun(nullptr);
+		CHECK(ring.reach().until == end);
+	}
+	SECTION("It starts again when the ring is cleared")
+	{
+		ring.expectMore(true);
+		ring.clear();
+		CHECK(ring.reach().until == Nanoseconds::min());
+		CHECK(ring.reach().more);
+	}
+}
+
+TEST_CASE("AudioRing expects more audio when it is told to")
+{
+	AudioRing ring;
+	CHECK_FALSE(ring.reach().more);
+	ring.expectMore(true);
+	CHECK(ring.reach().more);
+	ring.expectMore(false);
+	CHECK_FALSE(ring.reach().more);
+}
+
 TEST_CASE("AudioRing evicts without allocating")
 {
 	if (!tapeloop::test::kAllocationHooks) {

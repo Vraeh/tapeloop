@@ -131,6 +131,8 @@ public:
 	bool givesEmptyPacket = false;
 	// Called by every encode() that does not fail.
 	std::function<void()> onEncode;
+	// Called by every finish(), before the last packets of the run come.
+	std::function<void()> onFinish;
 
 	int starts = 0;
 	int finishes = 0;
@@ -185,6 +187,9 @@ public:
 	AudioEncodeStatus finish(AudioPacketSink &sink) noexcept override
 	{
 		++finishes;
+		if (onFinish) {
+			onFinish();
+		}
 		if (finishAnswer != AudioEncodeStatus::Ok) {
 			end();
 			return finishAnswer;
@@ -393,6 +398,82 @@ TEST_CASE("The end of the audio reaches the ring once its source falls silent")
 	CHECK(rig.encoder.finishes == 1);
 	CHECK(rig.encoder.starts == 1);
 	CHECK(rig.feed.stats().encoderFailures == 0);
+}
+
+TEST_CASE("The ring expects more audio until its source has been silent as long as ends a run")
+{
+	Rig rig;
+	CHECK_FALSE(rig.ring.reach().more);
+	rig.play(10);
+	CHECK_FALSE(rig.ring.reach().more);
+	rig.switchOn();
+	rig.play(100);
+	CHECK(rig.ring.reach().more);
+	const Nanoseconds lastArrival = rig.source.now() - kLength;
+	rig.feed.drain(lastArrival + kAudioRunIdle - 1ns);
+	CHECK(rig.ring.reach().more);
+
+	// By then it has all the audio, but for the nanosecond its packets' times can be rounded by.
+	rig.feed.drain(lastArrival + kAudioRunIdle);
+	CHECK_FALSE(rig.ring.reach().more);
+	CHECK(rig.ring.reach().until >= rig.source.now() - 1ns);
+
+	rig.source.stall(1h);
+	rig.play(1);
+	CHECK(rig.ring.reach().more);
+	rig.switchOff();
+	CHECK_FALSE(rig.ring.reach().more);
+}
+
+TEST_CASE("The ring expects more audio until the last packets of a run are in it")
+{
+	Rig rig;
+	rig.switchOn();
+	rig.play(100);
+	bool expectedMore = false;
+	rig.encoder.onFinish = [&] {
+		expectedMore = rig.ring.reach().more;
+	};
+	SECTION("as its source falls silent")
+	{
+		rig.feed.drain(rig.source.now() - kLength + kAudioRunIdle);
+	}
+	SECTION("as it is switched off")
+	{
+		rig.switchOff();
+	}
+	CHECK(rig.encoder.finishes == 1);
+	CHECK(expectedMore);
+	CHECK_FALSE(rig.ring.reach().more);
+}
+
+TEST_CASE("The ring expects more audio while its source sends what has to be left out")
+{
+	Rig rig;
+	rig.switchOn();
+	rig.play(100);
+	for (int i = 0; i < 100; ++i) {
+		rig.source.sendWithoutSamples();
+		rig.drain();
+	}
+	CHECK(rig.feed.stats().framesLeftOut == 100 * kFrames);
+	CHECK(rig.ring.reach().more);
+}
+
+TEST_CASE("The ring expects no more audio while the encoder waits to be tried again")
+{
+	Rig rig;
+	rig.switchOn();
+	rig.play(100);
+	rig.encoder.encodeAnswer = AudioEncodeStatus::Failed;
+	rig.play(1);
+	CHECK_FALSE(rig.ring.reach().more);
+	rig.encoder.encodeAnswer = AudioEncodeStatus::Ok;
+	rig.play(98);
+	CHECK_FALSE(rig.ring.reach().more);
+	rig.play(2);
+	CHECK(rig.encoder.starts == 2);
+	CHECK(rig.ring.reach().more);
 }
 
 TEST_CASE("Packets without audio do not keep the end of what came before them")

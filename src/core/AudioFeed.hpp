@@ -47,6 +47,8 @@ struct AudioFeedStats {
 // Encodes the captured audio of a source into the ring its replays are cut from. While it is
 // off the audio is still timed, because the clock has to see every packet.
 //
+// After each drain the ring knows whether more audio may come.
+//
 // Audio that cannot be kept is silence in the replays and never something else: what the ring
 // held for the same time goes too.
 class AudioFeed final : private TimedAudioSink, private AudioPacketSink {
@@ -112,7 +114,7 @@ private:
 	Nanoseconds onSince_{0};
 	// The encoder's run is open in the ring. When it is not, an older one still can be.
 	bool keeping_ = false;
-	// When the last audio of the run arrived.
+	// When the last audio arrived, whether it was kept or not.
 	Nanoseconds lastAudio_{0};
 	// The ring holds nothing that plays from here on. At first it can have audio of any time
 	// from another feed.

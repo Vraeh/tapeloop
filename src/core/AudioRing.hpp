@@ -48,6 +48,15 @@ struct AudioRingStats {
 	uint64_t runs = 0;
 };
 
+// How far the audio of a ring goes.
+struct AudioReach {
+	// The end of the last packet, or the start of a run that has come since and starts before
+	// it. The lowest time there is while no packet has come.
+	Nanoseconds until = Nanoseconds::min();
+	// Whether more may come, as expectMore() was last told.
+	bool more = false;
+};
+
 // The encoded audio of the one source whose audio replays carry, shared by the buffers of
 // every video source. One thread starts runs and pushes their packets while any other reads;
 // what a reader gets shares the blocks, so nothing done to the ring later changes it.
@@ -85,6 +94,12 @@ public:
 	// for another run just the same.
 	[[nodiscard]] bool push(const EncodedAudioPacket &packet);
 
+	// For whoever pushes: whether the ring can go further than it does now. False at first.
+	// Said after the last packets are in, since who reads false waits for nothing else.
+	void expectMore(bool more) noexcept;
+
+	AudioReach reach() const noexcept;
+
 	// The blocks that slices of [from, to), or of any part of it, need, in order: a slice of
 	// them is the one of all the ring holds. The one being filled is a copy. Blocks are whole,
 	// so they can have packets that no slice needs.
@@ -113,9 +128,10 @@ public:
 	// Any thread can call it, and it allocates nothing.
 	void evict(std::optional<Nanoseconds> oldestStart, Nanoseconds now) noexcept;
 
-	// Drops every packet and the counters. A run that is open stays open and goes on: its
-	// next packet has the index it would have had. After a packet that was refused or lost
-	// the ring still waits for another run. It allocates nothing.
+	// Drops every packet and the counters, and reach() starts again, except for whether more
+	// may come. A run that is open stays open and goes on: its next packet has the index it
+	// would have had. After a packet that was refused or lost the ring still waits for another
+	// run. It allocates nothing.
 	void clear() noexcept;
 
 private:
@@ -133,6 +149,7 @@ private:
 	bool open_ = false;
 	// The time of the last packet of the run, held or not. Empty before the first.
 	std::optional<Nanoseconds> lastTime_;
+	AudioReach reach_;
 	uint64_t refusedPackets_ = 0;
 	uint64_t runs_ = 0;
 };

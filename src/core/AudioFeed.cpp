@@ -81,9 +81,11 @@ void AudioFeed::drain(Nanoseconds now) noexcept
 	intake_.drain(this);
 	// A source that has stopped sending brings no packet to see these changes with.
 	applyChanges(last);
-	if (saturatingSub(now, lastAudio_) >= kAudioRunIdle) {
+	const bool idle = saturatingSub(now, lastAudio_) >= kAudioRunIdle;
+	if (idle) {
 		finishRun(now);
 	}
+	ring_.expectMore(on_ && !idle && now >= retryAt_);
 }
 
 AudioFeedStats AudioFeed::stats() const noexcept
@@ -106,6 +108,7 @@ void AudioFeed::take(const TimedAudio &audio, const RawAudioPacket &packet) noex
 	if (!on_ || arrival < onSince_) {
 		return;
 	}
+	lastAudio_ = arrival;
 	if (audio.discontinuity || packet.samplesLost) {
 		finishRun(arrival);
 	}
@@ -113,7 +116,6 @@ void AudioFeed::take(const TimedAudio &audio, const RawAudioPacket &packet) noex
 		leaveOut(audio.time, audio.frames);
 		return;
 	}
-	lastAudio_ = arrival;
 	encode(audio.frames, arrival);
 }
 

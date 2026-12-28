@@ -89,6 +89,7 @@ void AudioRing::startRun(std::shared_ptr<const AudioRun> run)
 	lastTime_.reset();
 	if (run) {
 		++runs_;
+		reach_.until = std::min(reach_.until, start);
 	}
 	releasedRun = builder_.setRun(std::move(run));
 }
@@ -115,8 +116,21 @@ bool AudioRing::push(const EncodedAudioPacket &packet)
 	}
 	builder_.append(packet);
 	lastTime_ = packet.time;
+	reach_.until = std::max(reach_.until, builder_.endTime());
 	open_ = true;
 	return true;
+}
+
+void AudioRing::expectMore(bool more) noexcept
+{
+	std::lock_guard lock(mutex_);
+	reach_.more = more;
+}
+
+AudioReach AudioRing::reach() const noexcept
+{
+	std::lock_guard lock(mutex_);
+	return reach_;
 }
 
 std::vector<std::shared_ptr<const AudioBlock>> AudioRing::clip(Nanoseconds from, Nanoseconds to) const
@@ -245,6 +259,7 @@ void AudioRing::clear() noexcept
 		releasedBytes = builder_.release();
 		refusedPackets_ = 0;
 		runs_ = 0;
+		reach_.until = Nanoseconds::min();
 		cleared = true;
 	}
 }
