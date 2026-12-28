@@ -213,8 +213,8 @@ readers take the packets from the entries and do not compare the head with them.
 
 ### AUD chunk
 
-An AUD chunk holds the audio that goes with one GOP. It comes right after the chunk of
-that GOP, at the next multiple of 4096.
+An AUD chunk holds the audio that goes with one GOP. It comes right after that GOP, at
+the first multiple of 4096 at or after the end of its GOP chunk.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -404,10 +404,10 @@ GOP entry, 40 bytes:
 | 32 | 4 | Size of the AUD chunk with its audio: header and payload, without padding. 0 when it has none |
 | 36 | 4 | Header CRC of that chunk, as at its offset 28 |
 
-The AUD chunk of a GOP starts at the first multiple of 4096 after the end of its GOP
-chunk, in the same file, so the entry does not give its offset. When its size is 0 its
-CRC means nothing. The entries say which GOPs have audio; the flag in the index head is
-only for a program that wants to know whether any has.
+The AUD chunk of a GOP starts at the first multiple of 4096 at or after the end of its
+GOP chunk, in the same file, so the entry does not give its offset. When its size is 0
+its CRC means nothing. The entries say which GOPs have audio; the flag in the index head
+is only for a program that wants to know whether any has.
 
 The frame times are 8 bytes each: the time of every packet of every GOP of a source,
 in GOP order, then those of the next source. Replays have no B-frames, so decode order
