@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AacConfig.hpp"
 #include "core/AudioEncoder.hpp"
 #include "core/AudioRing.hpp"
 #include "core/AudioRun.hpp"
@@ -17,6 +18,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace tapeloop::test {
@@ -42,6 +44,10 @@ public:
 	// Of the packets of the runs started from now on. Those of a stereo run at 192 kbps
 	// and 48 kHz have about as many bytes as this.
 	size_t packetSize = 512;
+
+	// Gives the runs started from now on the configuration a real encoder gives, for a
+	// format AAC has.
+	bool realConfig = false;
 
 	// The configuration of a run in this format, another one for each.
 	static std::vector<uint8_t> configFor(const AudioFormat &format)
@@ -75,8 +81,13 @@ public:
 		}
 		try {
 			data_.resize(std::max(packetSize, sizeof(HeldSamples)));
+			std::vector<uint8_t> config = configFor(format);
+			if (realConfig) {
+				const auto real = aacLcConfig(format).value();
+				config.assign(real.begin(), real.end());
+			}
 			run_ = std::make_shared<const AudioRun>(
-				AudioRun{AudioCodec::AacLc, format, configFor(format), time});
+				AudioRun{AudioCodec::AacLc, format, std::move(config), time});
 		} catch (const std::bad_alloc &) {
 			return AudioEncodeStatus::OutOfMemory;
 		}

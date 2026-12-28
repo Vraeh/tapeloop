@@ -103,18 +103,6 @@ size_t readBytesOf(const StoredAudio::Blocks &blocks) noexcept
 	return memoryOfBlocks(blocks, sizeof(AudioPacketRecord) + 200);
 }
 
-// When the out frame ends, as Clip::endTime says.
-Nanoseconds endOf(const StoredSource &source) noexcept
-{
-	const auto next = std::upper_bound(source.frameTimes.begin(), source.frameTimes.end(), source.out);
-	if (next != source.frameTimes.end()) {
-		return *next;
-	}
-	const uint32_t run = source.gops.back().run;
-	return saturatingAdd(source.frameTimes.back(),
-			     run < source.runs.size() ? source.runs[run].frameDuration : Nanoseconds{0});
-}
-
 // The header CRC tells apart chunks at one offset of segments that were written again.
 std::string cacheKey(const std::filesystem::path &segment, const StoredGop &stored)
 {

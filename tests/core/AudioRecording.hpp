@@ -25,15 +25,28 @@ inline constexpr AudioFormat kStereo{48000, 2, 2};
 // back until it has the samples after them.
 class Recording {
 public:
-	explicit Recording(Nanoseconds start) : start_(start)
+	explicit Recording(Nanoseconds start, bool realConfig = false)
 	{
-		REQUIRE(encoder_.start(kStereo, start) == AudioEncodeStatus::Ok);
+		encoder_.realConfig = realConfig;
+		startRun(start);
+	}
+
+	// Ends the run there is, with the samples it has.
+	void startRun(Nanoseconds start, const AudioFormat &format = kStereo)
+	{
+		if (encoder_.run()) {
+			REQUIRE(encoder_.finish(sink_) == AudioEncodeStatus::Ok);
+		}
+		REQUIRE(encoder_.start(format, start) == AudioEncodeStatus::Ok);
 		ring_.startRun(encoder_.run());
+		start_ = start;
+		frames_ = 0;
 	}
 
 	void recordUntil(Nanoseconds time)
 	{
-		const auto frames = static_cast<uint32_t>((time - start_).count() * 48 / 1'000'000 - frames_);
+		const int64_t rate = encoder_.run()->format.sampleRate;
+		const auto frames = static_cast<uint32_t>((time - start_).count() * rate / 1'000'000'000 - frames_);
 		REQUIRE(encodeSilence(encoder_, frames, sink_) == AudioEncodeStatus::Ok);
 		REQUIRE(sink_.refused == 0);
 		frames_ += frames;
@@ -54,7 +67,7 @@ public:
 	}
 
 private:
-	Nanoseconds start_;
+	Nanoseconds start_{0};
 	FakeAudioEncoder encoder_;
 	AudioRing ring_;
 	RingSink sink_{ring_};

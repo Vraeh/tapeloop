@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioSlice.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/Gop.hpp"
 #include "core/GopReader.hpp"
@@ -171,12 +172,23 @@ private:
 							GopReader &reader);
 	std::shared_ptr<const Gop> readGop(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
 					   size_t source, size_t gop);
-	// The size of the place is zero if the GOP has no audio or it is damaged: the replay plays
-	// without it, and so does the copy. Throws std::runtime_error if it cannot be read just
-	// then.
-	static ChunkPlace copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request,
-				    const ReplayIndex &index, GopReader &reader, size_t source, size_t gop,
-				    const GopKey &key);
+	// Null blocks if the GOP has no audio or it is damaged: the replay plays without it, and so
+	// does the export. Throws std::runtime_error if it cannot be read just then.
+	StoredAudio readAudio(const ExportRequest &request, const ReplayIndex &index, GopReader &reader, size_t source,
+			      size_t gop, Nanoseconds firstTime);
+	// The audio of a GOP in this format, or in any that an MP4 file can have.
+	StoredAudio::Blocks readSound(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
+				      size_t source, size_t gop, Nanoseconds firstTime,
+				      const std::optional<AudioFormat> &format);
+	// Of the MP4 files of a source, none if nothing is heard in them. A file has one format, so
+	// what is in another than the first GOP with sound is left out. `frames` is where those of
+	// each GOP start.
+	std::optional<AudioFormat> soundFormat(const ExportRequest &request, const ReplayIndex &index,
+					       GopReader &reader, size_t source, const std::vector<Mp4Part> &parts,
+					       const std::vector<size_t> &frames);
+	// The size of the place is zero if there are no blocks.
+	ChunkPlace copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request, const ReplayIndex &index,
+			     GopReader &reader, size_t source, size_t gop, const GopKey &key);
 	void setProgress(const ExportProgress &progress);
 	void setPacketCount(uint64_t packets);
 	void countDone(uint64_t packets);

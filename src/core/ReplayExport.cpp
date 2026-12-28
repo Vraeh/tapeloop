@@ -3,6 +3,8 @@
 
 #include "core/ReplayExport.hpp"
 
+#include "core/AacConfig.hpp"
+#include "core/ExportAudio.hpp"
 #include "core/FileIo.hpp"
 #include "core/ReplayNames.hpp"
 #include "core/ReplayWriter.hpp"
@@ -23,6 +25,7 @@ namespace {
 // download in progress as name.mp4.part.
 constexpr std::string_view kPartSuffix = ".tapeloop-part";
 constexpr int kMaxNameTries = 1000;
+constexpr const char *kStopped = "stopped, OBS is closing";
 
 std::filesystem::path partPathOf(const std::filesystem::path &path)
 {
@@ -135,6 +138,70 @@ std::vector<size_t> gopFrames(const StoredSource &source)
 	}
 	return frames;
 }
+
+struct TimeSpan {
+	Nanoseconds from{0};
+	Nanoseconds to{0};
+};
+
+// What is heard of a GOP in the MP4 files, given what gopFrames() says. It goes on until the
+// first frame of the next one, so none is lost where the video has a gap.
+TimeSpan soundSpanOf(const StoredSource &source, const std::vector<size_t> &frames, size_t gop)
+{
+	const Nanoseconds end = endOf(source);
+	const size_t next = frames[gop + 1];
+	return {std::max(source.in, source.frameTimes[frames[gop]]),
+		next < source.frameTimes.size() ? std::min(end, source.frameTimes[next]) : end};
+}
+
+// Writes the sound of an MP4 file between its pictures.
+class SoundWriter {
+public:
+	SoundWriter(VideoFileWriter &writer, const AudioFormat &format, ExportAudio audio)
+		: writer_(writer),
+		  sampleTime_{1, static_cast<int32_t>(format.sampleRate)},
+		  audio_(std::move(audio))
+	{
+	}
+	~SoundWriter() = default;
+
+	SoundWriter(const SoundWriter &) = delete;
+	SoundWriter &operator=(const SoundWriter &) = delete;
+	SoundWriter(SoundWriter &&) = delete;
+	SoundWriter &operator=(SoundWriter &&) = delete;
+
+	// What is heard until `end`.
+	void add(AudioSlice slice, Nanoseconds end)
+	{
+		writeUntil(Nanoseconds::max());
+		left_ = audio_.add(std::move(slice), end);
+		end_ = end;
+	}
+
+	// What starts by this time, counted from the start of the file.
+	void writeUntil(Nanoseconds time)
+	{
+		while (!left_.empty() &&
+		       rescale(left_.front().sample, sampleTime_, kNanosecondTimebase) <= time.count()) {
+			writer_.writeAudio(left_.front().data, left_.front().sample);
+			left_ = left_.subspan(1);
+		}
+	}
+
+	void finish()
+	{
+		writeUntil(Nanoseconds::max());
+		left_ = audio_.finish(end_);
+		writeUntil(Nanoseconds::max());
+	}
+
+private:
+	VideoFileWriter &writer_;
+	Rational sampleTime_;
+	ExportAudio audio_;
+	std::span<const ExportAudio::Packet> left_;
+	Nanoseconds end_{0};
+};
 
 // Gives the written file the name it was written for, or the next free one if something
 // took that name meanwhile, and returns the name. A file that took it is replaced only
@@ -295,8 +362,8 @@ void ReplayExporter::stop()
 	{
 		const std::lock_guard lock(mutex_);
 		stopping_ = true;
+		stop_ = true;
 	}
-	stop_ = true;
 	wake_.notify_all();
 	const std::lock_guard lock(joinMutex_);
 	if (worker_.joinable()) {
@@ -372,13 +439,14 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 		throw std::runtime_error("MP4 export is not available here");
 	}
 	std::vector<std::vector<Mp4Part>> parts;
+	std::vector<std::vector<size_t>> frames;
 	uint64_t packets = 0;
 	for (const StoredSource &source : index.sources) {
 		parts.push_back(mp4Parts(source));
-		const std::vector<size_t> frames = gopFrames(source);
+		frames.push_back(gopFrames(source));
 		for (const Mp4Part &part : parts.back()) {
-			for (size_t frame = frames[part.firstGop];
-			     frame < frames[part.endGop] && source.frameTimes[frame] <= source.out; ++frame) {
+			for (size_t frame = frames.back()[part.firstGop];
+			     frame < frames.back()[part.endGop] && source.frameTimes[frame] <= source.out; ++frame) {
 				++packets;
 			}
 		}
@@ -392,6 +460,7 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 	for (size_t s = 0; s < index.sources.size(); ++s) {
 		const StoredSource &source = index.sources[s];
 		const std::string stem = mp4Stem(request.manifest, source.name);
+		const std::optional<AudioFormat> format = soundFormat(request, index, reader, s, parts[s], frames[s]);
 		for (const Mp4Part &part : parts[s]) {
 			size_t gop = part.firstGop;
 			std::shared_ptr<const Gop> read = readGop(request, index, reader, s, gop);
@@ -404,19 +473,37 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 				writing.add(partPath);
 				std::unique_ptr<VideoFileWriter> writer = mp4_();
 				leftovers.expect(partPath);
-				writer->open(partPath, *read, std::nullopt);
+				writer->open(partPath, *read, format);
 				// Not before: when open fails, a file at the path is not ours.
 				leftovers.created();
 				// A later file starts at its own keyframe; the first, at the in point,
 				// after the frames before it that decoding needs.
-				const Nanoseconds origin = std::max(source.in, read->startTime());
+				const Nanoseconds firstPicture = read->startTime();
+				const Nanoseconds origin = std::max(source.in, firstPicture);
+				std::optional<SoundWriter> sound;
 				do {
+					if (format) {
+						const TimeSpan span = soundSpanOf(source, frames[s], gop);
+						const StoredAudio::Blocks blocks = readSound(
+							request, index, reader, s, gop, read->startTime(), format);
+						if (!sound) {
+							AudioSlice lead = sliceAudio(blocks, firstPicture, origin);
+							sound.emplace(*writer, *format,
+								      ExportAudio(*format, firstPicture, origin,
+										  std::move(lead)));
+						}
+						sound->add(sliceAudio(blocks, span.from, span.to), span.to);
+					}
 					const std::span<const PacketRecord> records = read->packets();
 					bool past = false;
 					for (size_t packet = 0; packet < records.size() && !past; ++packet) {
 						past = records[packet].time > source.out;
 						if (!past) {
-							writer->write(*read, packet, records[packet].time - origin);
+							const Nanoseconds time = records[packet].time - origin;
+							if (sound) {
+								sound->writeUntil(time);
+							}
+							writer->write(*read, packet, time);
 							countDone(1);
 						}
 					}
@@ -425,6 +512,9 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 						read = readGop(request, index, reader, s, gop);
 					}
 				} while (read && writer->fits(*read));
+				if (sound) {
+					sound->finish();
+				}
 				writer->finish();
 				writer.reset();
 				File(partPath, File::Mode::ReadWrite).flush();
@@ -500,7 +590,7 @@ std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request,
 						   GopReader &reader, size_t source, size_t gop)
 {
 	if (stop_) {
-		throw std::runtime_error("stopped, OBS is closing");
+		throw std::runtime_error(kStopped);
 	}
 	const std::weak_ptr<const Gop> live = source < request.live.size() && gop < request.live[source].size()
 						      ? request.live[source][gop]
@@ -513,15 +603,64 @@ std::shared_ptr<const Gop> ReplayExporter::readGop(const ExportRequest &request,
 	return read;
 }
 
-ChunkPlace ReplayExporter::copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request,
-				     const ReplayIndex &index, GopReader &reader, size_t source, size_t gop,
-				     const GopKey &key)
+StoredAudio ReplayExporter::readAudio(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
+				      size_t source, size_t gop, Nanoseconds firstTime)
 {
-	const StoredAudio read = reader.readAudio(request.manifest, index.sources[source], gop);
+	if (stop_) {
+		throw std::runtime_error(kStopped);
+	}
+	StoredAudio read = reader.readAudio(request.manifest, index.sources[source], gop, firstTime);
 	if (read.failure == GopFailure::Unavailable) {
 		throw std::runtime_error("cannot read the audio of " + index.sources[source].name + " from " +
 					 utf8FromPath(request.manifest.parent_path()));
 	}
+	return read;
+}
+
+StoredAudio::Blocks ReplayExporter::readSound(const ExportRequest &request, const ReplayIndex &index, GopReader &reader,
+					      size_t source, size_t gop, Nanoseconds firstTime,
+					      const std::optional<AudioFormat> &format)
+{
+	const StoredAudio read = readAudio(request, index, reader, source, gop, firstTime);
+	StoredAudio::Blocks blocks;
+	if (!read.blocks) {
+		return blocks;
+	}
+	for (const std::shared_ptr<const AudioBlock> &block : *read.blocks) {
+		const AudioRun &run = block->run();
+		const auto config = aacLcConfig(run.format);
+		if (config && std::ranges::equal(run.config, *config) && (!format || run.format == *format)) {
+			blocks.push_back(block);
+		}
+	}
+	return blocks;
+}
+
+std::optional<AudioFormat> ReplayExporter::soundFormat(const ExportRequest &request, const ReplayIndex &index,
+						       GopReader &reader, size_t source,
+						       const std::vector<Mp4Part> &parts,
+						       const std::vector<size_t> &frames)
+{
+	const StoredSource &stored = index.sources[source];
+	for (const Mp4Part &part : parts) {
+		for (size_t gop = part.firstGop; gop < part.endGop; ++gop) {
+			const StoredAudio::Blocks blocks =
+				readSound(request, index, reader, source, gop, stored.frameTimes[frames[gop]], {});
+			const TimeSpan span = soundSpanOf(stored, frames, gop);
+			const AudioSlice slice = sliceAudio(blocks, span.from, span.to);
+			if (!slice.empty()) {
+				return slice.run()->format;
+			}
+		}
+	}
+	return std::nullopt;
+}
+
+ChunkPlace ReplayExporter::copyAudio(std::vector<uint8_t> &chunks, const ExportRequest &request,
+				     const ReplayIndex &index, GopReader &reader, size_t source, size_t gop,
+				     const GopKey &key)
+{
+	const StoredAudio read = readAudio(request, index, reader, source, gop, key.firstTime);
 	if (!read.blocks) {
 		return {};
 	}

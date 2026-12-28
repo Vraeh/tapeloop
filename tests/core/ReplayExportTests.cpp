@@ -3,8 +3,11 @@
 
 #include "core/ReplayExport.hpp"
 
+#include "core/AacConfig.hpp"
+#include "core/AudioSlice.hpp"
 #include "core/FileIo.hpp"
 #include "core/GopReader.hpp"
+#include "core/MediaTime.hpp"
 #include "core/ReplayFormat.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayWriter.hpp"
@@ -16,12 +19,14 @@
 #include "TempDirectory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -33,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using tapeloop::AudioFormat;
@@ -53,7 +59,9 @@ using tapeloop::StoredSource;
 using tapeloop::VideoCodec;
 using tapeloop::WrittenReplay;
 using tapeloop::test::captureOf;
+using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::Gops;
+using tapeloop::test::kStereo;
 using tapeloop::test::makeGops;
 using tapeloop::test::Recording;
 using tapeloop::test::sameAudio;
@@ -66,12 +74,21 @@ using namespace std::chrono_literals;
 
 namespace {
 
+struct WrittenSound {
+	std::vector<uint8_t> packet;
+	int64_t sample = 0;
+	// How many frames of the file were written before it.
+	size_t frames = 0;
+};
+
 struct WrittenFile {
 	fs::path path;
 	VideoCodec codec = VideoCodec::H264;
 	std::vector<int64_t> pts;
 	std::vector<Nanoseconds> times;
 	bool finished = false;
+	std::optional<AudioFormat> audio;
+	std::vector<WrittenSound> sound;
 };
 
 // Holds an export at one of its packets until the test lets it go on.
@@ -111,51 +128,65 @@ private:
 	bool released_ = false;
 };
 
-// Records what an MP4 export hands over, and writes a byte so the file exists. The
-// packet at failAt, counted over every file of the export, fails, and the GOP starting at
-// pts splitAt does not fit the file before it. After each GOP it takes gopTime.
+// Counts the packets of an export over all its files, and holds it or fails at one of them.
+struct PacketCount {
+	int failAt = -1;
+	Pause *pause = nullptr;
+	int written = 0;
+
+	void next()
+	{
+		if (pause != nullptr) {
+			pause->reach(written);
+		}
+		if (written++ == failAt) {
+			throw std::runtime_error("no space left on the disk");
+		}
+	}
+};
+
+// Records what an MP4 export hands over, and writes a byte so the file exists. The GOP
+// starting at pts splitAt does not fit the file before it. After each GOP it takes gopTime.
 class RecordingWriter final : public tapeloop::VideoFileWriter {
 public:
-	RecordingWriter(std::vector<WrittenFile> &files, int &written, int failAt, Pause *pause, int64_t splitAt,
+	RecordingWriter(std::vector<WrittenFile> &files, PacketCount &pictures, PacketCount &sound, int64_t splitAt,
 			std::chrono::milliseconds gopTime)
 		: files_(files),
-		  written_(written),
-		  failAt_(failAt),
-		  pause_(pause),
+		  pictures_(pictures),
+		  sound_(sound),
 		  splitAt_(splitAt),
 		  gopTime_(gopTime)
 	{
 	}
 
-	void open(const fs::path &path, const Gop &first, const std::optional<AudioFormat> &) override
+	void open(const fs::path &path, const Gop &first, const std::optional<AudioFormat> &audio) override
 	{
-		files_.push_back({path, first.codec(), {}, {}, false});
+		files_.push_back({path, first.codec(), {}, {}, false, audio, {}});
 		const uint8_t byte = 1;
 		File(path, File::Mode::CreateNew).writeAt(0, {&byte, 1});
 	}
 	bool fits(const Gop &gop) const override { return gop.packets().front().pts != splitAt_; }
 	void write(const Gop &gop, size_t packet, Nanoseconds time) override
 	{
-		if (pause_ != nullptr) {
-			pause_->reach(written_);
-		}
-		if (written_++ == failAt_) {
-			throw std::runtime_error("no space left on the disk");
-		}
+		pictures_.next();
 		files_.back().pts.push_back(gop.packets()[packet].pts);
 		files_.back().times.push_back(time);
 		if (packet + 1 == gop.packets().size()) {
 			std::this_thread::sleep_for(gopTime_);
 		}
 	}
-	void writeAudio(std::span<const uint8_t>, int64_t) override {}
+	void writeAudio(std::span<const uint8_t> packet, int64_t sample) override
+	{
+		sound_.next();
+		WrittenFile &file = files_.back();
+		file.sound.push_back({{packet.begin(), packet.end()}, sample, file.pts.size()});
+	}
 	void finish() override { files_.back().finished = true; }
 
 private:
 	std::vector<WrittenFile> &files_;
-	int &written_;
-	int failAt_;
-	Pause *pause_;
+	PacketCount &pictures_;
+	PacketCount &sound_;
 	int64_t splitAt_;
 	std::chrono::milliseconds gopTime_;
 };
@@ -200,12 +231,19 @@ public:
 };
 
 ReplayExporter::WriterFactory recording(std::vector<WrittenFile> &files, int failAt = -1, Pause *pause = nullptr,
-					int64_t splitAt = -1, std::chrono::milliseconds gopTime = {})
+					int64_t splitAt = -1, std::chrono::milliseconds gopTime = {},
+					PacketCount sound = {})
 {
-	auto written = std::make_shared<int>(0);
-	return [&files, written, failAt, pause, splitAt, gopTime] {
-		return std::make_unique<RecordingWriter>(files, *written, failAt, pause, splitAt, gopTime);
+	auto counts = std::make_shared<std::pair<PacketCount, PacketCount>>(PacketCount{failAt, pause}, sound);
+	return [&files, counts, splitAt, gopTime] {
+		return std::make_unique<RecordingWriter>(files, counts->first, counts->second, splitAt, gopTime);
 	};
+}
+
+// The same, for one that fails or is held at a packet of the sound.
+ReplayExporter::WriterFactory recordingSound(std::vector<WrittenFile> &files, int failAt, Pause *pause = nullptr)
+{
+	return recording(files, -1, nullptr, -1, {}, {failAt, pause});
 }
 
 // Makes one allocation of the thread that creates a file fail, after skip others made once
@@ -267,6 +305,21 @@ ExportRequest requestFor(const WrittenReplay &written, ExportFormat format)
 	return request;
 }
 
+// Stops an exporter while a writer holds its export, and lets the export go on once it can see
+// that. An exporter drops what is asked for from then on.
+void stopHeld(ReplayExporter &exporter, Pause &pause, const ExportRequest &request)
+{
+	std::thread stopping([&exporter] { exporter.stop(); });
+	size_t pending = 0;
+	do {
+		pending = exporter.pending();
+		exporter.exportReplay(request);
+		std::this_thread::sleep_for(1ms);
+	} while (exporter.pending() > pending);
+	pause.release();
+	stopping.join();
+}
+
 std::vector<std::string> namesIn(const fs::path &folder)
 {
 	std::vector<std::string> names;
@@ -282,6 +335,56 @@ std::vector<std::string> namesIn(const fs::path &folder)
 CaptureSource trimmed(const std::string &key, const Gops &gops)
 {
 	return {key, "Camera " + key, Clip(gops, gops.front()->packets()[2].time, gops.back()->packets()[3].time)};
+}
+
+int64_t samplesIn(Nanoseconds time)
+{
+	return tapeloop::rescale(time.count(), tapeloop::kNanosecondTimebase, {1, 48000});
+}
+
+// The packets that play these spans of a recording, in turn.
+std::vector<std::vector<uint8_t>> packetsOf(const Recording &audio,
+					    const std::vector<std::pair<Nanoseconds, Nanoseconds>> &spans)
+{
+	std::vector<std::vector<uint8_t>> packets;
+	for (const auto &[from, to] : spans) {
+		for (const auto &packet : tapeloop::sliceAudio(audio.blocks(), from, to).packets) {
+			packets.emplace_back(packet.data.begin(), packet.data.end());
+		}
+	}
+	return packets;
+}
+
+// Checks that a file that plays [start, end) of a replay has exactly these packets, each when
+// it was recorded, and silence in the rest. The sound starts with the pictures of the file.
+void checkSound(const WrittenFile &file, const std::vector<std::vector<uint8_t>> &packets, Nanoseconds start,
+		Nanoseconds end)
+{
+	const std::vector<uint8_t> silence = tapeloop::silentAacPacket(kStereo);
+	REQUIRE(file.audio == kStereo);
+	REQUIRE_FALSE(file.sound.empty());
+	// What is heard at the start is decoded after the packet before it.
+	REQUIRE_FALSE(file.times.empty());
+	CHECK(file.sound.front().sample > samplesIn(file.times.front()) - 2048);
+	CHECK(file.sound.front().sample <= samplesIn(file.times.front()) - 1024);
+	size_t next = 0;
+	for (size_t i = 0; i < file.sound.size(); ++i) {
+		const WrittenSound &sound = file.sound[i];
+		CAPTURE(i, sound.sample);
+		CHECK((i == 0 || sound.sample == file.sound[i - 1].sample + 1024));
+		if (sound.packet == silence) {
+			continue;
+		}
+		REQUIRE(next < packets.size());
+		CHECK(sound.packet == packets[next++]);
+		const auto held = FakeAudioEncoder::heldSamples(sound.packet);
+		REQUIRE(held);
+		CHECK(std::abs(samplesIn(held->runStart - start) + held->first - sound.sample) <= 512 + 1);
+	}
+	CHECK(next == packets.size());
+	const int64_t last = file.sound.back().sample;
+	CHECK(last < samplesIn(end - start));
+	CHECK(last + 1024 >= samplesIn(end - start));
 }
 
 } // namespace
@@ -353,6 +456,248 @@ TEST_CASE("an MP4 part goes on in a new file from a GOP that does not fit the on
 	      std::vector<std::string>{"2026-10-09 21-05-42 - Camera a (2).mp4", "2026-10-09 21-05-42 - Camera a.mp4"});
 }
 
+TEST_CASE("an MP4 export has the sound of a source from its in point to its out point", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(4);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const CaptureSource source = audio.addedTo(trimmed("a", gops));
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {source}));
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+	REQUIRE(files.size() == 1);
+	const WrittenFile &file = files.front();
+	const Nanoseconds end = source.clip.endTime();
+	const auto packets = packetsOf(audio, {{gops.front()->startTime(), end}});
+	checkSound(file, packets, source.clip.in(), end);
+	CHECK(file.sound.size() == packets.size());
+
+	// A player reads the file as it goes, so what plays together is written together.
+	for (const WrittenSound &sound : file.sound) {
+		CAPTURE(sound.sample, sound.frames);
+		CHECK((sound.frames == 0 || sound.sample > samplesIn(file.times[sound.frames - 1])));
+		CHECK((sound.frames == file.times.size() || sound.sample <= samplesIn(file.times[sound.frames])));
+	}
+}
+
+TEST_CASE("the sound of an MP4 export goes on where its video has a gap", "[audio]")
+{
+	TempDirectory dir;
+	Gops gops = makeGops(2);
+	const Gops after = makeGops(2, 30);
+	gops.insert(gops.end(), after.begin(), after.end());
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const CaptureSource source = audio.addedTo(trimmed("a", gops));
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {source}));
+	const Nanoseconds first = gops.front()->startTime();
+	const Nanoseconds in = source.clip.in();
+	const Nanoseconds end = source.clip.endTime();
+	std::vector<WrittenFile> files;
+
+	SECTION("in one file")
+	{
+		ReplayExporter exporter(recording(files));
+		REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+		REQUIRE(files.size() == 1);
+		checkSound(files[0], packetsOf(audio, {{first, end}}), in, end);
+		CHECK(files[0].sound.size() == packetsOf(audio, {{first, end}}).size());
+	}
+
+	SECTION("in the file before it, if another starts after it")
+	{
+		ReplayExporter exporter(recording(files, -1, nullptr, gops[2]->packets().front().pts));
+		REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+		REQUIRE(files.size() == 2);
+		const Nanoseconds next = gops[2]->startTime();
+		checkSound(files[0], packetsOf(audio, {{first, next}}), in, next);
+		checkSound(files[1], packetsOf(audio, {{next, end}}), next, end);
+	}
+}
+
+TEST_CASE("an MP4 export is silent where the replay has no sound", "[audio]")
+{
+	TempDirectory dir;
+	Gops gops = makeGops(6);
+	const Gops hevc = makeGops(2, 30, VideoCodec::Hevc, nullptr);
+	gops.insert(gops.end(), hevc.begin(), hevc.end());
+	const Nanoseconds in = gops.front()->startTime();
+	const Nanoseconds second = hevc.front()->startTime();
+	Recording audio(gops[1]->startTime() + 20ms, true);
+	const auto exportOf = [&](const CaptureSource &source, std::vector<WrittenFile> &files) {
+		const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {source}));
+		ReplayExporter exporter(recording(files));
+		REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+		REQUIRE(files.size() == 2);
+	};
+	std::vector<WrittenFile> files;
+
+	SECTION("before it starts, after it ends and between two runs")
+	{
+		const Nanoseconds end = gops[2]->startTime() + 30ms;
+		audio.recordUntil(end);
+		audio.startRun(gops[4]->startTime() + 10ms);
+		audio.recordUntil(gops[5]->startTime());
+		audio.startRun(gops.back()->endTime() + 1s);
+		exportOf(audio.addedTo(sourceOf("a", gops)), files);
+		checkSound(files[0], packetsOf(audio, {{in, end}, {end, second}}), in, second);
+		checkSound(files[1], {}, second, gops.back()->endTime());
+	}
+
+	SECTION("in the first file, if only a later one has any")
+	{
+		audio.startRun(second + 40ms);
+		audio.recordUntil(gops.back()->endTime() + 1s);
+		exportOf(audio.addedTo(sourceOf("a", gops)), files);
+		checkSound(files[0], {}, in, second);
+		const Nanoseconds end = gops.back()->endTime();
+		checkSound(files[1], packetsOf(audio, {{second, end}}), second, end);
+	}
+
+	SECTION("where its format is not that of the first sound")
+	{
+		const Nanoseconds end = gops[2]->startTime();
+		audio.recordUntil(end);
+		audio.startRun(gops[3]->startTime(), {48000, 1, 1});
+		audio.recordUntil(gops[4]->startTime());
+		audio.startRun(gops[5]->startTime());
+		audio.recordUntil(gops.back()->endTime() + 1s);
+		exportOf(audio.addedTo(sourceOf("a", gops)), files);
+		checkSound(files[0], packetsOf(audio, {{in, end}, {gops[5]->startTime(), second}}), in, second);
+	}
+}
+
+TEST_CASE("an MP4 export has the sound of its pictures before the in point, if there is any", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(3);
+	const Nanoseconds first = gops.front()->startTime();
+	const Nanoseconds in = gops.front()->packets()[4].time;
+	const Nanoseconds end = gops.back()->endTime();
+	const CaptureSource source{"a", "Camera a", Clip(gops, in, gops.back()->packets()[4].time)};
+	const auto check = [&](const Recording &audio, const std::vector<std::vector<uint8_t>> &packets) {
+		const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(source)}));
+		std::vector<WrittenFile> files;
+		ReplayExporter exporter(recording(files));
+		REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+		REQUIRE(files.size() == 1);
+		REQUIRE(files[0].times.front() == first - in);
+		checkSound(files[0], packets, in, end);
+	};
+
+	SECTION("all of it")
+	{
+		Recording audio(first - 1s, true);
+		audio.recordUntil(end + 1s);
+		check(audio, packetsOf(audio, {{first, end}}));
+	}
+	SECTION("none")
+	{
+		Recording audio(in, true);
+		audio.recordUntil(end + 1s);
+		check(audio, packetsOf(audio, {{in, end}}));
+	}
+	SECTION("in another format")
+	{
+		Recording audio(first - 1s, true);
+		audio.startRun(first, {48000, 1, 1});
+		audio.recordUntil(in);
+		audio.startRun(in);
+		audio.recordUntil(end + 1s);
+		const auto stereo = packetsOf(audio, {{in, end}});
+		check(audio, stereo);
+	}
+}
+
+TEST_CASE("the sound of an MP4 export ends with its last frame", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(4);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	// A replay that goes on after its out point, which no capture leaves.
+	ReplayIndex index = written.index;
+	index.sources[0].out = gops[1]->packets()[1].time;
+	ExportRequest request = requestFor(written, ExportFormat::Mp4);
+	request.index = std::make_shared<const ReplayIndex>(index);
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	REQUIRE(exportOnce(exporter, request).error.empty());
+	REQUIRE(files.size() == 1);
+	CHECK(files[0].times.size() == 7);
+	const Nanoseconds start = gops.front()->startTime();
+	const Nanoseconds end = gops[1]->packets()[2].time;
+	checkSound(files[0], packetsOf(audio, {{start, end}}), start, end);
+}
+
+TEST_CASE("an MP4 export of a source with no sound it can hold has no sound track", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	Recording odd(gops.front()->startTime());
+	odd.recordUntil(gops.back()->endTime() + 1s);
+	Recording early(gops.front()->startTime() - 1s, true);
+	early.recordUntil(gops.front()->startTime() + 20ms);
+	early.startRun(gops.back()->endTime() + 1s);
+	Recording audio(gops.front()->startTime(), true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	// None, one with another configuration than that of its format, and one that ends before
+	// the in point.
+	const WrittenReplay written = ReplayWriter().write(
+		captureOf(dir.path(), {trimmed("a", gops), odd.addedTo(trimmed("b", gops)),
+				       early.addedTo(trimmed("c", gops)), audio.addedTo(trimmed("d", gops))}));
+	REQUIRE(written.index.sources[2].gops[0].audioSize > 0);
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+	REQUIRE(files.size() == 4);
+	for (size_t i = 0; i < 3; ++i) {
+		CAPTURE(i);
+		CHECK_FALSE(files[i].audio);
+		CHECK(files[i].sound.empty());
+		CHECK(files[i].finished);
+	}
+	CHECK(files[3].audio == kStereo);
+	CHECK_FALSE(files[3].sound.empty());
+}
+
+TEST_CASE("an MP4 export is silent where the audio is damaged, and fails if it cannot read it", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(3);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	const fs::path segment = dir.path() / "data" / "a-000001.tpls";
+	const StoredGop &second = written.index.sources[0].gops[1];
+	File(segment, File::Mode::ReadWrite)
+		.writeAt(tapeloop::audioOffsetOf(second) + second.audioSize - 1, std::vector<uint8_t>{0x5A});
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	const ExportResult result = exportOnce(exporter, requestFor(written, ExportFormat::Mp4));
+	REQUIRE(result.error.empty());
+	REQUIRE(files.size() == 1);
+	const Nanoseconds start = gops[0]->startTime();
+	const Nanoseconds end = gops[2]->endTime();
+	checkSound(files[0], packetsOf(audio, {{start, gops[1]->startTime()}, {gops[2]->startTime(), end}}), start,
+		   end);
+	CHECK(files[0].pts.size() == 3 * tapeloop::test::kGopLength);
+	fs::remove(result.files.front());
+
+	// The buffer has the pictures, and the audio cannot be read.
+	fs::remove(segment);
+	ExportRequest request = requestFor(written, ExportFormat::Mp4);
+	request.index = std::make_shared<const ReplayIndex>(written.index);
+	request.live = {{gops.begin(), gops.end()}};
+	const ExportResult failed = exportOnce(exporter, request);
+	CHECK(failed.error == "cannot read the audio of Camera a from " + tapeloop::utf8FromPath(dir.path()));
+	CHECK(failed.files.empty());
+	CHECK(namesIn(dir.path() / "Export").empty());
+}
+
 TEST_CASE("an MP4 export writes each source from its in point, in the Export folder")
 {
 	TempDirectory dir;
@@ -414,6 +759,40 @@ TEST_CASE("an export that fails leaves no file, and one that is done again gets 
 	REQUIRE(again.files.size() == 2);
 	CHECK(again.files[0].filename() == "2026-10-09 21-05-42 - Camera a (2).mp4");
 	CHECK(again.files[1].filename() == "2026-10-09 21-05-42 - Camera b (2).mp4");
+}
+
+TEST_CASE("an export that fails at its sound leaves no file", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(
+		captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops)), audio.addedTo(sourceOf("b", gops))}));
+	std::vector<WrittenFile> whole;
+	{
+		ReplayExporter exporter(recording(whole));
+		const ExportResult result = exportOnce(exporter, requestFor(written, ExportFormat::Mp4));
+		REQUIRE(result.files.size() == 2);
+		for (const fs::path &file : result.files) {
+			fs::remove(file);
+		}
+	}
+	// The first packet, one between two pictures, the last of a file, which comes after all of
+	// its pictures, and one of the second file.
+	const auto packets = static_cast<int>(whole[0].sound.size());
+	REQUIRE(whole[0].sound.back().frames == whole[0].times.size());
+	for (const int failAt : {0, packets / 2, packets - 1, packets + 2}) {
+		CAPTURE(failAt);
+		std::vector<WrittenFile> files;
+		ReplayExporter exporter(recordingSound(files, failAt));
+		const ExportResult result = exportOnce(exporter, requestFor(written, ExportFormat::Mp4));
+		CHECK(result.error == "no space left on the disk");
+		CHECK(result.files.empty());
+		CHECK(files.size() == (failAt < packets ? 1 : 2));
+		CHECK_FALSE(files.back().finished);
+		CHECK(namesIn(dir.path() / "Export").empty());
+	}
 }
 
 TEST_CASE("a name an export would take, or its half-written file, is passed over")
@@ -745,6 +1124,62 @@ TEST_CASE("an export's progress never goes past its end")
 	CHECK(files.front().times.size() == 15);
 }
 
+TEST_CASE("an export's progress is at its end while the last of its sound is written", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	std::vector<WrittenFile> files;
+	{
+		ReplayExporter exporter(recording(files));
+		REQUIRE(exportOnce(exporter, requestFor(written, ExportFormat::Mp4)).error.empty());
+	}
+	REQUIRE(files.size() == 1);
+	REQUIRE(files[0].sound.back().frames == 10);
+	Pause pause(static_cast<int>(files[0].sound.size()) - 1);
+	ReplayExporter exporter(recordingSound(files, -1, &pause));
+	exporter.exportReplay(requestFor(written, ExportFormat::Mp4));
+	pause.waitUntilReached();
+	const std::optional<tapeloop::ExportProgress> progress = exporter.progress();
+	const size_t pending = exporter.pending();
+	pause.release();
+	exporter.waitUntilIdle();
+	REQUIRE(progress);
+	CHECK(progress->packetsDone == 10);
+	CHECK(progress->packets == 10);
+	CHECK(pending == 1);
+	CHECK_FALSE(exporter.progress());
+	REQUIRE(exporter.poll().size() == 1);
+}
+
+TEST_CASE("an export's progress counts each picture once, and none of its sound", "[audio]")
+{
+	const int written = GENERATE(1, 4, 7);
+	CAPTURE(written);
+	TempDirectory dir;
+	const Gops gops = makeGops(2);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay replay = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	std::vector<WrittenFile> files;
+	Pause pause(written);
+	ReplayExporter exporter(recording(files, -1, &pause));
+	exporter.exportReplay(requestFor(replay, ExportFormat::Mp4));
+	pause.waitUntilReached();
+	const std::optional<tapeloop::ExportProgress> progress = exporter.progress();
+	pause.release();
+	exporter.waitUntilIdle();
+	REQUIRE(progress);
+	CHECK(progress->packetsDone == static_cast<uint64_t>(written));
+	CHECK(progress->packets == 10);
+	REQUIRE(files.size() == 1);
+	REQUIRE_FALSE(files[0].sound.empty());
+	// Some of the sound was written by then.
+	CHECK(files[0].sound.front().frames < static_cast<size_t>(written));
+}
+
 TEST_CASE("an exporter keeps no GOP once its exports are done")
 {
 	TempDirectory dir;
@@ -831,6 +1266,78 @@ TEST_CASE("a stopped exporter reports the export it stopped, and drops the other
 	exporter.stop();
 }
 
+TEST_CASE("an export stops at the next GOP while it writes the sound", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(4);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	std::vector<WrittenFile> files;
+	Pause pause(1);
+	ReplayExporter exporter(recordingSound(files, -1, &pause));
+	const ExportRequest request = requestFor(written, ExportFormat::Mp4);
+	exporter.exportReplay(request);
+	pause.waitUntilReached();
+	stopHeld(exporter, pause, request);
+	const std::vector<ExportResult> results = exporter.poll();
+	REQUIRE(results.size() == 1);
+	CHECK(results.front().error == "stopped, OBS is closing");
+	CHECK(results.front().files.empty());
+	REQUIRE(files.size() == 1);
+	CHECK(files.front().times.size() == static_cast<size_t>(tapeloop::test::kGopLength));
+	CHECK(namesIn(dir.path() / "Export").empty());
+}
+
+TEST_CASE("an export stops while it looks for the format of the sound", "[audio]")
+{
+	TempDirectory dir;
+	const Gops first = makeGops(1);
+	const Gops second = makeGops(3);
+	Recording audio(second.front()->startTime() - 1s, true);
+	audio.recordUntil(second.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(
+		captureOf(dir.path(), {sourceOf("a", first), audio.addedTo(sourceOf("b", second))}));
+	ExportRequest request = requestFor(written, ExportFormat::Mp4);
+	request.index = std::make_shared<const ReplayIndex>(written.index);
+	request.live = {{first.begin(), first.end()}, {second.begin(), second.end()}};
+	// So that looking at any of its audio is another error.
+	fs::remove(dir.path() / "data" / "b-000001.tpls");
+
+	// Held at the last picture of the first source, before the search in the second.
+	std::vector<WrittenFile> files;
+	Pause pause(static_cast<int>(tapeloop::test::kGopLength) - 1);
+	ReplayExporter exporter(recording(files, -1, &pause));
+	exporter.exportReplay(request);
+	pause.waitUntilReached();
+	stopHeld(exporter, pause, request);
+	const std::vector<ExportResult> results = exporter.poll();
+	REQUIRE(results.size() == 1);
+	CHECK(results.front().error == "stopped, OBS is closing");
+	CHECK(results.front().files.empty());
+	CHECK(files.size() == 1);
+	CHECK(namesIn(dir.path() / "Export").empty());
+}
+
+TEST_CASE("an export finds the audio of a GOP without going over those before it", "[audio]")
+{
+	TempDirectory dir;
+	const Gops gops = makeGops(1000);
+	Recording audio(gops.front()->startTime() - 1s, true);
+	audio.recordUntil(gops.back()->endTime() + 1s);
+	const WrittenReplay written = ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
+	std::vector<WrittenFile> files;
+	ReplayExporter exporter(recording(files));
+	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
+		CAPTURE(static_cast<int>(format));
+		const size_t before = tapeloop::audioPlacesLookedAt();
+		REQUIRE(exportOnce(exporter, requestFor(written, format)).error.empty());
+		// Enough to find and add each GOP in the reader's cache, where going over those before it
+		// would take 500 on average.
+		CHECK(tapeloop::audioPlacesLookedAt() - before <= 100 * gops.size());
+	}
+}
+
 #ifndef _WIN32
 
 TEST_CASE("an export whose folder cannot be flushed once it has its name is done")
@@ -860,7 +1367,7 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 	for (const ExportFormat format : {ExportFormat::Mp4, ExportFormat::Replay}) {
 		TempDirectory dir;
 		const Gops gops = makeGops(2);
-		Recording audio(gops.front()->startTime());
+		Recording audio(gops.front()->startTime(), true);
 		audio.recordUntil(gops.back()->endTime() + 1s);
 		const WrittenReplay written =
 			ReplayWriter().write(captureOf(dir.path(), {audio.addedTo(sourceOf("a", gops))}));
@@ -901,6 +1408,9 @@ TEST_CASE("an export that runs out of memory is reported and leaves no file")
 				REQUIRE(files.size() == 1);
 				CHECK(files.front().finished);
 				CHECK(files.front().pts.size() == 2 * tapeloop::test::kGopLength);
+				const Nanoseconds start = gops.front()->startTime();
+				const Nanoseconds end = gops.back()->endTime();
+				checkSound(files.front(), packetsOf(audio, {{start, end}}), start, end);
 			}
 			if (skip == 0) {
 				CHECK_FALSE(done);

@@ -190,6 +190,9 @@ struct ReplayIndex {
 
 // The first frame of GOP gop of the source, an index into frameTimes.
 size_t firstFrameOf(const StoredSource &source, size_t gop) noexcept;
+
+// When the out frame ends, as Clip::endTime says. The source must have a frame.
+Nanoseconds endOf(const StoredSource &source) noexcept;
 // As Clip::locate: the frame on screen at t, clamped to [in, out].
 FrameLocation locate(const StoredSource &source, Nanoseconds t) noexcept;
 

@@ -712,6 +712,17 @@ size_t firstFrameOf(const StoredSource &source, size_t gop) noexcept
 	return frame;
 }
 
+Nanoseconds endOf(const StoredSource &source) noexcept
+{
+	const auto next = std::upper_bound(source.frameTimes.begin(), source.frameTimes.end(), source.out);
+	if (next != source.frameTimes.end()) {
+		return *next;
+	}
+	const uint32_t run = source.gops.back().run;
+	return saturatingAdd(source.frameTimes.back(),
+			     run < source.runs.size() ? source.runs[run].frameDuration : Nanoseconds{0});
+}
+
 FrameLocation locate(const StoredSource &source, Nanoseconds t) noexcept
 {
 	if (source.frameTimes.empty()) {
