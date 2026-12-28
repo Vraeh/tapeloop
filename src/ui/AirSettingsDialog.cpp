@@ -222,8 +222,22 @@ QGroupBox *AirSettingsDialog::addReplayAudio(const ReplayAudioOptions &audio, co
 	followSource();
 	connect(audioSource_, &QComboBox::currentIndexChanged, this, followSource);
 
+	audioMode_ = new QComboBox(box);
+	audioMode_->setObjectName("replayAudioMode");
+	audioMode_->addItem(text("AirSettings.MuteProgram"), static_cast<int>(AirAudioMode::MuteProgram));
+	audioMode_->addItem(text("AirSettings.PlayOver"), static_cast<int>(AirAudioMode::PlayOver));
+	audioMode_->setCurrentIndex(audioMode_->findData(static_cast<int>(audio.mode)));
+	audioMode_->setEnabled(audio.supported);
+	auto *note = new QLabel(text("AirSettings.PlayOverNote"), box);
+	note->setObjectName("replayAudioModeNote");
+	note->setTextFormat(Qt::PlainText);
+	note->setWordWrap(true);
+	audioMode_->setAccessibleDescription(note->text());
+
 	auto *form = new QFormLayout(box);
 	form->addRow(text("AirSettings.ReplayAudioFrom"), audioSource_);
+	form->addRow(text("AirSettings.WithAudio"), audioMode_);
+	form->addRow(QString(), note);
 	if (!audio.supported) {
 		auto *reason = new QLabel(text("AirSettings.NoReplayAudio"), box);
 		reason->setObjectName("replayAudioReason");
@@ -291,6 +305,11 @@ ReplayAudioSource AirSettingsDialog::chosenAudio() const
 	// The text of an entry is not always the name of its source.
 	const AudioSourceChoice &source = audioSources_[static_cast<size_t>(index) - 1];
 	return {source.uuid, source.name};
+}
+
+AirAudioMode AirSettingsDialog::chosenAudioMode() const
+{
+	return static_cast<AirAudioMode>(audioMode_->currentData().toInt());
 }
 
 } // namespace tapeloop::ui

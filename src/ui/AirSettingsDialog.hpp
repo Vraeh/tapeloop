@@ -27,10 +27,11 @@ struct ReplayAudioOptions {
 	ReplayAudioSource current;
 	std::vector<AudioSourceChoice> sources;
 	bool supported = true;
+	AirAudioMode mode = AirAudioMode::MuteProgram;
 };
 
-// Lets the user set how a replay goes on air and back to live, and where its audio comes
-// from. The transitions on offer are the ones the user has in OBS, in any order; one that
+// Lets the user set how a replay goes on air and back to live, where its audio comes from
+// and what it does to the program's. The transitions on offer are the ones the user has in OBS, in any order; one that
 // was picked and is not among them any more stays on offer, marked, for it may come back.
 class AirSettingsDialog : public QDialog {
 public:
@@ -40,6 +41,7 @@ public:
 	// What was not touched comes back as it came in, whatever the controls can show.
 	AirSettings chosen() const;
 	ReplayAudioSource chosenAudio() const;
+	AirAudioMode chosenAudioMode() const;
 
 private:
 	struct Part {
@@ -62,6 +64,7 @@ private:
 	static AirTransition transitionOf(const Part &part);
 
 	QComboBox *audioSource_ = nullptr;
+	QComboBox *audioMode_ = nullptr;
 	std::vector<AudioSourceChoice> audioSources_;
 	ReplayAudioSource currentAudio_;
 	int currentAudioIndex_ = 0;

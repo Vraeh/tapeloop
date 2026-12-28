@@ -52,6 +52,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <set>
@@ -61,6 +62,7 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AirAudioMode;
 using tapeloop::AirMediaKind;
 using tapeloop::AirRefusal;
 using tapeloop::AirSettings;
@@ -2201,7 +2203,7 @@ TEST_CASE("every control of the on-air settings dialog is reached with the keybo
 	} while (widget != first);
 	CHECK(order == QStringList{"introKind", "introFile", "introBrowse", "introImageTime", "introTransition",
 				   "introDuration", "outroKind", "outroFile", "outroBrowse", "outroImageTime",
-				   "outroTransition", "outroDuration", "replayAudioSource"});
+				   "outroTransition", "outroDuration", "replayAudioSource", "replayAudioMode"});
 }
 
 TEST_CASE("every label of the on-air settings dialog names its control")
@@ -2209,6 +2211,9 @@ TEST_CASE("every label of the on-air settings dialog names its control")
 	const AirSettingsDialog dialog({}, {}, localeText(), {});
 	QStringList named;
 	for (const QLabel *label : dialog.findChildren<QLabel *>()) {
+		if (label->objectName() == "replayAudioModeNote") {
+			continue;
+		}
 		REQUIRE(label->buddy());
 		named.append(label->text() + " " + label->buddy()->objectName());
 	}
@@ -2216,7 +2221,7 @@ TEST_CASE("every label of the on-air settings dialog names its control")
 	CHECK(named == QStringList{"File introFile", "File outroFile", "Image time introImageTime",
 				   "Image time outroImageTime", "Intro introKind", "Outro outroKind",
 				   "Replay audio from replayAudioSource", "Transition introTransition",
-				   "Transition outroTransition"});
+				   "Transition outroTransition", "With audio replayAudioMode"});
 }
 
 TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
@@ -2602,6 +2607,85 @@ TEST_CASE("the on-air settings dialog disables replay audio where there is none 
 	CHECK(child<QLabel>(dialog, "replayAudioReason")->text() == "Replay audio is not available on this system.");
 	CHECK(dialog.chosenAudio() == mic);
 	CHECK(child<QComboBox>(dialog, "introKind")->isEnabled());
+	CHECK_FALSE(child<QComboBox>(dialog, "replayAudioMode")->isEnabled());
+}
+
+TEST_CASE("the on-air settings dialog offers what an airing with audio does to the program")
+{
+	const AirSettingsDialog usual({}, {}, localeText(), {});
+	auto *combo = child<QComboBox>(usual, "replayAudioMode");
+	REQUIRE(combo->count() == 2);
+	CHECK(combo->itemText(0) == "Mute the program");
+	CHECK(combo->itemText(1) == "Play over the program");
+	CHECK(combo->currentIndex() == 0);
+	CHECK(usual.chosenAudioMode() == AirAudioMode::MuteProgram);
+	combo->setCurrentIndex(1);
+	CHECK(usual.chosenAudioMode() == AirAudioMode::PlayOver);
+
+	const auto *note = child<QLabel>(usual, "replayAudioModeNote");
+	CHECK(note->text() == "Over the program, the match sound plays twice when the chosen source is in "
+			      "the program too.");
+	CHECK(combo->accessibleDescription() == note->text());
+
+	const AirSettingsDialog over({}, {}, localeText(), {{}, {}, true, AirAudioMode::PlayOver});
+	CHECK(child<QComboBox>(over, "replayAudioMode")->currentText() == "Play over the program");
+	CHECK(over.chosenAudioMode() == AirAudioMode::PlayOver);
+}
+
+TEST_CASE("the on-air settings button writes the usual choice of an airing with audio")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	backend.current.length = 77s;
+	TapeloopDock dock(backend, localeText());
+	const auto edit = [&](int source, int mode, const std::function<void()> &meanwhile) {
+		child<QPushButton>(dock, "airSettings")->click();
+		AirSettingsDialog *dialog = airDialog(dock);
+		REQUIRE(dialog);
+		child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(source);
+		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(mode);
+		meanwhile();
+		dialog->accept();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	};
+	const auto nothing = [] {
+	};
+
+	edit(0, 0, nothing);
+	CHECK(backend.settingsChanges == 0);
+	edit(0, 1, nothing);
+	CHECK(backend.settingsChanges == 1);
+	CHECK(backend.current.airAudioMode == AirAudioMode::PlayOver);
+	CHECK(backend.current.length == 77s);
+	edit(1, 0, nothing);
+	CHECK(backend.settingsChanges == 2);
+	CHECK(backend.current.replayAudio.uuid == "uuid-mic");
+	CHECK(backend.current.airAudioMode == AirAudioMode::MuteProgram);
+	edit(1, 1, nothing);
+	CHECK(backend.settingsChanges == 3);
+
+	// Another collection that differs in nothing else.
+	edit(1, 1, [&] { backend.current.airAudioMode = AirAudioMode::MuteProgram; });
+	edit(0, 0, [&] { backend.current.airAudioMode = AirAudioMode::PlayOver; });
+	CHECK(backend.settingsChanges == 3);
+	CHECK(backend.current.replayAudio.uuid == "uuid-mic");
+	CHECK(backend.current.airAudioMode == AirAudioMode::PlayOver);
+}
+
+TEST_CASE("a replay audio source gone while the dialog was open does not hold back the rest")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(1);
+	child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(1);
+	backend.audioChoices.clear();
+	dialog->accept();
+	CHECK(backend.current.replayAudio == ReplayAudioSource{});
+	CHECK(backend.current.airAudioMode == AirAudioMode::PlayOver);
 }
 
 TEST_CASE("the on-air settings button writes the replay audio source only when it changed")
@@ -3500,6 +3584,13 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 		child<QPushButton>(dock, "airSettings")->click();
 		auto *dialog = airDialog(dock);
 		child<QSpinBox>(*dialog, "introDuration")->setValue(1000);
+		dialog->accept();
+	}));
+	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	CHECK(writesOnce([&] {
+		child<QPushButton>(dock, "airSettings")->click();
+		auto *dialog = airDialog(dock);
+		child<QComboBox>(*dialog, "replayAudioMode")->setCurrentIndex(1);
 		dialog->accept();
 	}));
 }

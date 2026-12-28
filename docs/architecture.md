@@ -541,10 +541,11 @@ missing. If another source takes the channel, the composition leaves it and goes
 AirAudio puts the current replay on air with its audio. It asks whether the replay has
 audio to play before it mutes anything: with none, the replay goes on air as any other
 and the reason is kept. Whether the program is muted or the replay plays over it is a
-setting, which the operator can change for one replay only. No replay is written with
-audio yet, so today this mutes nothing. An intro or outro that does not open gives way
-after two seconds in a replay with audio, and after five otherwise. The intro is already
-on air when the replay is asked, so its wait is shortened then.
+setting, "With audio" in the on-air settings dialog, which the operator can change for
+one replay only. No replay is written with audio yet, so today this mutes nothing. An
+intro or outro that does not open gives way after two seconds in a replay with audio,
+and after five otherwise. The intro is already on air when the replay is asked, so its
+wait is shortened then.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases
