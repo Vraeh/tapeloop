@@ -3,6 +3,7 @@
 
 #include "Mp4Reader.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -139,8 +140,61 @@ std::pair<std::vector<uint8_t>, size_t> parameterSets(const Box &box)
 	return {std::move(annexB), lengthSize};
 }
 
+// The length of an MPEG-4 descriptor, seven bits a byte.
+uint64_t descriptorSize(Fields &fields)
+{
+	uint64_t size = 0;
+	uint64_t byte = 0x80;
+	while (byte & 0x80) {
+		byte = fields.take(1);
+		size = size << 7 | (byte & 0x7F);
+	}
+	return size;
+}
+
+// The AudioSpecificConfig of an esds box, which is in the decoder configuration of its
+// elementary stream.
+std::vector<uint8_t> audioConfig(std::span<const uint8_t> esds)
+{
+	Fields fields(esds);
+	fields.skip(4);
+	constexpr uint64_t kStream = 3;
+	constexpr uint64_t kDecoder = 4;
+	constexpr uint64_t kSpecificInfo = 5;
+	for (const auto &[tag, header] :
+	     {std::pair{kStream, 3}, std::pair{kDecoder, 13}, std::pair{kSpecificInfo, 0}}) {
+		if (fields.take(1) != tag) {
+			throw std::runtime_error("an esds box has another descriptor than expected");
+		}
+		const uint64_t size = descriptorSize(fields);
+		if (tag == kSpecificInfo) {
+			const std::span<const uint8_t> config = fields.bytes(size);
+			return {config.begin(), config.end()};
+		}
+		fields.skip(static_cast<size_t>(header));
+	}
+	return {};
+}
+
+Mp4SampleEntry audioEntry(const Box &box)
+{
+	Mp4SampleEntry entry;
+	entry.type = box.type;
+	entry.lengthSize = 0;
+	Fields fields(box.body);
+	fields.skip(16);
+	entry.channels = static_cast<uint16_t>(fields.take(2));
+	fields.skip(6);
+	entry.sampleRate = static_cast<uint32_t>(fields.take(4) >> 16);
+	entry.config = audioConfig(child(fields.rest(), "esds"));
+	return entry;
+}
+
 Mp4SampleEntry sampleEntry(const Box &box)
 {
+	if (box.type == "mp4a") {
+		return audioEntry(box);
+	}
 	Mp4SampleEntry entry;
 	entry.type = box.type;
 	Fields fields(box.body);
@@ -157,8 +211,11 @@ Mp4SampleEntry sampleEntry(const Box &box)
 	return entry;
 }
 
-std::vector<uint8_t> annexBOf(std::span<const uint8_t> sample, size_t lengthSize)
+std::vector<uint8_t> dataOf(std::span<const uint8_t> sample, size_t lengthSize)
 {
+	if (lengthSize == 0) {
+		return {sample.begin(), sample.end()};
+	}
 	std::vector<uint8_t> annexB;
 	Fields fields(sample);
 	while (fields.left() > 0) {
@@ -167,9 +224,65 @@ std::vector<uint8_t> annexBOf(std::span<const uint8_t> sample, size_t lengthSize
 	return annexB;
 }
 
-} // namespace
+// The roll distance of each sample, from the sample groups of that type.
+std::vector<int16_t> rollsOf(const std::vector<Box> &tables, size_t samples)
+{
+	std::vector<int16_t> rolls(samples, 0);
+	const auto isRoll = [](Fields &fields) {
+		fields.skip(4);
+		return fields.take(4) == 0x726F6C6C;
+	};
+	std::vector<int16_t> distances;
+	for (const Box &box : tables) {
+		Fields fields(box.body);
+		if (box.type != "sgpd" || !isRoll(fields)) {
+			continue;
+		}
+		fields.skip(4);
+		for (uint64_t entries = fields.take(4); entries > 0; --entries) {
+			distances.push_back(static_cast<int16_t>(static_cast<uint16_t>(fields.take(2))));
+		}
+	}
+	for (const Box &box : tables) {
+		Fields fields(box.body);
+		if (box.type != "sbgp" || !isRoll(fields)) {
+			continue;
+		}
+		size_t sample = 0;
+		for (uint64_t entries = fields.take(4); entries > 0; --entries) {
+			const uint64_t count = fields.take(4);
+			const uint64_t group = fields.take(4);
+			if (group > distances.size()) {
+				throw std::runtime_error("a sample group is out of range");
+			}
+			for (uint64_t i = 0; i < count && sample < samples; ++i) {
+				rolls[sample++] = group == 0 ? int16_t{0} : distances[group - 1];
+			}
+		}
+	}
+	return rolls;
+}
 
-Mp4Track readMp4(std::span<const uint8_t> file)
+std::string handlerOf(std::span<const uint8_t> trak)
+{
+	Fields hdlr(child(child(trak, "mdia"), "hdlr"));
+	hdlr.skip(8);
+	const std::span<const uint8_t> type = hdlr.bytes(4);
+	return {type.begin(), type.end()};
+}
+
+std::vector<std::span<const uint8_t>> tracksOf(std::span<const uint8_t> file, const std::string &handler)
+{
+	std::vector<std::span<const uint8_t>> tracks;
+	for (const Box &box : boxesIn(child(file, "moov"))) {
+		if (box.type == "trak" && handlerOf(box.body) == handler) {
+			tracks.push_back(box.body);
+		}
+	}
+	return tracks;
+}
+
+Mp4Track readTrack(std::span<const uint8_t> file, std::span<const uint8_t> trak)
 {
 	Mp4Track track;
 	const std::span<const uint8_t> moov = child(file, "moov");
@@ -179,7 +292,6 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 		mvhd.skip(3 + (version == 1 ? 16 : 8));
 		track.movieTimescale = static_cast<uint32_t>(mvhd.take(4));
 	}
-	const std::span<const uint8_t> trak = child(moov, "trak");
 	const std::vector<Box> trakBoxes = boxesIn(trak);
 	if (const Box *edts = findBox(trakBoxes, "edts")) {
 		Fields elst(child(edts->body, "elst"));
@@ -212,6 +324,7 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 	}
 
 	std::vector<int64_t> dts;
+	std::vector<int64_t> durations;
 	Fields stts(child(stbl, "stts"));
 	stts.skip(4);
 	int64_t time = 0;
@@ -220,6 +333,7 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 		const int64_t delta = static_cast<int64_t>(stts.take(4));
 		for (uint64_t i = 0; i < count; ++i) {
 			dts.push_back(time);
+			durations.push_back(delta);
 			time += delta;
 		}
 	}
@@ -249,6 +363,8 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 			sync[number - 1] = true;
 		}
 	}
+
+	const std::vector<int16_t> rolls = rollsOf(tables, dts.size());
 
 	Fields stsz(child(stbl, "stsz"));
 	stsz.skip(4);
@@ -302,12 +418,14 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 			}
 			const Mp4SampleEntry &entry = track.entries[runs[run].entry - 1];
 			Mp4Sample read;
-			read.data = annexBOf(file.subspan(static_cast<size_t>(at), static_cast<size_t>(sizes[sample])),
-					     entry.lengthSize);
+			read.data = dataOf(file.subspan(static_cast<size_t>(at), static_cast<size_t>(sizes[sample])),
+					   entry.lengthSize);
 			read.entry = runs[run].entry;
 			read.dts = dts[sample];
 			read.pts = dts[sample] + offsets[sample];
+			read.duration = durations[sample];
 			read.sync = sync[sample];
+			read.roll = rolls[sample];
 			track.samples.push_back(std::move(read));
 			at += sizes[sample];
 		}
@@ -316,6 +434,36 @@ Mp4Track readMp4(std::span<const uint8_t> file)
 		throw std::runtime_error("the MP4's chunks hold fewer samples than its tables");
 	}
 	return track;
+}
+
+} // namespace
+
+Mp4Track readMp4(std::span<const uint8_t> file)
+{
+	const std::vector<std::span<const uint8_t>> tracks = tracksOf(file, "vide");
+	if (tracks.size() != 1) {
+		throw std::runtime_error("the MP4 has not one video track");
+	}
+	return readTrack(file, tracks.front());
+}
+
+std::optional<Mp4Track> readMp4Audio(std::span<const uint8_t> file)
+{
+	const std::vector<std::span<const uint8_t>> tracks = tracksOf(file, "soun");
+	if (tracks.size() > 1) {
+		throw std::runtime_error("the MP4 has more than one audio track");
+	}
+	if (tracks.empty()) {
+		return std::nullopt;
+	}
+	return readTrack(file, tracks.front());
+}
+
+size_t mp4TrackCount(std::span<const uint8_t> file)
+{
+	const std::vector<Box> boxes = boxesIn(child(file, "moov"));
+	return static_cast<size_t>(
+		std::count_if(boxes.begin(), boxes.end(), [](const Box &box) { return box.type == "trak"; }));
 }
 
 std::vector<std::vector<uint8_t>> annexBUnits(std::span<const uint8_t> packet)

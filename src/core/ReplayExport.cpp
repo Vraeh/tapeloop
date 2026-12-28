@@ -404,7 +404,7 @@ std::vector<std::filesystem::path> ReplayExporter::exportMp4(const ExportRequest
 				writing.add(partPath);
 				std::unique_ptr<VideoFileWriter> writer = mp4_();
 				leftovers.expect(partPath);
-				writer->open(partPath, *read);
+				writer->open(partPath, *read, std::nullopt);
 				// Not before: when open fails, a file at the path is not ours.
 				leftovers.created();
 				// A later file starts at its own keyframe; the first, at the in point,

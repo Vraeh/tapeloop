@@ -1366,7 +1366,7 @@ int64_t mp4Ticks(Nanoseconds time)
 void writeMp4(const std::filesystem::path &path, const Clip &clip, Nanoseconds origin)
 {
 	Mp4Writer writer;
-	writer.open(path, *clip.gops().front());
+	writer.open(path, *clip.gops().front(), std::nullopt);
 	for (const auto &gop : clip.gops()) {
 		for (size_t i = 0; i < gop->packets().size(); ++i) {
 			writer.write(*gop, i, gop->packets()[i].time - origin);
@@ -1554,7 +1554,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 that cannot be written says why", "[decode]
 	CHECK_THROWS_AS(writer.write(*gop, 0, Nanoseconds{0}), std::logic_error);
 	const std::filesystem::path missing = dir.path() / "missing" / "x.mp4";
 	try {
-		writer.open(missing, *gop);
+		writer.open(missing, *gop, std::nullopt);
 		FAIL("a file in a folder that does not exist was opened");
 	} catch (const std::runtime_error &e) {
 		CHECK(std::string(e.what()).find(tapeloop::utf8FromPath(missing)) != std::string::npos);
@@ -1562,7 +1562,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 that cannot be written says why", "[decode]
 
 	// Packets out of decode order, or two decoded at once, are refused before they reach
 	// the file.
-	writer.open(dir.path() / "order.mp4", *gop);
+	writer.open(dir.path() / "order.mp4", *gop, std::nullopt);
 	writer.write(*gop, 1, kFrameInterval);
 	CHECK(errorOf([&] { writer.write(*gop, 2, Nanoseconds{0}); }) == "the packets are not in decode order");
 	CHECK(errorOf([&] { writer.write(*gop, 2, kFrameInterval); }) == "the packets are not in decode order");
@@ -1572,7 +1572,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 that cannot be written says why", "[decode]
 	builder.setCodecConfig(VideoCodec::H264, nullptr);
 	const std::vector<uint8_t> garbage(64, 0x55);
 	builder.append({garbage, 0, 0, Nanoseconds{0}, true});
-	CHECK_THROWS_AS(writer.open(dir.path() / "garbage.mp4", *builder.seal()), std::runtime_error);
+	CHECK_THROWS_AS(writer.open(dir.path() / "garbage.mp4", *builder.seal(), std::nullopt), std::runtime_error);
 }
 
 namespace {
@@ -1616,12 +1616,12 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 refuses a sequence parameter set cut short"
 
 	// In the configuration of the first GOP, before the file is made.
 	const std::filesystem::path first = dir.path() / "first.mp4";
-	CHECK(errorOf([&] { writer.open(first, *hevcKeyframe(&cut, keyframe)); }) == error);
+	CHECK(errorOf([&] { writer.open(first, *hevcKeyframe(&cut, keyframe), std::nullopt); }) == error);
 	CHECK_FALSE(std::filesystem::exists(first));
 
 	// In the configuration of a later GOP.
 	const std::shared_ptr<const Gop> whole = hevcKeyframe(&run.config, keyframe);
-	writer.open(dir.path() / "later.mp4", *whole);
+	writer.open(dir.path() / "later.mp4", *whole, std::nullopt);
 	writer.write(*whole, 0, Nanoseconds{0});
 	CHECK(errorOf([&] { writer.write(*hevcKeyframe(&cut, keyframe), 0, kFrameInterval); }) == error);
 
@@ -1631,7 +1631,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 refuses a sequence parameter set cut short"
 	packet.insert(packet.end(), run.config.begin(), run.config.end());
 	packet.insert(packet.end(), keyframe.begin(), keyframe.end());
 	const std::shared_ptr<const Gop> bare = hevcKeyframe(nullptr, packet);
-	writer.open(dir.path() / "bare.mp4", *bare);
+	writer.open(dir.path() / "bare.mp4", *bare, std::nullopt);
 	CHECK(errorOf([&] { writer.write(*bare, 0, Nanoseconds{0}); }) == error);
 }
 
@@ -1651,7 +1651,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 starts a sample entry at the first packet o
 	tapeloop::test::TempDirectory dir;
 	const std::filesystem::path path = dir.path() / "late bytes.mp4";
 	Mp4Writer writer;
-	writer.open(path, *before);
+	writer.open(path, *before, std::nullopt);
 	writer.write(*before, 0, Nanoseconds{0});
 	writer.write(*after, 0, kFrameInterval);
 	writer.write(*after, 1, 2 * kFrameInterval);
@@ -1682,7 +1682,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 export of packets without bytes fails", "[d
 	tapeloop::test::TempDirectory dir;
 	{
 		Mp4Writer writer;
-		writer.open(dir.path() / "empty.mp4", *gop);
+		writer.open(dir.path() / "empty.mp4", *gop, std::nullopt);
 		writer.write(*gop, 0, Nanoseconds{0});
 		writer.write(*gop, 1, kFrameInterval);
 		CHECK(errorOf([&] { writer.finish(); }) == error);
@@ -1717,7 +1717,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 is written to a new file, never over one al
 	const std::filesystem::path taken = dir.path() / "taken.mp4.part";
 	tapeloop::File(taken, tapeloop::File::Mode::CreateNew).writeAt(0, kept);
 	Mp4Writer writer;
-	CHECK_THROWS_AS(writer.open(taken, *gop), std::runtime_error);
+	CHECK_THROWS_AS(writer.open(taken, *gop, std::nullopt), std::runtime_error);
 	CHECK(readFile(taken) == kept);
 
 #ifndef _WIN32
@@ -1726,7 +1726,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 is written to a new file, never over one al
 	tapeloop::File(elsewhere, tapeloop::File::Mode::CreateNew).writeAt(0, kept);
 	const std::filesystem::path link = dir.path() / "link.mp4.part";
 	std::filesystem::create_symlink(elsewhere, link);
-	CHECK_THROWS_AS(writer.open(link, *gop), std::runtime_error);
+	CHECK_THROWS_AS(writer.open(link, *gop, std::nullopt), std::runtime_error);
 	CHECK(readFile(elsewhere) == kept);
 #endif
 
@@ -1801,7 +1801,7 @@ TEST_CASE_METHOD(ObsFixture, "an MP4 export starts a new file where the picture 
 		tapeloop::test::TempDirectory dir;
 		{
 			Mp4Writer writer;
-			writer.open(dir.path() / "probe.mp4", *gops.front());
+			writer.open(dir.path() / "probe.mp4", *gops.front(), std::nullopt);
 			CHECK(writer.fits(*gops[1]));
 			CHECK_FALSE(writer.fits(*gops[split]));
 			// A keyframe without parameter sets decodes with those before it.

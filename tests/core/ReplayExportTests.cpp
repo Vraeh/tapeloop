@@ -35,6 +35,7 @@
 #include <thread>
 #include <vector>
 
+using tapeloop::AudioFormat;
 using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::ExportFormat;
@@ -126,7 +127,7 @@ public:
 	{
 	}
 
-	void open(const fs::path &path, const Gop &first) override
+	void open(const fs::path &path, const Gop &first, const std::optional<AudioFormat> &) override
 	{
 		files_.push_back({path, first.codec(), {}, {}, false});
 		const uint8_t byte = 1;
@@ -147,6 +148,7 @@ public:
 			std::this_thread::sleep_for(gopTime_);
 		}
 	}
+	void writeAudio(std::span<const uint8_t>, int64_t) override {}
 	void finish() override { files_.back().finished = true; }
 
 private:
@@ -162,7 +164,7 @@ private:
 // program could just before the export publishes it.
 class NameTakingWriter final : public tapeloop::VideoFileWriter {
 public:
-	void open(const fs::path &path, const Gop &) override
+	void open(const fs::path &path, const Gop &, const std::optional<AudioFormat> &) override
 	{
 		part_ = path;
 		const uint8_t byte = 1;
@@ -170,6 +172,7 @@ public:
 	}
 	bool fits(const Gop &) const override { return true; }
 	void write(const Gop &, size_t, Nanoseconds) override {}
+	void writeAudio(std::span<const uint8_t>, int64_t) override {}
 	void finish() override
 	{
 		const uint8_t byte = 2;
@@ -184,7 +187,7 @@ private:
 // and fails as a writer that creates its file only where none is.
 class TakenPathWriter final : public tapeloop::VideoFileWriter {
 public:
-	void open(const fs::path &path, const Gop &) override
+	void open(const fs::path &path, const Gop &, const std::optional<AudioFormat> &) override
 	{
 		const uint8_t byte = 3;
 		File(path, File::Mode::CreateNew).writeAt(0, {&byte, 1});
@@ -192,6 +195,7 @@ public:
 	}
 	bool fits(const Gop &) const override { return true; }
 	void write(const Gop &, size_t, Nanoseconds) override {}
+	void writeAudio(std::span<const uint8_t>, int64_t) override {}
 	void finish() override {}
 };
 

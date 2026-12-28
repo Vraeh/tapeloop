@@ -49,6 +49,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1171,7 +1172,7 @@ public:
 	}
 	~SlowWriter() override { onEnd_(); }
 
-	void open(const fs::path &path, const tapeloop::Gop &) override
+	void open(const fs::path &path, const tapeloop::Gop &, const std::optional<tapeloop::AudioFormat> &) override
 	{
 		const uint8_t byte = 1;
 		tapeloop::File(path, tapeloop::File::Mode::CreateNew).writeAt(0, {&byte, 1});
@@ -1182,6 +1183,7 @@ public:
 		writing_ = true;
 		std::this_thread::sleep_for(200ms);
 	}
+	void writeAudio(std::span<const uint8_t>, int64_t) override {}
 	void finish() override {}
 
 private:

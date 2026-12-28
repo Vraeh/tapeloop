@@ -4,6 +4,7 @@
 #include "decode/Mp4Writer.hpp"
 #include "decode/FFmpegHeaders.hpp"
 
+#include "core/AacConfig.hpp"
 #include "core/FileIo.hpp"
 #include "core/ParameterSets.hpp"
 
@@ -11,6 +12,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavformat/avio.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
@@ -38,6 +40,7 @@ namespace {
 constexpr AVRational kTimeBase{1, 120'000};
 constexpr AVRational kNanoseconds{1, 1'000'000'000};
 constexpr int kIoBufferSize = 256 * 1024;
+constexpr int kSamplesPerAacPacket = 1024;
 
 std::runtime_error ffmpegError(const std::string &what, int code)
 {
@@ -64,6 +67,17 @@ int64_t ticksOf(Nanoseconds time)
 AVCodecID codecIdOf(VideoCodec codec)
 {
 	return codec == VideoCodec::Hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+}
+
+void setExtradata(AVCodecParameters &parameters, std::span<const uint8_t> data)
+{
+	const int size = ffmpegSize(data.size());
+	parameters.extradata = static_cast<uint8_t *>(av_mallocz(data.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+	if (!parameters.extradata) {
+		throw std::bad_alloc();
+	}
+	std::memcpy(parameters.extradata, data.data(), data.size());
+	parameters.extradata_size = size;
 }
 
 // The size of the pictures, which the sample entry and the track header carry, from the
@@ -125,7 +139,7 @@ Mp4Writer::~Mp4Writer()
 	close();
 }
 
-void Mp4Writer::open(const std::filesystem::path &path, const Gop &first)
+void Mp4Writer::open(const std::filesystem::path &path, const Gop &first, const std::optional<AudioFormat> &audio)
 {
 	close();
 	config_ = first.codecConfig() ? *first.codecConfig() : CodecConfig{};
@@ -159,14 +173,10 @@ void Mp4Writer::open(const std::filesystem::path &path, const Gop &first)
 	parameters->height = height;
 	// Annex B, as the encoders give it; the muxer writes avcC or hvcC from it.
 	if (!config_.empty()) {
-		const int size = ffmpegSize(config_.size());
-		parameters->extradata =
-			static_cast<uint8_t *>(av_mallocz(config_.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-		if (!parameters->extradata) {
-			throw std::bad_alloc();
-		}
-		std::memcpy(parameters->extradata, config_.data(), config_.size());
-		parameters->extradata_size = size;
+		setExtradata(*parameters, config_);
+	}
+	if (audio) {
+		addAudioStream(*audio);
 	}
 
 	// Through a file of our own, which is created only where none is: FFmpeg's file
@@ -191,9 +201,11 @@ void Mp4Writer::open(const std::filesystem::path &path, const Gop &first)
 		if (error < 0) {
 			fail("cannot write the start of " + utf8FromPath(path), error);
 		}
-		// The muxer may choose a time base of its own here, and write() counts in ours.
-		if (av_cmp_q(stream->time_base, kTimeBase) != 0) {
-			throw std::runtime_error("the MP4 muxer changed the time base of the video");
+		// The muxer may choose time bases of its own here, and write() and writeAudio()
+		// count in ours.
+		if (av_cmp_q(stream->time_base, kTimeBase) != 0 ||
+		    (audio_ && av_cmp_q(audio_->time_base, {1, audio_->codecpar->sample_rate}) != 0)) {
+			throw std::runtime_error("the MP4 muxer changed the time base of a track");
 		}
 	} catch (...) {
 		// The caller deletes the file only once open has made it, so what failed here
@@ -203,6 +215,26 @@ void Mp4Writer::open(const std::filesystem::path &path, const Gop &first)
 		std::filesystem::remove(path, ignored);
 		throw;
 	}
+}
+
+void Mp4Writer::addAudioStream(const AudioFormat &format)
+{
+	const std::optional<std::array<uint8_t, 5>> config = aacLcConfig(format);
+	if (!config) {
+		throw std::runtime_error("AAC has no such audio format");
+	}
+	audio_ = avformat_new_stream(context_, nullptr);
+	if (!audio_) {
+		throw std::bad_alloc();
+	}
+	audio_->time_base = {1, static_cast<int>(format.sampleRate)};
+	AVCodecParameters *parameters = audio_->codecpar;
+	parameters->codec_type = AVMEDIA_TYPE_AUDIO;
+	parameters->codec_id = AV_CODEC_ID_AAC;
+	parameters->sample_rate = static_cast<int>(format.sampleRate);
+	parameters->frame_size = kSamplesPerAacPacket;
+	av_channel_layout_default(&parameters->ch_layout, static_cast<int>(format.channels));
+	setExtradata(*parameters, *config);
 }
 
 bool Mp4Writer::fits(const Gop &gop) const
@@ -237,15 +269,7 @@ void Mp4Writer::write(const Gop &gop, size_t packet, Nanoseconds time)
 		checkParameterSets(gop.codec(), data);
 		configFromPacket_ = false;
 	}
-	av_packet_unref(packet_);
-	if (av_new_packet(packet_, ffmpegSize(data.size())) < 0) {
-		throw std::bad_alloc();
-	}
-	// A GOP of empty packets has no bytes at all, and memcpy takes no null pointer even
-	// for nothing.
-	if (!data.empty()) {
-		std::memcpy(packet_->data, data.data(), data.size());
-	}
+	fillPacket(data);
 	packet_->stream_index = 0;
 	packet_->pts = ticksOf(time);
 	// Whatever the encoder put between decoding and showing a frame, in frames, stays.
@@ -268,10 +292,42 @@ void Mp4Writer::write(const Gop &gop, size_t packet, Nanoseconds time)
 		std::memcpy(side, config->data(), config->size());
 		config_ = *config;
 	}
+	writePacket();
+	bytesWritten_ = bytesWritten_ || !data.empty();
+}
+
+void Mp4Writer::writeAudio(std::span<const uint8_t> packet, int64_t sample)
+{
+	if (!context_ || !audio_) {
+		throw std::logic_error("no MP4 file with sound is open");
+	}
+	fillPacket(packet);
+	packet_->stream_index = audio_->index;
+	packet_->pts = sample;
+	packet_->dts = sample;
+	packet_->duration = kSamplesPerAacPacket;
+	packet_->flags |= AV_PKT_FLAG_KEY;
+	writePacket();
+}
+
+void Mp4Writer::fillPacket(std::span<const uint8_t> data)
+{
+	av_packet_unref(packet_);
+	if (av_new_packet(packet_, ffmpegSize(data.size())) < 0) {
+		throw std::bad_alloc();
+	}
+	// A GOP of empty packets has no bytes at all, and memcpy takes no null pointer even
+	// for nothing.
+	if (!data.empty()) {
+		std::memcpy(packet_->data, data.data(), data.size());
+	}
+}
+
+void Mp4Writer::writePacket()
+{
 	if (const int error = av_write_frame(context_, packet_); error < 0) {
 		fail("cannot write to the MP4 file", error);
 	}
-	bytesWritten_ = bytesWritten_ || !data.empty();
 }
 
 void Mp4Writer::finish()
@@ -296,6 +352,7 @@ void Mp4Writer::close() noexcept
 {
 	avformat_free_context(context_);
 	context_ = nullptr;
+	audio_ = nullptr;
 	if (io_) {
 		// Not avio_close(), which would take the context for one of FFmpeg's protocols.
 		av_free(io_->buffer);

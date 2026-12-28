@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/CapturedAudio.hpp"
 #include "core/Gop.hpp"
 #include "core/GopReader.hpp"
 #include "core/MediaTime.hpp"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -48,8 +50,10 @@ public:
 	VideoFileWriter(VideoFileWriter &&) = delete;
 	VideoFileWriter &operator=(VideoFileWriter &&) = delete;
 
-	// Starts a file at path for GOPs of first's codec and configuration.
-	virtual void open(const std::filesystem::path &path, const Gop &first) = 0;
+	// Starts a file at path for GOPs of first's codec and configuration. It has AAC-LC sound
+	// in the format `audio`, one that aacLcConfig() takes, or none.
+	virtual void open(const std::filesystem::path &path, const Gop &first,
+			  const std::optional<AudioFormat> &audio) = 0;
 	// Whether gop, of the codec of the file, can go on in it. One that cannot starts a file
 	// of its own.
 	virtual bool fits(const Gop &gop) const = 0;
@@ -57,6 +61,10 @@ public:
 	// for the frames before it that only serve decoding. A GOP of another configuration of
 	// the same codec carries it along.
 	virtual void write(const Gop &gop, size_t packet, Nanoseconds time) = 0;
+	// A packet of the sound, whose 1024 samples start at that one counted from the file's
+	// start, negative before it. The caller gives the packets in order, and between those of
+	// the video by their time.
+	virtual void writeAudio(std::span<const uint8_t> packet, int64_t sample) = 0;
 	virtual void finish() = 0;
 };
 
