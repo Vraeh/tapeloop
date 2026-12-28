@@ -104,7 +104,9 @@ public:
 	// it cannot be, which goes in turn once a later read works. The replay goes on air only
 	// when asked again.
 	AirRefusal airRefusal() const noexcept;
-	// Takes the replay off air early, as ReplayPlayerState's cutShort() says.
+	// Takes the replay off air early, as ReplayPlayerState's cutShort() says. The state is the
+	// next part's at once. A replay that plays its audio still shows until that has faded out
+	// and OBS has mixed it, as at any other end of its last source; air() says what shows.
 	void takeOffAir();
 	// Ends the part on air as if it had played out.
 	void skip();
@@ -193,8 +195,15 @@ private:
 	void refuseChannel(uint64_t replay);
 	// What follows the state's part on air, if it changed: the clip of a source, during
 	// the intro the one that comes after it, or else nothing loaded, and the cue once the
-	// replay is live.
+	// replay is live. After the last source it waits for the end of its sound, and is called
+	// again then.
 	void follow();
+	// Fades the audio out, and says whether the replay stays on air until it has ended.
+	bool awaitSound() noexcept;
+	bool soundOver() const noexcept;
+	// Whether the last replay still shows, with the state live already.
+	bool leaving() const noexcept { return air_.leaving() || soundDeadline_ != 0; }
+	void startAudioAhead() noexcept;
 	// Loads the clip of the source the intro leads to, unless it is the one carried.
 	void carryFirst() noexcept;
 	// Unloads the cue; uncue() also forgets the replay it looked at.
@@ -210,7 +219,7 @@ private:
 	// Keeps the speed of the source on air for the next one, before anything that may
 	// change sources.
 	void keepRate() noexcept;
-	// Gives the UI thread the end the tick saw once the pass that follows the tick is drawn,
+	// Gives the UI thread the ends the tick saw once the pass that follows the tick is drawn,
 	// for the reason AirComposition's handOver() has: the part after it can be an outro or
 	// the way back.
 	void handOver() noexcept;
@@ -224,6 +233,7 @@ private:
 	bool queue(obs_task_t run, uint64_t clip) noexcept;
 	static void runEnded(void *param) noexcept;
 	static void runRead(void *param) noexcept;
+	static void runSoundOver(void *param) noexcept;
 
 	const ReplayLibrary &library_;
 	ReplayStore &store_;
@@ -254,6 +264,15 @@ private:
 	// put on air was cued and shows that source first, or one loaded for it.
 	uint64_t carriedClip_ = 0;
 	std::string carriedSource_;
+	// What startAudio() asked for a replay whose intro waits for the sound of the one before.
+	struct Audio {
+		float gain = 0.0f;
+		bool slowMotion = false;
+	};
+	std::optional<Audio> audioAhead_;
+	// While follow() waits for the end of the sound: when it goes on without it, on
+	// os_gettime_ns' clock. Zero while it does not wait. The UI thread sets it.
+	std::atomic<uint64_t> soundDeadline_{0};
 	// Whether a source of the replay on air has had its clip.
 	bool anyLoaded_ = false;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
@@ -268,6 +287,8 @@ private:
 	bool seenEnded_ = false;
 	// The clip whose end handOver() gives next; zero for none.
 	uint64_t endedClip_ = 0;
+	// The sound follow() waits for has ended, for handOver() too.
+	bool soundEnded_ = false;
 	uint64_t seenReads_ = 0;
 	std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };

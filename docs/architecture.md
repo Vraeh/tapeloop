@@ -487,6 +487,12 @@ A replay goes on air silent. The sequence's `startAudio()` has it play its audio
 on, through its sources and speeds, until `stopAudio()` or the end of its last source. A
 cued replay never does. Nothing in the plugin asks for it yet.
 
+After its last source, a replay that plays its audio stays on the channel until that has
+faded out and OBS has mixed it, which takes about a tenth of a second and the audio
+buffering OBS has. The outro and the way back come then. Nothing waits when another
+source takes the channel, the program goes black, the scene collection changes or OBS
+closes: the sound is cut with the picture.
+
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the
 replay is the current one, and look for its footage files then too. Until that ends the

@@ -66,6 +66,7 @@ using tapeloop::ReplayStore;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
 using tapeloop::obs::createReplaySource;
+using tapeloop::obs::kAirChannel;
 using tapeloop::obs::makeGpuPictures;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::registerReplaySource;
@@ -905,4 +906,214 @@ TEST_CASE_METHOD(AirSound, "a replay is heard from its start after an intro", "[
 	CHECK(played.heard(0ns, intro) == 0);
 	CHECK(played.missing(first, last) == 0);
 	CHECK(played.cuts() == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "the audio of a replay ends before it leaves the air", "[obs][replay][audio][air]")
+{
+	enum class End { TakenOff, Skipped, SkippedTwice, PlayedOut, Hidden };
+	const End end = GENERATE(End::TakenOff, End::Skipped, End::SkippedTwice, End::PlayedOut, End::Hidden);
+	const bool outro = GENERATE(false, true);
+	CAPTURE(static_cast<int>(end), outro);
+	setAir({}, outro ? image(60000ms) : AirMedia());
+	const SoundReplay replay(library, {"a"}, 4);
+	const SoundReplay current(library, {"a", "b"}, 1);
+	const Program program;
+	const Playhead playhead(*sequence->player());
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds first = program.waitForSound(0ns);
+	switch (end) {
+	case End::TakenOff:
+		sequence->takeOffAir();
+		break;
+	case End::Skipped:
+		sequence->skip();
+		break;
+	case End::SkippedTwice:
+		sequence->skip();
+		sequence->skip();
+		break;
+	case End::PlayedOut:
+		break;
+	case End::Hidden:
+		sequence->setEntries({{"a", false}});
+		break;
+	}
+	const AirPhase next = outro && end != End::SkippedTwice ? AirPhase::Outro : AirPhase::Live;
+	REQUIRE(waitForPhase(next));
+	CHECK(sequence->air().shown() == AirPhase::Source);
+	sequence->cueCurrent();
+	CHECK(sequence->cuedReplay() == 0);
+	CHECK(sequence->replaySources().size() == 1);
+	const Nanoseconds ended = playhead.pass(1);
+	REQUIRE(waitForShown(next));
+	const Nanoseconds left = playhead.pass(1);
+	// Once its audio is mixed, and not for having waited long enough.
+	CHECK(left - ended < std::chrono::milliseconds(kBufferingMs) + 1500ms);
+
+	const Judged played(program.until(left), playhead.ticks());
+	CHECK(played.heard(first, left) > 0);
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	if (next == AirPhase::Live && end != End::Hidden) {
+		CHECK(sequence->cuedReplay() == current.id());
+	}
+}
+
+TEST_CASE_METHOD(AirSound, "a replay that loses the air does not wait for its audio", "[obs][replay][audio][air]")
+{
+	enum class Loss { Black, Closed, Channel };
+	const Loss loss = GENERATE(Loss::Black, Loss::Closed, Loss::Channel);
+	const bool waiting = GENERATE(false, true);
+	CAPTURE(static_cast<int>(loss), waiting);
+	const SoundReplay replay(library, {"a"}, 10);
+	const Playhead playhead(*sequence->player());
+	{
+		const Program program;
+		REQUIRE(sequence->putOnAir(replay.id()));
+		sequence->startAudio(kGain);
+		program.waitForSound(0ns);
+	}
+	if (waiting) {
+		sequence->takeOffAir();
+		REQUIRE(sequence->air().shown() == AirPhase::Source);
+	}
+
+	const Nanoseconds before = playhead.pass(1);
+	const OBSSourceAutoRelease other = obs_source_create_private("color_source", "other", nullptr);
+	switch (loss) {
+	case Loss::Black:
+		sequence->programWentBlack();
+		CHECK(sequence->air().shown() == AirPhase::Live);
+		break;
+	case Loss::Closed:
+		sequence->close();
+		CHECK(sequence->air().shown() == AirPhase::Live);
+		break;
+	case Loss::Channel:
+		obs_set_output_source(kAirChannel, other);
+		break;
+	}
+	REQUIRE(waitForShown(AirPhase::Live));
+	CHECK(playhead.pass(1) - before < 1s);
+	CHECK(sequence->state().phase() == AirPhase::Live);
+	obs_set_output_source(kAirChannel, nullptr);
+	if (loss == Loss::Closed) {
+		return;
+	}
+	CHECK(sequence->cuedReplay() == replay.id());
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	const Program program;
+	// Past the fade of what played until the loss.
+	const Nanoseconds again = playhead.passTime(200ms);
+	const Nanoseconds last = playhead.passTime(1s);
+	CHECK(Judged(program.until(last), playhead.ticks()).heard(again, last) == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay put on air follows the audio of the one before", "[obs][replay][audio][air]")
+{
+	const bool intro = GENERATE(false, true);
+	const bool silent = GENERATE(false, true);
+	CAPTURE(intro, silent);
+	setAir(intro ? image(500ms) : AirMedia(), {});
+	const SoundReplay replay(library, {"a"}, 10);
+	const SoundReplay next(library, {"a"}, 10, 1);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	REQUIRE(waitForShown(AirPhase::Source));
+	program.waitForSound(0ns);
+	sequence->takeOffAir();
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+
+	REQUIRE(sequence->putOnAir(next.id()));
+	sequence->startAudio(kGain, true);
+	if (silent) {
+		sequence->stopAudio();
+	}
+	CHECK(sequence->air().shown() == AirPhase::Source);
+	CHECK(sequence->state().phase() == (intro ? AirPhase::Intro : AirPhase::Source));
+	if (intro) {
+		REQUIRE(waitForShown(AirPhase::Intro));
+		REQUIRE(waitForShown(AirPhase::Source));
+	}
+	player.setRate(500);
+	const Nanoseconds last = playhead.passTime(1500ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.sources() == (silent ? std::set<int64_t>{0} : std::set<int64_t>{0, 1}));
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK((played.heard(last - 500ms, last) > 0) == !silent);
+}
+
+TEST_CASE_METHOD(AirSound, "audio asked for while another replay ends is for one airing", "[obs][replay][audio][air]")
+{
+	enum class Then { Shown, Skipped, TakenOff };
+	const Then then = GENERATE(Then::Shown, Then::Skipped, Then::TakenOff);
+	CAPTURE(static_cast<int>(then));
+	setAir(image(60000ms), {});
+	const SoundReplay replay(library, {"a"}, 10);
+	const SoundReplay next(library, {"a"}, 10, 1);
+	const Program program;
+	const Playhead playhead(*sequence->player());
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->skip();
+	sequence->startAudio(kGain);
+	program.waitForSound(0ns);
+	sequence->takeOffAir();
+	REQUIRE(sequence->putOnAir(next.id()));
+	sequence->startAudio(then == Then::Shown ? kGain / 2 : kGain);
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+	switch (then) {
+	case Then::Shown:
+		REQUIRE(waitForShown(AirPhase::Intro));
+		sequence->startAudio(kGain);
+		sequence->skip();
+		break;
+	case Then::Skipped:
+		sequence->skip();
+		break;
+	case Then::TakenOff:
+		sequence->takeOffAir();
+		REQUIRE(waitForShown(AirPhase::Live));
+		REQUIRE(sequence->putOnAir(next.id()));
+		sequence->skip();
+		break;
+	}
+	const Nanoseconds last = playhead.passTime(1500ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	if (then == Then::TakenOff) {
+		CHECK(played.sources() == std::set<int64_t>{0});
+		CHECK(played.heard(last - 500ms, last) == 0);
+	} else {
+		CHECK(played.sources() == std::set<int64_t>{0, 1});
+		CHECK(played.missing(last - 500ms, last) == 0);
+	}
+}
+
+TEST_CASE_METHOD(AirSound, "a replay leaves the air when its audio never ends", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 20);
+	{
+		const Program program;
+		REQUIRE(sequence->putOnAir(replay.id()));
+		sequence->startAudio(kGain);
+		program.waitForSound(0ns);
+	}
+	REQUIRE(removeAudio());
+	sequence->takeOffAir();
+	CHECK(sequence->air().shown() == AirPhase::Source);
+	CHECK(waitForShown(AirPhase::Live));
 }
