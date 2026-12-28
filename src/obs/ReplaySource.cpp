@@ -11,9 +11,13 @@
 #include <obs-module.h>
 #include <util/platform.h>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <ratio>
 #include <utility>
 
 namespace tapeloop::obs {
@@ -24,27 +28,108 @@ struct ReplayType {
 	ReplayPlayer::DecoderFactory decoders;
 	std::optional<PlayerMemory> memory;
 	GpuPicturesFactory pictures;
+	ReplayPlayer::AudioDecoderFactory audioDecoders;
+};
+
+// Hands the player's audio to a source, which is not kept alive by it.
+class SourceSink final : public AudioSink {
+public:
+	explicit SourceSink(obs_source_t *source) noexcept : source_(source) {}
+
+	void push(const AudioChunk &chunk) noexcept override
+	{
+		if (chunk.time - end_ > kLongSilence && !leadIn(chunk)) {
+			return;
+		}
+		output(chunk);
+		end_ = chunk.time + framesToTime(chunk.frames, chunk.sampleRate);
+		leftOut_ = {};
+	}
+
+private:
+	// libobs puts the audio of a source whose last ended over 2 s before (MAX_TS_VAR) at the
+	// time it comes, not at its own, and all that follows right after it.
+	static constexpr Nanoseconds kLongSilence = std::chrono::seconds(1);
+
+	// More than the distance from the end of the last audio at which libobs still appends what
+	// comes, whatever its time (TS_SMOOTHING_THRESHOLD).
+	static constexpr Nanoseconds kOverlap = std::chrono::milliseconds(100);
+
+	static constexpr Nanoseconds kMostLeftOut = std::chrono::milliseconds(250);
+
+	// Silence from now until past the start of the chunk. libobs puts it at the time of the call,
+	// and a chunk that began at its end would be as late as that call was. One that begins well
+	// before goes at its own time, in place of the rest of the silence. False, with nothing done,
+	// to leave the chunk out because it is late already, in a frame that others held up: at its
+	// own time libobs would hold back the whole program for it, and at that of the call all that
+	// follows would be late. So the sound starts with the first chunk in time, without its fade.
+	// Where every frame is held up none would come, so after a while a late one goes too.
+	bool leadIn(const AudioChunk &chunk) noexcept
+	{
+		static constexpr std::array<float, AudioTimeline::kMaxChunkFrames> kZeros{};
+		const Nanoseconds now(static_cast<int64_t>(os_gettime_ns()));
+		if (chunk.time <= now && leftOut_ < kMostLeftOut) {
+			leftOut_ += framesToTime(chunk.frames, chunk.sampleRate);
+			return false;
+		}
+		const int64_t frames = (chunk.time + kOverlap - now).count() * chunk.sampleRate / std::nano::den;
+		AudioChunk silence = chunk;
+		silence.planes.fill(kZeros.data());
+		for (int64_t done = 0; done < frames; done += silence.frames) {
+			silence.time = now + framesToTime(static_cast<uint64_t>(done), chunk.sampleRate);
+			silence.frames =
+				static_cast<uint32_t>(std::min<int64_t>(frames - done, AudioTimeline::kMaxChunkFrames));
+			output(silence);
+		}
+		return true;
+	}
+
+	void output(const AudioChunk &chunk) noexcept
+	{
+		obs_source_audio audio = {};
+		static_assert(kMaxPcmChannels <= MAX_AV_PLANES);
+		for (size_t channel = 0; channel < chunk.channels; ++channel) {
+			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): libobs takes the planes of every format as bytes.
+			audio.data[channel] = reinterpret_cast<const uint8_t *>(chunk.planes[channel]);
+		}
+		audio.frames = chunk.frames;
+		audio.speakers = static_cast<speaker_layout>(chunk.layout);
+		audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
+		audio.samples_per_sec = chunk.sampleRate;
+		audio.timestamp = static_cast<uint64_t>(chunk.time.count());
+		obs_source_output_audio(source_, &audio);
+	}
+
+	obs_source_t *source_;
+	Nanoseconds end_{0};
+	// The late audio left out since the last that went.
+	Nanoseconds leftOut_{0};
 };
 
 // Lives and dies inside the graphics context, for the renderer and the GPU pictures.
 struct ReplaySource {
-	explicit ReplaySource(const ReplayType &type)
+	ReplaySource(const ReplayType &type, obs_source_t *source)
 		: gpu(type.pictures()),
 		  player(type.decoders,
 			 type.memory ? *type.memory : playerMemory(renderAdapterMemory(), os_get_sys_total_size()),
-			 gpu.get())
+			 gpu.get(), steadyTime, type.audioDecoders),
+		  sound(source)
 	{
 	}
 
 	std::unique_ptr<GpuPictures> gpu;
 	ReplayPlayer player;
 	PictureRenderer renderer;
+	// To the source that carries the sound to OBS's mix, this one.
+	SourceSink sound;
+	// The rate of OBS's audio that the player has its own for, zero before the first.
+	uint32_t audioRate = 0;
 };
 
-std::unique_ptr<ReplaySource> makeSource(const ReplayType &type) noexcept
+std::unique_ptr<ReplaySource> makeSource(const ReplayType &type, obs_source_t *source) noexcept
 {
 	try {
-		return std::make_unique<ReplaySource>(type);
+		return std::make_unique<ReplaySource>(type, source);
 	} catch (...) {
 		return nullptr;
 	}
@@ -62,7 +147,7 @@ void *create(obs_data_t *, obs_source_t *source) noexcept
 		return nullptr;
 	}
 	obs_enter_graphics();
-	std::unique_ptr<ReplaySource> replay = makeSource(*type);
+	std::unique_ptr<ReplaySource> replay = makeSource(*type, source);
 	obs_leave_graphics();
 	if (!replay) {
 		return nullptr;
@@ -96,12 +181,28 @@ uint32_t height(void *data) noexcept
 	return static_cast<ReplaySource *>(data)->player.state().height;
 }
 
+// Whether OBS has audio and the player is ready for its rate, which OBS sets when it starts.
+bool audioReady(ReplaySource &replay) noexcept
+{
+	obs_audio_info audio = {};
+	if (!obs_get_audio_info(&audio)) {
+		return false;
+	}
+	if (audio.samples_per_sec != replay.audioRate && replay.player.resetAudio(audio.samples_per_sec)) {
+		replay.audioRate = audio.samples_per_sec;
+	}
+	return replay.audioRate == audio.samples_per_sec;
+}
+
 void tick(void *data, float seconds) noexcept
 {
 	// The controls given since the last tick apply even when no time passed.
 	const Nanoseconds elapsed{
 		std::isfinite(seconds) && seconds > 0.0f ? std::llround(static_cast<double>(seconds) * 1e9) : 0};
-	static_cast<ReplaySource *>(data)->player.tick(elapsed);
+	auto &replay = *static_cast<ReplaySource *>(data);
+	const AudioOutput output{Nanoseconds(static_cast<int64_t>(obs_get_video_frame_time())),
+				 Nanoseconds(static_cast<int64_t>(obs_get_frame_interval_ns())), &replay.sound};
+	replay.player.tick(elapsed, audioReady(replay) ? &output : nullptr);
 }
 
 void render(void *data, gs_effect_t *) noexcept
@@ -143,13 +244,15 @@ PlayerMemory playerMemory(const std::optional<AdapterMemory> &adapter, uint64_t 
 }
 
 void registerReplaySource(ReplayPlayer::DecoderFactory decoders, std::optional<PlayerMemory> memory,
-			  GpuPicturesFactory pictures)
+			  GpuPicturesFactory pictures, ReplayPlayer::AudioDecoderFactory audioDecoders)
 {
-	auto typeData = std::make_unique<ReplayType>(ReplayType{std::move(decoders), memory, pictures});
+	auto typeData = std::make_unique<ReplayType>(
+		ReplayType{std::move(decoders), memory, pictures, std::move(audioDecoders)});
 	obs_source_info info = {};
 	info.id = kReplaySourceId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_CAP_DISABLED;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB |
+			    OBS_SOURCE_CAP_DISABLED;
 	info.get_name = name;
 	info.create = create;
 	info.destroy = destroy;

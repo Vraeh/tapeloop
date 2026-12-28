@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #ifdef TAPELOOP_FFMPEG
+#include "decode/AacDecoder.hpp"
 #include "decode/FFmpegDecoder.hpp"
 #include "decode/FFmpegVersion.hpp"
 #endif
@@ -66,6 +67,17 @@ tapeloop::obs::ReplayPlayer::DecoderFactory replayDecoders()
 #endif
 }
 
+tapeloop::obs::ReplayPlayer::AudioDecoderFactory replayAudioDecoders()
+{
+#ifdef TAPELOOP_FFMPEG
+	return [] {
+		return std::make_unique<tapeloop::decode::AacDecoder>();
+	};
+#else
+	return {};
+#endif
+}
+
 } // namespace
 
 const char *obs_module_name()
@@ -85,7 +97,8 @@ bool obs_module_load()
 		// OBS cannot take a type back: they stay registered when the rest fails, and
 		// nothing creates one then.
 		tapeloop::obs::registerCaptureOutput();
-		tapeloop::obs::registerReplaySource(replayDecoders());
+		tapeloop::obs::registerReplaySource(replayDecoders(), std::nullopt, tapeloop::obs::makeGpuPictures,
+						    replayAudioDecoders());
 		bridge = std::make_unique<tapeloop::obs::FrontendBridge>();
 		addDock();
 	} catch (...) {

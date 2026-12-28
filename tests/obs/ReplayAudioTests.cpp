@@ -1,0 +1,639 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
+
+#include "FakeClipAudio.hpp"
+#include "FakeDecoder.hpp"
+#include "LogCounter.hpp"
+#include "ObsFixture.hpp"
+#include "StoredReplays.hpp"
+
+#include "core/GopSource.hpp"
+#include "obs/ReplayPlayer.hpp"
+#include "obs/ReplaySource.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <obs.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace std::chrono_literals;
+using tapeloop::AudioFormat;
+using tapeloop::AudioRead;
+using tapeloop::Clip;
+using tapeloop::ClipGops;
+using tapeloop::DecodedFrame;
+using tapeloop::DecodeStatus;
+using tapeloop::framesToTime;
+using tapeloop::GopRead;
+using tapeloop::GopSource;
+using tapeloop::Nanoseconds;
+using tapeloop::VideoCodec;
+using tapeloop::decode::Picture;
+using tapeloop::obs::createReplaySource;
+using tapeloop::obs::makeGpuPictures;
+using tapeloop::obs::PlayerState;
+using tapeloop::obs::registerReplaySource;
+using tapeloop::obs::ReplayPlayer;
+using tapeloop::obs::replayPlayer;
+using tapeloop::test::FakeAudioDecoder;
+using tapeloop::test::FakeClipAudio;
+using tapeloop::test::Gops;
+using tapeloop::test::LogCounter;
+using tapeloop::test::makeGops;
+using tapeloop::test::ObsFixture;
+using tapeloop::test::quadTime;
+using tapeloop::test::Sound;
+using tapeloop::test::waitFor;
+
+namespace {
+
+// Two channels, as the program: the gain of a frame, and its number.
+constexpr AudioFormat kStereo{48'000, 2, 2};
+constexpr int64_t kSecond = 48'000;
+constexpr size_t kGopsPerSecond = 60 / static_cast<size_t>(tapeloop::test::kGopLength);
+
+// The gain the tests play with, and what a sound is below only in a fade.
+constexpr float kGain = 0.5f;
+constexpr float kLoud = 0.4f;
+// A fade of 10 ms changes less than this from one sample to the next, and a cut far more.
+constexpr float kStep = 0.02f;
+
+// How far a sample may be from the place of the playhead: libobs starts a source at a whole
+// sample, the player corrects nothing below a tenth of a millisecond, and the numbers of the
+// frames lose some precision in libobs' resampler.
+constexpr Nanoseconds kApart = 250us;
+
+// The pictures do not matter, only that there are some.
+class StillPictures final : public tapeloop::decode::PictureDecoder {
+public:
+	DecodeStatus open(VideoCodec codec, std::span<const uint8_t> config) noexcept override
+	{
+		return decoder_.open(codec, config);
+	}
+	DecodeStatus send(std::span<const uint8_t> data, int64_t pts, int64_t dts) noexcept override
+	{
+		return decoder_.send(data, pts, dts);
+	}
+	DecodeStatus receive(DecodedFrame &frame) noexcept override { return decoder_.receive(frame); }
+	DecodeStatus flush() noexcept override { return decoder_.flush(); }
+	void reset() noexcept override { decoder_.reset(); }
+	void release(const DecodedFrame &frame) noexcept override { decoder_.release(frame); }
+	void close() noexcept override { decoder_.close(); }
+
+	std::optional<Picture> picture(const DecodedFrame &) const noexcept override
+	{
+		Picture picture{.width = 16, .height = 16};
+		picture.planes = {bytes_.data(), bytes_.data(), bytes_.data()};
+		picture.strides = {16, 8, 8};
+		return picture;
+	}
+
+private:
+	std::array<uint8_t, 256> bytes_{};
+	tapeloop::test::FakeDecoder decoder_{[](int64_t pts) { return pts % tapeloop::test::kGopLength == 0; }, 0};
+};
+
+void registerWithAudio()
+{
+	registerReplaySource([](bool) { return std::make_unique<StillPictures>(); }, std::nullopt, makeGpuPictures,
+			     [] { return std::make_unique<FakeAudioDecoder>(); });
+}
+
+// The pictures and the audio of a clip that starts at zero.
+class SoundClip final : public GopSource {
+public:
+	explicit SoundClip(int64_t seconds) : pictures_(clipOf(seconds))
+	{
+		audio_.addRun(0, seconds * kSecond, kStereo);
+	}
+
+	size_t gopCount() const noexcept override { return pictures_.gopCount(); }
+	size_t packetCount(size_t gop) const noexcept override { return pictures_.packetCount(gop); }
+	tapeloop::FrameLocation locate(Nanoseconds t) const noexcept override { return pictures_.locate(t); }
+	std::vector<Nanoseconds> frameTimes() const override { return pictures_.frameTimes(); }
+	GopRead read(size_t gop) noexcept override { return pictures_.read(gop); }
+	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override { return audio_.readAudio(from, to); }
+
+private:
+	static Clip clipOf(int64_t seconds)
+	{
+		const auto gops = makeGops(static_cast<size_t>(seconds) * kGopsPerSecond);
+		return Clip(gops, gops.front()->startTime(), gops.back()->lastTime());
+	}
+
+	ClipGops pictures_;
+	FakeClipAudio audio_{0ns};
+};
+
+// Where a player's playhead was at each frame of OBS's.
+class Playhead {
+public:
+	struct Tick {
+		Nanoseconds video{0};
+		PlayerState state;
+	};
+
+	explicit Playhead(const ReplayPlayer &player) : player_(player)
+	{
+		obs_add_main_render_callback(onRender, this);
+	}
+	~Playhead() { obs_remove_main_render_callback(onRender, this); }
+	Playhead(const Playhead &) = delete;
+	Playhead &operator=(const Playhead &) = delete;
+
+	std::vector<Tick> ticks() const
+	{
+		const std::lock_guard lock(mutex_);
+		return ticks_;
+	}
+	// The time of the last frame, once there have been some more.
+	Nanoseconds pass(size_t frames) const
+	{
+		const size_t before = ticks().size();
+		REQUIRE(waitFor([&] { return ticks().size() >= before + frames; }, 30s));
+		return ticks().back().video;
+	}
+	Nanoseconds passTime(Nanoseconds time) const
+	{
+		return pass(static_cast<size_t>(time.count() / static_cast<int64_t>(obs_get_frame_interval_ns())));
+	}
+
+private:
+	static void onRender(void *param, uint32_t, uint32_t)
+	{
+		auto *playhead = static_cast<Playhead *>(param);
+		const Nanoseconds video(static_cast<int64_t>(obs_get_video_frame_time()));
+		const PlayerState state = playhead->player_.state();
+		const std::lock_guard lock(playhead->mutex_);
+		playhead->ticks_.push_back({video, state});
+	}
+
+	const ReplayPlayer &player_;
+	mutable std::mutex mutex_;
+	std::vector<Tick> ticks_;
+};
+
+// What the program plays, sample by sample.
+class Program {
+public:
+	struct Sample {
+		Nanoseconds time{0};
+		Sound sound;
+	};
+
+	Program()
+	{
+		obs_audio_info audio = {};
+		REQUIRE(obs_get_audio_info(&audio));
+		rate_ = audio.samples_per_sec;
+		obs_add_raw_audio_callback(0, nullptr, onAudio, this);
+	}
+	~Program() { obs_remove_raw_audio_callback(0, onAudio, this); }
+	Program(const Program &) = delete;
+	Program &operator=(const Program &) = delete;
+
+	// Every sample until a time, once it has played.
+	std::vector<Sample> until(Nanoseconds time) const
+	{
+		REQUIRE(waitFor([&] { return end() >= time; }, 30s));
+		std::vector<Sample> samples = copy();
+		std::erase_if(samples, [time](const Sample &sample) { return sample.time >= time; });
+		return samples;
+	}
+	// The first loud sample from a time on.
+	Nanoseconds waitForSound(Nanoseconds from) const
+	{
+		std::optional<Nanoseconds> first;
+		REQUIRE(waitFor(
+			[&] {
+				const std::lock_guard lock(mutex_);
+				const auto found = std::ranges::find_if(samples_, [from](const Sample &sample) {
+					return sample.time >= from && sample.sound.gain > kLoud;
+				});
+				first = found == samples_.end() ? std::nullopt : std::optional(found->time);
+				return first.has_value();
+			},
+			30s));
+		return *first;
+	}
+
+private:
+	static void onAudio(void *param, size_t, audio_data *audio)
+	{
+		auto *program = static_cast<Program *>(param);
+		const Nanoseconds time(static_cast<int64_t>(audio->timestamp));
+		const auto *gains = reinterpret_cast<const float *>(audio->data[0]);
+		const auto *frames = reinterpret_cast<const float *>(audio->data[1]);
+		const std::lock_guard lock(program->mutex_);
+		for (uint32_t i = 0; i < audio->frames; ++i) {
+			program->samples_.push_back(
+				{time + framesToTime(i, program->rate_), Sound::of(gains[i], frames[i], 0.0f)});
+		}
+	}
+
+	Nanoseconds end() const
+	{
+		const std::lock_guard lock(mutex_);
+		return samples_.empty() ? 0ns : samples_.back().time;
+	}
+	std::vector<Sample> copy() const
+	{
+		const std::lock_guard lock(mutex_);
+		return samples_;
+	}
+
+	mutable std::mutex mutex_;
+	std::vector<Sample> samples_;
+	uint32_t rate_ = 0;
+};
+
+// What the program played against the playhead. OBS leaves out frames when the machine is
+// busy, and the audio pushed for one frame runs out before the third after it: what was
+// missing around such a hole is told apart from what is wrong.
+class Judged {
+public:
+	Judged(std::vector<Program::Sample> samples, std::vector<Playhead::Tick> ticks)
+		: samples_(std::move(samples)),
+		  ticks_(std::move(ticks)),
+		  interval_(static_cast<int64_t>(obs_get_frame_interval_ns()))
+	{
+	}
+
+	// The loud samples that no tick had the playhead on. The audio of a tick is pushed two
+	// frames ahead, so one that the playhead has just left may still play.
+	int64_t misplaced() const
+	{
+		int64_t count = 0;
+		for (const Program::Sample &sample : samples_) {
+			if (sample.sound.gain < kLoud) {
+				continue;
+			}
+			bool placed = false;
+			for (size_t tick = tickAt(sample.time); !placed; --tick) {
+				const Playhead::Tick &at = ticks_[tick];
+				if (sample.time - at.video > ahead()) {
+					break;
+				}
+				if (at.state.playing && !at.state.ended) {
+					const Nanoseconds place =
+						at.state.position + (sample.time - at.video) * at.state.rate / 1000;
+					const Nanoseconds heard = quadTime(sample.sound.frame);
+					placed = std::chrono::abs(heard - place) <= kApart;
+				}
+				if (tick == 0) {
+					break;
+				}
+			}
+			count += placed ? 0 : 1;
+		}
+		return count;
+	}
+
+	// The samples of [from, to) that are not loud.
+	int64_t missing(Nanoseconds from, Nanoseconds to) const
+	{
+		return std::ranges::count_if(samples_, [&](const Program::Sample &sample) {
+			return sample.time >= from && sample.time < to && sample.sound.gain < kLoud &&
+			       !inHole(sample.time);
+		});
+	}
+	// How often the sound came or went without a fade.
+	int64_t cuts() const
+	{
+		int64_t count = 0;
+		for (size_t i = 1; i < samples_.size(); ++i) {
+			const float step = samples_[i].sound.gain - samples_[i - 1].sound.gain;
+			count += std::abs(step) > kStep && !inHole(samples_[i].time) ? 1 : 0;
+		}
+		return count;
+	}
+	int64_t heard(Nanoseconds from, Nanoseconds to) const
+	{
+		return std::ranges::count_if(samples_, [&](const Program::Sample &sample) {
+			return sample.time >= from && sample.time < to && sample.sound.gain > 1e-4f;
+		});
+	}
+
+private:
+	// How long after a tick its audio may still play, with its fade.
+	Nanoseconds ahead() const { return 2 * interval_ + 12ms; }
+	size_t tickAt(Nanoseconds time) const
+	{
+		const auto after = std::ranges::upper_bound(ticks_, time, {}, &Playhead::Tick::video);
+		return after == ticks_.begin() ? 0 : static_cast<size_t>(after - ticks_.begin()) - 1;
+	}
+	bool inHole(Nanoseconds time) const
+	{
+		for (size_t tick = 1; tick < ticks_.size(); ++tick) {
+			const Nanoseconds last = ticks_[tick - 1].video;
+			const Nanoseconds next = ticks_[tick].video;
+			if (next - last > interval_ * 3 / 2 && time >= last + 2 * interval_ && time <= next + ahead()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	std::vector<Program::Sample> samples_;
+	std::vector<Playhead::Tick> ticks_;
+	Nanoseconds interval_;
+};
+
+// OBS with its fixed audio buffering: what a busy machine pushes late, by up to this, still
+// plays at its time.
+constexpr uint32_t kBufferingMs = 2000;
+
+struct HeldBack : ObsFixture {
+	HeldBack()
+	{
+		const obs_audio_info2 audio = {kStereo.sampleRate, SPEAKERS_STEREO, kBufferingMs, true};
+		REQUIRE(obs_reset_audio2(&audio));
+		registerWithAudio();
+	}
+};
+
+// Runs once on OBS's graphics thread, at the start of a frame.
+void onNextTick(const std::function<void()> &run)
+{
+	struct Once {
+		const std::function<void()> &run;
+		std::atomic<bool> done{false};
+	} once{run};
+	const auto tick = [](void *param, float) {
+		auto *next = static_cast<Once *>(param);
+		if (!next->done) {
+			next->run();
+			next->done = true;
+		}
+	};
+	obs_add_tick_callback(tick, &once);
+	const bool done = waitFor([&] { return once.done.load(); }, 30s);
+	obs_remove_tick_callback(tick, &once);
+	REQUIRE(done);
+}
+
+// The replay's source in the first channel, from its construction.
+class OnAir {
+public:
+	explicit OnAir(int64_t seconds)
+	{
+		REQUIRE(source);
+		REQUIRE(player);
+		REQUIRE(player->load(std::make_unique<SoundClip>(seconds)) != 0);
+		obs_set_output_source(0, source);
+	}
+	~OnAir() { obs_set_output_source(0, nullptr); }
+	OnAir(const OnAir &) = delete;
+	OnAir &operator=(const OnAir &) = delete;
+
+	const OBSSourceAutoRelease source{createReplaySource("replay")};
+	ReplayPlayer *const player = replayPlayer(source);
+};
+
+} // namespace
+
+TEST_CASE_METHOD(HeldBack, "the program plays the audio of a replay at the playhead", "[obs][replay][audio]")
+{
+	const OnAir air(20);
+	const Program program;
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+
+	player.startAudio(kGain, true);
+	player.play();
+	const Nanoseconds first = program.waitForSound(0ns);
+	const Nanoseconds paused = playhead.passTime(500ms);
+	player.pause();
+	// Long enough for libobs to take what follows for a jump of the source's clock.
+	const Nanoseconds still = playhead.passTime(2500ms);
+
+	player.play();
+	const Nanoseconds again = program.waitForSound(still);
+	const Nanoseconds blink = playhead.passTime(300ms);
+	// Too short for the audio to stop.
+	player.pause();
+	playhead.pass(1);
+	player.play();
+	const Nanoseconds afterBlink = program.waitForSound(playhead.pass(4));
+	const Nanoseconds slowed = playhead.passTime(500ms);
+	player.setRate(500);
+	const Nanoseconds slow = program.waitForSound(playhead.pass(5));
+	const Nanoseconds seeking = playhead.passTime(500ms);
+	player.seek(player.state().end - 700ms);
+	player.setRate(1000);
+	REQUIRE(waitFor([&] { return player.state().ended; }, 30s));
+	const Nanoseconds ended = playhead.pass(4);
+	const Nanoseconds last = playhead.passTime(300ms);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(played.missing(first, paused) == 0);
+	CHECK(played.heard(paused + 150ms, still) == 0);
+	CHECK(played.missing(again, blink) == 0);
+	CHECK(played.missing(afterBlink, slowed) == 0);
+	CHECK(played.missing(slow, seeking) == 0);
+	CHECK(played.heard(ended, last) == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay's audio never delays the program", "[obs][replay][audio]")
+{
+	// The audio is pushed a frame before it is due, less what libobs mixes at once. The first
+	// audio later than that has libobs hold the whole program back until it is restarted. A
+	// frame this long lets a busy machine be late by almost a quarter of a second.
+	REQUIRE(resetCanvas({640, 360, 4}) == OBS_VIDEO_SUCCESS);
+	registerWithAudio();
+	const LogCounter delays("of audio buffering, total audio buffering is now");
+	const OnAir air(20);
+	const Program program;
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+
+	player.startAudio(kGain, true);
+	player.play();
+	program.waitForSound(0ns);
+	player.pause();
+	// As long as libobs takes to forget where the audio was.
+	const Nanoseconds still = playhead.passTime(2500ms);
+	player.setRate(500);
+	player.play();
+	program.waitForSound(still);
+	player.seek(player.state().end - 400ms);
+	player.setRate(1000);
+	REQUIRE(waitFor([&] { return player.state().ended; }, 30s));
+
+	const Judged played(program.until(playhead.pass(3)), playhead.ticks());
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(delays.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay that sounds again in a late frame plays at the playhead", "[obs][replay][audio]")
+{
+	// As above, frames so long that only this test makes one late.
+	REQUIRE(resetCanvas({640, 360, 4}) == OBS_VIDEO_SUCCESS);
+	registerWithAudio();
+	const LogCounter delays("of audio buffering, total audio buffering is now");
+	const OnAir air(20);
+	const Program program;
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+
+	player.startAudio(kGain);
+	player.play();
+	program.waitForSound(0ns);
+	// The audio of a tick starts a frame after it. Less than 70 ms later than that, libobs does not
+	// look at the time of what follows. The others leave out more audio together than a sound that
+	// starts late may.
+	for (const Nanoseconds late : {40ms, 150ms, 150ms}) {
+		player.pause();
+		const Nanoseconds still = playhead.passTime(2500ms);
+		const Nanoseconds held = Nanoseconds(static_cast<int64_t>(obs_get_frame_interval_ns())) + late;
+		onNextTick([&] {
+			player.play();
+			std::this_thread::sleep_for(held);
+		});
+		const Nanoseconds again = program.waitForSound(still);
+		const Nanoseconds last = playhead.passTime(1s);
+
+		const Judged played(program.until(last), playhead.ticks());
+		CHECK(played.misplaced() == 0);
+		CHECK(played.missing(again, last) == 0);
+		CHECK(delays.lines == 0);
+	}
+}
+
+TEST_CASE_METHOD(HeldBack, "a replay sounds where every frame comes late", "[obs][replay][audio]")
+{
+	// So fast that the audio of a frame is a single chunk: none of it is in time.
+	REQUIRE(resetCanvas({640, 360, 60}) == OBS_VIDEO_SUCCESS);
+	const OnAir air(20);
+	const Program program;
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+	// Before the replay's own tick, so that its audio is never pushed before it is due.
+	const auto holdUp = [](void *, float) {
+		std::this_thread::sleep_for(Nanoseconds(static_cast<int64_t>(obs_get_frame_interval_ns())) * 3 / 2);
+	};
+	obs_add_tick_callback(holdUp, nullptr);
+
+	player.startAudio(kGain);
+	player.play();
+	program.waitForSound(0ns);
+	player.pause();
+	const Nanoseconds still = program.until(playhead.pass(4) + 2500ms).back().time;
+	player.play();
+	const Nanoseconds again = program.waitForSound(still);
+	const std::vector<Program::Sample> samples = program.until(again + 1s);
+	obs_remove_tick_callback(holdUp, nullptr);
+
+	CHECK(Judged(samples, playhead.ticks()).misplaced() == 0);
+}
+
+TEST_CASE_METHOD(HeldBack, "OBS keeps a replay's source to the plugin", "[obs][replay][audio]")
+{
+	// What the frontend's mixer listens to for the sources it lists.
+	int listed = 0;
+	const auto list = [](void *param, calldata_t *) {
+		++*static_cast<int *>(param);
+	};
+	signal_handler_t *signals = obs_get_signal_handler();
+	for (const char *signal : {"source_create", "source_activate", "source_audio_activate"}) {
+		signal_handler_connect(signals, signal, list, &listed);
+	}
+	{
+		const OnAir air(10);
+		REQUIRE(waitFor([&] { return obs_source_active(air.source); }, 30s));
+		obs_source_t *source = air.source;
+		CHECK((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0);
+		CHECK(obs_source_audio_active(source));
+		CHECK(obs_source_get_volume(source) == 1.0f);
+		CHECK_FALSE(obs_source_muted(source));
+		CHECK(obs_source_get_audio_mixers(source) == 0xff);
+		CHECK(obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_NONE);
+
+		int hotkeys = 0;
+		obs_enum_hotkeys(
+			[](void *param, obs_hotkey_id, obs_hotkey_t *hotkey) {
+				*static_cast<int *>(param) += obs_hotkey_get_registerer_type(hotkey) ==
+							      OBS_HOTKEY_REGISTERER_SOURCE;
+				return true;
+			},
+			&hotkeys);
+		CHECK(hotkeys == 0);
+	}
+	for (const char *signal : {"source_create", "source_activate", "source_audio_activate"}) {
+		signal_handler_disconnect(signals, signal, list, &listed);
+	}
+	CHECK(listed == 0);
+}
+
+TEST_CASE_METHOD(HeldBack, "a replay plays on when the rate of OBS's audio changes", "[obs][replay][audio]")
+{
+	constexpr uint32_t kSlowRate = 8000;
+	const OnAir air(20);
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+	player.startAudio(kGain);
+	player.play();
+	{
+		const Program program;
+		program.waitForSound(0ns);
+		player.stopAudio();
+		REQUIRE(waitFor([&] { return player.audioEnd().has_value(); }, 30s));
+		// What a source holds when OBS's audio is reset plays at the new rate.
+		program.until(*player.audioEnd() + 100ms);
+	}
+
+	onNextTick([] {
+		const obs_audio_info2 audio = {kSlowRate, SPEAKERS_STEREO, kBufferingMs, true};
+		CHECK(obs_reset_audio2(&audio));
+	});
+	const Program program;
+	const Nanoseconds reset = playhead.pass(1);
+	// libobs goes on converting what a source declares as before to the rate OBS had, so the
+	// next audio has to come at another one.
+	player.setRate(500);
+	player.startAudio(kGain, true);
+	program.waitForSound(reset);
+	player.stopAudio();
+	REQUIRE(waitFor([&] { return player.audioEnd().has_value(); }, 30s));
+	const Nanoseconds end = *player.audioEnd();
+	std::vector<Program::Sample> samples = program.until(end);
+	std::erase_if(samples, [reset](const Program::Sample &sample) { return sample.time < reset; });
+	// libobs mixes this many at once and drops the last of a source that do not fill them, so
+	// that much silence follows the fade, at the rate of OBS's audio.
+	const auto last = std::ranges::find_if(samples.rbegin(), samples.rend(),
+					       [](const Program::Sample &sample) { return sample.sound.gain > 1e-3f; });
+	REQUIRE(last != samples.rend());
+	CHECK(end - last->time >= framesToTime(AUDIO_OUTPUT_FRAMES, kSlowRate));
+	CHECK(Judged(std::move(samples), playhead.ticks()).cuts() == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay plays its pictures while OBS has no audio", "[obs][replay][audio]")
+{
+	REQUIRE(removeAudio());
+	registerWithAudio();
+	const OnAir air(10);
+	const Playhead playhead(*air.player);
+	air.player->startAudio(kGain);
+	air.player->play();
+	playhead.passTime(500ms);
+	CHECK(air.player->state().drawn);
+	air.player->stopAudio();
+	REQUIRE(waitFor([&] { return air.player->audioEnd().has_value(); }, 30s));
+	CHECK(*air.player->audioEnd() == Nanoseconds::min());
+}

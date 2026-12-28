@@ -83,8 +83,8 @@ libobs's video thread renders every frame and runs the tick callbacks. The plugi
 on it:
 
 - the replay source's `video_tick` and `video_render`, which call the player's
-  `tick()` and `render()` and draw the picture with the plugin's own effect,
-  converting it to RGB;
+  `tick()` and `render()`, push the replay's audio to OBS and draw the picture with the
+  plugin's own effect, converting it to RGB;
 - the dock's player picture, an `obs_display` that draws the replay source;
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
@@ -219,8 +219,8 @@ that mutex is held, because `channel_change` comes with libobs's channel lock he
 source's `remove` signal sets an atomic flag that the next poll acts on.
 
 The plugin runs no code on libobs's audio thread, the one that mixes: the capture views
-mix no audio, the plugin registers no audio processing, and the replay audio is taken on
-the thread of its source.
+mix no audio, the plugin registers no audio processing, the replay audio is taken on the
+thread of its source and a replay's is pushed on the graphics thread.
 
 ## Buffers and storage
 
@@ -427,8 +427,21 @@ the encoder writes, and refuses any other before FFmpeg sees it. It opens a deco
 every slice, and again for every run or hole inside one, so a slice gives the same
 samples whatever was decoded before. Those are the samples of the whole run too, except
 for the noise: the encoder sends some bands as their loudness alone, and the noise a
-decoder puts there depends on all it decoded since it was opened. Nothing in the plugin
-uses it yet.
+decoder puts there depends on all it decoded since it was opened.
+
+### A replay's audio in OBS
+
+The player's decoding thread reads and decodes the audio of its clip too, a second or so
+ahead of the playhead and never before a picture that is due. At each tick the player
+hands OBS what plays until two frames later, each sample at the time on OBS's clock when
+the playhead reaches it. In slow motion it declares a lower sample rate and OBS's
+resampler does the rest, so the pitch drops with the speed. There is no audio backwards,
+in a scrub, below 0.25x or above 1x. Where it starts, stops or jumps it fades for 10 ms.
+
+The replay source is private, so OBS's mixer does not list it, it has no hotkeys, and
+nothing changes its volume. libobs plays the first audio of a source that gave it none for
+over two seconds as it comes instead of at its time, so the source leads it in with
+silence.
 
 ### The GPU path and its fallback
 
