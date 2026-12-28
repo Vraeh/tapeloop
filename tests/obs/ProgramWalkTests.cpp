@@ -216,6 +216,7 @@ TEST_CASE_METHOD(ObsFixture, "a walked source says what OBS does with its sound"
 	WalkedSource expected;
 	expected.uuid = obs_source_get_uuid(source);
 	expected.name = "Microphone";
+	expected.kind = kToneId;
 	expected.input = true;
 	expected.audio = true;
 	expected.mixers = 0xFF;
@@ -248,6 +249,7 @@ TEST_CASE_METHOD(ObsFixture, "a walked source says what kind of source it is", "
 		REQUIRE(source);
 		REQUIRE(obs_source_get_name(source) == nullptr);
 		expected.uuid = obs_source_get_uuid(source);
+		expected.kind = kToneId;
 		expected.isPrivate = true;
 		expected.input = true;
 		expected.audio = true;
@@ -260,6 +262,7 @@ TEST_CASE_METHOD(ObsFixture, "a walked source says what kind of source it is", "
 		REQUIRE(source);
 		expected.uuid = obs_source_get_uuid(source);
 		expected.name = "Pattern";
+		expected.kind = kTestPatternId;
 		expected.input = true;
 		CHECK(walkedSource(source) == expected);
 	}
@@ -268,6 +271,7 @@ TEST_CASE_METHOD(ObsFixture, "a walked source says what kind of source it is", "
 		const Scene scene("Match");
 		expected.uuid = obs_source_get_uuid(scene.source());
 		expected.name = "Match";
+		expected.kind = "scene";
 		expected.composite = true;
 		CHECK(walkedSource(scene.source()) == expected);
 	}

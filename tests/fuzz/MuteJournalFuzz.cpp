@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -39,6 +40,7 @@ constexpr size_t kMaxDepth = 3;
 
 // Few enough for sources to share them often.
 const std::array<std::string, 4> kNames{"", "Camera", "Game", "Mic"};
+const std::array<std::string, 2> kKinds{"capture", "browser"};
 
 // Maybe where the policy has nothing to tell the two apart by, and either will do.
 enum class Answer { No, Maybe, Yes };
@@ -70,6 +72,8 @@ struct Source {
 	std::optional<bool> wanted;
 	// Whether they were the last to set it.
 	bool setByUser = false;
+	// The source that its marks go by, while the policy holds it.
+	std::string original;
 };
 
 // A change by the user whose notice is still on its way.
@@ -198,14 +202,21 @@ public:
 			require(!lastRead_.setByUser || untold(*source));
 			source->origin = {.airing = 0, .uuid = uuid};
 		} else if (muted) {
-			require(!calls_.empty());
-			const Meeting *met = metUnmuted(uuid);
 			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
-			require(met && sounds(met->first));
+			if (uuid == marking_) {
+				// Once, and only the source whose copies were marked.
+				marking_.clear();
+				require(!source->facts.isPrivate);
+			} else {
+				require(!calls_.empty());
+				const Meeting *met = metUnmuted(uuid);
+				require(met && sounds(met->first));
+			}
 			source->origin = {.airing = airings_, .uuid = uuid};
 			source->everHeld = Answer::Yes;
 			source->names.insert(source->facts.name);
 		} else {
+			handOverMarked();
 			require(!calls_.empty() && !airing_ && source->held != Answer::No);
 			// The user's own only if they set it too late for the policy to know.
 			require(source->origin.airing != 0 || source->held == Answer::Maybe || untold(*source));
@@ -231,6 +242,9 @@ private:
 		}
 		--events_;
 		switch (input_.byte() % 17) {
+		case 0:
+			mark();
+			break;
 		case 1:
 			walk(true);
 			break;
@@ -344,7 +358,7 @@ private:
 	void addSource()
 	{
 		const uint8_t order = input_.byte();
-		const std::string name = readName();
+		const uint8_t called = input_.byte();
 		const bool isPrivate = input_.flag();
 		// An input that sounds, but for the bits set.
 		const uint8_t odd = input_.byte();
@@ -353,7 +367,8 @@ private:
 		}
 		Source source;
 		source.facts.uuid = (odd & 0x01) != 0 ? "" : newUuid(order);
-		source.facts.name = name;
+		source.facts.name = kNames[called % kNames.size()];
+		source.facts.kind = kKinds[called / kNames.size() % kKinds.size()];
 		source.facts.isPrivate = isPrivate;
 		source.facts.input = (odd & 0x02) == 0;
 		source.facts.audio = (odd & 0x04) == 0;
@@ -378,6 +393,10 @@ private:
 		copy.facts = original->facts;
 		copy.facts.uuid = newUuid(order);
 		copy.facts.isPrivate = true;
+		if (!original->facts.isPrivate) {
+			// Whoever walks cannot always tell.
+			copy.facts.copyOf = order < 0x80 ? "" : original->facts.uuid;
+		}
 		copy.origin = original->origin;
 		copy.since = ++clock_;
 		sources_.push_back(copy);
@@ -447,18 +466,153 @@ private:
 		while (!notices_.empty()) {
 			const Notice notice = notices_.front();
 			notices_.pop_front();
+			const std::string original = mute_->originalOf(notice.uuid);
 			if (std::any_of(notices_.begin(), notices_.end(),
 					[&](const Notice &later) { return later.uuid == notice.uuid; })) {
+				if (!notice.muted) {
+					// The policy may have found it open all the same.
+					doubtMark(original);
+				}
 				continue;
 			}
 			if (Source *source = find(notice.uuid)) {
 				hear(*source, notice.muted);
 			}
+			const bool lastOpened = !notice.muted && !anyHeld(original, notice.uuid);
+			const int eventsBefore = events_;
 			const Notice *before = std::exchange(telling_, &notice);
 			const size_t callsBefore = std::exchange(callsBeforeTelling_, calls_.size());
 			mute_->changedOutside(notice.uuid, notice.muted);
 			telling_ = before;
 			callsBeforeTelling_ = callsBefore;
+			if (lastOpened && !mute_->holds(notice.uuid)) {
+				if (events_ == eventsBefore) {
+					marks_.erase(original);
+				} else {
+					doubtMark(original);
+				}
+			}
+		}
+		checkMarks();
+	}
+
+	// Whether the policy holds a source that a mark on this one covers, but for one of them.
+	bool anyHeld(const std::string &original, const std::string &butFor = {}) const
+	{
+		return std::any_of(sources_.begin(), sources_.end(), [&](const Source &source) {
+			const std::string &uuid = source.facts.uuid;
+			return uuid != butFor && mute_->holds(uuid) && mute_->originalOf(uuid) == original;
+		});
+	}
+
+	// Whether the user opened one of those, and the policy may know by its state alone.
+	bool openedUntold(const std::string &original) const
+	{
+		const auto opened = [&](const Notice &notice) {
+			return !notice.muted && mute_->originalOf(notice.uuid) == original;
+		};
+		return (telling_ && opened(*telling_)) || std::any_of(notices_.begin(), notices_.end(), opened);
+	}
+
+	Answer marked(const std::string &original) const
+	{
+		const auto mark = marks_.find(original);
+		return mark == marks_.end() ? Answer::No : mark->second;
+	}
+
+	void doubtMark(const std::string &original)
+	{
+		if (const auto mark = marks_.find(original); mark != marks_.end()) {
+			mark->second = Answer::Maybe;
+		}
+	}
+
+	// The user marks one of the sources to be left muted, or takes the mark back, whether or
+	// not anything can come of it.
+	void mark()
+	{
+		tellAll();
+		const bool leave = !input_.flag();
+		const Source *picked = pick();
+		if (!picked) {
+			return;
+		}
+		const std::string original = mute_->originalOf(picked->facts.uuid);
+		const Answer before = marked(original);
+		const bool canChange = airing_ && (!leave || anyHeld(original));
+		const bool changes = canChange && before != (leave ? Answer::Yes : Answer::No);
+		const bool known = before != Answer::Maybe && !openedUntold(original);
+		if (changes) {
+			if (leave) {
+				marks_[original] = Answer::Yes;
+			} else {
+				marks_.erase(original);
+			}
+		}
+		const uint64_t loadsBefore = loads_;
+		const uint64_t endingsBefore = endings_;
+		const std::string markingBefore = std::exchange(marking_, changes && leave ? original : "");
+		const bool changed = mute_->leaveMuted(original, leave);
+		marking_ = markingBefore;
+		require(changed == changes || !known);
+		if (!changed || !leave || loads_ != loadsBefore || endings_ != endingsBefore) {
+			return;
+		}
+		// The next copy of it has its mute.
+		const Source *source = find(original);
+		require(!source || !source->there || source->facts.isPrivate || source->facts.muted ||
+			source->theirs != Answer::No || untold(*source));
+	}
+
+	// Every source held is to be left muted when the one it goes by is marked, and only then.
+	void checkMarks()
+	{
+		for (Source &source : sources_) {
+			const std::string &uuid = source.facts.uuid;
+			if (!mute_->holds(uuid)) {
+				require(!mute_->leavesMuted(uuid));
+				source.original.clear();
+				continue;
+			}
+			const std::string original = mute_->originalOf(uuid);
+			const bool sure = marked(original) != Answer::Maybe && !openedUntold(original);
+			const bool left = mute_->leavesMuted(uuid);
+			require(!sure || left == (marked(original) == Answer::Yes));
+			if (left) {
+				marks_[original] = Answer::Yes;
+			} else {
+				marks_.erase(original);
+			}
+			if (source.original.empty()) {
+				// Of all those it can be a copy of, a marked one goes first.
+				require(source.facts.isPrivate || original == uuid);
+				require(source.facts.copyOf.empty() || original == source.facts.copyOf || left ||
+					!sure);
+				source.original = original;
+			}
+			require(source.original == original);
+		}
+	}
+
+	// Once the program is given back, what is marked is the user's, muted.
+	void handOverMarked()
+	{
+		for (Source &source : sources_) {
+			const std::string &uuid = source.facts.uuid;
+			const Answer mark = marked(mute_->originalOf(uuid));
+			if (source.held == Answer::No || mark == Answer::No || mute_->holds(uuid)) {
+				continue;
+			}
+			if (mark == Answer::Maybe) {
+				source.held = Answer::Maybe;
+				continue;
+			}
+			source.held = Answer::No;
+			source.theirs = Answer::Yes;
+			if (source.facts.muted && source.origin.airing != 0) {
+				source.origin = {.airing = 0, .uuid = uuid};
+				source.wanted = true;
+			}
 		}
 	}
 
@@ -621,6 +775,12 @@ private:
 		if (std::any_of(sources_.begin(), sources_.end(), isHeld(Answer::Yes))) {
 			return;
 		}
+		if (std::none_of(sources_.begin(), sources_.end(), isHeld(Answer::Maybe))) {
+			marks_.clear();
+		}
+		for (auto &[original, mark] : marks_) {
+			mark = Answer::Maybe;
+		}
 		// A private one that may be held may keep what the airing before knew.
 		const Answer most = std::any_of(sources_.begin(), sources_.end(), isHeld(Answer::Maybe)) ? Answer::Maybe
 													 : Answer::No;
@@ -705,6 +865,7 @@ private:
 		if (airing_) {
 			return;
 		}
+		handOverMarked();
 		for (Source &source : sources_) {
 			require(source.held != Answer::Yes || !source.there || !source.facts.muted || untold(source));
 			source.held = Answer::No;
@@ -733,6 +894,11 @@ private:
 		// OBS has written the sources, and asks for the journal later.
 		changeMeanwhile();
 		saved_.journal = journalNow();
+		for (Source &source : saved_.sources) {
+			if (mute_->leavesMuted(source.facts.uuid)) {
+				source.held = Answer::No;
+			}
+		}
 		require(decodeMuteJournal(saved_.journal) == saved_.journal);
 		changeMeanwhile();
 		mute_->saved();
@@ -840,8 +1006,10 @@ private:
 			source.since = ++clock_;
 			source.wanted.reset();
 			source.setByUser = false;
+			source.original.clear();
 		}
 		notices_.clear();
+		marks_.clear();
 		const Journal expected = expectedDecode(journal);
 		require(decodeMuteJournal(journal) == expected);
 		mutesInFile_ = !expected.empty();
@@ -853,11 +1021,12 @@ private:
 		checkGivenBack();
 	}
 
-	// The journal has every public source held, with its name of now, and no other. It can
-	// already lack one that the policy found changed before it was told, or gone while it was
-	// giving back.
+	// The journal has every public source held, with its name of now, and no other, but for
+	// the ones to be left muted. It can already lack one that the policy found changed before
+	// it was told, or gone while it was giving back.
 	void checkJournal()
 	{
+		checkMarks();
 		const Journal journal = journalNow();
 		size_t explained = 0;
 		for (Source &source : sources_) {
@@ -867,9 +1036,12 @@ private:
 				});
 			if (entry != journal.end()) {
 				require(source.held != Answer::No && !source.facts.isPrivate);
+				require(!mute_->leavesMuted(source.facts.uuid));
 				require(entry->name == (source.there ? source.facts.name : ""));
 				source.held = Answer::Yes;
 				++explained;
+			} else if (mute_->leavesMuted(source.facts.uuid)) {
+				require(source.held != Answer::No);
 			} else if (source.held != Answer::No && !source.facts.isPrivate) {
 				require(source.held == Answer::Maybe || source.theirs == Answer::Yes ||
 					untold(source) || (!source.there && !airing_));
@@ -888,6 +1060,10 @@ private:
 	std::vector<Call> calls_;
 	std::deque<Notice> notices_;
 	Reading lastRead_;
+	// What is to be left muted, by the source that the marks go by.
+	std::map<std::string, Answer> marks_;
+	// The source that the mark being made can mute, or none.
+	std::string marking_;
 	// The notice that the policy is being told, and the calls into it that had not returned
 	// by then.
 	const Notice *telling_ = nullptr;

@@ -117,6 +117,7 @@ std::vector<OBSSourceAutoRelease> allSources()
 WalkedSource walkedSource(obs_source_t *source)
 {
 	const char *name = obs_source_get_name(source);
+	const char *kind = obs_source_get_id(source);
 	const uint32_t flags = obs_source_get_output_flags(source);
 	return {
 		.uuid = obs_source_get_uuid(source),
@@ -128,6 +129,8 @@ WalkedSource walkedSource(obs_source_t *source)
 		.mixers = obs_source_get_audio_mixers(source),
 		.monitorOnly = obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_MONITOR_ONLY,
 		.muted = obs_source_muted(source),
+		.kind = kind ? kind : "",
+		.copyOf = {},
 	};
 }
 

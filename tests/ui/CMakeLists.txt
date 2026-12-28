@@ -36,6 +36,8 @@ target_sources(
     ../../src/ui/DockText.hpp
     ../../src/ui/MiniPlayer.cpp
     ../../src/ui/MiniPlayer.hpp
+    ../../src/ui/MutedSourceList.cpp
+    ../../src/ui/MutedSourceList.hpp
     ../../src/ui/PictureSurface.hpp
     ../../src/ui/PlayerPicture.cpp
     ../../src/ui/PlayerPicture.hpp

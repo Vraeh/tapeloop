@@ -59,17 +59,17 @@ OBSSourceAutoRelease presentSource(const std::string &uuid) noexcept
 
 // OBS does not say what a private copy was made from. It has the type of that source and the
 // name it had then, which stays when the user renames the source.
-OBSWeakSourceAutoRelease originalOf(obs_source_t *source) noexcept
+OBSSourceAutoRelease originalOf(obs_source_t *source) noexcept
 {
 	const char *name = obs_source_get_name(source);
 	if (!name || !obs_obj_is_private(source)) {
 		return nullptr;
 	}
-	const OBSSourceAutoRelease original = obs_get_source_by_name(name);
+	OBSSourceAutoRelease original = obs_get_source_by_name(name);
 	if (!original || std::string_view(obs_source_get_id(original)) != obs_source_get_id(source)) {
 		return nullptr;
 	}
-	return obs_source_get_weak_source(original);
+	return original;
 }
 
 void addName(std::string &names, const obs_source_t *source) noexcept
@@ -256,19 +256,15 @@ void ProgramMuter::release() noexcept
 	// The program can have been given back over a mute that waits here.
 	tellNotices();
 	listeners_.clear();
-	try {
-		policy_.load({}, {});
-		// NOLINTNEXTLINE(bugprone-empty-catch): what it still has are UUIDs of sources that are gone.
-	} catch (...) {
-	}
+	policy_.forget();
 	logChanges();
 }
 
 // By weak references, since OBS holds the lock that a lookup takes while it calls back whoever
 // goes through its sources.
-std::set<std::string> ProgramMuter::heldNames() const
+std::vector<HeldSource> ProgramMuter::held() const
 {
-	std::set<std::string> names;
+	std::map<std::string, HeldSource> held;
 	for (const auto &[uuid, listener] : listeners_) {
 		if (!policy_.holds(uuid)) {
 			continue;
@@ -277,11 +273,58 @@ std::set<std::string> ProgramMuter::heldNames() const
 		if (!source || obs_source_removed(source) || !staysHeld(listener, source)) {
 			continue;
 		}
-		const OBSSourceAutoRelease original = obs_weak_source_get_source(listener.original);
-		const char *name = obs_source_get_name(original ? original : source);
-		names.emplace(name ? name : "");
+		const std::string &original = policy_.originalOf(uuid);
+		if (held.contains(original)) {
+			continue;
+		}
+		OBSSourceAutoRelease named;
+		if (const auto known = listeners_.find(original); known != listeners_.end()) {
+			named = obs_weak_source_get_source(known->second.source);
+		} else {
+			named = obs_weak_source_get_source(listener.original);
+		}
+		const char *name = obs_source_get_name(named ? named : source);
+		held[original] = {
+			.original = original,
+			.name = name ? name : "",
+			.leftMuted = policy_.leavesMuted(uuid),
+		};
 	}
-	return names;
+	std::vector<HeldSource> listed;
+	listed.reserve(held.size());
+	for (auto &[original, source] : held) {
+		listed.push_back(std::move(source));
+	}
+	return listed;
+}
+
+void ProgramMuter::leaveMuted(const std::string &original, bool leave) noexcept
+{
+	try {
+		// The dock can still list what is gone, or was held in a replay that is over.
+		const std::vector<HeldSource> listed = held();
+		const auto pressed = std::find_if(listed.begin(), listed.end(), [&](const HeldSource &source) {
+			return source.original == original;
+		});
+		if (pressed == listed.end()) {
+			return;
+		}
+		// It can be muted now for the first time, with only its copies on the program, and
+		// what the user does to it after that has to be heard.
+		if (const OBSSourceAutoRelease source = presentSource(original)) {
+			listenTo(source);
+		}
+		tellNotices();
+		if (policy_.leaveMuted(original, leave)) {
+			saveNeeded_ = true;
+			blog(LOG_INFO, "[tapeloop] '%s' is to be %s when the replay ends", pressed->name.c_str(),
+			     leave ? "left muted" : "given back");
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): held() says that it is as it was.
+	} catch (...) {
+	}
+	logChanges();
+	askForSave();
 }
 
 // Whether a source held now still is once the change that waits is told. One that the user
@@ -445,7 +488,8 @@ std::vector<WalkedSource> ProgramMuter::listenAndLook(const std::vector<OBSSourc
 	std::vector<WalkedSource> walked;
 	walked.reserve(sources.size());
 	for (const OBSSourceAutoRelease &source : sources) {
-		walked.push_back(walkedSource(source));
+		WalkedSource &looked = walked.emplace_back(walkedSource(source));
+		looked.copyOf = listeners_.at(looked.uuid).copyOf;
 	}
 	return walked;
 }
@@ -459,7 +503,9 @@ void ProgramMuter::listenTo(obs_source_t *source)
 	}
 	listener.muter = this;
 	listener.source = obs_source_get_weak_source(source);
-	listener.original = originalOf(source);
+	const OBSSourceAutoRelease original = originalOf(source);
+	listener.copyOf = original ? obs_source_get_uuid(original) : "";
+	listener.original = obs_source_get_weak_source(original);
 	listener.connection.Connect(signals, "mute", muteChanged, &listener);
 	listener.signals = signals;
 }

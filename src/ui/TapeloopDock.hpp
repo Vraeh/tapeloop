@@ -29,6 +29,7 @@ class QTimer;
 namespace tapeloop::ui {
 
 class MiniPlayer;
+class MutedSourceList;
 
 // The Tapeloop dock: the video sources of the scene collection with a checkbox each and
 // the state of the selected ones, the global buffer settings, and the manual start and
@@ -162,7 +163,7 @@ private:
 	QWidget *decodeNote_;
 	QLabel *decodeNoteText_;
 	QLabel *exportStatus_;
-	QLabel *mutedForReplay_;
+	MutedSourceList *mutedForReplay_;
 	QLabel *airStatus_;
 	QLabel *noAudioSource_;
 	QWidget *noReplayAudio_;

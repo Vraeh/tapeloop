@@ -34,7 +34,7 @@ std::vector<OBSSourceAutoRelease> programSources(uint32_t airChannel);
 // Every source in OBS, of any type and private ones too, each once, by the same rules.
 std::vector<OBSSourceAutoRelease> allSources();
 
-// What the source is at this moment. Can throw std::bad_alloc.
+// What the source is at this moment, but for what it is a copy of. Can throw std::bad_alloc.
 WalkedSource walkedSource(obs_source_t *source);
 
 } // namespace tapeloop::obs

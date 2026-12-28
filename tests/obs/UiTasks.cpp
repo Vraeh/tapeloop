@@ -31,13 +31,16 @@ UiTasks::~UiTasks()
 
 size_t UiTasks::run()
 {
+	// By count, not by taking the queue: some tests make allocations fail in here.
+	const size_t round = pending();
 	size_t ran = 0;
-	while (true) {
+	while (ran < round) {
 		std::pair<obs_task_t, void *> task;
 		{
 			const std::lock_guard lock(tasksMutex);
+			// A task that calls this itself has run the rest of the round.
 			if (tasks.empty()) {
-				return ran;
+				break;
 			}
 			task = tasks.front();
 			tasks.pop_front();
@@ -45,6 +48,7 @@ size_t UiTasks::run()
 		task.first(task.second);
 		++ran;
 	}
+	return ran;
 }
 
 size_t UiTasks::pending()

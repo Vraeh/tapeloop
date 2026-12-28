@@ -8,6 +8,7 @@
 
 #include "ui/AirSettingsDialog.hpp"
 #include "ui/MiniPlayer.hpp"
+#include "ui/MutedSourceList.hpp"
 #include "ui/SourceSettingsDialog.hpp"
 
 #include <QAbstractItemView>
@@ -61,10 +62,6 @@ constexpr int kStatusColumn = 2;
 // Below this the buffers would keep little more than a keyframe each, which is a slip
 // rather than a budget.
 constexpr int kMinBufferMemoryMiB = 256;
-// The line of the sources muted for a replay names this many, up to this many characters of
-// each, so that it takes little of the dock's height from the lists.
-constexpr size_t kMutedNamed = 4;
-constexpr int kMutedNameLength = 40;
 
 int seconds(Nanoseconds length)
 {
@@ -366,7 +363,13 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	  decodeNote_(new QWidget(this)),
 	  decodeNoteText_(new QLabel(decodeNote_)),
 	  exportStatus_(new QLabel(this)),
-	  mutedForReplay_(new QLabel(this)),
+	  mutedForReplay_(new MutedSourceList(
+		  text_,
+		  [this](const std::string &uuid, bool leave) {
+			  guarded([&] { backend_.leaveMuted(uuid, leave); });
+			  refresh();
+		  },
+		  this)),
 	  airStatus_(new QLabel(this)),
 	  noAudioSource_(new QLabel(text_("Dock.Air.NoAudioSource"), this)),
 	  noReplayAudio_(new QWidget(this)),
@@ -476,10 +479,6 @@ TapeloopDock::TapeloopDock(DockBackend &backend, TextLookup text, QWidget *mainW
 	exportStatus_->hide();
 	setUpNote(decodeNote_, decodeNoteText_, "decodeNote");
 	mutedForReplay_->setObjectName("mutedForReplay");
-	mutedForReplay_->setWordWrap(true);
-	// It names sources.
-	mutedForReplay_->setTextFormat(Qt::PlainText);
-	mutedForReplay_->hide();
 	airStatus_->setObjectName("airStatus");
 	airStatus_->setWordWrap(true);
 	// It may name a file.
@@ -1564,26 +1563,7 @@ void TapeloopDock::updateAirStatus()
 
 void TapeloopDock::updateMutedForReplay()
 {
-	const std::vector<std::string> names = backend_.mutedForReplay();
-	const size_t named = std::min(names.size(), kMutedNamed);
-	QStringList shown;
-	for (size_t i = 0; i < named; ++i) {
-		shown << shortened(shownSourceName(names[i], text_), kMutedNameLength);
-	}
-	const QString list = shown.join(QStringLiteral(", "));
-	QString text;
-	if (names.size() > named) {
-		// In one call, so that a name with %2 in it is not taken for a placeholder.
-		text = text_("Dock.Muted.More")
-			       .arg(list, QString::number(static_cast<qulonglong>(names.size() - named)));
-	} else if (named > 0) {
-		text = text_("Dock.Muted").arg(list);
-	}
-	text = breakLongWords(text);
-	mutedForReplay_->setVisible(!text.isEmpty());
-	if (mutedForReplay_->text() != text) {
-		mutedForReplay_->setText(text);
-	}
+	mutedForReplay_->setSources(backend_.mutedForReplay());
 }
 
 void TapeloopDock::updateReplayAudio(const ReplayAudioSource &chosen)

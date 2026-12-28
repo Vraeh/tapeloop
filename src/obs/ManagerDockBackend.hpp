@@ -72,7 +72,8 @@ public:
 	{
 		return sequence_ ? sequence_->air().unplayableOutro() : std::string();
 	}
-	std::vector<std::string> mutedForReplay() const override;
+	std::vector<ui::DockMutedSource> mutedForReplay() const override;
+	void leaveMuted(const std::string &uuid, bool leave) override;
 	bool canExport(ExportFormat format) const override { return manager_.canExport(format); }
 	bool exportReplay(uint64_t id, ExportFormat format) override { return manager_.exportReplay(id, format); }
 	std::vector<ui::DockExport> exports() const override;

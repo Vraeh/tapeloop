@@ -92,6 +92,13 @@ struct DockExport {
 	std::string error;
 };
 
+struct DockMutedSource {
+	std::string uuid;
+	// It can be any bytes, or empty.
+	std::string name;
+	bool leftMuted = false;
+};
+
 // An encoder a user may choose for replays.
 struct EncoderChoice {
 	std::string id;
@@ -219,10 +226,10 @@ public:
 	// air, empty when there is none.
 	virtual std::string unplayableIntro() const = 0;
 	virtual std::string unplayableOutro() const = 0;
-	// The names of the sources kept muted while the replay on air plays its own sound, each
-	// once and sorted regardless of case, without those that the user muted or opened
-	// meanwhile. One can be any bytes, or empty.
-	virtual std::vector<std::string> mutedForReplay() const = 0;
+	// Sorted by name regardless of case, without those that the user muted or opened meanwhile.
+	virtual std::vector<DockMutedSource> mutedForReplay() const = 0;
+	// Does nothing for a source that is no longer among them.
+	virtual void leaveMuted(const std::string &uuid, bool leave) = 0;
 
 	virtual bool canExport(ExportFormat format) const = 0;
 	// Exports a stored replay in the background. False when refused.

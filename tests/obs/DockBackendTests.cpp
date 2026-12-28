@@ -32,6 +32,7 @@
 #include <obs.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -62,6 +63,7 @@ using tapeloop::test::silence;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
 using tapeloop::ui::AudioSourceChoice;
+using tapeloop::ui::DockMutedSource;
 using tapeloop::ui::SourceState;
 
 namespace {
@@ -642,10 +644,78 @@ TEST_CASE_METHOD(ObsFixture, "what is muted for a replay reaches the dock sorted
 	// Nobody has told the backend of a muter.
 	CHECK(backend.mutedForReplay().empty());
 	sequence.setMuter(&muter);
-	CHECK(backend.mutedForReplay() == std::vector<std::string>{"Desktop", "microphone", "Music"});
+	const std::vector<DockMutedSource> listed = backend.mutedForReplay();
+	REQUIRE(listed.size() == 3);
+	const std::array<obs_source_t *, 3> expected{desktop, microphone, music};
+	for (size_t i = 0; i < expected.size(); ++i) {
+		CHECK(listed[i].uuid == obs_source_get_uuid(expected[i]));
+		CHECK(listed[i].name == obs_source_get_name(expected[i]));
+		CHECK_FALSE(listed[i].leftMuted);
+	}
 	CHECK(ManagerDockBackend(manager).mutedForReplay().empty());
 	muter.restore();
 	CHECK(backend.mutedForReplay().empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "muted sources with the same name keep their order in the dock", "[obs][dock][mute]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
+	SequencePlayer sequence(manager.library(), manager.store());
+	sequence.setMuter(&muter);
+	const ManagerDockBackend backend(manager, &sequence);
+	const OBSSourceAutoRelease silent = silence("Effect");
+	// Of another type, or it would pass for a copy of the first.
+	const OBSSourceAutoRelease tone = obs_source_create_private(tapeloop::test::kToneId, "Effect", nullptr);
+	const OnChannel first(1, silent);
+	const OnChannel second(2, tone);
+
+	muter.start();
+	const std::vector<DockMutedSource> listed = backend.mutedForReplay();
+	REQUIRE(listed.size() == 2);
+	CHECK(listed[0].name == listed[1].name);
+	CHECK(listed[0].uuid < listed[1].uuid);
+	muter.restore();
+}
+
+TEST_CASE_METHOD(ObsFixture, "the dock leaves a source muted when the replay ends", "[obs][dock][mute]")
+{
+	tapeloop::obs::registerReplaySource({});
+	const tapeloop::test::UiTasks ui;
+	OfflineHost host;
+	CaptureManager manager(host);
+	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
+	SequencePlayer sequence(manager.library(), manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	const OBSSourceAutoRelease desktop = silence("Desktop");
+	const OnChannel first(1, microphone);
+	const OnChannel second(2, desktop);
+	const std::string uuid = obs_source_get_uuid(microphone);
+	const auto isLeft = [&] {
+		const std::vector<DockMutedSource> listed = backend.mutedForReplay();
+		REQUIRE(listed.size() == 2);
+		CHECK_FALSE(listed[0].leftMuted);
+		return listed[1].leftMuted;
+	};
+
+	muter.start();
+	// With no sequence and with no muter there is nobody to tell.
+	ManagerDockBackend(manager).leaveMuted(uuid, true);
+	backend.leaveMuted(uuid, true);
+	sequence.setMuter(&muter);
+	CHECK_FALSE(isLeft());
+	backend.leaveMuted(uuid, true);
+	CHECK(isLeft());
+	backend.leaveMuted(uuid, false);
+	CHECK_FALSE(isLeft());
+	backend.leaveMuted(uuid, true);
+	muter.restore();
+	CHECK(obs_source_muted(microphone));
+	CHECK_FALSE(obs_source_muted(desktop));
 }
 
 TEST_CASE_METHOD(ObsFixture, "an intro or outro whose file is missing reaches the dock", "[obs][dock][air]")

@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -348,16 +347,33 @@ void ManagerDockBackend::log(const std::string &message)
 	blog(LOG_WARNING, "[tapeloop] %s", message.c_str());
 }
 
-std::vector<std::string> ManagerDockBackend::mutedForReplay() const
+std::vector<ui::DockMutedSource> ManagerDockBackend::mutedForReplay() const
 {
+	std::vector<ui::DockMutedSource> muted;
 	const ProgramMuter *muter = sequence_ ? sequence_->muter() : nullptr;
 	if (!muter) {
-		return {};
+		return muted;
 	}
-	const std::set<std::string> held = muter->heldNames();
-	std::vector<std::string> names(held.begin(), held.end());
-	std::sort(names.begin(), names.end(), byName);
-	return names;
+	for (HeldSource &held : muter->held()) {
+		muted.push_back({
+			.uuid = std::move(held.original),
+			.name = std::move(held.name),
+			.leftMuted = held.leftMuted,
+		});
+	}
+	// Those that show the same name keep the order of their UUIDs, so that none takes the
+	// place of another in the dock from one second to the next.
+	std::stable_sort(muted.begin(), muted.end(), [](const ui::DockMutedSource &a, const ui::DockMutedSource &b) {
+		return byName(a.name, b.name);
+	});
+	return muted;
+}
+
+void ManagerDockBackend::leaveMuted(const std::string &uuid, bool leave)
+{
+	if (ProgramMuter *muter = sequence_ ? sequence_->muter() : nullptr) {
+		muter->leaveMuted(uuid, leave);
+	}
 }
 
 std::vector<ui::DockExport> ManagerDockBackend::exports() const
