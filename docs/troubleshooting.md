@@ -275,7 +275,7 @@ A source that restarts when it becomes active:
   range` appears when you capture. The last number counts sources with no footage
   in the range.
 - `[tapeloop] Replays of these buffers go to '%s'` names the broadcast folder.
-- `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on
+- `[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs written, %zu on
   disk already` confirms the replay is on disk.
 - `[tapeloop] Replay %llu was saved, but it may not survive a power loss: %s`, right
   after the line above, on macOS and Linux only: the replay is saved and plays as any

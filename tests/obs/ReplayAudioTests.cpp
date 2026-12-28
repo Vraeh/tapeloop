@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/FakeAudioEncoder.hpp"
 #include "../core/HeldFiles.hpp"
 #include "AacAudio.hpp"
 #include "AudioFeed.hpp"
@@ -57,6 +58,7 @@ using tapeloop::AudioFeedStats;
 using tapeloop::AudioFormat;
 using tapeloop::AudioIntakeStats;
 using tapeloop::AudioRing;
+using tapeloop::AudioRingStats;
 using tapeloop::AudioSlice;
 using tapeloop::BufferSettings;
 using tapeloop::EncodedAudioPacket;
@@ -64,6 +66,7 @@ using tapeloop::kNoAudioAfter;
 using tapeloop::MomentCut;
 using tapeloop::MomentSource;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayState;
 using tapeloop::SourceBuffer;
 using tapeloop::obs::AudioCapture;
 using tapeloop::obs::CaptureManager;
@@ -76,6 +79,7 @@ using tapeloop::test::createTestPattern;
 using tapeloop::test::DecodedPart;
 using tapeloop::test::DecodedSamples;
 using tapeloop::test::decodeSlice;
+using tapeloop::test::FakeAudioEncoder;
 using tapeloop::test::HeldWrites;
 using tapeloop::test::IdleHost;
 using tapeloop::test::LogCounter;
@@ -784,6 +788,61 @@ TEST_CASE_METHOD(ReplayAudio, "a replay has its audio until it is written", "[ob
 			return block.expired();
 		},
 		60s));
+}
+
+TEST_CASE_METHOD(ObsFixture, "a capture waiting is not dropped for audio that would stay in memory",
+		 "[obs][manager][audio][replay]")
+{
+	// Large enough for the audio to take far more than the video.
+	constexpr size_t kPacketSize = 64 * 1024;
+	IdleHost host;
+	CaptureManager manager(host, {}, {}, [] {
+		auto encoder = std::make_unique<FakeAudioEncoder>();
+		encoder->packetSize = kPacketSize;
+		return encoder;
+	});
+	OBSSourceAutoRelease first = createTestPattern(320, 180, "First");
+	OBSSourceAutoRelease second = createTestPattern(320, 180, "Second");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, first, 30s);
+	REQUIRE(manager.manualStart());
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(first))->stats().gopCount != 0; }, 60s));
+	const HeldWrites held;
+	REQUIRE(manager.captureReplay() != 0);
+
+	AudioFeed feed(mic);
+	for (uint64_t packets = 100; packets <= 200; packets += 100) {
+		feed.push(100);
+		REQUIRE(waitForPackets(manager.replayAudio(), packets));
+	}
+	const AudioRingStats audio = manager.replayAudio().stats();
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(first))->stats().newestTime > audio.newestTime; }, 60s));
+	const uint64_t waiting = manager.captureReplay();
+	REQUIRE(waiting != 0);
+
+	// What dropping it would free: its video, and its copy of the block being filled.
+	uint64_t alone = kPacketSize * tapeloop::kAudioBlockPackets;
+	for (const auto &live : manager.library().find(waiting)->live) {
+		for (const auto &gop : live) {
+			alone += gop.lock()->byteSize();
+		}
+	}
+	REQUIRE(audio.bytes > 2 * alone);
+	BufferSettings settings = manager.settings();
+	settings.sources.clear();
+	settings.sources[uuidOf(second)].selected = true;
+	constexpr uint64_t kMiB = uint64_t{1} << 20;
+	settings.bufferMemoryMiB = static_cast<int64_t>((4 * alone + kMiB - 1) / kMiB);
+	manager.setSettings(settings);
+	REQUIRE(waitFor([&] { return manager.buffer(uuidOf(second))->stats().gopCount != 0; }, 60s));
+	REQUIRE(manager.replayAudio().stats().bytes == audio.bytes);
+	REQUIRE(manager.captureReplay() != 0);
+	CHECK_FALSE(manager.writesDropped());
+	HeldWrites::letGo();
+	manager.finishWrites();
+	CHECK(manager.library().find(waiting)->state == ReplayState::Stored);
+	REQUIRE(manager.manualStop());
 }
 
 TEST_CASE_METHOD(ObsFixture, "the replay audio takes its part of the memory budget", "[obs][manager][audio]")

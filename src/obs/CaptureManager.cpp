@@ -755,7 +755,7 @@ void CaptureManager::takeStoreResults()
 				break;
 			}
 			blog(LOG_INFO,
-			     "[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs new, %zu on disk already",
+			     "[tapeloop] Replay %llu saved as '%s': %llu bytes written, %zu GOPs written, %zu on disk already",
 			     static_cast<unsigned long long>(id), utf8FromPath(result.written->manifest).c_str(),
 			     static_cast<unsigned long long>(result.written->bytesAppended),
 			     result.written->gopsAppended, result.written->gopsShared);
@@ -966,7 +966,7 @@ void CaptureManager::boundWrites() noexcept
 				}
 			}
 		}
-		if (store_.dropWaiting(bound, keyedBuffers(), nullptr, playing) != 0) {
+		if (store_.dropWaiting(bound, keyedBuffers(), &replayAudio_, playing) != 0) {
 			writesDropped_ = true;
 		}
 		// NOLINTNEXTLINE(bugprone-empty-catch): the next poll looks again.

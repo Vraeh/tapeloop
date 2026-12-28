@@ -429,24 +429,25 @@ it comes back. The audio is never let go of to save memory, only with its video.
 
 Captures waiting to be written can keep up to a quarter of the whole budget on top of what
 the buffers and the player share, and the ones that are never dropped can keep more, as
-the next section explains. The audio of those waiting is small beside their video and is
-not counted.
+the next section explains. The audio of those waiting counts too, unless the AudioRing
+still holds it.
 
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
 holds anything, and adds it to the ReplayLibrary. The library is only an index: the
 pictures stay in the buffers, shared with the clips, until they are on disk. The capture
-has the audio of the same time too, cut from the AudioRing and shared with it. Nothing
-stores it or plays it yet, so it goes once the capture is written.
+has the audio of the same time too, cut from the AudioRing and shared with it. A replay on
+air does not play it yet.
 
 The store then writes the capture in the background. ReplayWriter appends the GOPs not
 stored yet to the source's open segment, flushes, writes the replay's manifest under a
-temporary name and renames it. A GOP already stored by an earlier capture is not
-written again. The store records where each GOP is on disk in the replay's ReplayFiles,
+temporary name and renames it. A GOP already stored by an earlier capture is written again
+only if this one has more of its audio, whose end comes out of the encoder after the
+picture. The store records where each GOP is on disk in the replay's ReplayFiles,
 which the library and the player share, before it lets go of the capture's GOPs, so a
 replay played while it is written finds every GOP in memory or in a file. Once written,
-a replay holds no picture in memory. The file layout is in
+a replay holds no picture or audio in memory. The file layout is in
 [the file format page](file-format.md).
 
 When the disk falls behind, the captures waiting for the writer keep in memory GOPs that
