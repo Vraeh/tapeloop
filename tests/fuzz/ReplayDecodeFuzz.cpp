@@ -225,9 +225,15 @@ void listen(FuzzInput &input, const StoredReplay &replay, const ReplayIndex &ind
 			require(!stored.blocks ||
 				sameAudio(sliceAudio(*stored.blocks, starts[gop], Nanoseconds::max()), ofGop));
 		}
+		const bool heard = stored.blocks != nullptr;
 		given[gop] = stored.blocks;
 		stored.blocks.reset();
-		require(bytesHeld(given) <= reader.cachedAudioBytes() && reader.cachedAudioBytes() <= cacheBytes);
+		require(bytesHeld(given) <= reader.cachedAudioBytes());
+		// The last one read stays whatever it takes, and over its size the cache has no other.
+		require(!heard || !given[gop].expired());
+		const auto held =
+			std::count_if(given.begin(), given.end(), [](const auto &blocks) { return !blocks.expired(); });
+		require(reader.cachedAudioBytes() <= cacheBytes || held <= 1);
 
 		const Nanoseconds from = readMoment(input, times);
 		const Nanoseconds to = readMoment(input, times);

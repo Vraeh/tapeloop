@@ -68,11 +68,14 @@ bool lists(const StoredSource &source, size_t gop) noexcept
 }
 
 // The most that the audio of a chunk of this size may take in the cache. With packets of a
-// byte it takes nearly three times its chunk, and the rest is for its runs, which are few but
-// in a chunk made up to have one for each packet.
+// byte it takes nearly three times its chunk. A packet takes 24 bytes more there than in its
+// chunk, and 216 more in readBytesOf, which is at most kMaxAudioReadBytes for what is kept, so
+// a large chunk takes little more than its size. The rest is for its runs, which are few but in
+// a chunk made up to have one for each packet.
 uint64_t mostKeptOf(uint64_t chunkSize) noexcept
 {
-	return 3 * chunkSize + 4096;
+	static_assert(kMaxAudioChunkSize <= kMaxAudioReadBytes);
+	return chunkSize + std::min(2 * chunkSize, (kMaxAudioReadBytes - chunkSize) / 9) + 4096;
 }
 
 // Somewhat more than the blocks take, whatever their chunk was, with these bytes for each packet
@@ -278,8 +281,8 @@ StoredAudio GopReader::readStoredAudio(const std::filesystem::path &manifest, co
 	}
 	if (!failure) {
 		entry.blocks = decodeAudio(entry.place);
-		// No read could have it. Kept as it is, it can be too much for the cache as well, and
-		// each read would decode it again.
+		// No read could have it. Only that it is damaged is kept, since the last one read stays
+		// in the cache whatever it takes, and this can take several times what a read may.
 		if (entry.blocks && readBytesOf(*entry.blocks) > kMaxAudioReadBytes) {
 			entry.blocks = nullptr;
 		}
@@ -399,9 +402,6 @@ void GopReader::remember(std::string key, std::shared_ptr<const Gop> gop)
 void GopReader::rememberAudio(AudioEntry entry) noexcept
 {
 	const size_t size = memoryOf(entry);
-	if (size > audioLimit_ || size > mostKeptOf(entry.place.size)) {
-		return;
-	}
 	try {
 		// First on its own, so that running out of memory halfway leaves the cache as it was.
 		std::list<AudioEntry> added;
@@ -413,7 +413,7 @@ void GopReader::rememberAudio(AudioEntry entry) noexcept
 		return;
 	}
 	audioBytes_ += size;
-	while (audioBytes_ > audioLimit_) {
+	while (audioBytes_ > audioLimit_ && audio_.size() > 1) {
 		audioBytes_ -= memoryOf(audio_.back());
 		audioByPlace_.erase(&audio_.back().place);
 		audio_.pop_back();
@@ -633,13 +633,15 @@ uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::wea
 	};
 	uint64_t cached = 0;
 	uint64_t cachedAudio = 0;
+	uint64_t largestAudio = 0;
 	uint64_t largestRead = 0;
 	uint64_t largestLive = 0;
 	for (size_t i = 0; i < std::max(gops.size(), live.size()); ++i) {
 		// A larger one is not read.
 		if (i < gops.size() && gops[i].audioSize != 0 && gops[i].audioSize <= kMaxAudioChunkSize) {
-			cachedAudio = std::min<uint64_t>(cachedAudio + mostKeptOf(gops[i].audioSize),
-							 kDefaultAudioCacheBytes);
+			const uint64_t kept = mostKeptOf(gops[i].audioSize);
+			cachedAudio = std::min<uint64_t>(cachedAudio + kept, kDefaultAudioCacheBytes);
+			largestAudio = std::max(largestAudio, kept);
 			largestRead = std::max<uint64_t>(largestRead, gops[i].audioSize);
 		}
 		if (const std::shared_ptr<const Gop> gop = i < live.size() ? live[i].lock() : nullptr) {
@@ -650,7 +652,8 @@ uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::wea
 		cached = std::min<uint64_t>(add(cached, size), cacheBytes);
 		largestRead = std::max(largestRead, size);
 	}
-	return add(add(add(cached, cachedAudio), largestRead), largestLive);
+	// The last one read is kept even when it is over the size of the cache.
+	return add(add(add(cached, std::max(cachedAudio, largestAudio)), largestRead), largestLive);
 }
 
 } // namespace tapeloop

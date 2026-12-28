@@ -115,8 +115,9 @@ void replaceAudio(const Stored &stored, StoredSource &source, size_t gop, std::s
 	segment.writeAt(listed.offset, bytes);
 }
 
-// Runs of packets of one byte, one run right after another, from the start of the GOP on.
-Blocks tinyPackets(const Gop &gop, size_t runs, int64_t packetsEach)
+// Runs of packets of a byte, or of as many as given, one run right after another, from the
+// start of the GOP on.
+Blocks tinyPackets(const Gop &gop, size_t runs, int64_t packetsEach, size_t packetSize = 1)
 {
 	AudioRing ring;
 	Nanoseconds start = gop.startTime();
@@ -124,12 +125,22 @@ Blocks tinyPackets(const Gop &gop, size_t runs, int64_t packetsEach)
 		const auto run =
 			std::make_shared<const AudioRun>(AudioRun{AudioCodec::AacLc, kStereo, {0x11, 0x90}, start});
 		ring.startRun(run);
-		for (int64_t packet = 0; packet < packetsEach; ++packet) {
-			REQUIRE(ring.push({std::vector<uint8_t>{0x5A}, run->timeOf(packet * 1024), 1024}));
+		int64_t pushed = 0;
+		while (pushed < packetsEach &&
+		       ring.push({std::vector<uint8_t>(packetSize, 0x5A), run->timeOf(pushed * 1024), 1024})) {
+			++pushed;
 		}
+		REQUIRE(pushed == packetsEach);
 		start = run->timeOf(packetsEach * 1024) + 1ms;
 	}
 	return ring.clip(Nanoseconds::min(), Nanoseconds::max());
+}
+
+// What is set aside for the audio of a GOP, without what is for its pictures.
+uint64_t setAsideFor(StoredGop gop)
+{
+	gop.size = 0;
+	return playbackBytes({&gop, 1}, {});
 }
 
 void replaceAudio(const Stored &stored, StoredSource &source, size_t gop, const Blocks &blocks)
@@ -452,23 +463,84 @@ TEST_CASE("the cache for audio keeps the last read within its size, and pushes o
 	CHECK(reader.readAudio(stored.manifest(), stored.source(), 0).blocks);
 	CHECK(reader.readAudio(stored.manifest(), stored.source(), 2).blocks);
 	CHECK(reader.readAudio(stored.manifest(), stored.source(), 1).failure == GopFailure::Unavailable);
+}
 
-	// What is larger than the whole cache is read, and pushes out nothing either.
-	const fs::path second = dir.path() / "second";
-	fs::create_directories(second);
-	const Stored large = store(second, 2);
-	StoredSource source = large.source();
-	replaceAudio(large, source, 1, tinyPackets(*large.gops[1], 1, 1'000));
-	CHECK(reader.readAudio(large.manifest(), source, 1).blocks);
-	CHECK(reader.readAudio(large.manifest(), source, 1).blocks);
-	CHECK(reader.stats().audioRead == 5);
-	CHECK(reader.readAudio(stored.manifest(), stored.source(), 2).blocks);
+TEST_CASE("a cache for audio too small for one GOP still keeps the last one read", "[audio]")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), 3);
+	StoredSource source = stored.source();
+	replaceAudio(stored, source, 1, tinyPackets(*stored.gops[1], 1, 1'000));
+	const auto sizeOf = [&](size_t gop) {
+		GopReader one;
+		REQUIRE(one.readAudio(stored.manifest(), source, gop).blocks);
+		return one.cachedAudioBytes();
+	};
+	const size_t ordinary = sizeOf(0);
+	const size_t large = sizeOf(1);
+	REQUIRE(large > 2 * ordinary);
 
-	GopReader none(pictures, 0);
-	CHECK(none.readAudio(large.manifest(), large.source(), 1).blocks);
-	CHECK(none.readAudio(large.manifest(), large.source(), 1).blocks);
+	// Room for the first and the last, and not for the one between them.
+	GopReader reader(tapeloop::kDefaultGopCacheBytes, large - 1);
+	REQUIRE(reader.read(stored.manifest(), source, 0));
+	REQUIRE(reader.readAudio(stored.manifest(), source, 0).blocks);
+	const StoredAudio last = reader.readAudio(stored.manifest(), source, 1);
+	REQUIRE(last.blocks);
+	CHECK(reader.cachedAudioBytes() == large);
+	CHECK(reader.cachedBytes() == stored.gops[0]->byteSize());
+	CHECK(reader.readAudio(stored.manifest(), source, 1).blocks == last.blocks);
+	CHECK(reader.stats().audioRead == 2);
+	// Its memory goes with it.
+	REQUIRE(reader.readAudio(stored.manifest(), source, 0).blocks);
+	CHECK(reader.stats().audioRead == 3);
+	CHECK(reader.cachedAudioBytes() == ordinary);
+	REQUIRE(reader.readAudio(stored.manifest(), source, 2).blocks);
+	CHECK(reader.cachedAudioBytes() == ordinary + sizeOf(2));
+
+	// So does one with no room at all, as an export has.
+	GopReader none(0, 0);
+	REQUIRE(none.readAudio(stored.manifest(), source, 0).blocks);
+	REQUIRE(none.readAudio(stored.manifest(), source, 1).blocks);
+	CHECK(none.cachedAudioBytes() == large);
+	REQUIRE(none.readAudio(stored.manifest(), source, 1).blocks);
 	CHECK(none.stats().audioRead == 2);
-	CHECK(none.cachedAudioBytes() == 0);
+}
+
+TEST_CASE("a GOP with a lot of audio is read once to play all of it", "[audio]")
+{
+	TempDirectory dir;
+	const Stored stored = store(dir.path(), 2);
+	StoredSource source = stored.source();
+	Blocks blocks;
+	SECTION("more than the cache holds")
+	{
+		// As many packets as a read can have with this much data, which is when the audio takes
+		// the most besides its chunk.
+		blocks = tinyPackets(*stored.gops[0], 1, 189'000, 117);
+		replaceAudio(stored, source, 0, blocks);
+		GopReader reader;
+		REQUIRE(reader.readAudio(stored.manifest(), source, 0).blocks);
+		CHECK(reader.cachedAudioBytes() > tapeloop::kDefaultAudioCacheBytes);
+		CHECK(reader.cachedAudioBytes() + reader.scratchBytes() <= setAsideFor(source.gops[0]));
+	}
+	SECTION("a run for each packet, all of which take far more than their chunk")
+	{
+		blocks = tinyPackets(*stored.gops[0], 2'000, 1);
+		replaceAudio(stored, source, 0, blocks);
+	}
+
+	tapeloop::StoredGops played(stored.manifest(), source, {});
+	const Nanoseconds start = stored.gops[0]->startTime();
+	const Nanoseconds length = stored.gops[1]->startTime() - start;
+	for (int piece = 0; piece < 4; ++piece) {
+		const Nanoseconds from = start + piece * length / 4;
+		const Nanoseconds to = start + (piece + 1) * length / 4;
+		const tapeloop::AudioRead read = played.readAudio(from, to);
+		CHECK_FALSE(read.damaged);
+		CHECK(sameAudio(read.slice, sliceAudio(blocks, from, to)));
+	}
+	CHECK(played.stats().audioRead == 1);
+	CHECK(played.stats().audioCached == 3);
 }
 
 TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]")
@@ -476,7 +548,8 @@ TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]"
 	TempDirectory dir;
 	const Stored stored = store(dir.path(), 2);
 	StoredSource source = stored.source();
-	bool kept = true;
+	// The manifest tells the size of the chunk, and not how many runs it has.
+	bool foretold = true;
 	SECTION("audio as it is recorded") {}
 	SECTION("packets of a byte")
 	{
@@ -489,34 +562,25 @@ TEST_CASE("the cache for audio counts what it really takes in memory", "[audio]"
 	SECTION("a run for each packet, all of which take far more than their chunk")
 	{
 		replaceAudio(stored, source, 1, tinyPackets(*stored.gops[1], 2'000, 1));
-		kept = false;
+		foretold = false;
 	}
 
 	int64_t live = 0;
 	size_t counted = 0;
-	// macOS can hold the last chunk in a block of nearly twice its size. Where audio is kept,
-	// that room would hide audio left out of the count.
-	size_t slack = 0;
 	{
 		const LiveBytes bytes;
 		GopReader reader;
 		REQUIRE(reader.readAudio(stored.manifest(), source, 1).blocks);
 		REQUIRE(reader.readAudio(stored.manifest(), source, 1).blocks);
-		CHECK((reader.stats().audioCached == 1) == kept);
+		CHECK(reader.stats().audioCached == 1);
 		live = bytes.bytes() - static_cast<int64_t>(reader.scratchBytes());
 		counted = reader.cachedAudioBytes();
-#ifdef __APPLE__
-		if (!kept) {
-			slack = reader.scratchBytes();
-		}
-#endif
-		CHECK(counted + reader.scratchBytes() <= playbackBytes(std::span(source.gops).subspan(1), {}));
+		CHECK((counted + reader.scratchBytes() <= setAsideFor(source.gops[1])) == foretold);
 	}
-	CHECK((counted > 0) == kept);
-	CAPTURE(live, counted, slack);
+	CAPTURE(live, counted);
 	if (tapeloop::test::kAllocationHooks) {
 		// With room for the runtime's own rounding.
-		CHECK(live <= static_cast<int64_t>(counted + counted / 4 + slack + 1024));
+		CHECK(live <= static_cast<int64_t>(counted + counted / 4 + 1024));
 	}
 }
 
@@ -622,13 +686,22 @@ TEST_CASE("playing a source counts the audio that is read and kept for it", "[au
 	// Before the store has written it, the replay has no sizes.
 	CHECK(playbackBytes({}, live) == liveOnly);
 
-	// Never more than its cache holds, and the largest chunk.
+	// Never more than its cache holds, and the largest chunk, if each fits in it. So does the
+	// longest one that is recorded.
 	std::vector<StoredGop> large(100, heard);
 	for (StoredGop &gop : large) {
 		gop.size = 0;
 		gop.audioSize = 5'000'000;
 	}
 	CHECK(playbackBytes(large, {}) == tapeloop::kDefaultAudioCacheBytes + 5'000'000);
+	large[50].audioSize = 19'400'000;
+	CHECK(playbackBytes(large, {}) == tapeloop::kDefaultAudioCacheBytes + 19'400'000);
+	// The last one read is kept when it does not fit, and then nothing else is.
+	constexpr uint64_t kLargest = tapeloop::kMaxAudioChunkSize;
+	large[50].audioSize = static_cast<uint32_t>(kLargest);
+	CHECK(playbackBytes(large, {}) >= 2 * kLargest);
+	CHECK(playbackBytes(large, {}) <= 2 * kLargest + 10'000);
+	CHECK(playbackBytes(std::span(large).subspan(50, 1), {}) == playbackBytes(large, {}));
 	// One that says it takes more than a chunk may is not read at all.
 	large.assign(100, heard);
 	for (StoredGop &gop : large) {

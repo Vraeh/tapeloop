@@ -63,8 +63,8 @@ public:
 	};
 
 	// The cache holds at most cacheBytes of GOPs, but always the last one read. That of audio
-	// never goes past audioCacheBytes: audio larger than that is read again each time, and so
-	// is that of a chunk of tiny runs, which takes far more in memory than on disk.
+	// holds at most audioCacheBytes, but always the last one read too, which is at most about
+	// kMaxAudioReadBytes.
 	explicit GopReader(size_t cacheBytes = kDefaultGopCacheBytes, size_t audioCacheBytes = kDefaultAudioCacheBytes);
 
 	// The GOP at index gop of the source in the replay whose manifest this is: live when
@@ -216,8 +216,11 @@ private:
 // taken without looking at the disk. A manifest may come from anywhere, so a GOP counts for
 // no more than the cache may hold, which is too little for a real one larger than that.
 // The audio counts for as much as its cache may take, whichever GOPs are live: the buffer can
-// let go of a GOP's audio before the GOP. What a read of audio hands out is not counted. live is
-// that of StoredGops, and either may be shorter than the other.
+// let go of a GOP's audio before the GOP. The cache keeps the last one read even when it is
+// over its size, so the largest counts whole. The manifest does not tell a chunk of tiny runs,
+// which counts for too little: once read it can take up to kMaxAudioReadBytes. What a read of
+// audio hands out is not counted. live is that of StoredGops, and either may be shorter than
+// the other.
 uint64_t playbackBytes(std::span<const StoredGop> gops, std::span<const std::weak_ptr<const Gop>> live,
 		       size_t cacheBytes = kDefaultGopCacheBytes) noexcept;
 
