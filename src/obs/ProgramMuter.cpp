@@ -256,11 +256,7 @@ void ProgramMuter::release() noexcept
 	// The program can have been given back over a mute that waits here.
 	tellNotices();
 	listeners_.clear();
-	try {
-		policy_.load({}, {});
-		// NOLINTNEXTLINE(bugprone-empty-catch): what it still has are UUIDs of sources that are gone.
-	} catch (...) {
-	}
+	policy_.forget();
 	logChanges();
 }
 

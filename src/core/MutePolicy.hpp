@@ -182,6 +182,8 @@ public:
 	// before giving anything back, and can be called again. Until it returns nothing is to
 	// be saved, since the journal would be empty with the sources still muted.
 	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
+	// For when the scene collection goes: nothing is given back, since its sources are gone.
+	void forget() noexcept;
 
 	// What a save has to write: the public sources held muted now that are to be given back,
 	// with the names they have now. One that is gone has no name, or another source that took

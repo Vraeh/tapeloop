@@ -1966,6 +1966,36 @@ TEST_CASE("a load forgets the marks of the collection before it")
 	CHECK_FALSE(program.mute.leavesMuted("a"));
 }
 
+TEST_CASE("a collection that goes takes its marks with it")
+{
+	Program program;
+	program.sources.add(privateInput("z copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "b", "z copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	REQUIRE(program.mute.leavesMuted("z copy"));
+	SECTION("while a replay is on air") {}
+	SECTION("after the replay")
+	{
+		program.mute.restore({});
+	}
+	program.mute.forget();
+	CHECK_FALSE(program.mute.leavesMuted("a"));
+	CHECK(program.mute.originalOf("z copy") == "z copy");
+
+	// The same sources, as the same file opened again would have them.
+	for (const char *uuid : {"a", "b", "z copy"}) {
+		program.sources.set(uuid, false);
+	}
+	program.sources.takeCalls();
+	program.mute.start(program.sources.walk({"z copy"}));
+	CHECK(program.mute.originalOf("z copy") == "z copy");
+	program.mute.start(program.sources.walk({"a", "b", "z copy"}));
+	CHECK_FALSE(program.mute.leavesMuted("a"));
+	CHECK_FALSE(program.mute.leavesMuted("z copy"));
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"+z copy", "+a", "+b", "-a", "-b", "-z copy"});
+}
+
 TEST_CASE("a mark made without memory is made whole or not at all")
 {
 	if (!kAllocationFailures) {
@@ -2287,6 +2317,42 @@ TEST_CASE("a load forgets the collection before it")
 	program.mute.walkAgain(program.sources.walk({"d"}));
 	CHECK_FALSE(program.mute.restore({}));
 	CHECK(program.sources.calls.empty());
+
+	// What was the user's in the replay before is not in the next one.
+	program.sources.set("c", false);
+	program.mute.start(program.sources.walk({"c"}));
+	CHECK(program.sources.calls == Calls{"+c"});
+}
+
+TEST_CASE("a collection that goes is forgotten without giving anything back")
+{
+	Program program;
+	program.sources.set("c", true);
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	program.mute.saved();
+	program.sources.takeCalls();
+
+	bool mutesInFile = true;
+	size_t allocations = 0;
+	{
+		const tapeloop::test::AllocationCounter counter;
+		program.mute.forget();
+		program.mute.walkAgain({});
+		allocations = counter.count();
+	}
+	// The replay went with the collection, so a source that comes now is not muted.
+	program.mute.walkAgain(program.sources.walk({"d"}));
+	{
+		const tapeloop::test::AllocationCounter counter;
+		mutesInFile = program.mute.restore({});
+		allocations += counter.count();
+	}
+	CHECK_FALSE(mutesInFile);
+	CHECK(program.sources.calls.empty());
+	CHECK(program.mute.journal().empty());
+	if (tapeloop::test::kExactAllocationCounts) {
+		CHECK(allocations == 0);
+	}
 
 	// What was the user's in the replay before is not in the next one.
 	program.sources.set("c", false);

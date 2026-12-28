@@ -36,6 +36,11 @@ bool soundsUnlessMuted(const WalkedSource &source) noexcept
 
 MuteSelection selectMutes(std::span<const WalkedSource> walk)
 {
+	// MSVC's maps and sets allocate when they are made, and a replay without sound ends
+	// with an empty walk each time.
+	if (walk.empty()) {
+		return {};
+	}
 	std::vector<WalkedSource> met;
 	std::map<std::string_view, size_t> places;
 	for (const WalkedSource &source : walk) {
@@ -142,6 +147,9 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 // Left to the user, a copy of a source muted here would stay silent.
 void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 {
+	if (alreadyMuted.empty() && muted_.empty()) {
+		return;
+	}
 	// Of the sources muted here that are held still or heard again. One that is muted and
 	// not held was muted by the user, and a copy of it has their mute.
 	std::set<std::string_view> names;
@@ -410,6 +418,17 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 	mutesInFile_ = !journal.empty();
 	giveBack();
 	return mutesInFile_;
+}
+
+void ProgramMute::forget() noexcept
+{
+	airing_ = false;
+	muted_.clear();
+	originals_.clear();
+	held_.clear();
+	users_.clear();
+	marked_.clear();
+	mutesInFile_ = false;
 }
 
 std::vector<MuteJournalEntry> ProgramMute::journal() const
