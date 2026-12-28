@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,20 +52,37 @@ static_assert(kNotHandedOver.size() <= 15);
 // every buffer holds.
 constexpr uint64_t kWritesShare = 4;
 
+struct ListedInputs {
+	std::vector<SourceIdentity> inputs;
+	bool outOfMemory = false;
+};
+
 bool addInput(void *param, obs_source_t *source) noexcept
 {
 	if (obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT) {
 		return true;
 	}
+	auto &listed = *static_cast<ListedInputs *>(param);
 	try {
 		const char *name = obs_source_get_name(source);
 		const bool video = (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) != 0;
-		static_cast<std::vector<SourceIdentity> *>(param)->push_back(
-			{obs_source_get_uuid(source), name ? name : "", video});
+		listed.inputs.push_back({obs_source_get_uuid(source), name ? name : "", video});
 	} catch (...) {
+		listed.outOfMemory = true;
 		return false;
 	}
 	return true;
+}
+
+// Those left out for a lack of memory would be taken for sources that are gone, so it throws.
+std::vector<SourceIdentity> publicInputs()
+{
+	ListedInputs listed;
+	obs_enum_sources(addInput, &listed);
+	if (listed.outOfMemory) {
+		throw std::bad_alloc();
+	}
+	return std::move(listed.inputs);
 }
 
 // Sources that restart, unpause or refresh when they become active. Holding one active
@@ -399,8 +417,7 @@ void CaptureManager::load(obs_data_t *collection)
 		}
 	}
 
-	std::vector<SourceIdentity> inputs;
-	obs_enum_sources(addInput, &inputs);
+	const std::vector<SourceIdentity> inputs = publicInputs();
 	for (const auto &move : matchSourcesByName(settings, savedNames_, inputs)) {
 		blog(LOG_INFO, "[tapeloop] Found the saved source '%s' again by its name",
 		     savedNames_.at(move.first).c_str());

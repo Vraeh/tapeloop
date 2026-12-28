@@ -43,6 +43,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -1514,6 +1515,48 @@ TEST_CASE_METHOD(ObsFixture, "a duplicated scene collection keeps by name what a
 	CHECK(manager.settings().programMute == ProgramMuteMode::AllButKept);
 	CHECK(manager.settings().keptSources ==
 	      std::vector<KeptSource>{{uuidOf(mic), "Mic"}, {uuidOf(camera), "Camera"}});
+}
+
+TEST_CASE_METHOD(ObsFixture, "a load without memory does not take sources for gone", "[obs][manager]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this configuration");
+	}
+	OBSSourceAutoRelease desktop = obs_source_create(tapeloop::test::kSilenceId, "Desktop", nullptr, nullptr);
+	OBSSourceAutoRelease mic = obs_source_create(tapeloop::test::kSilenceId, "Mic", nullptr, nullptr);
+	SavedSettings saved;
+	saved.sequence = {{uuidOf(desktop), "Desktop", true}, {uuidOf(mic), "Mic", false}};
+	saved.keptSources = {{uuidOf(desktop), "Desktop"}, {uuidOf(mic), "Mic"}};
+	OBSDataAutoRelease data = createSettingsData(saved);
+	OBSDataAutoRelease collection = obs_data_create();
+	obs_data_set_obj(collection, tapeloop::obs::kSettingsKey, data);
+	const std::vector<SequenceEntry> listed = {{uuidOf(desktop), true}, {uuidOf(mic), false}};
+
+	for (size_t skip = 0;; ++skip) {
+		CAPTURE(skip);
+		FakeHost host;
+		CaptureManager manager(host);
+		bool threw = false;
+		bool triggered = false;
+		{
+			// Nothing of the test's own may allocate in here.
+			const tapeloop::test::AllocationFailure failure(skip);
+			try {
+				manager.load(collection);
+			} catch (const std::bad_alloc &) {
+				threw = true;
+			}
+			triggered = failure.triggered();
+		}
+		if (!threw) {
+			CHECK(manager.settings().keptSources == saved.keptSources);
+			CHECK(manager.settings().sequence == listed);
+		}
+		if (!triggered) {
+			CHECK_FALSE(threw);
+			break;
+		}
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "what a replay mutes is read from settings edited by hand", "[obs][manager]")
