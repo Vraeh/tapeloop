@@ -47,9 +47,11 @@ using tapeloop::AudioSlice;
 using tapeloop::DecodedAudio;
 using tapeloop::DecodedAudioSink;
 using tapeloop::Nanoseconds;
+using tapeloop::silentAacPacket;
 using tapeloop::decode::AacDecoder;
 using tapeloop::decode::AacEncoder;
 using tapeloop::test::AllocationCounter;
+using tapeloop::test::CollectedAudio;
 using tapeloop::test::CollectedSamples;
 using tapeloop::test::DecodedPart;
 using tapeloop::test::DecodedSamples;
@@ -395,6 +397,45 @@ TEST_CASE("The decoder knows the configuration of every run the encoder can make
 	const DecodedSamples decoded = decodeSlice(sliceOf(encoded));
 	CHECK(decoded.parts.size() == 3);
 	CHECK(decoded.planes == silence(layout, 3 * kPacket));
+}
+
+TEST_CASE("A silent packet decodes to silence in every layout")
+{
+	const uint32_t layout = GENERATE(1u, 2u, 3u, 4u, 5u, 6u, 8u);
+	CAPTURE(layout);
+	const AudioFormat format{48000, layout, layout};
+	Encoded encoded = encodeRun(format, silence(layout, 3 * kPacket));
+	for (CollectedAudio::Packet &packet : encoded.packets) {
+		packet.data = silentAacPacket(format);
+	}
+	const DecodedSamples decoded = decodeSlice(sliceOf(encoded));
+	CHECK(decoded.parts.size() == 3);
+	CHECK(decoded.planes == silence(layout, 3 * kPacket));
+}
+
+TEST_CASE("Silent packets among those of a sound change only what is next to them")
+{
+	const AudioFormat format{48000, 2, 2};
+	const std::vector<float> note = tone(440, 0.5, 48000, 12 * kPacket);
+	Encoded encoded = encodeRun(format, {note, note});
+	const Planes whole = decodeSlice(sliceOf(encoded)).planes;
+	// The first packet is the priming, so these last from 4 to 7 packets into the sound.
+	for (size_t i = 5; i < 8; ++i) {
+		REQUIRE_FALSE(encoded.packets[i].preroll);
+		encoded.packets[i].data = silentAacPacket(format);
+	}
+	const Planes cut = decodeSlice(sliceOf(encoded)).planes;
+	for (size_t channel = 0; channel < 2; ++channel) {
+		REQUIRE(cut[channel].size() == whole[channel].size());
+		const auto from = [&](const Planes &planes, size_t packet) {
+			return planes[channel].begin() + static_cast<ptrdiff_t>(packet * kPacket);
+		};
+		CHECK(std::equal(from(cut, 0), from(cut, 4), from(whole, 0)));
+		CHECK(std::all_of(from(cut, 5), from(cut, 7), [](float sample) { return sample == 0; }));
+		// Not equal: the decoder makes up the noise the encoder left out, and other each time.
+		CHECK(std::equal(from(cut, 8), cut[channel].end(), from(whole, 8),
+				 [](float one, float other) { return std::abs(one - other) < 0.01f; }));
+	}
 }
 
 TEST_CASE("Audio in any other configuration is not decoded")
