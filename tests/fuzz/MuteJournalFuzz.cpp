@@ -487,6 +487,11 @@ private:
 			// The source itself, or the last of its copies.
 			const bool opensAll = !notice.muted &&
 					      ((source && !source->facts.isPrivate) || !anyHeld(original, notice.uuid));
+			if (const auto asked = asked_.find(original);
+			    notice.muted && source && !source->facts.isPrivate && asked != asked_.end()) {
+				// An opening may have taken the mark, and muting the source gives it back.
+				marks_[original] = std::max(marked(original), asked->second);
+			}
 			const int eventsBefore = events_;
 			const Notice *before = std::exchange(telling_, &notice);
 			const size_t callsBefore = std::exchange(callsBeforeTelling_, calls_.size());
@@ -569,6 +574,14 @@ private:
 				marks_.erase(original);
 			}
 		}
+		if (canChange) {
+			// Taken back, it is so for a mark that an opening took as well.
+			if (leave) {
+				asked_[original] = Answer::Yes;
+			} else {
+				asked_.erase(original);
+			}
+		}
 		const uint64_t loadsBefore = loads_;
 		const uint64_t endingsBefore = endings_;
 		const std::string markingBefore = std::exchange(marking_, changes && leave ? original : "");
@@ -601,6 +614,7 @@ private:
 			require(!sure || left == (marked(original) == Answer::Yes));
 			if (left) {
 				marks_[original] = opened ? Answer::Maybe : Answer::Yes;
+				asked_[original] = Answer::Yes;
 			} else {
 				marks_.erase(original);
 			}
@@ -803,9 +817,12 @@ private:
 		}
 		if (std::none_of(sources_.begin(), sources_.end(), isHeld(Answer::Maybe))) {
 			marks_.clear();
+			asked_.clear();
 		}
-		for (auto &[original, mark] : marks_) {
-			mark = Answer::Maybe;
+		for (auto *answers : {&marks_, &asked_}) {
+			for (auto &[original, answer] : *answers) {
+				answer = Answer::Maybe;
+			}
 		}
 		// A private one that may be held may keep what the airing before knew.
 		const Answer most = std::any_of(sources_.begin(), sources_.end(), isHeld(Answer::Maybe)) ? Answer::Maybe
@@ -1037,6 +1054,7 @@ private:
 		}
 		notices_.clear();
 		marks_.clear();
+		asked_.clear();
 		const Journal expected = expectedDecode(journal);
 		require(decodeMuteJournal(journal) == expected);
 		mutesInFile_ = !expected.empty();
@@ -1090,6 +1108,8 @@ private:
 	Reading lastRead_;
 	// What is to be left muted, by the source that the marks go by.
 	std::map<std::string, Answer> marks_;
+	// What the user asked to have left muted and has not taken back, opened since or not.
+	std::map<std::string, Answer> asked_;
 	// The source that the mark being made can mute, or none.
 	std::string marking_;
 	// The notice that the policy is being told, and the calls into it that had not returned

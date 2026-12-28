@@ -135,6 +135,9 @@ public:
 	// originalOf() gives, and covers its copies, those of later walks too. Does nothing off
 	// air, or to mark what is not held. True when something changed, which can be what a save
 	// has to write.
+	//
+	// The user opening the source takes the mark away, from its copies too, and muting it again
+	// gives it back. Opening one of the copies takes it away only when no other is held.
 	bool leaveMuted(const std::string &original, bool leave);
 	// The walk is of the program as it is now, for the copies that none has met, and can be
 	// empty. Can come more than once. True while the collection's file has mutes of Tapeloop's
@@ -195,6 +198,9 @@ private:
 	// By the UUID of the original. Once the airing is over they are of no use but to know a
 	// copy of one that a later walk meets.
 	std::set<std::string> marked_;
+	// The marks that an opening took away. Moving one from set to set takes no memory, so what
+	// listens to a mute cannot lose it.
+	std::set<std::string> opened_;
 	bool mutesInFile_ = false;
 };
 

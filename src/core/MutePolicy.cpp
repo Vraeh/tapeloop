@@ -101,6 +101,7 @@ void ProgramMute::start(std::span<const WalkedSource> walk)
 			originals_.clear();
 			users_.clear();
 			marked_.clear();
+			opened_.clear();
 		}
 	}
 	mute(walk);
@@ -245,7 +246,11 @@ void ProgramMute::handToUser(const std::string &uuid, bool muted)
 	if (!muted && marked_.contains(original) &&
 	    (!isCopy || std::none_of(held_.begin(), held_.end(),
 				     [&](const std::string &other) { return originalOf(other) == original; }))) {
-		marked_.erase(original);
+		opened_.insert(marked_.extract(original));
+	} else if (muted && !isCopy) {
+		// Of two changes that come close together only this one is told, and the mark was
+		// never gone.
+		marked_.insert(opened_.extract(original));
 	}
 }
 
@@ -266,6 +271,7 @@ bool ProgramMute::leaveMuted(const std::string &original, bool leave)
 		return false;
 	}
 	if (!leave) {
+		opened_.erase(original);
 		return marked_.erase(original) > 0;
 	}
 	const auto held = std::find_if(held_.begin(), held_.end(),
@@ -363,7 +369,12 @@ void ProgramMute::giveBack()
 	// Giving a source back can also call back in: hand back another, restore the rest, or
 	// start the next airing, which keeps what is still held.
 	while (!airing_ && !held_.empty()) {
-		const auto uuid = held_.extract(held_.begin());
+		auto uuid = held_.extract(held_.begin());
+		// The user can have muted its source again since the others were handed over.
+		if (marked_.contains(originalOf(uuid.value()))) {
+			users_.insert(std::move(uuid));
+			continue;
+		}
 		const std::optional<SourceState> state = sources_.state(uuid.value());
 		if (state && state->muted) {
 			muted_.at(uuid.value()).setSince = false;
@@ -422,6 +433,7 @@ bool ProgramMute::load(std::span<const MuteJournalEntry> saved, std::span<const 
 	originals_.clear();
 	users_.clear();
 	marked_.clear();
+	opened_.clear();
 	mutesInFile_ = !journal.empty();
 	giveBack();
 	return mutesInFile_;
@@ -435,6 +447,7 @@ void ProgramMute::forget() noexcept
 	held_.clear();
 	users_.clear();
 	marked_.clear();
+	opened_.clear();
 	mutesInFile_ = false;
 }
 

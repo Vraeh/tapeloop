@@ -1488,6 +1488,24 @@ TEST_CASE_METHOD(ObsFixture, "a source with only a copy on the program can be le
 		CHECK_FALSE(obs_source_muted(last));
 		CHECK(muted() == Names{});
 	}
+	SECTION("with every copy when the user opens the source and mutes it again")
+	{
+		// The muter hears of both changes at once, or of each on its own.
+		const bool apart = GENERATE(false, true);
+		CAPTURE(apart);
+		obs_source_set_muted(microphone, false);
+		if (apart) {
+			muter.poll();
+			CHECK(leftMuted(muter) == NameSet{});
+		}
+		obs_source_set_muted(microphone, true);
+		muter.poll();
+		CHECK(leftMuted(muter) == NameSet{"Microphone"});
+		muter.restore();
+		CHECK(obs_source_muted(copy));
+		CHECK(obs_source_muted(later));
+		CHECK(muted() == Names{"Microphone"});
+	}
 	SECTION("and what the user mutes stays so though that is taken back")
 	{
 		obs_source_set_muted(microphone, true);

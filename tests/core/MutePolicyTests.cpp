@@ -1849,18 +1849,168 @@ TEST_CASE("a source the user had muted takes the mark from its copies when opene
 	CHECK_FALSE(program.sources.isMuted("copy"));
 }
 
-TEST_CASE("a source the user opens and mutes again is the only one left muted")
+TEST_CASE("a source the user opens and mutes again is left muted with its copies")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	std::vector<std::string> onProgram{"a", "copy", "b"};
+	SECTION("with both changes told as one")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", true);
+	}
+	SECTION("with each told on its own")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", false);
+		REQUIRE_FALSE(program.mute.leavesMuted("copy"));
+		program.changeOutside("a", true);
+	}
+	SECTION("more than once")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		for (const bool muted : {false, true, false, true}) {
+			program.changeOutside("a", muted);
+			CHECK(program.mute.leavesMuted("copy") == muted);
+		}
+	}
+	SECTION("when a walk finds it open before either is told")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.sources.set("a", false);
+		program.mute.walkAgain(program.sources.walk(onProgram));
+		REQUIRE_FALSE(program.mute.leavesMuted("copy"));
+		program.changeOutside("a", true);
+	}
+	SECTION("when they had muted it before the replay")
+	{
+		program.sources.set("a", true);
+		program.mute.start(program.sources.walk({"copy", "b"}));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", false);
+		program.changeOutside("a", true);
+	}
+	SECTION("whatever name it has by then")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", false);
+		program.sources.rename("a", "new name");
+		program.changeOutside("a", true);
+		program.sources.add(privateInput("new copy", "new name"));
+		onProgram.push_back("new copy");
+	}
+	SECTION("when it was removed and brought back in between")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.changeOutside("a", false);
+		program.sources.remove("a");
+		program.mute.walkAgain(program.sources.walk({"copy", "b"}));
+		program.sources.add(audibleInput("a"));
+		program.mute.walkAgain(program.sources.walk(onProgram));
+		REQUIRE_FALSE(program.mute.leavesMuted("copy"));
+		program.changeOutside("a", true);
+	}
+	CHECK_FALSE(program.mute.holds("a"));
+	CHECK(program.mute.leavesMuted("copy"));
+	CHECK(program.mute.journal() == Journal{entryOf("b")});
+
+	// One from before the replay, which the source's mute did not reach.
+	program.sources.add(privateInput("old copy", "name of a"));
+	onProgram.push_back("old copy");
+	program.mute.walkAgain(program.sources.walk(onProgram));
+	for (const std::string &uuid : onProgram) {
+		CAPTURE(uuid);
+		CHECK(program.sources.isMuted(uuid));
+	}
+	program.mute.restore(program.sources.walk(onProgram));
+	for (const std::string &uuid : onProgram) {
+		CAPTURE(uuid);
+		CHECK(program.sources.isMuted(uuid) == (uuid != "b"));
+	}
+}
+
+TEST_CASE("a mark that opening the source took does not return by itself")
+{
+	Program program;
+	program.sources.add(privateInput("copy 1", "name of a"));
+	program.sources.add(privateInput("copy 2", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy 1", "copy 2"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.changeOutside("a", false);
+	bool sourceMuted = false;
+	SECTION("when the user mutes one of the copies")
+	{
+		program.changeOutside("copy 1", true);
+	}
+	SECTION("when they mute the source once it is taken back")
+	{
+		// It was gone already, but this is what they asked for last.
+		CHECK_FALSE(program.mute.leaveMuted("a", false));
+		program.changeOutside("a", true);
+		sourceMuted = true;
+	}
+	SECTION("when they mute the source once it is made and taken back again")
+	{
+		CHECK(program.mute.leaveMuted("a", true));
+		CHECK(program.mute.leaveMuted("a", false));
+		program.changeOutside("a", true);
+		sourceMuted = true;
+	}
+	CHECK_FALSE(program.mute.leavesMuted("copy 2"));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("a") == sourceMuted);
+	CHECK_FALSE(program.sources.isMuted("copy 2"));
+}
+
+TEST_CASE("a mark given back can be taken back")
 {
 	Program program;
 	program.sources.add(privateInput("copy", "name of a"));
 	program.mute.start(program.sources.walk({"a", "copy"}));
-	program.mute.leaveMuted("a", true);
+	REQUIRE(program.mute.leaveMuted("a", true));
 	program.changeOutside("a", false);
 	program.changeOutside("a", true);
-	CHECK_FALSE(program.mute.leavesMuted("copy"));
+	CHECK_FALSE(program.mute.leaveMuted("a", true));
+	CHECK(program.mute.leaveMuted("a", false));
 	program.mute.restore({});
 	CHECK(program.sources.isMuted("a"));
 	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a mark goes and returns without memory")
+{
+	if (!kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	const std::string original = "original whose UUID does not fit in a small string";
+	const std::string copy = "z copy whose UUID does not fit in a small string";
+	Program program;
+	program.sources.add(audibleInput(original));
+	program.sources.add(privateInput(copy, "name of " + original));
+	program.mute.start(program.sources.walk({original, copy}));
+	REQUIRE(program.mute.leaveMuted(original, true));
+	for (const bool muted : {false, true}) {
+		CAPTURE(muted);
+		bool told = false;
+		{
+			const AllocationFailure failure(0);
+			try {
+				program.changeOutside(original, muted);
+				told = true;
+			} catch (const std::bad_alloc &) {
+			}
+		}
+		CHECK(told);
+		CHECK(program.mute.leavesMuted(copy) == muted);
+	}
 }
 
 TEST_CASE("a source the user opened can be marked again for its copies")
@@ -2060,6 +2210,70 @@ TEST_CASE("a mark does not reach the next replay")
 	CHECK_FALSE(program.mute.leavesMuted("a"));
 	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"+a", "-a"});
+}
+
+TEST_CASE("a source muted again while the program is given back keeps its copies muted")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	program.mute.start(program.sources.walk({"a", "b", "copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.changeOutside("a", false);
+	bool startsAgain = false;
+	SECTION("until all of it is") {}
+	SECTION("until another replay starts")
+	{
+		startsAgain = true;
+	}
+	program.sources.takeCalls();
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.changeOutside("a", true);
+		if (startsAgain) {
+			program.mute.start(program.sources.walk({"a", "copy"}));
+			CHECK(program.mute.leavesMuted("copy"));
+		}
+	};
+	program.mute.restore({});
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"-b"});
+	CHECK(program.sources.isMuted("a"));
+	CHECK(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a mark that opening the source took ends with its replay")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.changeOutside("a", false);
+	SECTION("that comes to its end")
+	{
+		program.mute.restore({});
+		program.mute.start(program.sources.walk({"a", "copy"}));
+	}
+	SECTION("that a load cuts, with another one before it is done")
+	{
+		program.sources.set("a", true);
+		program.sources.set("b", true);
+		program.sources.set("copy", false);
+		program.sources.onSignal = [&](const std::string &, bool) {
+			program.sources.onSignal = nullptr;
+			program.mute.start(program.sources.walk({"a", "copy"}));
+		};
+		program.mute.load(Journal{entryOf("a"), entryOf("b")}, program.sources.all());
+	}
+	REQUIRE(program.mute.holds("a"));
+	REQUIRE(program.mute.holds("copy"));
+	program.changeOutside("a", false);
+	program.changeOutside("a", true);
+	CHECK_FALSE(program.mute.leavesMuted("copy"));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
 }
 
 TEST_CASE("a load forgets the marks of the collection before it")
