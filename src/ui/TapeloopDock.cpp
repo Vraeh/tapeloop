@@ -1704,13 +1704,19 @@ void TapeloopDock::openAirSettings()
 {
 	guarded([&] {
 		const BufferSettings opened = backend_.settings();
+		const uint64_t collection = backend_.collectionsOpened();
 		const ReplayAudioOptions audio{opened.replayAudio, backend_.audioSources(),
 					       backend_.replayAudioSupported(), soundOf(opened), opened.showAdvanced};
 		auto *dialog = new AirSettingsDialog(opened.air, backend_.transitions(), text_, audio, this);
 		dialog->setObjectName("airSettingsDialog");
 		dialog->setAttribute(Qt::WA_DeleteOnClose);
-		connect(dialog, &QDialog::accepted, this, [this, dialog, opened] {
+		connect(dialog, &QDialog::accepted, this, [this, dialog, opened, collection] {
 			guarded([&] {
+				// Two collections may have the same settings. One still loading does
+				// not count yet, so the settings are compared too.
+				if (backend_.collectionsOpened() != collection) {
+					return;
+				}
 				if (applyReplayAudio(opened, dialog->chosenAudio(), dialog->chosenSound())) {
 					applyAirSettings(opened.air, dialog->chosen());
 				}

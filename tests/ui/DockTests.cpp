@@ -2259,6 +2259,7 @@ TEST_CASE("the on-air settings dialog browses for a file of the kind picked")
 TEST_CASE("the on-air settings button writes only what the dialog changed")
 {
 	FakeBackend backend;
+	backend.collections = 1;
 	backend.transitionNames = {"Swipe"};
 	backend.current.air.back.name = "Gone";
 	TapeloopDock dock(backend, localeText());
@@ -2322,6 +2323,32 @@ TEST_CASE("on-air settings opened under another scene collection are dropped")
 	CHECK(backend.settingsChanges == 0);
 	CHECK(backend.current.air.into.name == "Other");
 	CHECK(backend.current.air.into.duration == 300ms);
+}
+
+TEST_CASE("on-air settings are dropped under another scene collection with the same settings")
+{
+	FakeBackend backend;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+
+	SECTION("with a transition changed")
+	{
+		child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+	}
+	SECTION("with a replay audio source picked")
+	{
+		child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(1);
+	}
+	SECTION("with the volume changed")
+	{
+		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-20.0);
+	}
+	++backend.collections;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
 }
 
 TEST_CASE("the on-air settings write the rest of the settings as they are now")
