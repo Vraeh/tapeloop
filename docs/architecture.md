@@ -449,7 +449,8 @@ takes the dock's "Leave muted". A key bound to both mute and unmute opens the so
 air, and the muter leaves it open.
 
 OBS saves the sources muted here as muted, so the scene collection says which ones are to
-be given back, under `tapeloop_muted`, and loading it gives back what a crash left muted.
+be given back, under `tapeloop_muted`, and loading it gives back what a crash or a close
+during a replay left muted, as OBS saves before it tells the plugin that it is closing.
 The muter asks for another save when the user takes over a source that the last save named
 there, and when it is asked to leave a source muted or to give it back after all, so that
 a crash does not undo what they did. The sources of that list still muted at the load are

@@ -46,7 +46,7 @@ private:
 	uint32_t channel_;
 };
 
-// A canvas beside OBS's main one, as a plugin makes for a vertical video.
+// A canvas beside OBS's main one.
 class Canvas {
 public:
 	explicit Canvas(const char *name, uint32_t flags = PROGRAM, bool video = true);

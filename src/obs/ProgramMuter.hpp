@@ -36,12 +36,13 @@ struct HeldSource {
 // on poll(), or in the call that comes first. OBS's own mute hotkey does nothing on a source
 // already muted, and signals nothing, so one pressed for a source held here is not heard.
 //
-// It keeps only weak references to sources: OBS closes if one is held when the scene
-// collection changes, and a removal that is undone while one is held brings the source back
-// under another UUID. Everything here is for the UI thread.
+// It keeps only weak references to sources. With one held, OBS closes when the scene
+// collection changes, a source that the user deletes goes on running, and one whose addition
+// is undone and redone comes back under another name. Everything here is for the UI thread.
 //
 // OBS saves a source muted here as muted, so the scene collection says which ones are to be
-// given back, and what a crash left muted is opened when the collection is loaded.
+// given back, and what a crash or a close during a replay left muted is opened when the
+// collection is loaded.
 class ProgramMuter final : private ProgramSources {
 public:
 	// requestSave asks OBS to save the scene collection later. It can come to nothing, as
