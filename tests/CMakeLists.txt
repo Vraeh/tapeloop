@@ -61,6 +61,7 @@ target_sources(
     core/AudioChunkTests.cpp
     core/AudioClockTests.cpp
     core/AudioEncoderTests.cpp
+    core/AudioFeedTests.cpp
     core/AudioFillerTests.cpp
     core/AudioIntakeTests.cpp
     core/AudioRecording.hpp

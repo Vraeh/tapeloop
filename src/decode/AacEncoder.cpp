@@ -11,17 +11,30 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
+#include <libavutil/log.h>
 #include <libavutil/samplefmt.h>
 }
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
-#include <cstring>
 #include <new>
+#include <span>
 
 namespace tapeloop::decode {
 
 namespace {
+
+// How loud a sample can be when it gets to FFmpeg, 24 dB over full scale. FFmpeg codes a frame
+// again and again until it fits in the largest packet AAC allows, and noise a million times over
+// full scale never does.
+constexpr float kLoudestSample = 16.0f;
+
+// Samples that are not finite stay as they are, for FFmpeg to refuse.
+float bounded(float sample) noexcept
+{
+	return std::isfinite(sample) ? std::clamp(sample, -kLoudestSample, kLoudestSample) : sample;
+}
 
 AudioEncodeStatus statusOf(int result) noexcept
 {
@@ -109,6 +122,9 @@ AudioEncodeStatus AacEncoder::open(const AudioFormat &format, Nanoseconds time) 
 	context_->bit_rate = replayAudioBitrateKbps(format.channels) * 1000;
 	// Asks for the AudioSpecificConfig in extradata.
 	context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+	// Keeps a line with the average quantizer at the end of every run off stderr. What FFmpeg
+	// has to say at warning or above still gets there.
+	context_->log_level_offset = AV_LOG_VERBOSE - AV_LOG_INFO;
 	int result = avcodec_open2(context_.get(), codec, nullptr);
 	if (result == AVERROR(EINVAL)) {
 		// The rate is all FFmpeg can have against the format.
@@ -155,8 +171,9 @@ AudioEncodeStatus AacEncoder::encode(std::span<const float *const> planes, uint3
 		const uint32_t count = std::min(frames - taken, frameSize - filled_);
 		for (size_t i = 0; i < planes.size(); ++i) {
 			const std::span<const float> from = std::span(planes[i], frames).subspan(taken, count);
-			const std::span<uint8_t> to(frame_->data[i], size_t{frameSize} * sizeof(float));
-			std::memcpy(to.subspan(size_t{filled_} * sizeof(float)).data(), from.data(), from.size_bytes());
+			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): FFmpeg declares the planes of every format as bytes.
+			const std::span<float> to(reinterpret_cast<float *>(frame_->data[i]), frameSize);
+			std::ranges::transform(from, to.subspan(filled_).begin(), bounded);
 		}
 		taken += count;
 		filled_ += count;

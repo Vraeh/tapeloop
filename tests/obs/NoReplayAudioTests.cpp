@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AacAudio.hpp"
 #include "AudioFeed.hpp"
 #include "ObsFixture.hpp"
 #include "TestPattern.hpp"
@@ -29,6 +30,7 @@ using tapeloop::Nanoseconds;
 using tapeloop::obs::CaptureManager;
 using tapeloop::test::AudioFeed;
 using tapeloop::test::IdleHost;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::ViewComputer;
 using tapeloop::test::waitFor;
@@ -66,7 +68,7 @@ void destroy(OBSSourceAutoRelease &source)
 // packets have.
 class Listener {
 public:
-	explicit Listener(const std::string &uuid = "") : manager_(host_, {}, computer_.conditions())
+	explicit Listener(const std::string &uuid = "") : manager_(host_, {}, computer_.conditions(), makeAacEncoder)
 	{
 		computer_.now = Nanoseconds(static_cast<int64_t>(os_gettime_ns()));
 		choose(uuid);
@@ -211,6 +213,25 @@ TEST_CASE_METHOD(ObsFixture, "no replay audio is missed while the buffers are of
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "a replay audio source has its time to send from the start of the buffers",
+		 "[obs][manager][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	AudioFeed feed(mic);
+	Listener listener(uuidOf(mic));
+	// Heard while the buffers are stopped, long before they start and a moment before.
+	for (const Nanoseconds before : {Nanoseconds(1h), Nanoseconds(2s)}) {
+		CAPTURE(before.count());
+		const Nanoseconds start = listener.receive(feed) + before;
+		listener.setNow(start);
+		listener.manager().poll();
+		CHECK_FALSE(listener.saysIt());
+		REQUIRE(listener.manager().manualStart());
+		CHECK(listener.saysItAfter(start));
+		REQUIRE(listener.manager().manualStop());
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "each replay audio source has its own time to send", "[obs][manager][audio]")
 {
 	OBSSourceAutoRelease mic = createMic();
@@ -323,6 +344,21 @@ TEST_CASE_METHOD(ObsFixture, "a replay audio source that goes from OBS is notice
 		REQUIRE(listener.manager().settings().replayAudio.uuid == uuidOf(mic));
 		CHECK_FALSE(listener.saysIt());
 		CHECK(listener.saysItAfter(found));
+	}
+	SECTION("either of them, heard before the next poll")
+	{
+		const bool same = GENERATE(true, false);
+		CAPTURE(same);
+		mic = same ? OBSSourceAutoRelease(obs_load_source(saved)) : createMic();
+		CHECK(listener.saysIt());
+		AudioFeed feed(mic);
+		const Nanoseconds back = listener.receive(feed);
+		const Nanoseconds found = back + 1ms;
+		listener.setNow(found);
+		CHECK_FALSE(listener.saysIt());
+		listener.manager().poll();
+		CHECK_FALSE(listener.saysIt());
+		CHECK(listener.saysItAfter(same ? back : found));
 	}
 	obs_set_output_source(kChannel, nullptr);
 }

@@ -2,15 +2,16 @@
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
 #include "AllocationCounter.hpp"
-#include "LogCounter.hpp"
 #ifdef __linux__
 #include "NoNewThreads.hpp"
 #endif
 #include "ObsFixture.hpp"
 
 #include "core/AudioIntake.hpp"
+#include "core/AudioRing.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/RawAudioRing.hpp"
+#include "decode/AacEncoder.hpp"
 #include "obs/AudioThread.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -21,22 +22,22 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <system_error>
 #include <thread>
 
 using namespace std::chrono_literals;
 using tapeloop::AudioFormat;
 using tapeloop::AudioIntakeStats;
+using tapeloop::AudioRing;
 using tapeloop::CapturedAudio;
 using tapeloop::Nanoseconds;
 using tapeloop::RawAudioRing;
-using tapeloop::obs::AudioThread;
-using tapeloop::test::LogCounter;
+using tapeloop::decode::AacEncoder;
 using tapeloop::test::waitFor;
 
 namespace {
@@ -44,10 +45,22 @@ namespace {
 constexpr AudioFormat kStereo{48000, 2, 2};
 constexpr uint32_t kFrames = 480;
 
+// Where the audio of the thread is kept, which goes after it.
+struct Kept {
+	AudioRing kept;
+};
+class AudioThread : public Kept, public tapeloop::obs::AudioThread {
+public:
+	explicit AudioThread(AudioFormat format)
+		: tapeloop::obs::AudioThread(format, std::make_unique<AacEncoder>(), kept)
+	{
+	}
+};
+
 // Stands in for the callback of a source whose packets of 10 ms follow each other.
 class Callback {
 public:
-	explicit Callback(AudioThread &thread) : ring_(thread.ring()) {}
+	explicit Callback(AudioThread &thread) : ring_(thread.captured()) {}
 
 	void deliver(bool withSamples = true) noexcept
 	{
@@ -104,7 +117,7 @@ TEST_CASE("Stopping the audio thread leaves nothing in the ring", "[obs][audio]"
 			callback.deliver();
 		}
 		thread.stop();
-		CHECK(thread.ring().front() == nullptr);
+		CHECK(thread.captured().front() == nullptr);
 		CHECK(thread.stats().packets == 5);
 		CHECK(thread.stats().frames == 5 * kFrames);
 	}
@@ -165,57 +178,21 @@ TEST_CASE("The audio thread stops while packets keep pouring in", "[obs][audio]"
 	}
 }
 
-TEST_CASE("The audio thread marks the audio after lost samples and logs the loss once", "[obs][audio]")
+TEST_CASE("The audio thread marks the audio after lost samples", "[obs][audio]")
 {
-	const LogCounter gaps("The replay audio has gaps");
-	{
-		AudioThread thread(kStereo);
-		Callback callback(thread);
-		callback.deliver();
-		callback.deliver(false);
-		callback.deliver(false);
-		callback.deliver();
-		callback.deliver();
-		REQUIRE(waitFor([&] { return thread.stats().packets == 5; }, 10s));
-		const AudioIntakeStats stats = thread.stats();
-		CHECK(stats.frames == 3 * kFrames);
-		CHECK(stats.runs == 1);
-		CHECK(stats.discontinuities == 2);
-		CHECK(stats.losses.samples == 2);
-		CHECK(gaps.lines == 0);
-		thread.stop();
-		CHECK(gaps.lines == 1);
-		CHECK(gaps.lastHolds("2 packets"));
-		thread.stop();
-	}
-	CHECK(gaps.lines == 1);
-}
-
-TEST_CASE("The audio thread logs the packets of which nothing was left", "[obs][audio]")
-{
-	const LogCounter gaps("The replay audio has gaps");
 	AudioThread thread(kStereo);
 	Callback callback(thread);
-	// Far faster than the thread looks, so the ring runs out of packets.
-	const auto deadline = std::chrono::steady_clock::now() + 20s;
-	while (thread.stats().losses.packets == 0 && std::chrono::steady_clock::now() < deadline) {
-		callback.deliver(false);
-	}
-	thread.stop();
+	callback.deliver();
+	callback.deliver(false);
+	callback.deliver(false);
+	callback.deliver();
+	callback.deliver();
+	REQUIRE(waitFor([&] { return thread.stats().packets == 5; }, 10s));
 	const AudioIntakeStats stats = thread.stats();
-	REQUIRE(stats.losses.packets == 1);
-	CHECK(gaps.lines == 1);
-	CHECK(gaps.lastHolds((std::to_string(stats.losses.samples + 1) + " packets").c_str()));
-}
-
-TEST_CASE("The audio thread logs nothing when no audio was lost", "[obs][audio]")
-{
-	const LogCounter lines("[tapeloop]");
-	{
-		AudioThread thread(kStereo);
-		Callback(thread).deliver();
-	}
-	CHECK(lines.lines == 0);
+	CHECK(stats.frames == 3 * kFrames);
+	CHECK(stats.runs == 1);
+	CHECK(stats.discontinuities == 2);
+	CHECK(stats.losses.samples == 2);
 }
 
 TEST_CASE("An audio thread that cannot start leaves nothing behind", "[obs][audio]")

@@ -151,6 +151,12 @@ jobs:
           ../build_tests/linux-clang-fuzz/fuzz/replay-export-fuzz -max_total_time=60 -timeout=10 \
             -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/replay-export" fuzz/corpus/replay-export
 
+      - name: Fuzz decoding stored audio
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/audio-decode" "$RUNNER_TEMP/crashes"
+          ../build_tests/linux-clang-fuzz/fuzz/audio-decode-fuzz -max_total_time=60 -timeout=10 \
+            -artifact_prefix="$RUNNER_TEMP/crashes/" "$RUNNER_TEMP/corpus/audio-decode" fuzz/corpus/audio-decode
+
       - name: Keep the crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -88,7 +88,6 @@ private:
 	void updateExports();
 	void updateDecodeNote();
 	void updateAirStatus();
-	// Says that no source is chosen, or that no audio comes from the one that is.
 	void updateReplayAudio(const ReplayAudioSource &chosen);
 	QString statusText(const DockSource &source) const;
 	void updateMemory(int64_t settingMiB);
@@ -102,8 +101,7 @@ private:
 	bool hasSettings(int row) const;
 	void openSourceSettings(int row);
 	void applySourceSettings(const std::string &uuid, const SourceSettings &chosen);
-	// False when the settings are not the ones the dialog was opened with any more.
-	bool applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &source, const ReplaySound &sound);
+	void applyReplayAudio(const BufferSettings &opened, const ReplayAudioSource &source, const ReplaySound &sound);
 	void openAirSettings();
 	void applyAirSettings(const AirSettings &opened, const AirSettings &chosen);
 	// Builds the player again where the settings put it and with what they show, when
@@ -125,6 +123,7 @@ private:
 	std::vector<bool> shownMissing_;
 	QTableWidget *sources_;
 	QLabel *sourceNote_;
+	QLabel *replayAudio_;
 	QPushButton *sourceSettings_;
 	QSpinBox *length_;
 	QComboBox *resolution_;

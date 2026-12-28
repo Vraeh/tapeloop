@@ -6,6 +6,7 @@
 #include "obs/AirEvents.hpp"
 
 #ifdef TAPELOOP_FFMPEG
+#include "decode/AacEncoder.hpp"
 #include "decode/Mp4Writer.hpp"
 #endif
 
@@ -22,12 +23,23 @@
 namespace tapeloop::obs {
 namespace {
 
-// MP4 needs the plugin's FFmpeg, which macOS does not have yet.
+// MP4 and AAC need the plugin's FFmpeg, which macOS does not have yet.
 ReplayExporter::WriterFactory mp4Writers()
 {
 #ifdef TAPELOOP_FFMPEG
 	return [] {
 		return std::make_unique<decode::Mp4Writer>();
+	};
+#else
+	return {};
+#endif
+}
+
+AudioCapture::EncoderFactory aacEncoders()
+{
+#ifdef TAPELOOP_FFMPEG
+	return [] {
+		return std::make_unique<decode::AacEncoder>();
 	};
 #else
 	return {};
@@ -68,7 +80,8 @@ void runTask(void *param) noexcept
 } // namespace
 
 FrontendBridge::FrontendBridge()
-	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers())),
+	: manager_(std::make_unique<CaptureManager>(static_cast<CaptureHost &>(*this), mp4Writers(), ViewConditions{},
+						    aacEncoders())),
 	  sequence_(std::make_unique<SequencePlayer>(manager_->library(), manager_->store())),
 	  // A hotkey pressed now runs on a later pass of the UI thread, once all of this is
 	  // built.
@@ -79,6 +92,7 @@ FrontendBridge::FrontendBridge()
 	sequence_->setTransitions(this);
 	obs_frontend_add_event_callback(handleEvent, this);
 	obs_frontend_add_save_callback(handleSave, this);
+	obs_frontend_add_preload_callback(handlePreload, this);
 	obs_add_tick_callback(handleTick, this);
 }
 
@@ -97,6 +111,7 @@ void FrontendBridge::removeFrontendCallbacks() noexcept
 		return;
 	}
 	frontendCallbacks_ = false;
+	obs_frontend_remove_preload_callback(handlePreload, this);
 	obs_frontend_remove_save_callback(handleSave, this);
 	obs_frontend_remove_event_callback(handleEvent, this);
 }
@@ -237,6 +252,15 @@ void FrontendBridge::handleSave(obs_data_t *collection, bool saving, void *data)
 		}
 	} catch (...) {
 		blog(LOG_ERROR, "[tapeloop] Saving or loading the settings failed");
+	}
+}
+
+void FrontendBridge::handlePreload(obs_data_t *collection, bool, void *data) noexcept
+{
+	try {
+		static_cast<FrontendBridge *>(data)->manager_->preload(collection);
+	} catch (...) {
+		blog(LOG_ERROR, "[tapeloop] Reading the settings before their scene collection failed");
 	}
 }
 

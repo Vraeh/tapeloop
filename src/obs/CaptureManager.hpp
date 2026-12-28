@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/AudioFeed.hpp"
+#include "core/AudioRing.hpp"
 #include "core/BufferLifecycle.hpp"
 #include "core/BufferSettings.hpp"
 #include "core/FailurePacer.hpp"
@@ -23,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -121,9 +124,9 @@ struct ExportStatus {
 class CaptureManager {
 public:
 	// Without an MP4 writer, replays export only as replay files. What conditions leaves
-	// out is asked of the computer.
+	// out is asked of the computer. Without audio encoders replays have no audio.
 	explicit CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4 = {},
-				ViewConditions conditions = {});
+				ViewConditions conditions = {}, AudioCapture::EncoderFactory audioEncoders = {});
 	~CaptureManager();
 
 	CaptureManager(const CaptureManager &) = delete;
@@ -136,8 +139,7 @@ public:
 	// holds settings of another version, kept as they came. Sources selected while the
 	// buffers run start at once and unselected ones stop and free their buffer, and
 	// activation off air reaches running captures at once; any other change reaches a
-	// capture at its next start. The source replay audio comes from is no capture's
-	// setting: changing it leaves them all as they are, and only moves the audio captured.
+	// capture at its next start. Another replay audio source moves the audio at once.
 	void setSettings(BufferSettings settings);
 	// An edit of the dock's list alone, saved as setSettings() saves.
 	void setSequence(std::vector<SequenceEntry> sequence);
@@ -174,31 +176,42 @@ public:
 	// Stops the captures of removed sources, restarts captures whose source changed size
 	// keeping their buffers, retries selected sources that had no size, were not found,
 	// were too large or wait for video memory, catches up with output changes the frontend
-	// did not report, takes in what the store did, follows a new name of the replay audio
-	// source, finds it again by its name and captures its audio once it is there, and lets
-	// the library forget the frames of replays the buffers no longer hold.
-	// Meant to run every second or so.
+	// did not report, takes in what the store did, and lets the library forget the frames
+	// of replays the buffers no longer hold. Meant to run every second or so. It also
+	// follows the replay audio source, found again by its name if need be, and lets go of
+	// the replay audio older than the buffers' video.
 	void poll();
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
-	// sources the collection no longer has, except the one chosen for replay audio.
-	// Loading finds a source whose UUID changed, as every UUID does in a duplicated
-	// collection, by its saved name (see matchReplayAudioByName and
+	// sources the collection no longer has. Loading finds a source whose UUID changed,
+	// as every UUID does in a duplicated collection, by its saved name (see
 	// matchSourcesByName), and starts the lifecycle over with the collection's own
-	// settings. poll() goes on looking for the one chosen for replay audio. The dock's
-	// list keeps only sources the collection has, found the same way.
+	// settings. The dock's list keeps only sources the collection has, found the same
+	// way. The replay audio source is saved even when the collection does not have it.
 	void save(obs_data_t *collection) const;
 	void load(obs_data_t *collection);
+	// The data load() will get, before the frontend creates its sources: the audio of the one
+	// chosen there is captured as soon as it is created, because libobs places the audio of
+	// a source with a clock of its own from its first packet on, and by the load that one is
+	// gone. Null, or settings of another version, is none.
+	void preload(obs_data_t *collection);
 
 	SourceStatus status(const std::string &uuid) const;
 	// Null when the source has no buffer.
 	const SourceBuffer *buffer(const std::string &uuid) const;
-	// Of the audio captured for the replays since the buffers started. Empty while nothing
-	// has been.
+	// Counted whether the buffers run or not. Another scene collection starts over, and so
+	// does choosing no source. Empty while there has been none.
 	std::optional<AudioIntakeStats> replayAudioStats() const noexcept { return audio_.stats(); }
-	// Whether the buffers run and nothing has come for kNoAudioAfter from the source chosen
-	// for the replay audio: also when OBS does not have it, or its audio cannot be captured.
+	std::optional<AudioFeedStats> replayAudioFeedStats() const noexcept { return audio_.feedStats(); }
+	// Its audio goes with the video of its time, whatever source is chosen by then.
+	const AudioRing &replayAudio() const noexcept { return replayAudio_; }
+	// Nothing for kNoAudioAfter while the buffers run, also when OBS does not have the source
+	// or its audio cannot be captured.
 	bool noReplayAudioReceived() const;
+	// Nothing kept for kNoAudioAfter while the buffers run, though audio came and was lost.
+	bool replayAudioNotKept() const;
+	// Whether any was lost while the buffers ran, in the time of what replayAudio() holds.
+	bool replayAudioHasGaps() const;
 	// For the audio of a replay that goes on air now: the fader in OBS of the source chosen for
 	// it, muted or not, and the replay volume. The volume alone while none is chosen or OBS does
 	// not have it.
@@ -206,9 +219,10 @@ public:
 
 	// Keeps what every captured buffer holds as one replay: the range reaches back from
 	// now to the oldest frame any buffer holds, and each source's clip is all its buffer
-	// holds, a stopped buffer's included. Buffers keep recording. The replay is written in
-	// the background into the broadcast folder named when the buffers last started, and
-	// the library keeps only its index. Zero when no buffer holds anything.
+	// holds, a stopped buffer's included, with the audio kept of that time. Buffers keep
+	// recording. The replay is written, without its audio, in the background into the
+	// broadcast folder named when the buffers last started, and the library keeps only its
+	// index. Zero when no buffer holds anything.
 	uint64_t captureReplay();
 	// Reads back, in the background, the replays of every broadcast folder. Called once
 	// OBS has loaded, and again when buffers start with OBS recording somewhere else.
@@ -233,7 +247,7 @@ public:
 	uint64_t playbackBytes() const noexcept { return playbackBytes_; }
 	// What the selected sources need for their lengths at their target bitrates, without
 	// the margin each buffer has for a bitrate that runs over: the need of each buffer
-	// running, and for the others what a start now would give.
+	// running, for the others what a start now would give, and that of the replay audio.
 	uint64_t memoryNeeded() const;
 	uint64_t physicalMemory() const noexcept { return physicalMemory_; }
 	// Each changes the library, and writes the tags of a replay stored on disk into its
@@ -320,18 +334,28 @@ private:
 		ViewAnswer answer;
 	};
 
-	// The source audio is awaited from, which OBS may not have, and since when.
 	struct AwaitedAudio {
 		std::string uuid;
+		// Never before the buffers started.
 		Nanoseconds since{0};
+		// Of the losses since any was kept, the first and the last. On the OBS clock, which
+		// the sync offset does not move.
+		std::optional<Nanoseconds> lostSince;
+		Nanoseconds lostUntil{0};
 	};
 
 	// What a start found out about the source.
 	enum class StartOutcome { Started, Failed, SourceRemoved };
 
 	void reconcile();
-	// Shares the memory budget among the buffers that run, by what each needs.
+	// Shares the memory budget among the buffers that run, by what each needs, once the
+	// replay audio has its part.
 	void applyBudget();
+	// Zero while no source is chosen for it.
+	size_t replayAudioByteNeed() const;
+	// Lets go of the audio that no buffer has the video of. Read the time before the buffers
+	// can have let go of any more.
+	void evictReplayAudio(Nanoseconds now);
 	// Each source's buffer, for the store to tell what a capture keeps beyond it.
 	std::vector<KeyedBuffer> keyedBuffers() const;
 	// Drops captures waiting to be written that keep too much beyond the buffers, as
@@ -365,10 +389,13 @@ private:
 	void updateActivation(const std::string &uuid, Entry &entry, obs_source_t *source);
 	void releaseAll();
 	void followOutputs();
-	// Has the audio captured be that of the chosen source, or none while the buffers are
-	// stopped, no source is chosen or OBS does not have it.
+	// Whether the buffers run changes nothing in the capture, only whether audio is awaited.
 	void followReplayAudio();
 	void stopReplayAudio() noexcept;
+	void noteLostAudio(const AudioCounts &counts, Nanoseconds offset) noexcept;
+	// The settings and the wait for audio are left to followReplayAudio().
+	void followCreated(obs_source_t *source) noexcept;
+	static void handleCreate(void *data, calldata_t *params) noexcept;
 	void noteHevcFailure(const std::string &uuid, const Entry &entry, const CaptureStats &stats);
 	static void noteMissingKeyframes(const std::string &uuid, Entry &entry, const CaptureStats &stats,
 					 Nanoseconds now);
@@ -384,6 +411,7 @@ private:
 	void saveEdit();
 
 	CaptureHost &host_;
+	const std::thread::id uiThread_ = std::this_thread::get_id();
 	ReplayExporter exporter_;
 	ViewConditions conditions_;
 	ViewMemoryGate viewGate_;
@@ -400,9 +428,21 @@ private:
 	BufferLifecycle lifecycle_;
 	ReplayLibrary library_;
 	std::map<std::string, std::unique_ptr<Entry>> entries_;
+	// The audio thread writes to it until audio_ stops. Everything else is done with it on
+	// the UI thread.
+	AudioRing replayAudio_;
 	AudioCapture audio_;
-	// Empty while audio_ is stopped.
+	// Empty while the buffers are stopped or no source is chosen.
 	std::optional<AwaitedAudio> awaitedAudio_;
+	// When losses were last looked for.
+	AudioCounts audioCounts_;
+	// Of the last source captured, which can be gone by now, at the last look.
+	Nanoseconds audioOffset_{0};
+	// On the clock of the times in replayAudio_, which have the sync offset. Goes with what
+	// that holds, which stays when the buffers stop.
+	std::optional<Nanoseconds> audioLastLost_;
+	// From preload() until load() or anything else says which source to capture.
+	std::optional<ReplayAudioSource> loadingAudio_;
 	// Names saved with the settings, to find a source whose UUID changed and for log
 	// lines about sources that are not found.
 	std::map<std::string, std::string> savedNames_;

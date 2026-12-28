@@ -5,6 +5,7 @@
 
 #include <obs.hpp>
 
+#include <optional>
 #include <string>
 
 namespace tapeloop::obs {
@@ -69,6 +70,14 @@ void readTransition(obs_data_t *data, const std::string &prefix, SavedTransition
 {
 	readString(data, prefix, transition.name);
 	readInt(data, prefix + "_ms", transition.durationMs);
+}
+
+// All that loadSettings() needs to give the source chosen for the replay audio.
+void readAudioChoice(obs_data_t *data, SavedSettings &saved)
+{
+	saved.version = obs_data_get_int(data, "version");
+	saved.replayAudioSource = obs_data_get_string(data, "replay_audio_source");
+	saved.replayAudioSourceName = obs_data_get_string(data, "replay_audio_source_name");
 }
 
 } // namespace
@@ -144,7 +153,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 SavedSettings readSettingsData(obs_data_t *data)
 {
 	SavedSettings saved;
-	saved.version = obs_data_get_int(data, "version");
+	readAudioChoice(data, saved);
 	saved.lengthSeconds = obs_data_get_int(data, "length");
 	saved.resolution = obs_data_get_string(data, "resolution");
 	saved.height = obs_data_get_int(data, "height");
@@ -159,8 +168,6 @@ SavedSettings readSettingsData(obs_data_t *data)
 	saved.playerPlace = obs_data_get_string(data, "player_place");
 	saved.playerShows = obs_data_get_string(data, "player_shows");
 	saved.playerGeometry = obs_data_get_string(data, "player_geometry");
-	saved.replayAudioSource = obs_data_get_string(data, "replay_audio_source");
-	saved.replayAudioSourceName = obs_data_get_string(data, "replay_audio_source_name");
 	saved.bufferMemoryMiB = obs_data_get_int(data, "buffer_memory_mib");
 	readInt(data, "decoded_cache_mib", saved.decodedCacheMiB);
 	saved.replayVolumeDb = obs_data_get_double(data, "replay_volume_db");
@@ -205,6 +212,15 @@ SavedSettings readSettingsData(obs_data_t *data)
 	readMedia(data, "outro", saved.outro);
 	readTransition(data, "back_transition", saved.back);
 	return saved;
+}
+
+ReplayAudioSource readReplayAudio(obs_data_t *collection)
+{
+	OBSDataAutoRelease data = obs_data_get_obj(collection, kSettingsKey);
+	SavedSettings saved;
+	readAudioChoice(data, saved);
+	const std::optional<BufferSettings> loaded = loadSettings(saved);
+	return loaded ? loaded->replayAudio : ReplayAudioSource{};
 }
 
 } // namespace tapeloop::obs

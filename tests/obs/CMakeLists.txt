@@ -131,6 +131,7 @@ target_sources(
     AacAudio.hpp
     AacDecoderTests.cpp
     AacEncoderTests.cpp
+    AirAudioTests.cpp
     AudioCaptureTests.cpp
     AudioFeed.hpp
     AudioThreadTests.cpp

@@ -3,6 +3,7 @@
 
 #include "obs/CaptureManager.hpp"
 
+#include "core/AudioRing.hpp"
 #include "core/BufferBudget.hpp"
 #include "core/EncoderPolicy.hpp"
 #include "core/FileIo.hpp"
@@ -20,6 +21,7 @@
 #include <util/platform.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -177,11 +180,13 @@ void logViewTrouble(obs_source_t *source, ViewTrouble trouble, ViewDoubt doubt, 
 
 } // namespace
 
-CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions)
+CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory mp4, ViewConditions conditions,
+			       AudioCapture::EncoderFactory audioEncoders)
 	: host_(host),
 	  exporter_(std::move(mp4)),
 	  conditions_(std::move(conditions)),
-	  physicalMemory_(os_get_sys_total_size())
+	  physicalMemory_(os_get_sys_total_size()),
+	  audio_(replayAudio_, std::move(audioEncoders))
 {
 	if (!conditions_.room) {
 		conditions_.room = videoMemoryRoom;
@@ -192,10 +197,15 @@ CaptureManager::CaptureManager(CaptureHost &host, ReplayExporter::WriterFactory 
 		};
 	}
 	lifecycle_.reset(settings_.startWithOutputs, host_.streamingActive(), host_.recordingActive());
+	// For as long as the manager is there and not only during a load: connecting waits while
+	// another thread signals a source it created, and if that is a scene the frontend has it
+	// wait for this thread.
+	signal_handler_connect(obs_get_signal_handler(), "source_create", handleCreate, this);
 }
 
 CaptureManager::~CaptureManager()
 {
+	signal_handler_disconnect(obs_get_signal_handler(), "source_create", handleCreate, this);
 	releaseAll();
 }
 
@@ -304,13 +314,6 @@ void CaptureManager::poll()
 	takeStoreResults();
 	takeExportResults();
 	library_.releaseExpired();
-	// Once the source is gone its name can no longer be asked for. A global audio device
-	// switched off and on again comes back with that name and another UUID.
-	if (!updateName(settings_.replayAudio) && settings_.replayAudio.chosen()) {
-		std::vector<SourceIdentity> inputs;
-		obs_enum_sources(addInput, &inputs);
-		findAgain(settings_.replayAudio, inputs);
-	}
 
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		if (it->second->removed) {
@@ -331,12 +334,13 @@ void CaptureManager::poll()
 		}
 		entry->capture.settleByteNeed(now);
 	}
+	evictReplayAudio(now);
 
 	followOutputs();
+	followReplayAudio();
 	if (!lifecycle_.running()) {
 		return;
 	}
-	followReplayAudio();
 
 	std::optional<std::vector<EncoderInfo>> candidates;
 	roundRoom_.reset();
@@ -459,6 +463,18 @@ void CaptureManager::load(obs_data_t *collection)
 	reconcile();
 }
 
+void CaptureManager::preload(obs_data_t *collection)
+{
+	loadingAudio_.reset();
+	if (!kReplayAudioSupported || exiting_) {
+		return;
+	}
+	ReplayAudioSource chosen = readReplayAudio(collection);
+	if (chosen.chosen()) {
+		loadingAudio_ = std::move(chosen);
+	}
+}
+
 SourceStatus CaptureManager::status(const std::string &uuid) const
 {
 	SourceStatus status;
@@ -499,7 +515,8 @@ uint64_t CaptureManager::captureReplay()
 			reach = std::max(reach, source.buffer.get().window());
 		}
 	}
-	MomentCut cut = cutMoment(sources, now, reach);
+	// Whatever source is chosen by now, or none: what the ring holds was kept with this video.
+	MomentCut cut = cutMoment(sources, now, reach, &replayAudio_);
 	if (cut.moment.clips.empty()) {
 		return 0;
 	}
@@ -888,13 +905,40 @@ void CaptureManager::applyBudget()
 			needs.push_back(need);
 		}
 	}
-	const std::vector<size_t> shares = shareBudget(needs, memoryBudget());
+	const std::vector<size_t> shares = shareBudget(needs, budgetBesideAudio(memoryBudget(), replayAudioByteNeed()));
 	for (size_t i = 0; i < running.size(); ++i) {
 		running[i]->capture.limitBytes(shares[i]);
 		// The margin of a need is for a bitrate that runs over; a share without it still
 		// holds the length.
 		running[i]->budgetLimited = shares[i] < nominalReplayBytes(needs[i]);
 	}
+}
+
+size_t CaptureManager::replayAudioByteNeed() const
+{
+	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
+		return 0;
+	}
+	Nanoseconds longest{0};
+	for (const std::string &uuid : settings_.selectedSources()) {
+		// A buffer that runs keeps the length it started with.
+		const auto found = entries_.find(uuid);
+		const bool runs = found != entries_.end() && found->second->capture.byteNeed() != 0;
+		longest =
+			std::max(longest, runs ? found->second->capture.buffer()->window() : settings_.lengthFor(uuid));
+	}
+	return audioByteNeed(replayAudioBitrateKbps(mixFormat().channels), longest);
+}
+
+void CaptureManager::evictReplayAudio(Nanoseconds now)
+{
+	std::optional<Nanoseconds> oldest;
+	for (const auto &[uuid, entry] : entries_) {
+		if (const SourceBuffer *held = entry->capture.buffer()) {
+			oldest = earliestStart(std::array{oldest, held->oldestStart()});
+		}
+	}
+	replayAudio_.evict(oldest, now);
 }
 
 std::vector<KeyedBuffer> CaptureManager::keyedBuffers() const
@@ -966,7 +1010,7 @@ Vendor CaptureManager::renderVendor() const
 
 uint64_t CaptureManager::memoryNeeded() const
 {
-	uint64_t needed = 0;
+	uint64_t needed = nominalReplayBytes(replayAudioByteNeed());
 	std::optional<std::vector<EncoderInfo>> candidates;
 	for (const std::string &uuid : settings_.selectedSources()) {
 		const auto found = entries_.find(uuid);
@@ -1256,6 +1300,9 @@ void CaptureManager::releaseAll()
 		stop(uuid, *entry);
 	}
 	entries_.clear();
+	// Once the audio thread is gone, which had audio to add until then.
+	replayAudio_.clear();
+	audioLastLost_.reset();
 }
 
 void CaptureManager::followOutputs()
@@ -1272,23 +1319,96 @@ void CaptureManager::followOutputs()
 
 void CaptureManager::followReplayAudio()
 {
-	if (!kReplayAudioSupported || !lifecycle_.running() || !settings_.replayAudio.chosen()) {
+	loadingAudio_.reset();
+	// Once the source is gone its name can no longer be asked for. A global audio device
+	// switched off and on again comes back with that name and another UUID. It is looked for
+	// each time and not only by the poll, because followCreated() may have it captured by
+	// now, and what is not found here is captured no longer.
+	if (!updateName(settings_.replayAudio) && settings_.replayAudio.chosen()) {
+		std::vector<SourceIdentity> inputs;
+		obs_enum_sources(addInput, &inputs);
+		findAgain(settings_.replayAudio, inputs);
+	}
+	if (!kReplayAudioSupported || !settings_.replayAudio.chosen()) {
 		stopReplayAudio();
 		return;
 	}
 	const std::string &chosen = settings_.replayAudio.uuid;
 	OBSSourceAutoRelease source = sourceByUuid(chosen);
+	audio_.setBuffersRunning(lifecycle_.running());
 	audio_.follow(source);
-	// Once the callback is off the source before, so that none of its packets is later.
-	if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
-		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now()};
+	const Nanoseconds offset = source ? Nanoseconds(obs_source_get_sync_offset(source)) : audioOffset_;
+	// What was lost since the last look can be from before the source or its offset changed.
+	noteLostAudio(audio_.counts(), std::max(offset, audioOffset_));
+	audioOffset_ = offset;
+	if (!lifecycle_.running()) {
+		awaitedAudio_.reset();
+	} else if (!awaitedAudio_ || awaitedAudio_->uuid != chosen) {
+		// Once the callback is off the source before, so that none of its packets is later.
+		awaitedAudio_ = AwaitedAudio{chosen, conditions_.now(), std::nullopt, Nanoseconds{0}};
 	}
 }
 
 void CaptureManager::stopReplayAudio() noexcept
 {
-	audio_.stop();
+	loadingAudio_.reset();
+	noteLostAudio(audio_.stop(), audioOffset_);
+	audioCounts_ = {};
 	awaitedAudio_.reset();
+}
+
+void CaptureManager::noteLostAudio(const AudioCounts &counts, Nanoseconds offset) noexcept
+{
+	const AudioCounts before = std::exchange(audioCounts_, counts);
+	// What is dropped while the buffers are stopped was not to be kept.
+	const bool dropped = awaitedAudio_ && counts.dropped > before.dropped;
+	if (dropped || counts.leftOut > before.leftOut) {
+		const Nanoseconds now = conditions_.now();
+		audioLastLost_ = saturatingAdd(now, offset);
+		if (awaitedAudio_) {
+			awaitedAudio_->lostSince = awaitedAudio_->lostSince.value_or(now);
+			awaitedAudio_->lostUntil = now;
+		}
+	}
+	if (awaitedAudio_ && counts.kept > before.kept) {
+		awaitedAudio_->lostSince.reset();
+	}
+}
+
+void CaptureManager::followCreated(obs_source_t *source) noexcept
+{
+	if (!kReplayAudioSupported || exiting_) {
+		return;
+	}
+	const ReplayAudioSource &chosen = loadingAudio_ ? *loadingAudio_ : settings_.replayAudio;
+	if (!chosen.chosen()) {
+		return;
+	}
+	if (chosen.uuid != obs_source_get_uuid(source)) {
+		// In a duplicated collection every source has another UUID. One with the right UUID
+		// can still come after this. While OBS has that one, a source with the name is
+		// another: the chosen one was renamed since the last poll.
+		const char *name = obs_source_get_name(source);
+		const bool hasAudio = (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0;
+		const OBSSourceAutoRelease byUuid = sourceByUuid(chosen.uuid);
+		if (!hasAudio || !name || chosen.name != name || byUuid) {
+			return;
+		}
+	}
+	audio_.follow(source);
+}
+
+void CaptureManager::handleCreate(void *data, calldata_t *params) noexcept
+{
+	// Other plugins create sources on threads of their own, where nothing else here may be
+	// touched: the load or the poll finds those. The frontend creates its own on this one.
+	auto &manager = *static_cast<CaptureManager *>(data);
+	if (std::this_thread::get_id() != manager.uiThread_) {
+		return;
+	}
+	if (auto *source = static_cast<obs_source_t *>(calldata_ptr(params, "source"))) {
+		manager.followCreated(source);
+	}
 }
 
 bool CaptureManager::noReplayAudioReceived() const
@@ -1306,6 +1426,19 @@ ReplayLevel CaptureManager::replayLevel() const noexcept
 	// A source removed from OBS is still found while something holds it.
 	const bool gone = !source || obs_source_removed(source);
 	return settings_.replayLevel(gone ? 1.0f : obs_source_get_volume(source));
+}
+
+bool CaptureManager::replayAudioNotKept() const
+{
+	// Up to the last loss and not up to now: none comes while the source is paused.
+	return awaitedAudio_ && awaitedAudio_->lostSince &&
+	       saturatingSub(awaitedAudio_->lostUntil, *awaitedAudio_->lostSince) >= kNoAudioAfter;
+}
+
+bool CaptureManager::replayAudioHasGaps() const
+{
+	const AudioRingStats held = replayAudio_.stats();
+	return audioLastLost_ && held.packetCount != 0 && *audioLastLost_ >= held.oldestTime;
 }
 
 void CaptureManager::handleRemove(void *data, calldata_t *) noexcept

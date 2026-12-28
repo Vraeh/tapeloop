@@ -46,6 +46,12 @@ inline AudioEncodeStatus encodePart(AudioEncoder &encoder, const Planes &audio, 
 	return encoder.encode(planes, static_cast<uint32_t>(frames), sink);
 }
 
+// As the plugin gives the capture manager.
+inline std::unique_ptr<AudioEncoder> makeAacEncoder()
+{
+	return std::make_unique<decode::AacEncoder>();
+}
+
 // In calls of 10 ms, which do not line up with the packets.
 inline Encoded encodeRun(AudioEncoder &encoder, const AudioFormat &format, const Planes &audio,
 			 Nanoseconds start = kStart)

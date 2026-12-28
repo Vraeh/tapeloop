@@ -2667,7 +2667,7 @@ TEST_CASE("the on-air settings dialog shows the names of audio sources as they a
 
 TEST_CASE("the list of audio sources marks a character that would change a name's layout")
 {
-	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
 	// A newline, and the mark that turns what follows it around.
 	const ReplayAudioSource mic{"uuid-mic", "Mic\nAux"};
 	const ReplayAudioSource gone{"uuid-gone", "\xE2\x80\xAEyaD"};
@@ -3018,16 +3018,92 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK(backend.current.replayTracks == other.replayTracks);
 		CHECK(backend.current.air == AirSettings{});
 	}
-	SECTION("another scene collection's choice is left alone")
+}
+
+TEST_CASE("the on-air settings are kept when the replay audio device came back under another UUID")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	auto *combo = child<QComboBox>(*dialog, "replayAudioSource");
+	auto *duration = child<QSpinBox>(*dialog, "introDuration");
+
+	backend.audioChoices[0].uuid = "uuid-back";
+	backend.current.replayAudio.uuid = "uuid-back";
+
+	SECTION("the device stays as it is now")
 	{
-		backend.audioChoices = {{"uuid-other", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
-		backend.current.replayAudio = {"uuid-other", "Mic/Aux"};
+		duration->setValue(2000);
+		dialog->accept();
+		CHECK(backend.settingsChanges == 1);
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-back", "Mic/Aux"});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("another source picked is taken")
+	{
+		duration->setValue(2000);
 		combo->setCurrentIndex(2);
 		dialog->accept();
-		CHECK(backend.settingsChanges == 0);
-		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-other", "Mic/Aux"});
-		CHECK(backend.current.air == AirSettings{});
+		CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-camera", "Camera 1"});
+		CHECK(backend.current.air.into.duration == 2000ms);
 	}
+	SECTION("picking none is taken")
+	{
+		duration->setValue(2000);
+		combo->setCurrentIndex(0);
+		dialog->accept();
+		CHECK(backend.current.replayAudio == ReplayAudioSource{});
+		CHECK(backend.current.air.into.duration == 2000ms);
+	}
+	SECTION("nothing is written when nothing changed in the dialog")
+	{
+		dialog->accept();
+		CHECK(backend.settingsChanges == 0);
+	}
+}
+
+TEST_CASE("another scene collection does not get the on-air settings of the last one")
+{
+	FakeBackend backend;
+	backend.collections = 1;
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}, {"uuid-camera", "Camera 1"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	TapeloopDock dock(backend, localeText());
+	child<QPushButton>(dock, "airSettings")->click();
+	AirSettingsDialog *dialog = airDialog(dock);
+	REQUIRE(dialog);
+	child<QSpinBox>(*dialog, "introDuration")->setValue(2000);
+	child<QComboBox>(*dialog, "replayAudioSource")->setCurrentIndex(2);
+
+	SECTION("with devices of the same names")
+	{
+		++backend.collections;
+		backend.audioChoices[0].uuid = "uuid-other";
+		backend.current.replayAudio.uuid = "uuid-other";
+	}
+	SECTION("with the same settings")
+	{
+		++backend.collections;
+	}
+	SECTION("once the dock shows it")
+	{
+		++backend.collections;
+		dock.refresh();
+	}
+	SECTION("nor does the last one when it is opened again")
+	{
+		backend.collections += 2;
+	}
+	const ReplayAudioSource now = backend.current.replayAudio;
+	dialog->accept();
+	CHECK(backend.settingsChanges == 0);
+	CHECK(backend.current.replayAudio == now);
+	CHECK(backend.current.air == AirSettings{});
 }
 
 TEST_CASE("every control of the dock is reached with the keyboard in order")
@@ -3726,6 +3802,14 @@ TEST_CASE("dock screenshots", "[.screenshots]")
 		dock.resize(380, 520);
 		CHECK(dock.grab().save(out.filePath("dock-running.png")));
 	}
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio = {.buffered = 58'300ms, .bytes = 1'160'000, .gaps = true, .notKept = true};
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.resize(380, 520);
+		CHECK(dock.grab().save(out.filePath("dock-replay-audio.png")));
+	}
+	backend.current.replayAudio = {};
 	backend.shown[1].missing = true;
 	{
 		TapeloopDock dock(backend, localeText());
@@ -4176,6 +4260,13 @@ TEST_CASE("the dock says that no audio comes from the replay audio source")
 		const QLayout *layout = dock.layout();
 		CHECK(layout->indexOf(note) == layout->indexOf(noSource) + 1);
 	}
+	SECTION("beside its icon, across the dock")
+	{
+		QApplication::processEvents();
+		CHECK(icon->geometry().left() == 0);
+		CHECK(text->geometry().left() > icon->geometry().right());
+		CHECK(text->geometry().right() == note->rect().right());
+	}
 	SECTION("until some comes")
 	{
 		backend.noAudioReceived = false;
@@ -4214,7 +4305,10 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 	TapeloopDock dock(backend, localeText());
 	dock.show();
 	const int width = dock.minimumSizeHint().width();
-	backend.noAudioReceived = true;
+	const bool received = GENERATE(false, true);
+	CAPTURE(received);
+	backend.noAudioReceived = !received;
+	backend.audio.notKept = received;
 	const auto shown = [&](const std::string &name) {
 		backend.current.replayAudio.name = name;
 		dock.refresh();
@@ -4227,10 +4321,10 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 		// Without the places a long name can wrap at.
 		return text->text().remove(QChar(0x200B));
 	};
-	const auto saying = [](const QString &name) {
-		return localeText()("Dock.Air.NoAudioReceived").arg(name);
+	const auto saying = [&](const QString &name) {
+		return localeText()(received ? "Dock.Air.AudioNotKept" : "Dock.Air.NoAudioReceived").arg(name);
 	};
-	const QString mark(QChar(tapeloop::ui::kLayoutMark));
+	const QString mark = QString(QChar(tapeloop::ui::kLayoutMark));
 
 	CHECK(shown("<b>Mic</b> %1") == saying("<b>Mic</b> %1"));
 	CHECK(shown("Mic\n\xE2\x80\xAExuA") == saying("Mic" + mark + mark + "xuA"));
@@ -4238,6 +4332,140 @@ TEST_CASE("the dock shows any name of a replay audio source safely")
 	const std::string longest(tapeloop::ui::kLongestName, 'W');
 	CHECK(shown(longest) == saying(QString::fromStdString(longest)));
 	CHECK(shown(longest + "W") == saying(QString::fromStdString(longest) + QChar(0x2026)));
+}
+
+TEST_CASE("the dock shows how much replay audio the buffers hold")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio.buffered = 58'340ms;
+	backend.audio.bytes = 1'160'000;
+	TapeloopDock dock(backend, localeText());
+	dock.resize(380, 520);
+	dock.show();
+	const auto *line = child<QLabel>(dock, "replayAudio");
+	CHECK_FALSE(line->isVisible());
+	const int width = dock.minimumSizeHint().width();
+
+	backend.isRunning = true;
+	dock.refresh();
+	CHECK(line->isVisible());
+	CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB");
+	CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+	CHECK(dock.minimumSizeHint().width() == width);
+
+	SECTION("below the sources and the note of one of them")
+	{
+		const QLayout *layout = dock.layout();
+		CHECK(layout->indexOf(line) == layout->indexOf(child<QLabel>(dock, "sourceNote")) + 1);
+	}
+	SECTION("with each refresh")
+	{
+		backend.audio.buffered = 0s;
+		backend.audio.bytes = 0;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 0.0 s, 0.0 MB");
+	}
+	SECTION("and that some of it was lost, while it holds that time")
+	{
+		backend.audio.gaps = true;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB, with gaps");
+		// On more lines, a narrow dock shows all of it.
+		CHECK(line->heightForWidth(120) > line->heightForWidth(1000));
+		CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+		CHECK(dock.minimumSizeHint().width() == width);
+		backend.audio.gaps = false;
+		dock.refresh();
+		CHECK(line->text() == "Replay audio: 58.3 s, 1.2 MB");
+	}
+	SECTION("until they stop")
+	{
+		backend.isRunning = false;
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+	SECTION("not when no source is chosen")
+	{
+		backend.current.replayAudio = {};
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(line->isVisible());
+	}
+}
+
+TEST_CASE("without a replay audio source the dock has the size it had")
+{
+	FakeBackend backend;
+	addRunningSources(backend, 2);
+	backend.isRunning = true;
+	backend.audio = {.buffered = 30s, .bytes = 600'000, .gaps = true, .notKept = true};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *line = child<QLabel>(dock, "replayAudio");
+	CHECK_FALSE(line->isVisible());
+	CHECK_FALSE(child<QWidget>(dock, "noReplayAudio")->isVisible());
+	const QSize size = dock.minimumSizeHint();
+	dock.layout()->removeWidget(line);
+	CHECK(dock.minimumSizeHint() == size);
+}
+
+TEST_CASE("the dock says that the replay audio cannot be kept")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.isRunning = true;
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	backend.audio = {.buffered = 58'340ms, .bytes = 1'160'000, .gaps = true};
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *note = child<QWidget>(dock, "noReplayAudio");
+	const auto *text = child<QLabel>(dock, "noReplayAudioText");
+	CHECK_FALSE(note->isVisible());
+
+	backend.audio.notKept = true;
+	dock.refresh();
+	CHECK(note->isVisible());
+	const QString said = "The audio from Mic/Aux, the replay audio source, cannot be kept, so replays are left "
+			     "without it. Their video is not affected.";
+	CHECK(text->text() == said);
+	CHECK(child<QLabel>(dock, "noReplayAudioIcon")->isVisible());
+	CHECK(child<QLabel>(dock, "replayAudio")->text() == "Replay audio: 58.3 s, 1.2 MB, with gaps");
+
+	SECTION("not when none is received either")
+	{
+		backend.noAudioReceived = true;
+		dock.refresh();
+		CHECK(text->text().startsWith("No audio received from Mic/Aux, "));
+		backend.noAudioReceived = false;
+		dock.refresh();
+		CHECK(text->text() == said);
+	}
+	SECTION("until some is kept")
+	{
+		backend.audio.notKept = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+		CHECK(text->text().isEmpty());
+	}
+	SECTION("not when no source is chosen")
+	{
+		backend.current.replayAudio = {};
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
+	SECTION("not where replays cannot have audio")
+	{
+		backend.audioSupported = false;
+		dock.refresh();
+		CHECK_FALSE(note->isVisible());
+	}
 }
 
 TEST_CASE("the dock says which intro or outro could not be played")

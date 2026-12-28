@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "AacAudio.hpp"
 #include "AllocationCounter.hpp"
 #include "AudioFeed.hpp"
 #include "BusyAudio.hpp"
@@ -12,6 +13,7 @@
 #include "TestPattern.hpp"
 
 #include "core/AudioIntake.hpp"
+#include "core/AudioRing.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/RawAudioRing.hpp"
 #include "obs/AudioCapture.hpp"
@@ -38,10 +40,10 @@
 using namespace std::chrono_literals;
 using tapeloop::AudioFormat;
 using tapeloop::AudioIntakeStats;
+using tapeloop::AudioRing;
 using tapeloop::Nanoseconds;
 using tapeloop::RawAudioPacket;
 using tapeloop::RawAudioRing;
-using tapeloop::obs::AudioCapture;
 using tapeloop::obs::captureAudio;
 using tapeloop::obs::mixFormat;
 using tapeloop::test::AudioFeed;
@@ -54,6 +56,16 @@ using tapeloop::test::waitFor;
 namespace {
 
 constexpr AudioFormat kStereo{48000, 2, 2};
+
+// Where the audio of the capture is kept, which goes after it.
+struct Kept {
+	AudioRing kept;
+};
+class AudioCapture : public Kept, public tapeloop::obs::AudioCapture {
+public:
+	AudioCapture() : tapeloop::obs::AudioCapture(kept, tapeloop::test::makeAacEncoder) {}
+};
+
 constexpr const char *kStarted = "Capturing the audio of";
 constexpr const char *kFailed = "Could not start capturing the audio of";
 
@@ -338,6 +350,7 @@ TEST_CASE_METHOD(ObsFixture, "the audio capture moves from source to source", "[
 	AudioFeed fromDesktop(desktop);
 	const LogCounter started(kStarted);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 	CHECK_FALSE(capture.stats());
 	capture.follow(nullptr);
 	CHECK_FALSE(capture.stats());
@@ -393,6 +406,7 @@ TEST_CASE_METHOD(ObsFixture, "the end of a source left before does not touch the
 	OBSSourceAutoRelease mic = createMic();
 	const LogCounter started(kStarted);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 	capture.follow(before);
 	capture.follow(mic);
 	before = nullptr;
@@ -699,6 +713,7 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 	const LogCounter started(kStarted);
 	const LogCounter failed(kFailed);
 	AudioCapture capture;
+	capture.setBuffersRunning(true);
 
 	const auto follow = [&](int times) {
 		for (int i = 0; i < times; ++i) {
@@ -745,8 +760,128 @@ TEST_CASE_METHOD(ObsFixture, "an audio capture that cannot start says so once an
 	capture.stop();
 	REQUIRE(removeAudio());
 	follow(2);
+	CHECK(failed.lines == 1);
+	capture.setBuffersRunning(true);
+	follow(2);
 	CHECK(failed.lines == 2);
-	capture.stop();
+	capture.setBuffersRunning(false);
+	follow(2);
+	capture.setBuffersRunning(true);
 	follow(2);
 	CHECK(failed.lines == 3);
+
+	AudioCapture early;
+	early.follow(mic);
+	CHECK_FALSE(early.stats());
+	CHECK(failed.lines == 3);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the captured source is logged only while the buffers run", "[obs][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	OBSSourceAutoRelease desktop = createMic("Desktop");
+	const LogCounter started(kStarted);
+	AudioCapture capture;
+	capture.follow(mic);
+	capture.follow(desktop);
+	capture.follow(mic);
+	CHECK(started.lines == 0);
+
+	// The capture that was there before the buffers is said as they start.
+	for (int run = 1; run <= 2; ++run) {
+		capture.setBuffersRunning(true);
+		capture.follow(mic);
+		CHECK(started.lines == run);
+		CHECK(started.lastHolds("'Mic'"));
+		capture.setBuffersRunning(true);
+		capture.follow(mic);
+		capture.setBuffersRunning(false);
+		capture.follow(mic);
+		CHECK(started.lines == run);
+	}
+	AudioFeed(mic).push();
+	CHECK(counts(capture, 1));
+	CHECK(capture.stats()->runs == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "audio lost while the buffers run is logged once, after their end", "[obs][audio]")
+{
+	OBSSourceAutoRelease mic = createMic();
+	AudioFeed feed(mic);
+	const LogCounter gaps("The replay audio has gaps");
+	const LogCounter notKept("could not be kept");
+	auto capture = std::make_unique<AudioCapture>();
+	capture->follow(mic);
+	const auto lost = [&] {
+		return capture->stats()->losses.total();
+	};
+	// More at once than the ring holds, until the thread is too late for some of it.
+	const auto lose = [&] {
+		const uint64_t before = lost();
+		REQUIRE(waitFor(
+			[&] {
+				feed.push(300);
+				return lost() != before;
+			},
+			20s));
+		return lost() - before;
+	};
+
+	lose();
+	capture->setBuffersRunning(true);
+	capture->setBuffersRunning(false);
+	lose();
+	CHECK(gaps.lines == 0);
+
+	capture->setBuffersRunning(true);
+	const std::string packets = ": " + std::to_string(lose()) + " packets";
+	CHECK(gaps.lines == 0);
+	const auto logged = [&] {
+		capture->follow(mic);
+		return gaps.lines != 0;
+	};
+	SECTION("the buffers stop")
+	{
+		capture->setBuffersRunning(false);
+		// Not part of the run, though it comes before the line.
+		lose();
+		CHECK(waitFor(logged, 20s));
+	}
+	SECTION("the buffers stop and start again")
+	{
+		capture->setBuffersRunning(false);
+		capture->setBuffersRunning(true);
+		capture->follow(mic);
+		capture->setBuffersRunning(false);
+		CHECK(waitFor(logged, 20s));
+	}
+	SECTION("the buffers start again a moment later")
+	{
+		CHECK(waitFor(
+			[&] {
+				capture->setBuffersRunning(false);
+				std::this_thread::sleep_for(50ms);
+				capture->setBuffersRunning(true);
+				return gaps.lines != 0;
+			},
+			20s));
+	}
+	SECTION("the capture stops")
+	{
+		capture->stop();
+	}
+	SECTION("the capture goes")
+	{
+		capture.reset();
+	}
+	CHECK(gaps.lines == 1);
+	CHECK(gaps.lastHolds(packets.c_str()));
+	if (capture) {
+		capture->setBuffersRunning(true);
+		capture->follow(mic);
+	}
+	capture.reset();
+	CHECK(gaps.lines == 1);
+	// They were lost before anything could be kept of them.
+	CHECK(notKept.lines == 0);
 }

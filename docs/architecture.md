@@ -35,7 +35,7 @@ The rules between them:
   check fails the build when a file includes an FFmpeg header without it.
 - `tapeloop-obs` uses decode only through its header-only interfaces,
   `decode/Picture.hpp` and `decode/PictureDecoder.hpp`. The plugin entry creates the
-  FFmpeg decoder and FrontendBridge the MP4 writer.
+  FFmpeg decoder, and FrontendBridge the MP4 writer and the audio encoder.
 - ui never includes libobs. It reaches OBS through two interfaces it declares,
   `ui::DockBackend` and `ui::PictureSurface`, which obs implements
   (`ManagerDockBackend` and `SourceDisplay`) and the dock tests replace.
@@ -89,10 +89,10 @@ on it:
 - three tick callbacks. The FrontendBridge's queues a poll to the UI thread once a
   second, which restarts captures that failed or whose source changed size, drops
   removed sources, looks for the replay audio source if OBS did not have it, collects
-  the store's results and lets the library forget what the buffers no longer hold. The
-  SequencePlayer's watches for the clip on air to reach its end and for the store to
-  end a read. The AirComposition's, while it is on the channel, watches for what its
-  signals noted and the deadline of a part;
+  the store's results, lets the library forget what the buffers no longer hold and lets go
+  of the replay audio older than their video. The SequencePlayer's watches for the clip on
+  air to reach its end and for the store to end a read. The AirComposition's, while it is
+  on the channel, watches for what its signals noted and the deadline of a part;
 - a callback of each of those two after libobs has drawn the program, which hands what
   their ticks saw of the part on air to the UI thread.
 
@@ -127,23 +127,111 @@ eviction never invalidates a clip.
 
 ### The replay audio source's thread and the audio thread
 
-While the buffers run, AudioCapture has a capture callback on the source chosen for the
-replay audio. libobs calls it with each packet of the source, on whatever thread the
-source sends its audio from, and with three of the source's mutexes held. So it only
-asks libobs for where the source's audio buffer starts, its sync offset and the time,
-copies the packet into a ring and returns: it takes no lock and never allocates, waits
-or logs.
+AudioCapture has a capture callback on the source chosen for the replay audio from when
+the scene collection is loaded or, if later, from when the source is chosen, whether the
+buffers run or not. A source with a clock of its own, such as a capture card, drifts from
+the clock of OBS, 180 ms an hour at 50 parts per million, and libobs goes on from where it
+placed the first packet. Only a clock that has listened since then knows where the program
+has the audio by the time the buffers start. While they are stopped nothing of it is used
+but the time.
 
-An AudioThread owns the ring. Every 20 ms its thread empties it and has the AudioClock
-work out when the program plays each packet. The ring has one writer and one reader and
-needs no lock. A change of source, or the source going away, keeps the thread and the
-ring. They end when the buffers stop, no source is chosen or the collection goes.
+By the time the frontend gives a module its settings, the sources of the collection have
+been created and may have sent audio. So the FrontendBridge also has a preload callback,
+which comes with the same data before any of them, and the CaptureManager puts the capture
+callback on the chosen source as libobs signals that it was created. It does the same after
+the load, for a source that comes back when its deletion is undone or its audio device is
+enabled again. The source is known by its UUID or, while OBS has none with that UUID, by
+its name. Loading the settings, or the next poll, decides as if nothing had been there, and
+leaves the callback on if it comes to the same source.
+
+Three things are still missed: what a source sends before its `create` returns, the
+beginning of one that another plugin creates on a thread of its own, where the signal is
+ignored, and that of a running one that is renamed to the chosen name, which sends no such
+signal. The load finds the second, or the poll up to a second later, and the poll finds the
+third.
+
+libobs calls the callback with each packet of the source, on whatever thread the source
+sends its audio from, and with three of the source's mutexes held. So it only asks libobs
+for where the source's audio buffer starts, its sync offset and the time, copies the
+packet into a ring and returns: it takes no lock and never allocates, waits or logs.
+
+An AudioThread owns the ring, and an AudioFeed and an encoder that only its thread uses.
+Every 20 ms the thread empties the ring, has the AudioClock work out when the program plays
+each packet and, while the buffers run, encodes the packets into the AudioRing that the
+replays are cut from, as [Keeping the audio](#keeping-the-audio) explains. The callback's
+ring has one writer and one reader and needs no lock. A change of source, or the source
+going away, keeps the thread, and so do the buffers when they start or stop, which only
+switch the encoding on and off. It ends when no source is chosen or the collection goes.
+The callback's ring is made in the format of the program mix, which OBS sets before it
+loads its plugins and changes only by restarting.
+
+The UI thread switches the encoding, reads its counters, and cuts and evicts the AudioRing,
+while the thread encodes. The locks they share are held for a few assignments or, in the
+AudioRing, while a clip is cut or a packet added, and none is held while the encoder works.
+So the UI thread waits for the encoder only when it ends the thread, for as long as what is
+in the callback's ring takes, and no thread of OBS ever waits for it. When the buffers stop
+it does not wait either: what was lost while they ran is logged by the first poll that
+finds the thread done with the run, or, if they start again before that, together with what
+is lost then.
+
+The AudioClock repeats what libobs does with the timestamps of the source, since replay
+audio has to match what the program had. libobs appends a packet that comes within 70 ms
+of where it expects it and places most others by their own time. To the timestamps of a
+source on another clock it adds a correction, taken when the first packet arrives and
+again after a jump of more than 2 s, or when libobs restarts the source's audio at the
+maximum audio buffering. Of libobs's audio thread the clock sees only where the source's
+audio buffer starts. The clock leaves out:
+
+- The delay of libobs's resampler, a third of a millisecond at 44.1 kHz, which has no
+  getter.
+- The correction libobs takes from the video of a source on another clock, and the one it
+  takes on every packet of a source both unbuffered and decoupled from its video.
+- That the buffer ran short, until the next packet. Each tick of 1024 frames that finds too
+  little makes what comes after play up to a tick later, and what had been given a time but
+  not played keeps the earlier one. Less than half a sample short is not seen, and leaves
+  the audio up to a tick early.
+- A tick between libobs taking a packet and the callback reading where the buffer starts,
+  which is rare. The audio is up to a tick late until the buffer runs short or starts
+  again, or a packet is placed by its own time. If that packet started the buffer, the
+  audio is early instead, and only a packet placed by its own time ends it.
+- What came before, for a clock that starts on a source already running. It can be up to
+  70 ms off, plus what the buffer had run short and a sync offset the program had not
+  applied, until libobs and the clock both place a packet by its own time. On another
+  clock the drift so far adds to that, and so does how late or early its first packet was
+  next to the source's own first, until libobs takes its correction again. A clock that
+  gets the first packet has none of this.
+- Whether a packet or a tick left the start of the buffer where it is, when both fit within
+  0.1 ms, or 2 ms while no end of a tick has been seen. For a source on another clock the
+  correction can then be the wrong one, by as much as that packet was late. A correction
+  taken again is missed if the buffer then starts at the end of a tick and the source is
+  resampled, or its callback ran more than 0.1 ms late.
+- Which correction libobs used, when the old and the new put a packet at nearly the same
+  place. Later audio can be up to 140 ms off until it is taken again.
+- A correction taken again at the maximum audio buffering that puts the audio less than
+  three ticks past the end of the last, while no end of a tick has been seen. The audio is
+  off by as long as the packets were held up, until it is taken once more.
+- What libobs drops: the audio of a source on "Monitor Only (mute output)", and what goes
+  past the 1000 ticks a buffer holds, 21 s at 48 kHz. It gets a time but never plays, and
+  what comes after it can be off until a packet is placed by its own time.
+- While libobs gives no start of the buffer, all that its audio thread does. The buffer
+  running short adds up until a packet is placed by its own time. The buffer of a source
+  that stopped is emptied, so the next packet is placed by its own time even where the
+  clock appends it. At the maximum audio buffering audio can be dropped and the correction
+  taken again.
+
+When the ring has no room even for a packet without its samples, the clock no longer has
+all that libobs had, and the ring gives the source another number, which the clock times
+afresh. Under the same number, up to 70 ms missing would pull all the audio after it
+early. Under another, a source on another clock is off by its drift since it started,
+and a sync offset that the program has not applied yet is applied.
 
 The callback is put on and taken off on the UI thread, and taking it off waits for one
-that is running. Everything ends in the same order: the callback comes off, the thread
-ends, and the source is forgotten. AudioCapture keeps only a weak reference, because OBS
-lets go of a global audio device that is switched off without removing it, and a strong
-one would keep the device open.
+that is running. Everything ends in the same order: the callback comes off, the encoding is
+switched off, the thread drains the ring once more, which gives the AudioRing what the
+encoder still held, and ends, and the source is forgotten. Only then can the AudioRing be
+emptied for good. AudioCapture keeps only a weak reference, because OBS lets go of a global
+audio device that is switched off, or a source deleted from its scenes, without the remove
+signal, and a strong one would keep its device open.
 
 So a source can be on its way out while the callback is on it. libobs destroys sources
 one after another on a thread of its own, and one that is slow to close holds up those
@@ -161,6 +249,13 @@ and the seconds count from the later of the two. A source OBS does not have and 
 cannot be captured are waited for in the same way, so the dock says it of them too. One
 that goes and comes back under the same UUID is still the same wait, and one found again
 under a new UUID starts another.
+
+At each poll the CaptureManager also compares how much audio was kept and how much was lost,
+wherever it was lost, with the poll before. It does so while the buffers are stopped too,
+because the audio thread can still find losses in what came before the stop, and once more
+when that thread goes. The dock says that the audio has gaps while the last loss is not older
+than the audio in the AudioRing, whose times include the source's sync offset, and that it
+cannot be kept when losses go on for five seconds and nothing is kept in between.
 
 ### The store's two threads
 
@@ -272,6 +367,40 @@ The buffer refuses the packets that the reader of replay files would refuse for 
 `pts` and `dts` (see the limits in [file-format.md](file-format.md)), and starts again at
 the next keyframe. Otherwise a replay could play from the buffer and not from disk.
 
+### Keeping the audio
+
+An AudioFeed in core takes the captured audio on to an AudioRing, from which the audio of
+the replays is cut. The AudioRing holds the encoded packets and shares them with the clips,
+as the buffers do their GOPs.
+
+The feed belongs to the audio thread and the AudioRing to the CaptureManager, because what
+was kept outlives the thread. The AudioRing goes with the video, not with the source: it
+stays when the buffers stop, when another source is chosen and when none is, and a replay
+cut after that has the audio of its time. The UI thread's poll evicts what is older than
+the oldest video in any buffer, except for the last five seconds. While the buffers are
+stopped nothing is added. The cleanup of the scene collection and the end of the manager
+empty it, once the audio thread is gone.
+
+The feed has the AudioClock time every packet and encodes those that come while it is on.
+Whoever switches it gives the time of the change, and the thread that drains the captured
+audio compares it with the time each packet arrived, so the cut is in the right place
+however long the packets waited. The two threads share a lock only for that, held for a
+few assignments and never while the encoder works.
+
+The encoder works on one run at a time. A run starts with the first audio after the feed is
+switched on, wherever a packet does not go on from the one before it, and after a failure.
+The one before is finished first, so the AudioRing gets what the encoder still held. A run
+is also finished once no audio has come for half a second, or the last moments before a
+source falls silent would stay in the encoder. Audio that goes on after that starts another
+run where the last one ended.
+
+Finishing a run and starting another can cost more than encoding the audio between the two,
+so a source with a hole at every packet would take all of the thread's time. Only ten runs
+start in a row, and after them one every 100 ms. An encoder that fails is left alone for a
+second. Switching the feed on forgets both waits. The audio that comes meanwhile is left
+out, and so is what the AudioRing had for the same time, if the source's audio has moved
+back: the replays are silent there, but never have the wrong audio.
+
 ### The memory budget
 
 All buffers share one budget, by default a quarter of physical memory, which the user
@@ -286,21 +415,30 @@ the chunk they are read through, and one more GOP, which the player may keep aft
 buffer drops it. The figure does not follow what the cache holds at each moment, so
 scrubbing never shortens a buffer. The sizes are the ones the replay's manifest gives,
 taken without looking at the disk. A replay copied from elsewhere may give any size, so
-each GOP counts for at most the size of the cache, and the buffers always keep at least
-half of the budget. Both bound what is set aside, not what the replay holds: one with
-GOPs larger than the cache, or one that needs more than half of a small budget, can take
-the total over the budget. The audio counts the same way, with a cache of its own, and so
-does what the player holds of it decoded. Decoded pictures are not counted.
+each GOP counts for at most the size of the cache, and at least half of the budget is
+always left for the buffers and the replay audio. Both bound what is set aside, not what
+the replay holds: one with GOPs larger than the cache, or one that needs more than half of
+a small budget, can take the total over the budget. The audio of what plays counts the same
+way, with a cache of its own, and so does what the player holds of it decoded. Decoded
+pictures are not counted.
+
+The replay audio takes its part of what the player leaves, once a source is chosen for it:
+what the longest length among the selected sources needs at the encoder's bitrate. It is
+set aside also while OBS does not have the source, so the buffers do not get shorter when
+it comes back. The audio is never let go of to save memory, only with its video.
 
 Captures waiting to be written can keep up to a quarter of the whole budget on top of what
 the buffers and the player share, and the ones that are never dropped can keep more, as
-the next section explains.
+the next section explains. The audio of those waiting is small beside their video and is
+not counted.
 
 ### Capturing a replay
 
 A capture cuts a clip from every buffer, from now back to the longest window that
 holds anything, and adds it to the ReplayLibrary. The library is only an index: the
-pictures stay in the buffers, shared with the clips, until they are on disk.
+pictures stay in the buffers, shared with the clips, until they are on disk. The capture
+has the audio of the same time too, cut from the AudioRing and shared with it. Nothing
+stores it or plays it yet, so it goes once the capture is written.
 
 The store then writes the capture in the background. ReplayWriter appends the GOPs not
 stored yet to the source's open segment, flushes, writes the replay's manifest under a
@@ -405,7 +543,8 @@ before the start of the run and are flagged.
 AacEncoder in decode is the implementation, with FFmpeg's own AAC encoder. It gives each
 channel 96 kbps in mono and stereo and 64 in the other layouts of OBS, and there is no
 setting for it. Every start opens an encoder of FFmpeg's; once a run is open, the plugin's
-code allocates nothing for it. Nothing in the plugin uses it yet.
+code allocates nothing for it. AudioCapture has one made for each AudioThread, and only
+that thread uses it.
 
 AAC has no number for OBS's 4.1, so it is encoded, and will be stored, as AAC's layout of
 five full channels. Tapeloop gives every channel back in its place; any other player takes
@@ -532,7 +671,7 @@ What the sequence answers, all on the UI thread:
 |---|---|
 | Scene collection changing | The sequence closes, taking any replay off air at once, before the frontend empties the channels |
 | Scripting shutdown, the first event of OBS closing | The sequence closes the same way, then the manager ends: it stops the exports, waits for the replays being written and stops the captures. The cleanup of the scene collection comes next and would stop the captures before the writes |
-| Scene collection cleanup | The sequence closes, every capture stops, the one of the audio included, and its buffer goes, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
+| Scene collection cleanup | The sequence closes, every capture stops, the one of the audio included, the buffers and the audio kept go, and every setting goes back to its default, the dock's list and the replay audio source included, and stays there unless the next collection loads its own |
 | Scene collection changed | The sequence opens and cues the current replay. The manager counts the change, unless the collection was only renamed or duplicated, and the dock opens the player's window again if the settings have the player there |
 | Program transition stopped | If the program is now black, the replay is taken off air at once, without an outro or a way back |
 | The buffers stopped | The replay goes back to live the way the user takes it off |
@@ -549,7 +688,7 @@ profile change loads the bindings again.
 |---|---|---|---|
 | Core tests | `tests/core` | The code in `src/core`, with a fake decoder and a synthetic encoder | `linux-gcc`, `linux-clang-asan`, `linux-clang-tsan`, `windows-msvc`, `macos` |
 | Plugin tests | `tests/plugin` | The plugin's `obs_log`, and calls to it that must fail to build: one whose format is not a literal, one with an argument of the wrong type and one with an argument missing | The same presets as the core tests; MSVC leaves out the calls that must fail |
-| Fuzzers | `tests/fuzz` | The source buffer, the playhead, the decode planner, the sequence state, the replay format, the parameter set filter, and decoding and exporting damaged replays | `linux-clang-fuzz`, a minute each |
+| Fuzzers | `tests/fuzz` | The source buffer, the audio ring, the playhead, the decode planner, the sequence state, the audio clock, the audio timeline, the replay format, the parameter set filter, decoding and exporting damaged replays, and decoding damaged audio | `linux-clang-fuzz`, a minute each |
 | Coverage | `tests/core` | Line coverage of `src/core`, which must stay at 90% or above | `linux-clang-coverage` |
 | libobs harness | `tests/obs` | Captures, decoding, encoding and decoding audio, the player, the picture renderer, the displays, the dock backend, the hotkeys and the manager, against a real libobs | `linux-obs` (with ASan and UBSan) and `windows-obs` |
 | Dock tests | `tests/ui` | The dock, its dialogs and the player picture, with fake backends | `linux-ui`, plain and then with ASan and UBSan |
@@ -566,7 +705,7 @@ tests runs them too; the fuzz preset leaves them out. All build into
 `build_tests/<preset>` at the top of the checkout. The core tests build `src/core` with
 counters and a file hook that the tests read, so their library is not the one the plugin
 links. The fuzz preset is the only core preset that builds FFmpeg and `src/decode`, for
-the decode and export fuzzers.
+the fuzzers that decode or export.
 
 Coverage has no workflow preset: in `tests`, run `cmake --preset`,
 `cmake --build --preset` and `ctest --preset`, each with `linux-clang-coverage`. That

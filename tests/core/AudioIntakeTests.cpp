@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 using namespace std::chrono_literals;
 using tapeloop::AudioFormat;
@@ -27,7 +28,10 @@ using tapeloop::kNoAudioAfter;
 using tapeloop::Nanoseconds;
 using tapeloop::noAudioReceived;
 using tapeloop::RawAudioLosses;
+using tapeloop::RawAudioPacket;
 using tapeloop::RawAudioRing;
+using tapeloop::TimedAudio;
+using tapeloop::TimedAudioSink;
 
 namespace {
 
@@ -116,6 +120,7 @@ TEST_CASE("Audio that follows on is taken in as one run")
 	CHECK(before.packets == 0);
 	CHECK(before.runs == 0);
 	CHECK_FALSE(before.lastArrival);
+	CHECK_FALSE(before.lastTime);
 
 	source.send(3);
 	CHECK(intake.stats().packets == 0);
@@ -132,6 +137,7 @@ TEST_CASE("Audio that follows on is taken in as one run")
 	CHECK(stats.losses.samples == 0);
 	CHECK(stats.losses.packets == 0);
 	CHECK(stats.lastArrival == source.now() - kLength);
+	CHECK(stats.lastTime == source.now() - kLength);
 
 	intake.drain();
 	CHECK(intake.stats().packets == 5);
@@ -187,6 +193,7 @@ TEST_CASE("A packet without frames is no discontinuity in captured audio")
 	CHECK(intake.stats().packets == 1);
 	CHECK(intake.stats().runs == 0);
 	CHECK(intake.stats().lastArrival == kStart);
+	CHECK_FALSE(intake.stats().lastTime);
 
 	source.send();
 	source.sendWithoutFrames();
@@ -205,6 +212,8 @@ TEST_CASE("Audio that has no place on the clock leaves a gap in what was capture
 	Source source(intake.ring());
 	source.send();
 	source.sendFromNowhere();
+	intake.drain();
+	CHECK(intake.stats().lastTime == kStart);
 	source.send(2);
 	intake.drain();
 	const AudioIntakeStats stats = intake.stats();
@@ -243,6 +252,7 @@ TEST_CASE("The audio after a packet of which nothing is left is a new run")
 	CHECK(stats.runs == 2);
 	CHECK(stats.discontinuities == 2);
 	CHECK(stats.losses.packets == 2);
+	CHECK(stats.losses.total() == stats.losses.samples + 2);
 	CHECK(stats.losses.samples == 0);
 }
 
@@ -283,6 +293,56 @@ TEST_CASE("The clock is told of the captured packets without frames too")
 	source.sendWithOffset(20ms);
 	intake.drain();
 	CHECK(intake.stats().discontinuities == 2);
+}
+
+TEST_CASE("Captured audio goes on with its time while its samples are there")
+{
+	class Sink final : public TimedAudioSink {
+	public:
+		explicit Sink(const RawAudioRing &ring) : ring_(ring) {}
+
+		void take(const TimedAudio &audio, const RawAudioPacket &packet) noexcept override
+		{
+			CHECK(ring_.front() == &packet);
+			CHECK(audio.rawTime == packet.captured.rawTime);
+			CHECK(audio.time == packet.captured.arrival);
+			float sample = 0.0f;
+			CHECK(ring_.copySamples(0, 0, {&sample, 1}) == (packet.samplesLost ? 0 : 1));
+			taken.push_back({audio.time, audio.discontinuity, packet.samplesLost});
+		}
+
+		struct Taken {
+			Nanoseconds time{0};
+			bool discontinuity = false;
+			bool samplesLost = false;
+
+			bool operator==(const Taken &) const = default;
+		};
+		std::vector<Taken> taken;
+
+	private:
+		const RawAudioRing &ring_;
+	};
+
+	AudioIntake intake(kStereo);
+	Source source(intake.ring());
+	Sink sink(intake.ring());
+	source.send(2);
+	source.sendWithoutSamples();
+	source.sendWithoutFrames();
+	source.send(2);
+	intake.drain(&sink);
+	CHECK(sink.taken == std::vector<Sink::Taken>{{kStart, true, false},
+						     {kStart + 10ms, false, false},
+						     {kStart + 20ms, false, true},
+						     {kStart + 30ms, true, false},
+						     {kStart + 40ms, false, false}});
+
+	// One without a time is only counted.
+	source.sendFromNowhere();
+	intake.drain(&sink);
+	CHECK(sink.taken.size() == 5);
+	CHECK(intake.stats().packets == 7);
 }
 
 TEST_CASE("Draining captured audio ends even if more keeps coming")
