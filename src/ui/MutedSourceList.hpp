@@ -22,11 +22,10 @@ class QVBoxLayout;
 
 namespace tapeloop::ui {
 
-// The sources muted for the replay on air, each with its "Leave muted" button. Hidden while
-// there are none.
+// Hidden while there are none.
 class MutedSourceList : public QWidget {
 public:
-	// Can call setSources(), which says what came of it.
+	// Can call setSources().
 	using Leave = std::function<void(const std::string &uuid, bool leave)>;
 
 	MutedSourceList(const TextLookup &text, Leave leave, QWidget *parent);

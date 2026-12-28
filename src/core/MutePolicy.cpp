@@ -44,6 +44,7 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk)
 	std::vector<WalkedSource> met;
 	std::map<std::string_view, size_t> places;
 	for (const WalkedSource &source : walk) {
+		// It could not be found again to give it back.
 		if (source.uuid.empty()) {
 			continue;
 		}
@@ -51,6 +52,7 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk)
 		if (first) {
 			met.push_back(source);
 		} else if (source.muted) {
+			// Its mute can change on another thread between two meetings.
 			met[place->second].muted = true;
 		}
 	}
@@ -273,6 +275,8 @@ bool ProgramMute::leaveMuted(const std::string &original, bool leave)
 	const auto known = muted_.find(original);
 	const bool isPrivate = known != muted_.end() && known->second.isPrivate;
 	bool open = false;
+	// With only copies of it on the program it is muted as well, unless it is the user's: the
+	// next copy OBS makes of it has its mute.
 	if (!isPrivate && !held_.contains(original) && !users_.contains(original)) {
 		const std::optional<SourceState> state = sources_.state(original);
 		open = state && !state->muted;
@@ -437,6 +441,8 @@ std::vector<MuteJournalEntry> ProgramMute::journal() const
 	for (const std::string &uuid : held_) {
 		if (!muted_.at(uuid).isPrivate && !leavesMuted(uuid)) {
 			std::optional<SourceState> state = sources_.state(uuid);
+			// Another source can have taken the name of one that is gone, and undoing
+			// its removal brings it back with its UUID.
 			entries.push_back({.uuid = uuid, .name = state ? std::move(state->name) : std::string()});
 		}
 	}

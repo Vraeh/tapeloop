@@ -9,8 +9,7 @@
 
 namespace tapeloop::obs {
 
-// The source with this UUID, one removed from OBS included while someone still holds it.
-// Null when there is none.
+// Also one removed from OBS, while someone still holds it. Null when there is none.
 OBSSourceAutoRelease sourceByUuid(const std::string &uuid);
 
 } // namespace tapeloop::obs

@@ -60,9 +60,8 @@ public:
 
 	// The intro or outro on air played out.
 	virtual void partEnded() = 0;
-	// The program is seen and heard again from here on: the way back starts, or the
-	// composition goes off air at once, whoever asked. Comes before anything of that can
-	// fail, more than once for a replay, and with nothing on air too.
+	// The way back starts, or the composition goes off air at once, before anything of
+	// that can fail. Comes more than once for a replay, and with nothing on air too.
 	virtual void programReturns() noexcept = 0;
 	// The composition is off air: the way back finished, or another source took the
 	// channel, which show() can find as well, so this may come from inside that call.

@@ -15,73 +15,59 @@
 
 namespace tapeloop {
 
-// The moments of a replay on air when the program's sound changes: the way in from live
-// starts, and the way back to live starts.
 enum class AirMoment { WayInStarts, WayBackStarts };
 
-// How the program is muted while a replay plays its own sound.
 struct ProgramMuteRules {
 	static constexpr AirMoment kMuteAt = AirMoment::WayInStarts;
 	static constexpr AirMoment kRestoreAt = AirMoment::WayBackStarts;
-	// A hard cut both ways.
 	static constexpr std::chrono::milliseconds kFade{0};
-	// What goes live on the program during the replay is muted too.
 	static constexpr bool kMuteLaterSources = true;
-	// So is a source that the replay's own composition also shows, which silences it there:
-	// OBS has one mute per source.
+	// A source that the replay's own composition also shows is silenced there too: OBS has
+	// one mute per source.
 	static constexpr bool kMuteSharedSources = true;
 };
 
-// A source met in a walk of what the program mixes, or among those of a loaded collection,
-// as it was then.
+// As the source was when the program, or a loaded collection, was walked.
 struct WalkedSource {
 	std::string uuid;
 	std::string name;
 	// OBS does not save private sources with the scene collection.
 	bool isPrivate = false;
-	// An input, as opposed to a scene or a transition.
 	bool input = false;
 	// OBS_SOURCE_AUDIO and OBS_SOURCE_COMPOSITE.
 	bool audio = false;
 	bool composite = false;
-	// The tracks it is on, as OBS's mixer bits.
+	// OBS's bits, one for each track.
 	uint32_t mixers = 0;
 	bool monitorOnly = false;
 	bool muted = false;
-	// What OBS calls its type. A copy has that of the source it was made from.
+	// OBS's id of its type, which a copy has too.
 	std::string kind;
-	// The UUID of the public source that a private one is a copy of, as far as whoever made
-	// the walk can tell. OBS keeps no record of it.
+	// The UUID of the public source that a private one is a copy of, as far as can be told:
+	// OBS keeps no record of it.
 	std::string copyOf;
 
 	bool operator==(const WalkedSource &) const = default;
 };
 
-// Whether the source would sound in the program by itself if it were not muted. Scenes and
-// transitions only pass on the sound of others.
+// Scenes and transitions do not: they only pass on the sound of others.
 bool soundsUnlessMuted(const WalkedSource &source) noexcept;
 
-// What one walk found, each source once and in the order it was first met.
+// Each source once, in the order it was first met.
 struct MuteSelection {
-	// Private ones are among them: they are muted and given back like the rest, but have
-	// no place in a journal that is saved.
+	// Private ones too, though they have no place in a journal that is saved.
 	std::vector<WalkedSource> toMute;
-	// Every source found muted, whether or not it would sound.
+	// Whether or not it would sound.
 	std::vector<WalkedSource> alreadyMuted;
 };
 
-// A source can be met more than once, and its mute can change on another thread between
-// two meetings: found muted in any of them, it counts as already muted. A source without a
-// UUID could not be found again to give it back, so it is left out.
 MuteSelection selectMutes(std::span<const WalkedSource> walk);
 
-// A source in OBS as it is now.
 struct SourceState {
 	std::string name;
 	bool muted = false;
 };
 
-// The names and mutes of the sources in OBS, by UUID.
 class ProgramSources {
 public:
 	ProgramSources() = default;
@@ -92,18 +78,16 @@ public:
 	ProgramSources(ProgramSources &&) = delete;
 	ProgramSources &operator=(ProgramSources &&) = delete;
 
-	// Empty when the source is gone. One removed from OBS is gone, even while someone still
-	// holds a reference to it. Short of memory, the name may be left empty, but not the
-	// state: a source taken for gone is not given back.
+	// Empty when the source is gone, as one removed from OBS is even while someone still
+	// holds it. Short of memory, the name may be left empty, but not the state: a source
+	// taken for gone is not given back.
 	virtual std::optional<SourceState> state(const std::string &uuid) noexcept = 0;
 	// OBS signals the change before this returns, and whoever listens may call back into
 	// the ProgramMute that asked for it.
 	virtual void setMuted(const std::string &uuid, bool muted) noexcept = 0;
 };
 
-// A source muted by Tapeloop, as saved with the scene collection: OBS keeps each of the two
-// strings in a field of its own, so they are written and read as they are. The name finds
-// the source when its UUID is gone.
+// As saved with the scene collection. The name finds the source when its UUID is gone.
 struct MuteJournalEntry {
 	std::string uuid;
 	std::string name;
@@ -111,26 +95,19 @@ struct MuteJournalEntry {
 	bool operator==(const MuteJournalEntry &) const = default;
 };
 
-// The journal in the entries read from a collection's file, which anyone can edit; a string
-// missing there is empty here. Entries with neither string are left out. Of those with the
-// same UUID the first one stays, with the first name any of them has, and of those with
-// only a name, one for each name. What ProgramMute::journal() gives comes out unchanged.
+// The entries come from a file that anyone can edit. What ProgramMute::journal() gives comes
+// out unchanged.
 std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry> saved);
 
-// Mutes the program of one scene collection while a replay plays its own sound, and gives
-// it back. Not thread safe: a change signaled on another thread has to be brought to the
-// thread that makes the other calls.
+// Mutes the program while a replay plays its own sound, and gives it back. Not thread safe.
 //
-// Whoever uses it listens to the mute of every source in the walks it passes, not only of
-// those it is asked to mute: a copy found muted can be held too. The changes that were not
-// made here are told with changedOutside() as soon as they reach that thread. Of those of
-// one source that wait together only the last is told, in the order of those last ones: an
-// older one could be made again over it. A change whose call threw is told again. A walk is
-// made first, and every change signaled by then, on whatever thread, is told right before the
-// start(), walkAgain() or restore() that takes it, and before a leaveMuted(). None goes
-// between the start of a save and saved(): OBS writes the sources before it asks for the
-// journal, and a source handed back in between would be muted in the file with nothing there
-// to say who did it.
+// The caller listens to the mute of every source in its walks, since a copy found muted can be
+// held too, and tells the changes not made here with changedOutside(), again if that throws.
+// Of those of one source that wait it tells only the last, in the order of those last ones: an
+// older one could be made again over it. A walk is made first, and what was signaled by then is
+// told right before the start(), walkAgain() or restore() that takes it, and before a
+// leaveMuted(). Nothing is told between the start of a save and saved(), since OBS has written
+// the sources by then.
 //
 // start(), walkAgain(), leaveMuted(), load(), journal() and changedOutside() can throw
 // std::bad_alloc. What listens to a mute has to catch it, since setMuted() lets nothing
@@ -145,59 +122,43 @@ public:
 	ProgramMute(ProgramMute &&) = delete;
 	ProgramMute &operator=(ProgramMute &&) = delete;
 
-	// A replay goes on air over the program of this walk. If one is on air already, this is
-	// another walk of the same airing.
+	// With a replay on air already, this is another walk of the same airing.
 	void start(std::span<const WalkedSource> walk);
-	// Something went live during the airing. Coming late, off air, it mutes nothing, and
-	// gives back the copies of what the airing had muted.
+	// Coming late, off air, it mutes nothing, and gives back the copies of what the airing
+	// had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
-	// Someone else set the mute of a source, to whatever value: it is theirs until the
-	// airing ends and the program is given back. The exception is a source they unmuted that
-	// is muted now by a mute set here, which came later and has to be given back. A change
-	// that giving the program back came over is made again with setMuted(), whose signal is
-	// not to be told either.
+	// The source is the user's until the airing ends, but for one they unmuted before a mute
+	// set here, which has to be given back. A change that giving the program back came over
+	// is made again with setMuted(), whose signal is not to be told either.
 	void changedOutside(const std::string &uuid, bool muted);
-	// Marks a source held here to be left muted when the airing ends, or takes the mark
-	// back. The UUID is the one originalOf() gives, and the mark covers that source and its
-	// copies, those of later walks too. When only copies are on the program the source
-	// itself is muted as well, since the next copy OBS makes of it has its mute.
-	//
-	// A mark opens nothing, and mutes nothing that the user opened: a source they change
-	// before or after it is theirs as ever. The mark goes once they open the last source it
-	// covers that is held, or with the airing, which leaves to the user what is marked. One
-	// that comes when nothing it covers is held, or off air, does nothing. True when
-	// something changed, which can be what a save has to write.
+	// Sets whether the source is left muted when the airing ends. The UUID is the one that
+	// originalOf() gives, and covers its copies, those of later walks too. Does nothing off
+	// air, or to mark what is not held. True when something changed, which can be what a save
+	// has to write.
 	bool leaveMuted(const std::string &original, bool leave);
-	// Ends the airing. The walk is of the program as it is now, for the copies that no walk
-	// has met, and empty when there is no program to walk. Every way off air calls it, so it
-	// can come more than once. True while the collection's file has mutes of Tapeloop's in
-	// it, which takes a save to undo.
+	// The walk is of the program as it is now, for the copies that none has met, and can be
+	// empty. Can come more than once. True while the collection's file has mutes of Tapeloop's
+	// in it, which takes a save to undo.
 	bool restore(std::span<const WalkedSource> walk);
 
-	// A scene collection was loaded, with these entries in its file and these sources, each
-	// once. What was held in the one before is forgotten, since its sources are gone. Of
-	// what the journal names, the public inputs still muted are given back: the one with
-	// the UUID or, when no source has it, the only one with the name. True as restore()
-	// says it, which is whenever the file's journal had anything. Out of memory it throws
-	// before giving anything back, and can be called again. Until it returns nothing is to
-	// be saved, since the journal would be empty with the sources still muted.
+	// Gives back what the file of a loaded collection names, among its sources, each once.
+	// What was held in the one before is forgotten, since its sources are gone. True as
+	// restore() says it. Out of memory it throws before giving anything back, and can be
+	// called again. Until it returns nothing is to be saved, since the journal would be empty
+	// with the sources still muted.
 	bool load(std::span<const MuteJournalEntry> saved, std::span<const WalkedSource> sources);
-	// For when the scene collection goes: nothing is given back, since its sources are gone.
+	// Gives nothing back, since the sources are gone with their scene collection.
 	void forget() noexcept;
 
-	// What a save has to write: the public sources held muted now that are to be given back,
-	// with the names they have now. One that is gone has no name, or another source that took
-	// it could be taken for this one; undoing its removal brings it back with its UUID.
+	// What a save has to write: the public sources that are to be given back.
 	std::vector<MuteJournalEntry> journal() const;
-	// The collection was saved with the journal as it is now.
+	// With the journal as it is now.
 	void saved();
-	// Whether the source is muted here and still to be given back, or to be left muted.
+	// Also when it is to be left muted.
 	bool holds(const std::string &uuid) const noexcept { return held_.contains(uuid); }
-	// Whether a source held here is to be left muted when the airing ends.
 	bool leavesMuted(const std::string &uuid) const noexcept;
-	// The UUID of the public source that the one with this UUID is a copy of, or its own
-	// when it is no copy or that cannot be told. Copies of the same source that cannot be
-	// told either have that of one of them.
+	// Its own UUID when it is no copy, or when that cannot be told. Copies of the same source
+	// that cannot be told either have that of one of them.
 	const std::string &originalOf(const std::string &uuid) const noexcept;
 
 private:
@@ -223,16 +184,16 @@ private:
 
 	ProgramSources &sources_;
 	bool airing_ = false;
-	// What Tapeloop muted since the airing started, by UUID, also when it is no longer held.
+	// What was muted here since the airing started, by UUID, also when it is no longer held.
 	std::map<std::string, MutedSource> muted_;
-	// The originals of those that were seen with a name, by their type and the name.
+	// By type and name.
 	std::map<std::pair<std::string, std::string>, std::set<std::string>> originals_;
 	// The ones of muted_ that are still to be given back, or to be left muted.
 	std::set<std::string> held_;
-	// The sources that are the user's until the next airing.
+	// The user's until the next airing.
 	std::set<std::string> users_;
-	// What is to be left muted, by the UUID of the original. Once the airing is over they are
-	// of no use but to know a copy of one that a later walk meets.
+	// By the UUID of the original. Once the airing is over they are of no use but to know a
+	// copy of one that a later walk meets.
 	std::set<std::string> marked_;
 	bool mutesInFile_ = false;
 };

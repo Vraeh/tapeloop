@@ -80,6 +80,9 @@ bool isMainCanvas(const obs_canvas_t *canvas) noexcept
 	return (obs_canvas_get_flags(canvas) & MAIN) != 0;
 }
 
+// By where a source is and not by whether it is active, since a capture can hold one active
+// that is nowhere in the program, or that is on a canvas which mixes only what others make
+// active.
 std::vector<OBSSourceAutoRelease> programSources(uint32_t airChannel)
 {
 	Found found;

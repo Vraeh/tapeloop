@@ -316,6 +316,7 @@ void ProgramMuter::leaveMuted(const std::string &original, bool leave) noexcept
 		}
 		tellNotices();
 		if (policy_.leaveMuted(original, leave)) {
+			// A crash is to leave the source muted as well.
 			saveNeeded_ = true;
 			blog(LOG_INFO, "[tapeloop] '%s' is to be %s when the replay ends", pressed->name.c_str(),
 			     leave ? "left muted" : "given back");

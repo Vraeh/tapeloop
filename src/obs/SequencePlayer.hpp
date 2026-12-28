@@ -78,8 +78,7 @@ public:
 	void setAir(const AirSettings &settings) { air_.setSettings(settings); }
 	// The user's transitions; null, or one that outlives the sequence player.
 	void setTransitions(const TransitionCatalog *catalog) noexcept { air_.setCatalog(catalog); }
-	// Gives the program back whenever a replay leaves the air; null, or one that outlives
-	// the sequence player.
+	// Null, or one that outlives the sequence player.
 	void setMuter(ProgramMuter *muter) noexcept { muter_ = muter; }
 	ProgramMuter *muter() const noexcept { return muter_; }
 
@@ -101,9 +100,8 @@ public:
 	// asked for. The replay cued goes on from where the playhead of its first source stands,
 	// forward at the speed it has.
 	bool putOnAir(uint64_t replay);
-	// Mutes the program until the replay on air starts its way back or is cut, for one that
-	// goes on air with its own sound: called right after the putOnAir() that put it there,
-	// which mutes nothing. With nothing on air, or on the way back, it does nothing.
+	// For a replay with its own sound, right after the putOnAir() that put it on air, which
+	// mutes nothing. Does nothing off air or on the way back.
 	void muteProgram() noexcept;
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().

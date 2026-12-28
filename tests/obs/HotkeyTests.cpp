@@ -54,7 +54,7 @@ using tapeloop::test::waitFor;
 
 namespace {
 
-// The names D-069 gives them, in the order of HotkeyAction.
+// In the order of HotkeyAction.
 constexpr std::array<const char *, kHotkeyActions> kDescriptions{
 	"Tapeloop: Start or stop buffers",
 	"Tapeloop: Capture replay",

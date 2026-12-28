@@ -23,9 +23,8 @@ public:
 	UiTasks(UiTasks &&) = delete;
 	UiTasks &operator=(UiTasks &&) = delete;
 
-	// Runs the tasks queued so far and returns how many ran. As in Qt's event loop, what
-	// is queued meanwhile waits for the next call, or a busy thread could keep this one
-	// from ever returning.
+	// Returns how many ran. As in Qt's event loop, what is queued meanwhile waits for the next
+	// call, or a busy thread could keep this one from ever returning.
 	static size_t run();
 	static size_t pending();
 
