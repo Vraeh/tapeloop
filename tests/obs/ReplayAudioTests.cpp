@@ -6,12 +6,20 @@
 #include "LogCounter.hpp"
 #include "ObsFixture.hpp"
 #include "StoredReplays.hpp"
+#include "UiTasks.hpp"
 
+#include "core/CapturedAudio.hpp"
 #include "core/GopSource.hpp"
+#include "core/ReplayLibrary.hpp"
+#include "core/ReplayPlayerState.hpp"
+#include "core/ReplayStore.hpp"
+#include "core/ReplayWriter.hpp"
 #include "obs/ReplayPlayer.hpp"
 #include "obs/ReplaySource.hpp"
+#include "obs/SequencePlayer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 
 #include <algorithm>
@@ -24,14 +32,19 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
+using tapeloop::AirPhase;
+using tapeloop::AudioBlock;
 using tapeloop::AudioFormat;
 using tapeloop::AudioRead;
+using tapeloop::CaptureSource;
 using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
@@ -40,6 +53,8 @@ using tapeloop::framesToTime;
 using tapeloop::GopRead;
 using tapeloop::GopSource;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayLibrary;
+using tapeloop::ReplayStore;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
 using tapeloop::obs::createReplaySource;
@@ -48,6 +63,8 @@ using tapeloop::obs::PlayerState;
 using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::replayPlayer;
+using tapeloop::obs::SequencePlayer;
+using tapeloop::test::captureOf;
 using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeClipAudio;
 using tapeloop::test::Gops;
@@ -56,6 +73,8 @@ using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::quadTime;
 using tapeloop::test::Sound;
+using tapeloop::test::sourceOf;
+using tapeloop::test::UiTasks;
 using tapeloop::test::waitFor;
 
 namespace {
@@ -64,6 +83,9 @@ namespace {
 constexpr AudioFormat kStereo{48'000, 2, 2};
 constexpr int64_t kSecond = 48'000;
 constexpr size_t kGopsPerSecond = 60 / static_cast<size_t>(tapeloop::test::kGopLength);
+// How far apart the numbers of the frames of two sources are, which tells whose sound is heard.
+// OBS limits its mix to full scale, which leaves room for some 170 seconds at the tests' gain.
+constexpr int64_t kSourceFrames = 20 * kSecond;
 
 // The gain the tests play with, and what a sound is below only in a fade.
 constexpr float kGain = 0.5f;
@@ -290,7 +312,7 @@ public:
 				if (at.state.playing && !at.state.ended) {
 					const Nanoseconds place =
 						at.state.position + (sample.time - at.video) * at.state.rate / 1000;
-					const Nanoseconds heard = quadTime(sample.sound.frame);
+					const Nanoseconds heard = quadTime(sample.sound.frame % kSourceFrames);
 					placed = std::chrono::abs(heard - place) <= kApart;
 				}
 				if (tick == 0) {
@@ -325,6 +347,17 @@ public:
 		return std::ranges::count_if(samples_, [&](const Program::Sample &sample) {
 			return sample.time >= from && sample.time < to && sample.sound.gain > 1e-4f;
 		});
+	}
+	// The sources that are heard, as SoundReplay numbers them.
+	std::set<int64_t> sources() const
+	{
+		std::set<int64_t> heard;
+		for (const Program::Sample &sample : samples_) {
+			if (sample.sound.gain > kLoud) {
+				heard.insert(sample.sound.frame / kSourceFrames);
+			}
+		}
+		return heard;
 	}
 
 private:
@@ -401,6 +434,61 @@ public:
 
 	const OBSSourceAutoRelease source{createReplaySource("replay")};
 	ReplayPlayer *const player = replayPlayer(source);
+};
+
+// A replay just captured, each of its sources with audio, all of it still in the buffers. Its
+// first source has the number given, and those after it the next ones.
+class SoundReplay {
+public:
+	SoundReplay(ReplayLibrary &library, const std::vector<std::string> &keys, int64_t seconds, int64_t number = 0)
+	{
+		std::vector<CaptureSource> sources;
+		for (const std::string &key : keys) {
+			const int64_t first = number++ * kSourceFrames;
+			gops_.push_back(makeGops(static_cast<size_t>(seconds) * kGopsPerSecond));
+			// Its audio starts with its pictures, at zero.
+			FakeClipAudio audio(-quadTime(first));
+			audio.addRun(first, first + seconds * kSecond, kStereo);
+			audio_.push_back(audio.blocks());
+			sources.push_back(sourceOf(key, gops_.back()));
+			sources.back().clip.setAudio(audio_.back());
+		}
+		id_ = library.addCaptured(captureOf("unused", std::move(sources)), "Broadcast");
+		REQUIRE(id_ != 0);
+	}
+
+	uint64_t id() const noexcept { return id_; }
+
+private:
+	std::vector<Gops> gops_;
+	std::vector<std::vector<std::shared_ptr<const AudioBlock>>> audio_;
+	uint64_t id_ = 0;
+};
+
+struct AirSound : HeldBack {
+	AirSound() = default;
+	~AirSound()
+	{
+		sequence.reset();
+		obs_wait_for_destroy_queue();
+	}
+	AirSound(const AirSound &) = delete;
+	AirSound &operator=(const AirSound &) = delete;
+
+	bool waitForPhase(AirPhase phase) const
+	{
+		return waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->state().phase() == phase;
+			},
+			30s);
+	}
+
+	const UiTasks ui;
+	ReplayLibrary library;
+	ReplayStore store;
+	std::optional<SequencePlayer> sequence{std::in_place, library, store};
 };
 
 } // namespace
@@ -636,4 +724,44 @@ TEST_CASE_METHOD(ObsFixture, "a replay plays its pictures while OBS has no audio
 	air.player->stopAudio();
 	REQUIRE(waitFor([&] { return air.player->audioEnd().has_value(); }, 30s));
 	CHECK(*air.player->audioEnd() == Nanoseconds::min());
+}
+
+TEST_CASE_METHOD(AirSound, "a replay just marked plays the audio of each source", "[obs][replay][audio][air]")
+{
+	const SoundReplay older(library, {"a", "b"}, 4);
+	const SoundReplay current(library, {"a", "b"}, 4, 2);
+	const bool cued = GENERATE(false, true);
+	CAPTURE(cued);
+	if (cued) {
+		sequence->cueCurrent();
+		REQUIRE(waitFor([&] { return sequence->player()->state().loaded; }, 30s));
+	}
+	const Program program;
+	const Playhead playhead(*sequence->player());
+
+	REQUIRE(sequence->putOnAir(cued ? current.id() : older.id()));
+	sequence->player()->startAudio(kGain);
+	REQUIRE(waitForPhase(AirPhase::Live));
+
+	const Judged played(program.until(playhead.pass(3)), playhead.ticks());
+	CHECK(played.sources() == (cued ? std::set<int64_t>{2, 3} : std::set<int64_t>{0, 1}));
+	CHECK(played.misplaced() == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "the audio of a replay counts as memory to play it", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 4);
+	sequence->cueCurrent();
+	const uint64_t silent = sequence->playbackBytes();
+	REQUIRE(silent > 0);
+
+	ReplayPlayer &player = *sequence->player();
+	player.startAudio(kGain);
+	REQUIRE(waitFor([&] { return player.audioBytes() > 0; }, 30s));
+	CHECK(sequence->playbackBytes() == silent + player.audioBytes());
+
+	player.stopAudio();
+	sequence->setEntries({{"a", false}});
+	REQUIRE(waitFor([&] { return player.audioBytes() == 0; }, 30s));
+	CHECK(sequence->playbackBytes() == 0);
 }

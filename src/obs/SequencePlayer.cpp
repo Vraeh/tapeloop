@@ -197,6 +197,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	// Copied before the replay starts, since running out of memory after that would leave it
 	// partly on air.
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live = ahead ? ahead_.live : replay->live;
+	std::vector<std::vector<LiveAudioBlock>> liveAudio = ahead ? ahead_.liveAudio : replay->liveAudio;
 	// Read before anything changes the list, whose first source the cue follows.
 	const bool carry = cued_ == id && clip_ != 0;
 	const int32_t cuedRate = carry ? std::abs(player_->rateAhead()) : 0;
@@ -237,6 +238,7 @@ bool SequencePlayer::putOnAir(uint64_t id)
 	files_ = std::move(files);
 	index_ = std::move(index);
 	live_ = std::move(live);
+	liveAudio_ = std::move(liveAudio);
 	playable_ = std::move(playable);
 	anyLoaded_ = false;
 	follow();
@@ -368,6 +370,7 @@ void SequencePlayer::follow()
 			files_.reset();
 			index_.reset();
 			live_.clear();
+			liveAudio_.clear();
 			continue;
 		}
 		air_.show(phase);
@@ -446,6 +449,7 @@ void SequencePlayer::lookAhead()
 	if (index) {
 		ahead_.files = filesOf(*replay, index);
 		ahead_.live = replay->live;
+		ahead_.liveAudio = replay->liveAudio;
 	}
 	const bool refused = refusal_ == AirRefusal::NotReady || (ahead_.failed && refusal_ == AirRefusal::Unreadable);
 	ahead_.read.reset();
@@ -482,6 +486,7 @@ void SequencePlayer::cueCurrent()
 			return;
 		}
 		live_ = ahead_.live;
+		liveAudio_ = ahead_.liveAudio;
 		files_ = ahead_.files;
 		index_ = ahead_.index;
 		playable_ = playableOf(*index_);
@@ -537,6 +542,7 @@ void SequencePlayer::uncue() noexcept
 	files_.reset();
 	index_.reset();
 	live_.clear();
+	liveAudio_.clear();
 	playable_.clear();
 }
 
@@ -580,7 +586,9 @@ uint64_t SequencePlayer::load(std::string_view sourceKey, UntilReady untilReady)
 			if (i < live_.size()) {
 				loading.live = live_[i];
 			}
-			gops = std::make_unique<StoredGops>(files_, source, loading.live);
+			gops = std::make_unique<StoredGops>(files_, source, loading.live, kDefaultGopCacheBytes,
+							    i < liveAudio_.size() ? liveAudio_[i]
+										  : std::vector<LiveAudioBlock>());
 		} catch (const std::bad_alloc &) {
 			return 0;
 		}
@@ -606,7 +614,8 @@ uint64_t SequencePlayer::playbackBytes() const
 	const std::shared_ptr<const ReplayFiles::Files> written = loaded_.files ? loaded_.files->get() : nullptr;
 	const StoredSource *stored = written ? sourceIn(*written->index, loaded_.source) : nullptr;
 	return tapeloop::playbackBytes(stored ? std::span<const StoredGop>(stored->gops) : std::span<const StoredGop>(),
-				       loaded_.live);
+				       loaded_.live) +
+	       (player_ ? player_->audioBytes() : 0);
 }
 
 uint64_t SequencePlayer::play(std::string_view sourceKey)

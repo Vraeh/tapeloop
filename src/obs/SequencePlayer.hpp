@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/AudioSlice.hpp"
 #include "core/BufferSettings.hpp"
 #include "core/Gop.hpp"
 #include "core/ReplayFormat.hpp"
@@ -144,7 +145,8 @@ public:
 	uint64_t replayPlaying() const noexcept { return replay_ != 0 ? replay_ : loaded_.replay; }
 
 	// The most the clip loaded, cued or on air, may hold in memory besides the buffers, as
-	// tapeloop::playbackBytes() counts it; zero with none loaded.
+	// tapeloop::playbackBytes() counts it, with the audio the player holds decoded; zero with
+	// none loaded.
 	uint64_t playbackBytes() const;
 
 private:
@@ -156,6 +158,7 @@ private:
 		std::shared_ptr<const ReplayIndex> index;
 		std::shared_ptr<const ReplayFiles> files;
 		std::vector<std::vector<std::weak_ptr<const Gop>>> live;
+		std::vector<std::vector<LiveAudioBlock>> liveAudio;
 		// While the store reads the index. Dropped with the rest once another replay is the
 		// current one, so what comes late goes nowhere.
 		std::shared_ptr<const StoreRead> read;
@@ -236,6 +239,7 @@ private:
 	std::shared_ptr<const ReplayFiles> files_;
 	std::shared_ptr<const ReplayIndex> index_;
 	std::vector<std::vector<std::weak_ptr<const Gop>>> live_;
+	std::vector<std::vector<LiveAudioBlock>> liveAudio_;
 	// What replaySources() gives. Outlives index_ during the way back.
 	std::vector<ReplaySource> playable_;
 	LoadedClip loaded_;

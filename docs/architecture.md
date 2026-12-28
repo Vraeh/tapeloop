@@ -289,7 +289,8 @@ taken without looking at the disk. A replay copied from elsewhere may give any s
 each GOP counts for at most the size of the cache, and the buffers always keep at least
 half of the budget. Both bound what is set aside, not what the replay holds: one with
 GOPs larger than the cache, or one that needs more than half of a small budget, can take
-the total over the budget. Decoded pictures are not counted.
+the total over the budget. The audio counts the same way, with a cache of its own, and so
+does what the player holds of it decoded. Decoded pictures are not counted.
 
 Captures waiting to be written can keep up to a quarter of the whole budget on top of what
 the buffers and the player share, and the ones that are never dropped can keep more, as
