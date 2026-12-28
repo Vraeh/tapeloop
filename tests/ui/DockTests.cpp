@@ -2446,6 +2446,10 @@ TEST_CASE("the opened list of audio sources is wide enough for their names")
 	const auto *const styleName = GENERATE("Fusion", "Windows");
 	CAPTURE(styleName);
 	const ApplicationStyle style(styleName);
+	// The themes of OBS give the list a frame of its own.
+	const QString theme =
+		GENERATE("", "QComboBox QAbstractItemView { padding: 2px 4px; border: 1px solid black; }");
+	CAPTURE(theme.toStdString());
 	const int length = GENERATE(80, 170);
 	const std::string name(static_cast<size_t>(length), 'x');
 	// Enough of them for a scroll bar, with the long one out of view.
@@ -2453,6 +2457,7 @@ TEST_CASE("the opened list of audio sources is wide enough for their names")
 	sources.push_back({"uuid-long", name});
 	AirSettingsDialog dialog({}, {}, localeText(), {{}, sources});
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
+	dialog.setStyleSheet(theme);
 	dialog.resize(dialog.minimumSizeHint());
 	dialog.show();
 	const int needed = combo->fontMetrics().horizontalAdvance(QString::fromStdString(name));
@@ -2464,6 +2469,7 @@ TEST_CASE("the opened list of audio sources is wide enough for their names")
 	CHECK(opened.right() <= screen.right());
 	if (needed < screen.width()) {
 		CHECK(combo->view()->viewport()->width() > needed);
+		CHECK(combo->view()->viewport()->width() >= combo->view()->sizeHintForColumn(0));
 	} else {
 		CHECK(opened.width() == screen.width());
 	}
@@ -2560,6 +2566,15 @@ TEST_CASE("the on-air settings dialog disables replay audio where there is none 
 	CHECK(child<QLabel>(dialog, "replayAudioReason")->text() == "Replay audio is not available on this system.");
 	CHECK(dialog.chosenAudio() == mic);
 	CHECK(child<QComboBox>(dialog, "introKind")->isEnabled());
+}
+
+TEST_CASE("the on-air settings dialog says why there is no replay audio under its list")
+{
+	AirSettingsDialog dialog({}, {}, localeText(), {{}, {{"uuid-mic", "Mic/Aux"}}, false});
+	dialog.show();
+	const auto *reason = child<QLabel>(dialog, "replayAudioReason");
+	CHECK(reason->isVisible());
+	CHECK(reason->geometry().top() > child<QComboBox>(dialog, "replayAudioSource")->geometry().bottom());
 }
 
 TEST_CASE("the on-air settings button writes the replay audio source only when it changed")
@@ -3762,6 +3777,24 @@ TEST_CASE("the dock says that no replay audio source is chosen")
 		dock.refresh();
 		CHECK_FALSE(line->isVisible());
 	}
+}
+
+TEST_CASE("the line that says that no replay audio source is chosen never widens the dock")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.audioChoices = {{"uuid-mic", "Mic/Aux"}};
+	backend.current.replayAudio = {"uuid-mic", "Mic/Aux"};
+	const QString words = QString("words ").repeated(100);
+	TapeloopDock dock(backend, [&](const char *key) {
+		return std::string(key) == "Dock.Air.NoAudioSource" ? words : localeText()(key);
+	});
+	dock.show();
+	const int width = dock.minimumSizeHint().width();
+	backend.current.replayAudio = {};
+	dock.refresh();
+	REQUIRE(child<QLabel>(dock, "noAudioSource")->isVisible());
+	CHECK(dock.minimumSizeHint().width() == width);
 }
 
 TEST_CASE("the dock says that no audio comes from the replay audio source")
