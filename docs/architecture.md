@@ -442,6 +442,11 @@ for what it was asked to leave muted. That goes by source, with its private copi
 holds until the end of the replay, unless it is taken back or the user mutes or unmutes
 the source in OBS first.
 
+OBS's own mute hotkey does nothing on a source that is already muted, and signals nothing.
+Pressed for one that the muter holds, it does not keep it muted after the replay: that
+takes the dock's "Leave muted". A key bound to both mute and unmute opens the source on
+air, and the muter leaves it open.
+
 OBS saves the sources muted here as muted, so the scene collection says which ones are to
 be given back, under `tapeloop_muted`, and loading it gives back what a crash left muted.
 The muter asks for another save when the user takes over a source that the last save named

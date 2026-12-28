@@ -306,6 +306,21 @@ obs_hotkey_id hotkeyOf(obs_source_t *source, const char *name)
 	return wanted.id;
 }
 
+// Presses a key bound to these hotkeys of the source, and unbinds it. OBS would let go of the
+// key only as it next looks at the keyboard. Until then it takes no other press, and reads
+// freed memory if the source goes, so the key is let go here, as unbinding it does.
+void pressKey(obs_source_t *source, std::initializer_list<const char *> hotkeys)
+{
+	obs_key_combination_t key{0, OBS_KEY_F5};
+	for (const char *hotkey : hotkeys) {
+		obs_hotkey_load_bindings(hotkeyOf(source, hotkey), &key, 1);
+	}
+	obs_hotkey_inject_event(key, true);
+	for (const char *hotkey : hotkeys) {
+		obs_hotkey_load_bindings(hotkeyOf(source, hotkey), nullptr, 0);
+	}
+}
+
 // A scene collection in its file. OBS writes the sources first and then has the rest
 // written, and reads them in the same order.
 class CollectionFile {
@@ -1716,6 +1731,69 @@ TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs",
 	UiThread::runPasses();
 	obs_source_set_muted(match.camera, false);
 	CHECK(UiThread::pendingPasses() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS's mute key does not keep a source muted after the replay", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	pressKey(match.camera, {"libobs.mute"});
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(heldNames(muter) == NameSet{"Camera", "Desktop", "Guest"});
+	SECTION("on its own")
+	{
+		muter.restore();
+		CHECK(muted() == Names{});
+		// Once nothing holds the source the same key does mute it.
+		pressKey(match.camera, {"libobs.mute"});
+		CHECK(muted() == Names{"Camera"});
+	}
+	SECTION("but the muter does when asked")
+	{
+		leaveMuted(muter, match.camera);
+		muter.restore();
+		CHECK(muted() == Names{"Camera"});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "one key to mute and unmute opens a source that the replay muted", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	pressKey(match.camera, {"libobs.mute", "libobs.unmute"});
+	CHECK(muted() == Names{"Desktop", "Guest"});
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	muter.poll();
+	CHECK(muted() == Names{"Desktop", "Guest"});
+	CHECK(heldNames(muter) == NameSet{"Desktop", "Guest"});
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+// As a script or another plugin does, and OBS signals it even though nothing changes.
+TEST_CASE_METHOD(ObsFixture, "a mute asked of a source that the replay muted keeps it muted", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	doOn(anotherThread, [&] { obs_source_set_muted(match.camera, true); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	CHECK(heldNames(muter) == NameSet{"Desktop", "Guest"});
+	muter.restore();
+	CHECK(muted() == Names{"Camera"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a mute set on another thread while the program is given back stays", "[obs][mute]")

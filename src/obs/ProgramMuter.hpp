@@ -31,9 +31,10 @@ struct HeldSource {
 };
 
 // Mutes the program while a replay plays its own sound on airChannel, and gives it back, by
-// the rules of ProgramMute. It hears every change of mute of the sources it has met, on
-// whatever thread OBS signals it, and tells those not made here on a later pass of the UI
-// thread, on poll(), or in the call that comes first.
+// the rules of ProgramMute. It hears every change of mute that OBS signals of the sources it
+// has met, on whatever thread, and tells those not made here on a later pass of the UI thread,
+// on poll(), or in the call that comes first. OBS's own mute hotkey does nothing on a source
+// already muted, and signals nothing, so one pressed for a source held here is not heard.
 //
 // It keeps only weak references to sources: OBS closes if one is held when the scene
 // collection changes, and a removal that is undone while one is held brings the source back
