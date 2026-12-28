@@ -597,6 +597,28 @@ TEST_CASE_METHOD(ObsFixture, "what is added or shown during a replay with sound 
 	CHECK(muted() == Names{});
 }
 
+// As a capture that keeps its source running off air does, or another plugin.
+TEST_CASE_METHOD(ObsFixture, "a source that was active before it came to the program waits for the poll", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease late = silence("Late");
+	obs_source_inc_active(late);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+
+	match.scene.add(late);
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	muter.poll();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Late"});
+	muter.restore();
+	CHECK(muted() == Names{});
+	obs_source_dec_active(late);
+}
+
 TEST_CASE_METHOD(ObsFixture, "what a transition brings during a replay with sound is muted as it starts", "[obs][mute]")
 {
 	const bool anotherThread = GENERATE(false, true);

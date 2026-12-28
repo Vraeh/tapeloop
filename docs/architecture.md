@@ -434,13 +434,14 @@ of those that mixes audio is still heard. Nothing in the dock or the hotkeys ask
 such a replay yet. Until it is over the muter looks at the program again when a
 transition of the main canvas starts or stops, when the scene, studio mode or another
 channel of those canvases changes, when a canvas is made, when a public source goes live,
-and once a second for what none of these tells, like a source given a track. It mutes
-what has come to sound meanwhile. The AirComposition says when the program
-returns, as the way back starts or as the replay is cut for any reason, and the muter
-then gives back what it muted, but for what someone else muted or unmuted meanwhile and
-for what it was asked to leave muted. That goes by source, with its private copies, and
-holds until the end of the replay, unless it is taken back or the user mutes or unmutes
-the source in OBS first.
+and once a second for what none of these tells, like a source given a track, or one that
+something else had active before it came to the program, since OBS signals only a source
+that was not active. It mutes what has come to sound meanwhile. The AirComposition says
+when the program returns, as the way back starts or as the replay is cut for any reason,
+and the muter then gives back what it muted, but for what someone else muted or unmuted
+meanwhile and for what it was asked to leave muted. That goes by source, with its private
+copies, and holds until the end of the replay, unless it is taken back or the user mutes
+or unmutes the source in OBS first.
 
 OBS's own mute hotkey does nothing on a source that is already muted, and signals nothing.
 Pressed for one that the muter holds, it does not keep it muted after the replay: that
