@@ -3,9 +3,11 @@
 
 #include "core/ReplayStore.hpp"
 
+#include "core/AudioTail.hpp"
 #include "core/FileIo.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <iterator>
@@ -15,6 +17,25 @@
 #include <utility>
 
 namespace tapeloop {
+namespace {
+
+// How often the jobs' thread looks for the sound a capture waits for, which comes from a thread
+// that knows nothing of it.
+constexpr std::chrono::milliseconds kAudioLook{20};
+
+// Where the last picture of any of its sources ends.
+Nanoseconds endOf(const ReplayCapture &capture) noexcept
+{
+	Nanoseconds end = Nanoseconds::min();
+	for (const CaptureSource &source : capture.sources) {
+		if (!source.clip.empty()) {
+			end = std::max(end, source.clip.endTime());
+		}
+	}
+	return end;
+}
+
+} // namespace
 
 void StoreRead::make() noexcept
 {
@@ -35,7 +56,18 @@ void StoreRead::make() noexcept
 // Within a string's own buffer in every standard library.
 static_assert(ReplayStore::kDropped.size() <= 15);
 
-ReplayStore::ReplayStore(ReplayWriterConfig config) : writer_(config), worker_([this] { run(); })
+ReplayStore::ReplayStore(ReplayWriterConfig config) : ReplayStore(config, nullptr, {}) {}
+
+ReplayStore::ReplayStore(ReplayWriterConfig config, const AudioRing &audio, std::function<Nanoseconds()> clock)
+	: ReplayStore(config, &audio, std::move(clock))
+{
+}
+
+ReplayStore::ReplayStore(ReplayWriterConfig config, const AudioRing *audio, std::function<Nanoseconds()> clock)
+	: audio_(audio),
+	  clock_(std::move(clock)),
+	  writer_(config),
+	  worker_([this] { run(); })
 {
 	try {
 		reader_ = std::thread([this] { runReads(); });
@@ -71,6 +103,7 @@ uint64_t ReplayStore::write(ReplayCapture capture, std::shared_ptr<ReplayFiles> 
 	job.kind = StoreResult::Kind::Capture;
 	job.capture = std::move(capture);
 	job.files = std::move(files);
+	job.awaitsAudio = audio_ != nullptr;
 	return enqueue(std::move(job));
 }
 
@@ -126,13 +159,72 @@ std::vector<StoreResult> ReplayStore::poll()
 void ReplayStore::waitUntilIdle()
 {
 	std::unique_lock lock(mutex_);
+	++waiters_;
+	wake_.notify_one();
 	idle_.wait(lock, [this] { return jobs_.empty(); });
+	--waiters_;
 }
 
 size_t ReplayStore::pending() const
 {
 	const std::lock_guard lock(mutex_);
 	return jobs_.size() - dropped_;
+}
+
+std::optional<Nanoseconds> ReplayStore::settleAudio() noexcept
+{
+	const std::lock_guard lock(mutex_);
+	takeAudio(false);
+	std::optional<Nanoseconds> earliest;
+	for (const Job &job : jobs_) {
+		if (!job.awaitsAudio) {
+			continue;
+		}
+		for (const CaptureSource &source : job.capture.sources) {
+			if (!source.clip.empty()) {
+				earliest = std::min(earliest.value_or(Nanoseconds::max()), source.clip.startTime());
+			}
+		}
+	}
+	return earliest;
+}
+
+void ReplayStore::endAudioWaits() noexcept
+{
+	{
+		const std::lock_guard lock(mutex_);
+		takeAudio(true);
+	}
+	wake_.notify_one();
+}
+
+void ReplayStore::takeAudio(bool all) noexcept
+{
+	const bool any = std::any_of(jobs_.begin(), jobs_.end(), [](const Job &job) { return job.awaitsAudio; });
+	if (!any) {
+		return;
+	}
+	const AudioReach reach = audio_->reach();
+	const Nanoseconds now = clock_();
+	for (Job &job : jobs_) {
+		if (!job.awaitsAudio ||
+		    (!all && !audioTailOver(reach, endOf(job.capture), job.capture.capturedAtClock, now))) {
+			continue;
+		}
+		job.awaitsAudio = false;
+		try {
+			std::vector<std::vector<std::shared_ptr<const AudioBlock>>> audio;
+			audio.reserve(job.capture.sources.size());
+			for (const CaptureSource &source : job.capture.sources) {
+				audio.push_back(audio_->clip(source.clip.startTime(), source.clip.endTime()));
+			}
+			for (size_t i = 0; i < audio.size(); ++i) {
+				job.capture.sources[i].clip.setAudio(std::move(audio[i]));
+			}
+			// NOLINTNEXTLINE(bugprone-empty-catch): with no memory for it the capture keeps the audio it came with.
+		} catch (const std::exception &) {
+		}
+	}
 }
 
 size_t ReplayStore::dropWaiting(size_t bound, std::span<const KeyedBuffer> buffers, const AudioRing *audio,
@@ -224,6 +316,13 @@ void ReplayStore::run() noexcept
 		// with some standard libraries; a deque keeps an element in place while others
 		// are added behind it.
 		Job &job = jobs_.front();
+		if (job.awaitsAudio) {
+			takeAudio(stopping_ || waiters_ > 0);
+		}
+		if (job.awaitsAudio) {
+			wake_.wait_for(lock, kAudioLook);
+			continue;
+		}
 		const bool stopping = stopping_;
 		lock.unlock();
 		job.slot.front() = execute(job, stopping);

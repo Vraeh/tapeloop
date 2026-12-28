@@ -105,6 +105,7 @@ target_sources(
     core/ReplayPlayerStateTests.cpp
     core/ReplaySizeTests.cpp
     core/ReplayStorageTests.cpp
+    core/ReplayStoreAudioTests.cpp
     core/ReplayStoreTests.cpp
     core/ReplayWriterAudioTests.cpp
     core/ReplayWriterTests.cpp

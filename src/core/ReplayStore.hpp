@@ -5,6 +5,7 @@
 
 #include "core/AudioBlock.hpp"
 #include "core/AudioRing.hpp"
+#include "core/MediaTime.hpp"
 #include "core/ReplayWriter.hpp"
 #include "core/SourceBuffer.hpp"
 
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -80,6 +82,8 @@ struct KeyedBuffer {
 // time in the order they were asked for, so a tag edit asked for after a capture lands
 // after it. A capture keeps its GOPs alive until it is written or dropped and lets go of
 // them before its result is reported: once on disk, a replay holds no picture in memory.
+// Before it is written a capture waits for its last sound, as audioTailOver() says, and what
+// comes behind it waits too.
 // What is read for the UI thread has a second thread, at the usual priority since someone
 // waits for it, so that no read waits for a job and no job for a read. They need no lock
 // between them: no job replaces or deletes a file that a read may have open. Safe to call
@@ -90,9 +94,14 @@ public:
 	// buffer, so setting it needs no memory.
 	static constexpr std::string_view kDropped = "disk too slow";
 
+	// Captures are written with the audio they come with.
 	explicit ReplayStore(ReplayWriterConfig config = {});
+	// The audio of the captures is cut from this ring again once their last sound is there.
+	// `clock` gives the time their capturedAtClock is on, from any thread and without
+	// throwing. Both must outlive the store.
+	ReplayStore(ReplayWriterConfig config, const AudioRing &audio, std::function<Nanoseconds()> clock);
 	// Waits for the captures and tag edits still asked for, so that none is lost when OBS
-	// exits; scans and reads not started yet are dropped.
+	// exits; scans and reads not started yet are dropped, and no capture waits for audio.
 	~ReplayStore();
 
 	ReplayStore(const ReplayStore &) = delete;
@@ -120,10 +129,20 @@ public:
 	// The results of the jobs finished since the last call, in the order they finished.
 	// Running out of memory leaves them for the next call.
 	std::vector<StoreResult> poll();
-	// Returns once every job asked for so far has finished.
+	// Returns once every job asked for so far has finished. No capture waits for audio
+	// meanwhile.
 	void waitUntilIdle();
 	// Jobs asked for that have not finished.
 	size_t pending() const;
+
+	// Gives their last sound to the captures for which it is there or no longer worth waiting
+	// for, those behind another job too. Returns where the earliest of the others starts: the
+	// ring has to hold on to what plays from there on. To be called every now and then,
+	// before the ring lets go of anything; it waits for nothing.
+	std::optional<Nanoseconds> settleAudio() noexcept;
+	// The same, but none waits any longer: what the ring gets from here on, or loses, is no
+	// longer theirs.
+	void endAudioWaits() noexcept;
 
 	// Drops captures waiting to be written until dropping the rest of them would free no
 	// more than bound. The capture being written, the newest one and those whose ticket is
@@ -154,6 +173,8 @@ private:
 		std::vector<std::string> tags;
 		// Its result, made by the thread that asks, so that finishing it never allocates.
 		std::list<StoreResult> slot;
+		// A capture whose last sound may not have come yet.
+		bool awaitsAudio = false;
 		// Dropped while it waited: its result is out and its GOPs are gone, and the
 		// jobs' thread only takes it off the queue.
 		bool dropped = false;
@@ -172,8 +193,13 @@ private:
 		size_t byteSize() const noexcept { return gop ? gop->byteSize() : block->byteSize(); }
 	};
 
+	ReplayStore(ReplayWriterConfig config, const AudioRing *audio, std::function<Nanoseconds()> clock);
+
 	uint64_t enqueue(Job job);
 	std::shared_ptr<const StoreRead> ask(StoreRead::Kind kind, std::filesystem::path path);
+	// With the lock held: gives the captures whose wait is over, or all of them, what the ring
+	// has for them.
+	void takeAudio(bool all) noexcept;
 	void run() noexcept;
 	void runReads() noexcept;
 	void stop();
@@ -186,6 +212,9 @@ private:
 	// other capture not dropped does.
 	size_t heldAlone(size_t job) const;
 
+	// Null when no capture waits for audio.
+	const AudioRing *const audio_ = nullptr;
+	const std::function<Nanoseconds()> clock_;
 	// Touched only by the jobs' thread.
 	ReplayWriter writer_;
 	mutable std::mutex mutex_;
@@ -205,6 +234,8 @@ private:
 	std::vector<HeldPart> counted_;
 	uint64_t nextTicket_ = 1;
 	bool stopping_ = false;
+	// How many threads are in waitUntilIdle().
+	size_t waiters_ = 0;
 	// 0 until the thread has tried, then 1 when lowered and 2 when not.
 	std::atomic<int> lowPriority_{0};
 	// Last, so that they start after everything they use. Not std::jthread: macOS's libc++
