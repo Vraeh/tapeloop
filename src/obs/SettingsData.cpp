@@ -49,6 +49,15 @@ void readBool(obs_data_t *data, const char *key, bool &value)
 	obs_data_item_release(&item);
 }
 
+void readMask(obs_data_t *data, const char *key, int64_t &value)
+{
+	obs_data_item_t *item = obs_data_item_byname(data, key);
+	if (obs_data_item_numtype(item) == OBS_DATA_NUM_INT) {
+		value = obs_data_item_get_int(item);
+	}
+	obs_data_item_release(&item);
+}
+
 void readMedia(obs_data_t *data, const std::string &prefix, SavedMedia &media)
 {
 	readString(data, prefix, media.kind);
@@ -86,6 +95,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	obs_data_set_int(data, "decoded_cache_mib", saved.decodedCacheMiB);
 	obs_data_set_double(data, "replay_volume_db", saved.replayVolumeDb);
 	obs_data_set_bool(data, "slow_motion_audio", saved.slowMotionAudio);
+	obs_data_set_int(data, "replay_tracks", saved.replayTracks);
 
 	OBSDataArrayAutoRelease sources = obs_data_array_create();
 	for (const SavedSource &source : saved.sources) {
@@ -155,6 +165,7 @@ SavedSettings readSettingsData(obs_data_t *data)
 	readInt(data, "decoded_cache_mib", saved.decodedCacheMiB);
 	saved.replayVolumeDb = obs_data_get_double(data, "replay_volume_db");
 	saved.slowMotionAudio = obs_data_get_bool(data, "slow_motion_audio");
+	readMask(data, "replay_tracks", saved.replayTracks);
 
 	OBSDataArrayAutoRelease sources = obs_data_get_array(data, "sources");
 	for (size_t i = 0; i < obs_data_array_count(sources); ++i) {

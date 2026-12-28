@@ -231,14 +231,14 @@ public:
 		Sound sound;
 	};
 
-	Program()
+	explicit Program(size_t track = 0) : track_(track)
 	{
 		obs_audio_info audio = {};
 		REQUIRE(obs_get_audio_info(&audio));
 		rate_ = audio.samples_per_sec;
-		obs_add_raw_audio_callback(0, nullptr, onAudio, this);
+		obs_add_raw_audio_callback(track_, nullptr, onAudio, this);
 	}
-	~Program() { obs_remove_raw_audio_callback(0, onAudio, this); }
+	~Program() { obs_remove_raw_audio_callback(track_, onAudio, this); }
 	Program(const Program &) = delete;
 	Program &operator=(const Program &) = delete;
 
@@ -295,6 +295,42 @@ private:
 	mutable std::mutex mutex_;
 	std::vector<Sample> samples_;
 	uint32_t rate_ = 0;
+	const size_t track_;
+};
+
+// What the program plays on OBS's six tracks.
+class Tracks {
+public:
+	const Program &operator[](size_t track) const { return tracks_[track]; }
+
+	// Every sample from a time on until another, as the loudest of some tracks has it.
+	std::vector<Program::Sample> loudest(uint32_t tracks, Nanoseconds from, Nanoseconds to) const
+	{
+		std::vector<Program::Sample> merged;
+		for (size_t track = 0; track < tracks_.size(); ++track) {
+			if ((tracks >> track & 1U) == 0) {
+				continue;
+			}
+			std::vector<Program::Sample> samples = tracks_[track].until(to);
+			std::erase_if(samples, [from](const auto &sample) { return sample.time < from; });
+			if (merged.empty()) {
+				merged = std::move(samples);
+				continue;
+			}
+			REQUIRE(samples.size() == merged.size());
+			for (size_t i = 0; i < samples.size(); ++i) {
+				REQUIRE(samples[i].time == merged[i].time);
+				if (samples[i].sound.gain > merged[i].sound.gain) {
+					merged[i] = samples[i];
+				}
+			}
+		}
+		return merged;
+	}
+
+private:
+	std::array<Program, MAX_AUDIO_MIXES> tracks_{Program(0), Program(1), Program(2),
+						     Program(3), Program(4), Program(5)};
 };
 
 // What the program played against the playhead. OBS leaves out frames when the machine is
@@ -1184,4 +1220,52 @@ TEST_CASE_METHOD(AirSound, "a replay plays at the level it went on air with", "[
 	const Nanoseconds again = program.waitForSound(off);
 	const Nanoseconds last = playhead.passTime(300ms);
 	CHECK(std::abs(loudest(again, last) - 0.7079f) < 0.001f);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay plays on the tracks chosen, also when they change on air",
+		 "[obs][replay][audio][air]")
+{
+	// The second and the sixth, and then the first and the fourth.
+	constexpr uint32_t kBefore = 0b100010;
+	constexpr uint32_t kAfter = 0b001001;
+	// What OBS mixes at once.
+	const Nanoseconds block = framesToTime(AUDIO_OUTPUT_FRAMES, kStereo.sampleRate);
+	const SoundReplay replay(library, {"a"}, 20);
+	const Tracks tracks;
+	const Playhead playhead(*sequence->player());
+	const auto heard = [&](uint32_t some, Nanoseconds from, Nanoseconds to) {
+		return Judged(tracks.loudest(some, from, to), playhead.ticks()).heard(from, to);
+	};
+
+	sequence->setAudioTracks(kBefore);
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(kGain);
+	const Nanoseconds first = tracks[1].waitForSound(0ns);
+	CHECK(tracks[5].waitForSound(0ns) == first);
+	playhead.passTime(200ms);
+	sequence->setAudioTracks(kAfter);
+	const Nanoseconds moved = tracks[0].waitForSound(first);
+	const Nanoseconds last = moved + 300ms;
+	CHECK(heard(tapeloop::kAllReplayTracks & ~kBefore, first, moved - block) == 0);
+	CHECK(heard(kBefore, moved + block, last) == 0);
+	CHECK(heard(tapeloop::kAllReplayTracks & ~(kBefore | kAfter), first, last) == 0);
+	CHECK(tracks[3].waitForSound(first) - moved <= block);
+
+	// The replay went on as if nothing had changed, with what already waited to be mixed.
+	const Judged whole(tracks.loudest(kBefore | kAfter, first, last), playhead.ticks());
+	CHECK(whole.missing(first, last) == 0);
+	CHECK(whole.misplaced() == 0);
+	CHECK(whole.cuts() == 0);
+
+	// None is a choice too.
+	sequence->setAudioTracks(0);
+	const Nanoseconds none = playhead.passTime(500ms);
+	CHECK(heard(tapeloop::kAllReplayTracks, none - 200ms, none) == 0);
+	CHECK(sequence->player()->state().playing);
+	sequence->setAudioTracks(tapeloop::kAllReplayTracks);
+	const Nanoseconds back = tracks[0].waitForSound(none);
+	for (size_t track = 1; track < MAX_AUDIO_MIXES; ++track) {
+		CAPTURE(track);
+		CHECK(tracks[track].waitForSound(none) - back <= block);
+	}
 }

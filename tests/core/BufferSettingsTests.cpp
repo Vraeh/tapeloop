@@ -36,6 +36,7 @@ TEST_CASE("buffer settings start from the defaults")
 	CHECK_FALSE(settings.forceH264);
 	CHECK(settings.replayVolumeDb == 0.0);
 	CHECK_FALSE(settings.slowMotionAudio);
+	CHECK(settings.replayTracks == 0b111111);
 	CHECK(settings.selectedSources().empty());
 }
 
@@ -92,6 +93,7 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.decodedCacheMiB = 1024;
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
+	settings.replayTracks = 0b100010;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
 	settings.sources["b"] = {false, std::nullopt, ReplayResolution{ResolutionMode::Canvas, 1080}, std::nullopt};
 	settings.sources["c"] = {true, std::nullopt, std::nullopt, std::nullopt};
@@ -281,6 +283,23 @@ TEST_CASE("a replay volume is brought back into range")
 	CHECK(loaded(12.1) == 12.0);
 	CHECK(loaded(kInfinity) == 12.0);
 	CHECK(loaded(std::numeric_limits<double>::quiet_NaN()) == 0.0);
+}
+
+TEST_CASE("a replay plays on every track when the saved ones are not tracks of OBS")
+{
+	const auto loaded = [](int64_t tracks) {
+		SavedSettings saved;
+		saved.replayTracks = tracks;
+		return tapeloop::loadSettings(saved)->replayTracks;
+	};
+	CHECK(loaded(0) == 0);
+	CHECK(loaded(0b100000) == 0b100000);
+	CHECK(loaded(0b111111) == 0b111111);
+	for (const int64_t tracks : {int64_t{-1}, int64_t{0b1000000}, int64_t{1} << 32,
+				     std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()}) {
+		CAPTURE(tracks);
+		CHECK(loaded(tracks) == 0b111111);
+	}
 }
 
 TEST_CASE("a replay plays at the fader of its source times the replay volume")

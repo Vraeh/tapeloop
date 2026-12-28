@@ -236,6 +236,7 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.decodedCacheMiB = settings.decodedCacheMiB;
 	saved.replayVolumeDb = settings.replayVolumeDb;
 	saved.slowMotionAudio = settings.slowMotionAudio;
+	saved.replayTracks = settings.replayTracks;
 	for (const auto &[uuid, source] : settings.sources) {
 		SavedSource entry;
 		entry.uuid = uuid;
@@ -285,6 +286,9 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	settings.decodedCacheMiB = std::max(saved.decodedCacheMiB, kLeastDecodedCacheMiB);
 	settings.replayVolumeDb = boundedVolume(saved.replayVolumeDb);
 	settings.slowMotionAudio = saved.slowMotionAudio;
+	if (saved.replayTracks >= 0 && saved.replayTracks <= kAllReplayTracks) {
+		settings.replayTracks = static_cast<uint32_t>(saved.replayTracks);
+	}
 	for (const SavedSource &entry : saved.sources) {
 		if (entry.uuid.empty()) {
 			continue;

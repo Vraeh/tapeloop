@@ -2991,6 +2991,39 @@ TEST_CASE_METHOD(ObsFixture, "the size set for the decoded cache reaches the cli
 	obs_wait_for_destroy_queue();
 }
 
+TEST_CASE_METHOD(ObsFixture, "the tracks set for the replays reach the sequence's source", "[obs][sequence][audio]")
+{
+	registerReplaySource({});
+	const UiTasks ui;
+	EventHost host;
+	CaptureManager manager(host);
+	ReplayLibrary library;
+	SequencePlayer sequence(library, manager.store());
+	ManagerDockBackend backend(manager, &sequence);
+	const auto tracks = [&] {
+		return obs_source_get_audio_mixers(sequence.source()) & tapeloop::kAllReplayTracks;
+	};
+	CHECK(tracks() == 0b111111);
+
+	tapeloop::BufferSettings settings = backend.settings();
+	settings.replayTracks = 0b100010;
+	backend.setSettings(settings);
+	CHECK(tracks() == 0b100010);
+	const OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	settings.replayTracks = 0;
+	backend.setSettings(settings);
+	CHECK(tracks() == 0);
+
+	// The next collection starts from every track until it loads its own.
+	handleAirEvent(AirEvent::CollectionChanging, sequence, manager);
+	handleAirEvent(AirEvent::CollectionCleanup, sequence, manager);
+	CHECK(tracks() == 0b111111);
+	handleAirEvent(AirEvent::CollectionChanged, sequence, manager);
+	tapeloop::obs::loadCollection(collection, sequence, manager);
+	CHECK(tracks() == 0b100010);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay put on air while written plays its next sources from its files",
 		 "[obs][sequence]")
 {

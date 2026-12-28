@@ -449,6 +449,10 @@ replay audio comes from, as it stands when the replay goes on air, times the rep
 of the settings. Muting that source does not count, as it may be muted just to hear the
 replay. When OBS does not have the source, only the replay volume counts.
 
+The tracks a replay plays on are those of the replay source in OBS, which reads them for
+each block it mixes. A change on air takes the audio already pushed with it, without a
+fade.
+
 ### The GPU path and its fallback
 
 On Windows, the plugin reads the adapter OBS renders on at load time and the replay
