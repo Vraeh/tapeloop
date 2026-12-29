@@ -371,9 +371,10 @@ jobs:
   windows-obs:
     name: windows-obs
     runs-on: windows-2022
-    # A run takes five to ten minutes. ctest stops each test after five, which across
-    # some fifty tests could hold the runner for hours.
-    timeout-minutes: 30
+    # A run takes about half an hour: the tests go one at a time, and those that listen to
+    # audio play it in real time. ctest stops each after five minutes, so without a limit
+    # a few that hang could hold the runner for hours.
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
