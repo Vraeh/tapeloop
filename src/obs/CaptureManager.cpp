@@ -464,6 +464,10 @@ SourceStatus CaptureManager::status(const std::string &uuid) const
 		    entry.viewTrouble == ViewTrouble::None) {
 			status.stats.state = CaptureState::Failed;
 		}
+		// While poll still starts it again by itself, there is nothing to ask of the user.
+		const bool startsAgain = entry.retry || (entry.recovery.failed && !entry.recovery.over());
+		status.encoderLeft = entry.capture.encoderLeft() && status.stats.state == CaptureState::Failed &&
+				     !startsAgain;
 		status.activationLeftOut = entry.activationLeftOut;
 		status.budgetLimited = entry.budgetLimited;
 	}

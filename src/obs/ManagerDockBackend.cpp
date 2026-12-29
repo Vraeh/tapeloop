@@ -107,6 +107,7 @@ std::vector<ui::DockSource> ManagerDockBackend::sources() const
 		source.chosenEncoder = status.stats.chosenEncoder;
 		source.choiceSkipped = status.stats.choiceSkipped;
 		source.hevcFailed = status.hevcFailed;
+		source.encoderLeft = status.encoderLeft;
 		source.budgetLimited = status.budgetLimited;
 		source.lowVideoMemory = status.viewTrouble == ViewTrouble::LowMemory;
 	}

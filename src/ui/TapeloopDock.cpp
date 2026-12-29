@@ -1188,9 +1188,15 @@ void TapeloopDock::updateSources(const std::vector<DockSource> &sources)
 				note += QStringLiteral(" ") + text_("Dock.ReplayTakesMemory");
 			}
 		}
+		const bool encoderLeft = sources[i].state == SourceState::Failed && sources[i].encoderLeft;
+		if (sources[i].selected && encoderLeft) {
+			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
+				text_("Dock.Status.EncoderLeft.Tooltip");
+		}
 		if (sources[i].selected && sources[i].hevcFailed) {
-			// The states of a buffer that has not started say what to do themselves.
-			const bool ended = sources[i].state == SourceState::Failed ||
+			// The states of a buffer that has not started say what to do themselves, and one
+			// whose encoder never stopped does not start again by itself.
+			const bool ended = (sources[i].state == SourceState::Failed && !encoderLeft) ||
 					   sources[i].state == SourceState::Stopped;
 			note += (note.isEmpty() ? QString() : QStringLiteral("\n\n")) +
 				text_(ended ? "Dock.Status.HevcFailed.Tooltip" : "Dock.Status.HevcFallback.Tooltip");
@@ -1228,7 +1234,7 @@ QString TapeloopDock::statusText(const DockSource &source) const
 		return text_("Dock.Status.Running").arg(buffered, 0, 'f', 1).arg(megabytes, 0, 'f', 1);
 	}
 	case SourceState::Failed:
-		return text_("Dock.Status.Failed");
+		return text_(source.encoderLeft ? "Dock.Status.EncoderLeft" : "Dock.Status.Failed");
 	case SourceState::Waiting:
 		return text_("Dock.Status.Waiting");
 	case SourceState::WaitingForVideoMemory:

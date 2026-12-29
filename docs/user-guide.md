@@ -55,10 +55,12 @@ and Buffer.
   (display, window and game captures have no picture until something shows them),
   "Waiting for video memory" (Tapeloop tries again on its own), "Not enough video
   memory" (it no longer does; the tooltip says what to do), "Too large to capture"
-  (over 8192 pixels on a side), "Encoder failed", or the seconds and megabytes it
-  holds, as "%1 s, %2 MB". A tooltip on the status says more when a buffer waits,
-  cannot start or is not on the best path, for instance when it is encoded by x264
-  or video memory is short. The same note shows below the list for the selected row.
+  (over 8192 pixels on a side), "Encoder failed", "Encoder failed: restart OBS" (the
+  encoder never stopped, and only a restart of OBS frees it; the tooltip says how to
+  buffer the source again before that), or the seconds and megabytes it holds, as
+  "%1 s, %2 MB". A tooltip on the status says more when a buffer waits, cannot start
+  or is not on the best path, for instance when it is encoded by x264 or video memory
+  is short. The same note shows below the list for the selected row.
   "Missing" marks a source that only the replay has: it has no buffer and no settings.
 
 Below the list are the settings every buffer shares:

@@ -89,7 +89,7 @@ Dock texts:
 
 The dock shows one status for each selected source: "Stopped", "%1 s, %2 MB" while it
 runs, "Waiting for a picture", "Waiting for video memory", "Not enough video memory",
-"Too large to capture" and "Encoder failed".
+"Too large to capture", "Encoder failed" and "Encoder failed: restart OBS".
 
 Waiting for a picture:
 
@@ -169,6 +169,22 @@ Encoder failed:
 - "Encoder failed" with none of these lines in the log can also mean the buffer could
   not store what the encoder gave it. That is not tried again: start the buffers again
   or untick and tick the source.
+
+Encoder failed: restart OBS:
+
+- The source's encoder never stopped, and Tapeloop does not start the source again by
+  itself. Tooltip: "This source's encoder never stopped, and only restarting OBS frees
+  it; if OBS does not close by itself, end it by hand. Captured replays are not
+  affected, and the source can be buffered again from empty: at the next start of the
+  buffers or, while they run, by unticking it and ticking it again." When it was an HEVC
+  encoder that failed, the tooltip also says that H.264 is tried first. The log has the
+  line `The encoder of '%s' (%s) never stopped and was left as it is`, explained under
+  "Other reasons a buffer does not start".
+- What the buffer still holds can be captured until it is older than the buffer's
+  length, or until the buffer starts again. Capture a replay first if you need it.
+- Once the source is buffered again the status is the usual one, but that encoder is
+  still held: restart OBS when nothing is on air. When OBS closes, Tapeloop writes the
+  replays still waiting before it stops the encoders.
 
 Slower paths. These work but cost more CPU time or memory bandwidth. The dock shows
 an information icon with a tooltip, and the log has a warning:
@@ -266,9 +282,9 @@ Other reasons a buffer does not start:
   frees that encoder. If OBS does not close by itself, end it by hand`: the encoder had
   not stopped five seconds after its buffer did, or a quarter of a second after it when
   the encoder takes OBS's textures and had failed. After such a failure the buffer starts
-  again by itself, as above. Otherwise the source shows "Encoder failed" until its buffer
-  starts again. An encoder left this way keeps its video memory. Restart OBS when you
-  can, and send the log.
+  again by itself, as above. Otherwise the source shows "Encoder failed: restart OBS"
+  until its buffer starts again. An encoder left this way keeps its video memory.
+  Restart OBS when you can, and send the log.
 
 A source that restarts when it becomes active:
 

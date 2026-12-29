@@ -1648,6 +1648,62 @@ TEST_CASE("a source whose HEVC encoder failed says it goes on in H.264")
 	CHECK(child<QTableWidget>(dock, "sources")->item(0, 2)->toolTip().isEmpty());
 }
 
+TEST_CASE("a source whose encoder never stopped says to restart OBS")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.shown[0].state = SourceState::Failed;
+	backend.current.sources["uuid-camera-1"].selected = true;
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	auto *table = child<QTableWidget>(dock, "sources");
+	table->setCurrentCell(0, 0);
+	const QTableWidgetItem *status = table->item(0, 2);
+	const auto *line = child<QLabel>(dock, "sourceNote");
+	const auto described = [&] {
+		return status->data(Qt::AccessibleDescriptionRole).toString();
+	};
+	// It is still tried again by itself.
+	CHECK(status->text() == "Encoder failed");
+	CHECK(status->toolTip().isEmpty());
+
+	backend.shown[0].encoderLeft = true;
+	dock.refresh();
+	const QString note = localeText()("Dock.Status.EncoderLeft.Tooltip");
+	CHECK(note.contains("only restarting OBS frees it"));
+	CHECK(status->text() == "Encoder failed: restart OBS");
+	CHECK_FALSE(status->icon().isNull());
+	CHECK(status->toolTip() == note);
+	CHECK(described() == note);
+	CHECK(line->isVisible());
+	CHECK(line->text() == note);
+
+	// Nothing says that it starts again by itself, as the note of a failed HEVC encoder does.
+	backend.shown[0].hevcFailed = true;
+	dock.refresh();
+	CHECK(status->toolTip() == note + "\n\n" + localeText()("Dock.Status.HevcFallback.Tooltip"));
+	CHECK(described() == status->toolTip());
+
+	SECTION("running again")
+	{
+		backend.shown[0].state = SourceState::Running;
+		backend.shown[0].encoderLeft = false;
+		backend.shown[0].hevcFailed = false;
+		dock.refresh();
+		CHECK(status->text() == "0.0 s, 0.0 MB");
+	}
+	SECTION("unticked")
+	{
+		backend.current.sources["uuid-camera-1"].selected = false;
+		dock.refresh();
+		CHECK(status->text().isEmpty());
+	}
+	CHECK(status->icon().isNull());
+	CHECK(status->toolTip().isEmpty());
+	CHECK(described().isEmpty());
+	CHECK_FALSE(line->isVisible());
+}
+
 TEST_CASE("a source on its way to H.264 is not said to need a start")
 {
 	FakeBackend backend;

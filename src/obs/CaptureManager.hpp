@@ -87,6 +87,8 @@ struct SourceStatus {
 	// Its HEVC encoder failed while it ran, so from its next start until OBS closes it
 	// tries the same vendor's H.264 first.
 	bool hevcFailed = false;
+	// Its last encoder never stopped, and nothing but the user starts the source again.
+	bool encoderLeft = false;
 	// The buffers together need more memory than the budget, so this one holds less than
 	// its length.
 	bool budgetLimited = false;

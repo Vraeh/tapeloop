@@ -877,6 +877,7 @@ struct NvencCapture {
 	}
 
 	CaptureState state() const { return manager.status(uuid).stats.state; }
+	bool encoderLeft() const { return manager.status(uuid).encoderLeft; }
 	ViewTrouble viewTrouble() const { return manager.status(uuid).viewTrouble; }
 };
 
@@ -1666,6 +1667,7 @@ TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not resta
 		HeldStops::holdEnd(outputs.front());
 	}
 	capture.failEncoding();
+	CHECK_FALSE(capture.encoderLeft());
 	// It takes no textures, so it is given longer than one that does.
 	constexpr auto timeout = 2 * SourceCapture::kFailedTextureStopTimeout;
 	SourceCapture::setStopTimeout(timeout);
@@ -1675,9 +1677,18 @@ TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not resta
 	for (int poll = 0; poll < 3; ++poll) {
 		manager.poll();
 		CHECK(capture.state() == CaptureState::Failed);
+		CHECK(capture.encoderLeft());
 	}
 	manager.setSettings(capture.settings);
 	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(capture.encoderLeft());
+	const std::vector<tapeloop::ui::DockSource> rows = tapeloop::obs::ManagerDockBackend(manager).sources();
+	const auto row = std::find_if(rows.begin(), rows.end(), [&](const tapeloop::ui::DockSource &source) {
+		return source.uuid == capture.uuid;
+	});
+	REQUIRE(row != rows.end());
+	CHECK(row->state == tapeloop::ui::SourceState::Failed);
+	CHECK(row->encoderLeft);
 	CHECK(restarts.lines == 1);
 	CHECK(left.lines == 1);
 	CHECK(gaveUp.lines == 1);
@@ -1693,10 +1704,13 @@ TEST_CASE_METHOD(ObsFixture, "an encoder that fails and never stops is not resta
 	SECTION("the source unticked and ticked")
 	{
 		capture.select(false);
+		CHECK_FALSE(capture.encoderLeft());
 		capture.select(true);
 	}
 	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK_FALSE(capture.encoderLeft());
 	capture.failEncoding();
+	CHECK_FALSE(capture.encoderLeft());
 	manager.poll();
 	CHECK(capture.state() == CaptureState::Running);
 	CHECK(restarts.lines == 2);
@@ -1726,6 +1740,29 @@ TEST_CASE_METHOD(ObsFixture, "an encoder left at a size change does not end the 
 	CHECK(capture.state() == CaptureState::Running);
 	CHECK(restarts.lines == 1);
 	CHECK(gaveUp.lines == 0);
+	manager.manualStop();
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left by a source grown too large asks for no restart of OBS", "[obs][manager]")
+{
+	HeldStops stops;
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter left("never stopped and was left as it is");
+	capture.resize(8200, 180);
+	manager.poll();
+	CHECK(left.lines == 1);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(capture.viewTrouble() == ViewTrouble::TooLarge);
+	CHECK_FALSE(capture.encoderLeft());
+
+	// It starts by itself once it is smaller.
+	HeldStops::letGo();
+	capture.resize(640, 360);
+	manager.poll();
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK_FALSE(capture.encoderLeft());
 	manager.manualStop();
 	CHECK(HeldStops::endOutputs() == 1);
 }
@@ -1832,6 +1869,46 @@ TEST_CASE_METHOD(ObsFixture, "texture encoders that never stop use up the restar
 	manager.manualStop();
 	HeldStops::letGo();
 	CHECK(HeldStops::endOutputs() == 4);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left to libobs asks for a restart of OBS once no try is left",
+		 "[obs][manager][texture-failure]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(tapeloop::test::kLostByTextureFailure);
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	HeldStops::letGo();
+	tapeloop::test::registerTestTextureNvenc();
+	NvencCapture capture(tapeloop::test::kNvencTextureId);
+	CaptureManager &manager = capture.manager;
+	LogCounter left("never stopped and was left as it is");
+	LogCounter gaveUp(kGaveUp);
+	HeldStops::holdFailures();
+	capture.failEncoding();
+	tapeloop::test::refuseCaptureStarts(true);
+	for (int restart = 1; restart <= 3; ++restart) {
+		CAPTURE(restart);
+		CHECK_FALSE(capture.encoderLeft());
+		manager.poll();
+		CHECK(capture.state() == CaptureState::Failed);
+		CHECK(left.lines == 1);
+	}
+	tapeloop::test::refuseCaptureStarts(false);
+	CHECK(capture.encoderLeft());
+	manager.poll();
+	CHECK(gaveUp.lines == 1);
+	CHECK(capture.encoderLeft());
+
+	capture.select(false);
+	capture.select(true);
+	CHECK(capture.state() == CaptureState::Running);
+	CHECK_FALSE(capture.encoderLeft());
+	manager.manualStop();
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a source whose encoder sends no more keyframes says so once a minute", "[obs][manager]")
@@ -1946,6 +2023,7 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 	{
 		REQUIRE(manager.manualStop());
 		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Failed);
+		CHECK(capture.encoderLeft());
 		// What it held can still become a replay, and no poll starts it by itself.
 		CHECK(hasGops(manager, capture.uuid, 2));
 		const uint64_t id = manager.captureReplay();
@@ -1961,9 +2039,11 @@ TEST_CASE_METHOD(ObsFixture, "the manager goes on beside an encoder that never s
 		HeldStops::letGo();
 		REQUIRE(manager.manualStart());
 		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Running);
+		CHECK_FALSE(capture.encoderLeft());
 		CHECK(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
 		REQUIRE(manager.manualStop());
 		CHECK(manager.status(capture.uuid).stats.state == CaptureState::Stopped);
+		CHECK_FALSE(capture.encoderLeft());
 	}
 	SECTION("the scene collection is cleared")
 	{

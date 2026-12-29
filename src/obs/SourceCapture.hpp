@@ -137,6 +137,8 @@ public:
 	// stats() does not always tell: a texture encoder that cannot open can hand over to the
 	// one without textures.
 	bool takesRawFrames() const noexcept { return rawFrames_; }
+	// Whether the last stop left its encoder to libobs; false again once a start works.
+	bool encoderLeft() const noexcept { return encoderLeft_; }
 
 	// False when the source no longer has the size the capture started with; the view
 	// does not follow it until a restart.
