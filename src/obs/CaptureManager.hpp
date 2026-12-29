@@ -173,9 +173,10 @@ public:
 	void poll();
 
 	// The settings under kSettingsKey of the scene collection's data. Saving leaves out
-	// sources the collection no longer has, but not their overlays. Loading finds a source
-	// whose UUID changed, as every UUID does in a duplicated collection, by its saved name
-	// (see matchSourcesByName), and starts the lifecycle over with the collection's own
+	// sources the collection no longer has, but not their overlays, and brings the names of
+	// the overlays up to date in the settings too. Loading finds a source whose UUID
+	// changed, as every UUID does in a duplicated collection, by its saved name (see
+	// matchSourcesByName), and starts the lifecycle over with the collection's own
 	// settings. The dock's list keeps only sources the collection has, found the same
 	// way.
 	void save(obs_data_t *collection);

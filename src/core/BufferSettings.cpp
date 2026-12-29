@@ -392,12 +392,23 @@ std::map<std::string, std::string> matchOverlaysByName(OverlaySettings &overlays
 			byName[source.name].push_back(source.uuid);
 		}
 	}
+	// The user can have added the source that replaced a deleted one as a new overlay. Moving
+	// the old one to it as well would show it twice.
+	std::set<std::string> held;
+	for (const OverlayItem &item : overlays.items) {
+		if (present.contains(item.uuid)) {
+			held.insert(item.uuid);
+		}
+	}
 	const auto targetOf = [&](const OverlayItem &item) -> const std::string * {
 		if (present.contains(item.uuid) || item.name.empty()) {
 			return nullptr;
 		}
 		const auto named = byName.find(item.name);
-		return named != byName.end() && named->second.size() == 1 ? &named->second.front() : nullptr;
+		if (named == byName.end() || named->second.size() != 1 || held.contains(named->second.front())) {
+			return nullptr;
+		}
+		return &named->second.front();
 	};
 
 	std::map<std::string, std::set<std::string>> claims;

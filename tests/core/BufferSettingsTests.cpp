@@ -581,7 +581,7 @@ TEST_CASE("an overlay's saved name matches nothing when the choice is not clear"
 	CHECK(overlays.items[0].uuid == "gone");
 }
 
-TEST_CASE("an overlay whose source is there stays on it, even shared with a moved one")
+TEST_CASE("an overlay does not move to a source that another one already shows")
 {
 	tapeloop::OverlaySettings overlays;
 	tapeloop::OverlayItem item;
@@ -592,8 +592,7 @@ TEST_CASE("an overlay whose source is there stays on it, even shared with a move
 	item.name = "Logo";
 	overlays.items.push_back(item);
 
-	const auto moves = tapeloop::matchOverlaysByName(overlays, {{"logo", "Logo"}});
-	CHECK(moves == std::map<std::string, std::string>{{"Logo", "logo"}});
+	CHECK(tapeloop::matchOverlaysByName(overlays, {{"logo", "Logo"}}).empty());
 	CHECK(overlays.items[0].uuid == "logo");
-	CHECK(overlays.items[1].uuid == "logo");
+	CHECK(overlays.items[1].uuid == "gone");
 }

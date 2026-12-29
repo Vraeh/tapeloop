@@ -1382,6 +1382,34 @@ TEST_CASE_METHOD(ObsFixture, "an overlay of a deleted source is saved until it i
 	}
 }
 
+TEST_CASE_METHOD(ObsFixture, "a source that replaced a deleted one shows once after a load", "[obs][composition]")
+{
+	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const HoldingScene user{logo};
+	OverlayItem old = overlayOf(logo);
+	old.uuid = "9f1c0a7e-0000-4000-8000-000000000007";
+	old.x = 200;
+	BufferSettings settings;
+	settings.overlays.canvas = {640, 360};
+	settings.overlays.items = {old, overlayOf(logo)};
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.setSettings(settings);
+	const OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	Composition composition(replay);
+	composition.setOverlays(settings.overlays);
+	composition.apply();
+	REQUIRE(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+
+	const OBSDataAutoRelease collection = obs_data_create();
+	manager.save(collection);
+	manager.load(collection);
+	CHECK(manager.settings().overlays == settings.overlays);
+	composition.setOverlays(manager.settings().overlays);
+	composition.apply();
+	CHECK(sourcesOf(composition.source()) == std::vector<obs_source_t *>{replay, logo});
+}
+
 TEST_CASE_METHOD(ObsFixture, "an overlay keeps the last name of its source once that is deleted", "[obs][composition]")
 {
 	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");

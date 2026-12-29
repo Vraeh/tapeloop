@@ -237,9 +237,9 @@ void matchSequenceByName(std::vector<SequenceEntry> &sequence, const std::map<st
 
 // The same for overlays, where `capturable` says whether a source can be shown as one.
 // An overlay whose UUID `sources` does not have shows the source of its saved name
-// instead, when exactly one that can be shown has that name and no overlay of another
-// missing UUID claims it too. Unlike buffers, overlays may share a source. Returns the
-// moves, from the saved name to the new UUID.
+// instead, when exactly one that can be shown has that name, no overlay shows it by its
+// UUID, and no overlay of another missing UUID claims it too. Overlays of one missing
+// UUID move together. Returns the moves, from the saved name to the new UUID.
 std::map<std::string, std::string> matchOverlaysByName(OverlaySettings &overlays,
 						       const std::vector<SourceIdentity> &sources);
 
