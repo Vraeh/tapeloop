@@ -644,8 +644,8 @@ the user changes which one is first, and waits paused until the intro is over.
 
 A replay goes on air silent. The sequence's `startAudio()` has it play its audio from then
 on, through its sources and speeds, until `stopAudio()` or the end of its last source. Only
-AirAudio, below, calls it, right after the replay went on air. A cued replay never plays
-its audio.
+AirAudio, below, calls it, right after the replay went on air or once the operator turns
+its audio on. A cued replay never plays its audio.
 
 After its last source, a replay that plays its audio stays on the channel until that has
 faded out and OBS has mixed it, which takes about a tenth of a second and the audio
@@ -685,19 +685,29 @@ source it shows does, in the buffers or in its files, as its index says. The sou
 chosen is for what is captured from then on, so a replay with audio plays it also when
 none is chosen now. The files are only read as the replay plays, so audio that turns out
 damaged is not heard, and a program muted for the replay stays muted. The dock says so
-from then until the replay leaves the air. Audio that cannot be read may only be late, so
-the ReplayPlayer goes by time: the dock says the same once what should be heard of a source
-has been missing for two seconds on end, and no longer once some is read again. A source
-without audio misses none. Mostly its index says so as it is loaded, and otherwise the
-search for its audio finds none. With the replay volume or the source's fader at silence,
-or no track chosen, there is nothing to play. Whether the program is muted or the replay
-plays over it is a setting, "With audio" in the on-air settings dialog, which the operator
-can change for one replay only in the list under the dock's "Put on air with audio" button.
-The SequencePlayer holds that choice, which is never saved, until a replay goes on air with
-its audio or the scene collection goes. The dock's buttons run the actions of the hotkeys.
-An intro or outro that does not open gives way after two seconds in a replay with audio,
-and after five otherwise. The intro is already on air when the replay is asked, so its wait
-is shortened then.
+from then until the replay leaves the air or its audio is turned off. Audio that cannot be
+read may only be late, so the ReplayPlayer goes by time: the dock says the same once what
+should be heard of a source has been missing for two seconds on end, and no longer once some
+is read again. A source without audio misses none. Mostly its index says so as it is loaded,
+and otherwise the search for its audio finds none. With the replay volume or the source's
+fader at silence, or no track chosen, there is nothing to play. Whether the program is muted
+or the replay plays over it is a setting, "With audio" in the on-air settings dialog, which
+the operator can change for one replay only in the list under the dock's "Put on air with
+audio" button. The SequencePlayer holds that choice, which is never saved, until a replay on
+air has its audio on or the scene collection goes. The dock's buttons run the actions of the
+hotkeys. An intro or outro that does not open gives way after two seconds in a replay with
+audio, and after five otherwise. The intro is already on air when the replay is asked, so its
+wait is shortened then.
+
+The operator can turn the audio of the replay on air on and off as often as they want, also
+during its intro and outro. On asks the same first, so a replay with no audio to play mutes
+nothing and the dock says why. Off fades the audio out and gives the program back at once.
+A replay that was put on air silent takes the choice for one replay, or else the setting,
+the first time its audio is turned on, and every replay keeps its own from then on. What the
+user did to a source while the program was muted holds when it is muted again: one they
+opened stays open, and one they asked to leave muted can be given back after all. With no
+replay on air, or on the way back to live, there is nothing to turn on, and the next replay
+goes by its own button.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases

@@ -58,4 +58,15 @@ bool putOnAirWithAudio(const CaptureManager &manager, SequencePlayer &sequence, 
 	return sequence.putOnAirWithAudio(manager.library().current(), manager.settings().airAudioMode, audio);
 }
 
+void toggleAirAudio(const CaptureManager &manager, SequencePlayer &sequence) noexcept
+{
+	ReplayAudio audio(manager, sequence);
+	toggleAirAudio(manager, sequence, audio);
+}
+
+void toggleAirAudio(const CaptureManager &manager, SequencePlayer &sequence, AirAudio &audio) noexcept
+{
+	sequence.toggleAirAudio(manager.settings().airAudioMode, audio);
+}
+
 } // namespace tapeloop::obs

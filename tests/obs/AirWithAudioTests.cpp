@@ -39,6 +39,7 @@ using tapeloop::obs::kReplayAudioSupported;
 using tapeloop::obs::ProgramMuter;
 using tapeloop::obs::putOnAirWithAudio;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::obs::toggleAirAudio;
 using tapeloop::test::captureOf;
 using tapeloop::test::IdleHost;
 using tapeloop::test::makeGops;
@@ -127,6 +128,28 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air with its audio mutes the progr
 	CHECK(obs_source_muted(setup.desktop) == mutes);
 }
 
+TEST_CASE_METHOD(ObsFixture, "the audio turned on for a replay on air mutes the program as the settings say",
+		 "[obs][air][mute]")
+{
+	StoredSetup setup;
+	const bool mutes = GENERATE(true, false);
+	BufferSettings settings = setup.manager.settings();
+	settings.airAudioMode = mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+	setup.manager.setSettings(settings);
+	EveryReplayHasAudio audio;
+
+	REQUIRE(setup.sequence->putOnAir(setup.manager.library().current()));
+	toggleAirAudio(setup.manager, *setup.sequence, audio);
+	CHECK(setup.sequence->airAudioOn());
+	CHECK(audio.played == 1);
+	CHECK(obs_source_muted(setup.desktop) == mutes);
+
+	toggleAirAudio(setup.manager, *setup.sequence, audio);
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK(audio.played == 1);
+	CHECK_FALSE(obs_source_muted(setup.desktop));
+}
+
 TEST_CASE_METHOD(ObsFixture, "the program is not muted for a replay that has no audio", "[obs][air][mute]")
 {
 	const bool turnedOff = GENERATE(false, true);
@@ -149,7 +172,13 @@ TEST_CASE_METHOD(ObsFixture, "the program is not muted for a replay that has no 
 	setup.manager.setSettings(settings);
 	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
 
-	REQUIRE(putOnAirWithAudio(setup.manager, *setup.sequence));
+	if (GENERATE(true, false)) {
+		REQUIRE(putOnAirWithAudio(setup.manager, *setup.sequence));
+	} else {
+		REQUIRE(setup.sequence->putOnAir(setup.manager.library().current()));
+		toggleAirAudio(setup.manager, *setup.sequence);
+	}
+	CHECK_FALSE(setup.sequence->airAudioOn());
 	CHECK(setup.sequence->state().phase() == AirPhase::Source);
 	CHECK(setup.sequence->airSilence() == (kReplayAudioSupported ? silence : AirSilence::Unsupported));
 	setup.muter.poll();

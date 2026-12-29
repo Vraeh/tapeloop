@@ -262,6 +262,8 @@ bool SequencePlayer::goOnAir(uint64_t id)
 	liveAudio_ = std::move(liveAudio);
 	playable_ = std::move(playable);
 	anyLoaded_ = false;
+	airAudioOn_ = false;
+	airMode_.reset();
 	follow();
 	// The look above can be a transition's wait old. Whoever took the channel since has the
 	// replay off air by the next pass at the latest, and only this press can say why.
@@ -284,7 +286,8 @@ AirRefusal SequencePlayer::airRefusal() const noexcept
 
 AirSilence SequencePlayer::airSilence() const noexcept
 {
-	if (silence_ != AirSilence::None || state_.phase() == AirPhase::Live || !anyLoaded_) {
+	// With the audio turned off the player still knows what it could not play.
+	if (silence_ != AirSilence::None || !airAudioOn() || !anyLoaded_) {
 		return silence_;
 	}
 	// The numbers of the clips only grow, and those of the replay before are lower: its audio can
@@ -311,19 +314,50 @@ bool SequencePlayer::putOnAirWithAudio(uint64_t id, AirAudioMode usual, AirAudio
 	if (!goOnAir(id)) {
 		return false;
 	}
-	silence_ = audio.missing(hasAudio());
-	const bool sounds = silence_ == AirSilence::None;
-	// Muted first, so that the program is not heard under the replay's first samples.
-	if (sounds && choice_.orElse(usual) == AirAudioMode::MuteProgram) {
-		muteProgram();
-	} else {
+	if (!playAirAudio(usual, audio)) {
 		programReturns();
 	}
-	if (sounds) {
-		air_.shortenStartWait();
-		audio.play();
+	return true;
+}
+
+void SequencePlayer::toggleAirAudio(AirAudioMode usual, AirAudio &audio) noexcept
+{
+	if (state_.phase() == AirPhase::Live) {
+		return;
+	}
+	// One would hide what this press finds.
+	refusal_ = AirRefusal::None;
+	if (airAudioOn_) {
+		airAudioOn_ = false;
+		stopAudio();
+		programReturns();
+	} else {
+		playAirAudio(usual, audio);
+	}
+}
+
+bool SequencePlayer::playAirAudio(AirAudioMode usual, AirAudio &audio) noexcept
+{
+	silence_ = audio.missing(hasAudio());
+	if (silence_ != AirSilence::None) {
+		return false;
+	}
+	const bool again = airMode_.has_value();
+	if (!again) {
+		airMode_ = choice_.orElse(usual);
 		choice_.forget();
 	}
+	// Muted first, so that the program is not heard under the replay's first samples.
+	if (*airMode_ != AirAudioMode::MuteProgram) {
+		programReturns();
+	} else if (!again) {
+		muteProgram();
+	} else if (muter_) {
+		muter_->resume();
+	}
+	air_.shortenStartWait();
+	audio.play();
+	airAudioOn_ = true;
 	return true;
 }
 

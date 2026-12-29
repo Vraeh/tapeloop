@@ -102,6 +102,7 @@ using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::replayPlayer;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::obs::toggleAirAudio;
 using tapeloop::obs::ViewConditions;
 using tapeloop::test::captureOf;
 using tapeloop::test::FakeAudioDecoder;
@@ -1899,7 +1900,9 @@ TEST_CASE_METHOD(WholeAiring, "what the dock chooses for the sound of a replay i
 			CHECK(program.longestSilence(onAir, end) < kPause);
 		}
 	}
-	const Judged played(replay.until(now()), playhead.ticks());
+	// The ticks are read last, so that they have the picture of every sample.
+	const std::vector<Program::Sample> samples = replay.until(now());
+	const Judged played(samples, playhead.ticks());
 	CHECK(played.sources() == std::set<int64_t>{0, 1});
 	CHECK(played.misplaced() == 0);
 	CHECK(played.cuts() == 0);
@@ -1994,6 +1997,215 @@ TEST_CASE_METHOD(WholeAiring, "a source left muted during a replay that is heard
 	CHECK(marked.loudest(onAir, last) == 0.0f);
 	CHECK(obs_source_muted(guest));
 	CHECK_FALSE(obs_source_muted(desktop));
+}
+
+TEST_CASE_METHOD(WholeAiring, "the audio of a replay on air goes off and on again with a fade",
+		 "[obs][replay][audio][air][mute]")
+{
+	const bool mutes = GENERATE(true, false);
+	// libobs places a source anew when it was silent for more than two seconds.
+	const Nanoseconds silent = GENERATE(Nanoseconds(500ms), Nanoseconds(2500ms));
+	CAPTURE(mutes, silent.count());
+	setMode(mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver);
+	load({true}, 18);
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+	const Playhead playhead(*sequence->player());
+
+	struct Heard {
+		Nanoseconds on;
+		Nanoseconds first;
+		Nanoseconds off;
+	};
+	std::vector<Heard> heard;
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	for (int round = 0; round < 2; ++round) {
+		Heard &part = heard.emplace_back();
+		part.on = now();
+		part.first = replay.waitForSound(part.on);
+		part.off = pass(500ms);
+		toggleAirAudio(manager, *sequence);
+		REQUIRE_FALSE(sequence->airAudioOn());
+		if (round == 1) {
+			break;
+		}
+		pass(150ms);
+		const std::optional<Nanoseconds> pushed = sequence->player()->audioEnd();
+		CHECK(pushed);
+		pass(silent - 150ms);
+		CHECK(sequence->player()->audioEnd() == pushed);
+		toggleAirAudio(manager, *sequence);
+		REQUIRE(sequence->airAudioOn());
+	}
+	const Nanoseconds end = pass(500ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	const std::vector<Program::Sample> samples = replay.until(end);
+	const Judged played(samples, playhead.ticks());
+	for (size_t i = 0; i < heard.size(); ++i) {
+		CAPTURE(i);
+		const Nanoseconds next = i + 1 < heard.size() ? heard[i + 1].on : end;
+		CHECK(played.missing(heard[i].first, heard[i].off) == 0);
+		CHECK(played.heard(heard[i].off + 150ms, next) == 0);
+		CHECK(program.longestSilence(heard[i].off, next) < kPause);
+		if (mutes) {
+			CHECK(program.loudest(heard[i].on, heard[i].off) == 0.0f);
+		} else {
+			CHECK(program.longestSilence(heard[i].on, heard[i].off) < kPause);
+		}
+	}
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay put on air silent is heard once its audio is turned on",
+		 "[obs][replay][audio][air][mute]")
+{
+	const bool intro = GENERATE(false, true);
+	CAPTURE(intro);
+	load({true});
+	if (intro) {
+		setAir(image(60000ms), {});
+	}
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+	const Playhead playhead(*sequence->player());
+
+	const Nanoseconds live = now();
+	REQUIRE(sequence->putOnAir(manager.library().current()));
+	const Nanoseconds on = pass(700ms);
+	toggleAirAudio(manager, *sequence);
+	const Nanoseconds muted = now();
+	if (intro) {
+		pass(500ms);
+		REQUIRE(sequence->air().shown() == AirPhase::Intro);
+		sequence->skip();
+	}
+	const Nanoseconds first = replay.waitForSound(0ns);
+	const Nanoseconds end = pass(500ms);
+
+	const std::vector<Program::Sample> samples = replay.until(end);
+	const auto start = std::ranges::find(samples, first, &Program::Sample::time);
+	REQUIRE(start != samples.end());
+	CHECK((start->sound.frame < kSecond / 4) == intro);
+	const Judged played(samples, playhead.ticks());
+	CHECK(played.heard(live, on) == 0);
+	CHECK(played.missing(first, end) == 0);
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(program.longestSilence(live, on) < kPause);
+	CHECK(program.loudest(muted, end) == 0.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay says that its audio cannot be played only while that is on",
+		 "[obs][replay][audio][air][mute]")
+{
+	setMode(AirAudioMode::MuteProgram);
+	load({true});
+	damageAudio(0, 0);
+	pick(0);
+	const Program program(kProgramTrack);
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	toggleAirAudio(manager, *sequence);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds off = now();
+	const Nanoseconds on = pass(500ms);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	toggleAirAudio(manager, *sequence);
+	CHECK(sequence->airSilence() == AirSilence::UnplayablePart);
+	const Nanoseconds muted = now();
+	const Nanoseconds end = pass(500ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	CHECK(program.longestSilence(off, on) < kPause);
+	CHECK(program.loudest(muted, end) == 0.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "audio that is gone is no longer told once it is back, though it was turned off",
+		 "[obs][replay][audio][air]")
+{
+	const bool backWhileOff = GENERATE(true, false);
+	CAPTURE(backWhileOff);
+	load({true});
+	pick(0);
+	const Program replay;
+	const std::filesystem::path segment = segmentOf(0, 0);
+	std::filesystem::path away = segment;
+	away += ".away";
+	std::filesystem::rename(segment, away);
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	toggleAirAudio(manager, *sequence);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	if (backWhileOff) {
+		std::filesystem::rename(away, segment);
+	}
+	pass(300ms);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	toggleAirAudio(manager, *sequence);
+	if (!backWhileOff) {
+		pass(300ms);
+		CHECK(sequence->airSilence() == AirSilence::UnplayablePart);
+		std::filesystem::rename(away, segment);
+	}
+	REQUIRE(waitForSilence(AirSilence::None));
+	const Nanoseconds back = now();
+	const Nanoseconds end = pass(700ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	CHECK(replay.loudest(back, end) > kLoud);
+}
+
+TEST_CASE_METHOD(WholeAiring, "the time that audio is missing starts anew when it is turned on again",
+		 "[obs][replay][audio][air]")
+{
+	load({true});
+	pick(0);
+	std::filesystem::remove(segmentOf(0, 0));
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	pass(kMissingAudioTime - 500ms);
+	REQUIRE(sequence->airSilence() == AirSilence::None);
+	toggleAirAudio(manager, *sequence);
+	const Nanoseconds on = pass(300ms);
+	toggleAirAudio(manager, *sequence);
+	REQUIRE(sequence->airAudioOn());
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	CHECK(now() - on > kMissingAudioTime - 100ms);
+}
+
+TEST_CASE_METHOD(WholeAiring, "the audio of a replay is not turned on while the fader of its source is at silence",
+		 "[obs][replay][audio][air][mute]")
+{
+	setMode(AirAudioMode::MuteProgram);
+	load({true});
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	REQUIRE(sequence->putOnAir(manager.library().current()));
+	const Nanoseconds live = now();
+	obs_source_set_volume(mic, 0.0f);
+	toggleAirAudio(manager, *sequence);
+	CHECK(sequence->airSilence() == AirSilence::TurnedOff);
+	CHECK_FALSE(sequence->airAudioOn());
+	const Nanoseconds up = pass(500ms);
+	obs_source_set_volume(mic, kGain);
+	toggleAirAudio(manager, *sequence);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	CHECK(sequence->airAudioOn());
+	const Nanoseconds muted = now();
+	const Nanoseconds end = pass(700ms);
+
+	CHECK(program.longestSilence(live, up) < kPause);
+	CHECK(replay.loudest(live, up) == 0.0f);
+	CHECK(program.loudest(muted, end) == 0.0f);
+	CHECK(replay.loudest(muted, end) > kLoud);
 }
 
 TEST_CASE_METHOD(WholeAiring, "a replay sounds from its first picture after an intro that never starts",

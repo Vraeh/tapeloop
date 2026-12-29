@@ -97,6 +97,7 @@ using tapeloop::obs::controlledPlayer;
 using tapeloop::obs::exitInOrder;
 using tapeloop::obs::handleAirEvent;
 using tapeloop::obs::kAirChannel;
+using tapeloop::obs::kMutedKey;
 using tapeloop::obs::ManagerDockBackend;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::pollReplays;
@@ -995,6 +996,15 @@ struct MutableProgram {
 	bool muted() const { return obs_source_muted(desktop); }
 	// As the user asks for in the dock.
 	void leaveMuted() { muter.leaveMuted(obs_source_get_uuid(desktop), true); }
+	// How many mutes a save of the collection has a load give back.
+	size_t journaled()
+	{
+		const OBSDataAutoRelease collection = obs_data_create();
+		muter.save(collection);
+		const OBSDataArrayAutoRelease journal = obs_data_get_array(collection, kMutedKey);
+		REQUIRE(journal);
+		return obs_data_array_count(journal);
+	}
 
 	const OBSSourceAutoRelease desktop = silence("Desktop");
 	const OnChannel channel{3, desktop};
@@ -1083,6 +1093,12 @@ private:
 };
 
 struct AudioSetup : SoundSetup {
+	void putOnAirWithAudio(AirAudioMode usual)
+	{
+		REQUIRE(sequence->putOnAirWithAudio(captured.id(), usual, audio));
+	}
+	void toggle(AirAudioMode usual = AirAudioMode::MuteProgram) { sequence->toggleAirAudio(usual, audio); }
+
 	NotedAudio audio{*this};
 };
 
@@ -6030,6 +6046,316 @@ TEST_CASE_METHOD(ObsFixture, "asking again changes nothing of a replay on air wi
 	CHECK(setup.audio.played.size() == 1);
 }
 
+TEST_CASE_METHOD(ObsFixture, "the audio of a replay on air goes off and on with the mute of the program",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	const bool mutes = GENERATE(true, false);
+	const auto mode = mutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+	const auto otherMode = mutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram;
+	setup.putOnAirWithAudio(mode);
+	CHECK(setup.sequence->airAudioOn());
+	// For the next replay, and so not for this one.
+	setup.sequence->chooseAirAudio(otherMode);
+
+	std::vector<bool> played{mutes};
+	for (int round = 0; round < 3; ++round) {
+		CAPTURE(round);
+		setup.toggle(otherMode);
+		CHECK_FALSE(setup.sequence->airAudioOn());
+		CHECK_FALSE(setup.muted());
+		CHECK(setup.journaled() == 0);
+		setup.muter.poll();
+		CHECK_FALSE(setup.muted());
+
+		setup.toggle(otherMode);
+		played.push_back(mutes);
+		CHECK(setup.sequence->airAudioOn());
+		CHECK(setup.muted() == mutes);
+		CHECK(setup.journaled() == (mutes ? 1 : 0));
+		CHECK(setup.audio.played == played);
+	}
+	CHECK(setup.phase() == AirPhase::Source);
+	CHECK(setup.sequence->airAudio(mode) == otherMode);
+
+	setup.sequence->takeOffAir();
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.journaled() == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay put on air silent takes the mode of the next one once it is heard",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	const bool usuallyMutes = GENERATE(true, false);
+	const bool chosen = GENERATE(true, false);
+	CAPTURE(usuallyMutes, chosen);
+	const auto usual = usuallyMutes ? AirAudioMode::MuteProgram : AirAudioMode::PlayOver;
+	const auto otherMode = usuallyMutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram;
+	const bool mutes = usuallyMutes != chosen;
+	if (chosen) {
+		setup.sequence->chooseAirAudio(otherMode);
+	}
+	setup.putOnAir();
+	CHECK_FALSE(setup.sequence->airAudioOn());
+
+	setup.toggle(usual);
+	CHECK(setup.sequence->airAudioOn());
+	CHECK(setup.muted() == mutes);
+	CHECK(setup.audio.played == std::vector<bool>{mutes});
+	// Used up, as by a replay put on air with its audio.
+	CHECK(setup.sequence->airAudio(usual) == usual);
+
+	setup.toggle(usual);
+	CHECK_FALSE(setup.muted());
+	// Settings changed meanwhile count from the next replay on.
+	setup.toggle(mutes ? AirAudioMode::PlayOver : AirAudioMode::MuteProgram);
+	CHECK(setup.muted() == mutes);
+}
+
+TEST_CASE_METHOD(ObsFixture, "the audio of a replay goes on and off in its intro and its outro",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	AirSettings air;
+	air.intro = {AirMediaKind::Image, fileIn(setup.folder, "intro.png"), 20000ms};
+	air.outro = {AirMediaKind::Image, fileIn(setup.folder, "outro.png"), 20000ms};
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	setup.putOnAir();
+	const AirPhase part = GENERATE(AirPhase::Intro, AirPhase::Outro);
+	CAPTURE(static_cast<int>(part));
+	if (part == AirPhase::Outro) {
+		setup.sequence->takeOffAir();
+		setup.sequence->skip();
+		REQUIRE(setup.leaving());
+		setup.putOnAir();
+		setup.sequence->skip();
+		setup.sequence->skip();
+	}
+	REQUIRE(setup.phase() == part);
+
+	setup.toggle();
+	CHECK(setup.muted());
+	CHECK(setup.sequence->airAudioOn());
+	setup.toggle();
+	CHECK_FALSE(setup.muted());
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK(setup.journaled() == 0);
+	setup.toggle();
+	CHECK(setup.muted());
+	CHECK(setup.phase() == part);
+
+	setup.sequence->skip();
+	const bool over = part == AirPhase::Outro;
+	CHECK(setup.leaving() == over);
+	CHECK(setup.muted() == !over);
+	CHECK(setup.sequence->airAudioOn() == !over);
+}
+
+TEST_CASE_METHOD(ObsFixture, "with no replay on air there is no audio to turn on", "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	AirSettings air;
+	air.back = {"", 20000ms};
+	setAir(*setup.sequence, air);
+	SECTION("nothing on air yet") {}
+	SECTION("a silent replay on its way back")
+	{
+		setup.putOnAir();
+		setup.sequence->takeOffAir();
+		REQUIRE(setup.leaving());
+	}
+	SECTION("one with audio on its way back")
+	{
+		setup.putOnAirWithAudio(AirAudioMode::MuteProgram);
+		setup.sequence->takeOffAir();
+		REQUIRE(setup.leaving());
+	}
+	SECTION("no collection")
+	{
+		setup.sequence->close();
+		setup.sequence->open();
+	}
+	setup.audio.told.clear();
+	setup.audio.played.clear();
+	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
+
+	setup.toggle();
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.audio.told.empty());
+	CHECK(setup.sequence->airAudio(AirAudioMode::PlayOver) == AirAudioMode::MuteProgram);
+
+	// Nor for the next replay.
+	setup.putOnAir();
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.audio.played.empty());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a replay on air with no audio to play stays silent and says why", "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	setup.audio.silence = GENERATE(AirSilence::NoAudioSource, AirSilence::NotInReplay, AirSilence::TurnedOff,
+				       AirSilence::SceneMode, AirSilence::Unsupported);
+	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
+	setup.putOnAir();
+	REQUIRE_FALSE(setup.sequence->putOnAir(setup.captured.id()));
+	REQUIRE(setup.sequence->airRefusal() == AirRefusal::AlreadyOnAir);
+
+	setup.toggle(AirAudioMode::PlayOver);
+	CHECK(setup.sequence->airSilence() == setup.audio.silence);
+	// The dock has one line for both.
+	CHECK(setup.sequence->airRefusal() == AirRefusal::None);
+	CHECK(setup.audio.told == std::vector<bool>{false});
+	CHECK_FALSE(setup.sequence->airAudioOn());
+	CHECK(setup.audio.played.empty());
+	setup.muter.poll();
+	CHECK_FALSE(setup.muted());
+	CHECK(setup.phase() == AirPhase::Source);
+
+	// A press after the reason is gone does it all.
+	setup.audio.silence = AirSilence::None;
+	setup.toggle(AirAudioMode::PlayOver);
+	CHECK(setup.sequence->airSilence() == AirSilence::None);
+	CHECK(setup.sequence->airAudioOn());
+	CHECK(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source the user keeps muted stays so as a replay's audio goes off and on",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	setup.putOnAirWithAudio(AirAudioMode::MuteProgram);
+	setup.leaveMuted();
+	for (int round = 0; round < 2; ++round) {
+		CAPTURE(round);
+		setup.toggle();
+		CHECK(setup.muted());
+		CHECK(setup.muter.held().empty());
+		CHECK(setup.journaled() == 0);
+		setup.toggle();
+		CHECK(setup.muted());
+		const auto held = setup.muter.held();
+		REQUIRE(held.size() == 1);
+		CHECK(held[0].leftMuted);
+	}
+
+	SECTION("to the end of the replay")
+	{
+		setup.sequence->programWentBlack();
+		CHECK(setup.muted());
+	}
+	SECTION("until they take that back")
+	{
+		setup.muter.leaveMuted(obs_source_get_uuid(setup.desktop), false);
+		CHECK(setup.muted());
+		setup.sequence->programWentBlack();
+		CHECK_FALSE(setup.muted());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source the user opened during a replay is not muted by its audio again",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	setup.putOnAirWithAudio(AirAudioMode::MuteProgram);
+	obs_source_set_muted(setup.desktop, false);
+	setup.toggle();
+	setup.toggle();
+	setup.muter.poll();
+	CHECK_FALSE(setup.muted());
+
+	setup.sequence->programWentBlack();
+	setup.putOnAir();
+	setup.toggle();
+	CHECK(setup.muted());
+}
+
+TEST_CASE_METHOD(ObsFixture, "the next replay does not go by how the audio of the last one ended",
+		 "[obs][sequence][mute]")
+{
+	registerFade();
+	AudioSetup setup;
+	const bool endsOn = GENERATE(true, false);
+	CAPTURE(endsOn);
+	setup.putOnAir();
+	setup.toggle(AirAudioMode::MuteProgram);
+	if (!endsOn) {
+		setup.toggle();
+	}
+	setup.sequence->programWentBlack();
+	SECTION("silent")
+	{
+		setup.putOnAir();
+		CHECK_FALSE(setup.sequence->airAudioOn());
+		CHECK_FALSE(setup.muted());
+		setup.toggle(AirAudioMode::PlayOver);
+		CHECK(setup.sequence->airAudioOn());
+		CHECK_FALSE(setup.muted());
+	}
+	SECTION("with its audio")
+	{
+		setup.putOnAirWithAudio(AirAudioMode::PlayOver);
+		CHECK(setup.sequence->airAudioOn());
+		CHECK_FALSE(setup.muted());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "out of memory, a replay's audio goes off and on as asked", "[obs][sequence][mute]")
+{
+	if (!tapeloop::test::kAllocationFailures) {
+		SKIP("allocations cannot be made to fail in this build");
+	}
+	registerFade();
+	enum class Press { FirstOn, Off, OnAgain };
+	const Press press = GENERATE(Press::FirstOn, Press::Off, Press::OnAgain);
+	const bool goesOn = press != Press::Off;
+	CAPTURE(static_cast<int>(press));
+	bool triggered = true;
+	for (size_t skip = 0; triggered; ++skip) {
+		CAPTURE(skip);
+		AudioSetup setup;
+		// Room for the notes of the test, which are not what runs out of memory. GCC 13 warns
+		// of a reserve() of these.
+		for (std::vector<bool> *notes : {&setup.audio.told, &setup.audio.played}) {
+			notes->assign(8, false);
+			notes->clear();
+		}
+		setup.putOnAir();
+		for (int before = 0; before < static_cast<int>(press); ++before) {
+			setup.toggle();
+		}
+		REQUIRE(setup.sequence->airAudioOn() != goesOn);
+		const size_t plays = setup.audio.played.size();
+		{
+			const tapeloop::test::AllocationFailure failure(skip);
+			setup.toggle();
+			triggered = failure.triggered();
+		}
+		CHECK(setup.sequence->airAudioOn() == goesOn);
+		CHECK(setup.audio.played.size() == plays + (goesOn ? 1 : 0));
+		// What memory kept from being muted is by the next poll. Nothing keeps it from
+		// being given back.
+		if (goesOn) {
+			setup.muter.poll();
+		}
+		CHECK(setup.muted() == goesOn);
+		CHECK(setup.journaled() == (goesOn ? 1 : 0));
+		setup.sequence->programWentBlack();
+		CHECK_FALSE(setup.muted());
+	}
+}
+
 TEST_CASE_METHOD(ObsFixture, "a collection that goes away takes the choice for the next replay with it",
 		 "[obs][sequence][mute]")
 {
@@ -6534,6 +6860,31 @@ TEST_CASE_METHOD(ObsFixture, "a video that does not open gives way sooner in a r
 	CHECK(outro >= 1900ms);
 	CHECK(outro < 4500ms);
 	CHECK(setup.leaving());
+}
+
+TEST_CASE_METHOD(ObsFixture, "a video that does not open gives way sooner once the audio is on", "[obs][sequence][air]")
+{
+	registerFade();
+	UnopenedSetup setup;
+	const AirPhase part = GENERATE(AirPhase::Intro, AirPhase::Outro);
+	const std::chrono::milliseconds pressed = GENERATE(500ms, 3000ms);
+	CAPTURE(static_cast<int>(part), pressed.count());
+	setup.putOnAir();
+	if (part == AirPhase::Outro) {
+		setup.sequence->skip();
+		setup.sequence->skip();
+	}
+	REQUIRE(holdsFor(pressed, [&] { return setup.phase() == part; }));
+	setup.toggle();
+
+	// Two seconds from when it went on air, however late the press.
+	const auto wait = setup.timeOf(part);
+	if (pressed < 2000ms) {
+		CHECK(pressed + wait >= 1900ms);
+		CHECK(pressed + wait < 3000ms);
+	} else {
+		CHECK(wait < 1000ms);
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "each replay gives a video that does not open its own time", "[obs][sequence][air]")

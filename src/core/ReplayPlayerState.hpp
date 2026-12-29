@@ -32,7 +32,7 @@ enum class AirRefusal {
 	NotReady,
 };
 
-// Why a replay put on air with its audio plays none, or not all of it.
+// Why a replay on air does not play the audio asked for, or not all of it.
 enum class AirSilence {
 	None,
 	NoAudioSource,

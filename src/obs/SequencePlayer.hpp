@@ -112,12 +112,19 @@ public:
 	// As putOnAir(). A replay with no audio to play goes on air without it, and what was chosen
 	// stands for the next one.
 	bool putOnAirWithAudio(uint64_t replay, AirAudioMode usual, AirAudio &audio);
-	// Forgotten once a replay is on air with its audio, and on close().
+	// Turns the audio of the replay on air on or off. The first time it comes on, it does to the
+	// program what putOnAirWithAudio() would, and the same each time after. With no audio to
+	// play it stays off. Does nothing off air or on the way back.
+	void toggleAirAudio(AirAudioMode usual, AirAudio &audio) noexcept;
+	// Whether the replay on air has its audio on, through its intro and outro too.
+	bool airAudioOn() const noexcept { return airAudioOn_ && state_.phase() != AirPhase::Live; }
+	// Forgotten once a replay on air has its audio on, and on close().
 	void chooseAirAudio(AirAudioMode mode) noexcept { choice_.choose(mode); }
 	AirAudioMode airAudio(AirAudioMode usual) const noexcept { return choice_.orElse(usual); }
-	// None again once a replay is asked for, with its audio or not, and on close().
-	// UnplayablePart goes as the replay leaves the air, or before if audio that was only
-	// missing is read again or a source without any is shown.
+	// Why the audio last asked for does not play, or not all of it. None again once a replay is
+	// asked for, with its audio or not, and on close(). UnplayablePart goes as the replay leaves
+	// the air or its audio is turned off, or before if audio that was only missing is read again
+	// or a source without any is shown.
 	AirSilence airSilence() const noexcept;
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
@@ -230,7 +237,10 @@ private:
 	void startAudioAhead() noexcept;
 	// putOnAir(), but the program stays muted if the sound of the replay before is still ending.
 	bool goOnAir(uint64_t replay);
-	// Of the replay just put on air, as far as memory tells.
+	// For both ways to have the audio on. False when there is none to play, with the program
+	// left as it is.
+	bool playAirAudio(AirAudioMode usual, AirAudio &audio) noexcept;
+	// Of the replay on air, as far as memory tells.
 	bool hasAudio() const noexcept;
 	// Loads the clip of the source the intro leads to, unless it is the one carried.
 	void carryFirst() noexcept;
@@ -277,6 +287,9 @@ private:
 	AirRefusal refusal_ = AirRefusal::None;
 	AirAudioChoice choice_;
 	AirSilence silence_ = AirSilence::None;
+	bool airAudioOn_ = false;
+	// What the replay on air did to the program when its audio was first on, for the next time.
+	std::optional<AirAudioMode> airMode_;
 	Ahead ahead_;
 	// The token of the part follow() last set up, and the clip it loaded for a source.
 	uint64_t token_ = 0;

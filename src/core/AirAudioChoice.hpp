@@ -9,7 +9,7 @@
 
 namespace tapeloop {
 
-// For one replay only, the next put on air with its audio.
+// For one replay only, the next on air to have its audio on.
 class AirAudioChoice {
 public:
 	void choose(AirAudioMode mode) noexcept { chosen_ = mode; }
