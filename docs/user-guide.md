@@ -265,12 +265,15 @@ key by default, so none works until you give it one.
 Putting a replay on air and taking it off have no dock button, only a hotkey. The
 player buttons work on the replay cued or on air, as the hotkeys do.
 
-Remote controls and other plugins can trigger these hotkeys too. One that sends the
-press of a scrub hotkey and never its release leaves the scrub going until that hotkey
-is pressed and released, or until the player loads another clip, as when you skip to the
-next source or once the replay is off air. The obs-websocket request that triggers a
-hotkey by its name sends the press and the release together, so a scrub it starts ends at
-once.
+Remote controls and other plugins can trigger these hotkeys too, even one without a key.
+One that sends the press of a scrub hotkey and never its release leaves the scrub going.
+On air, the source then stops on its last picture, or on its first when it scrubs
+backward, and the replay goes neither to the next source nor back to live by itself. To
+end the scrub, skip to the next source or take the replay off air. If the replay is only
+cued, select another one: putting it on air does not end the scrub. Pressing and
+releasing the same hotkey also ends it, if you gave it a key. The obs-websocket request
+that triggers a hotkey by its name sends the press and the release together, so a scrub
+it starts ends at once.
 
 ## Putting a replay on air
 
