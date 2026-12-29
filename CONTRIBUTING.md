@@ -99,10 +99,26 @@ mkdir -p ../build_tests/corpus
 ```
 
 libFuzzer writes new inputs into the first directory it is given, so keep the committed
-corpus second. To reproduce a crash from the `fuzz-crashes` artifact of a CI run, pass
-the file instead of the directories to the fuzzer its name starts with. The Nightly
-Fuzzing workflow runs the same harnesses for half an hour each, starting from the inputs
-that earlier nights found, and keeps its crashes in `nightly-fuzz-crashes`.
+corpus second. To reproduce a crash, pass the file it wrote instead of the directories.
+The Nightly Fuzzing workflow runs the same harnesses for half an hour each, starting from
+the inputs that earlier nights found.
+
+When a fuzzer fails in CI, its log is in the run's `fuzz-logs` artifact, or in
+`nightly-fuzz-logs` for a nightly run. The input is in neither, because artifacts are
+public and [SECURITY.md](SECURITY.md) keeps the details of a vulnerability private until
+a fix is released. The log names the check that failed or shows the stack. To get an
+input that fails the same way, run the script that CI uses, also from `tests`:
+
+```
+../.github/scripts/run-fuzzers 1800 4 ../build_tests/linux-clang-fuzz/fuzz fuzz/corpus \
+  ../build_tests/fuzz-run ../build_tests/fuzz-corpus
+```
+
+It gives every fuzzer 1800 seconds, four at a time, and leaves the inputs that failed in
+`build_tests/fuzz-run/crashes`, each named after its fuzzer. `fuzz-run` must not exist
+yet. `fuzz-corpus` keeps what the run found, and the next run starts from it, so a crash
+that took CI several nights can take several runs. The seed in the log does not repeat a
+run: with it a fuzzer still takes another path to the same bug, sooner or later.
 
 The libobs glue is tested in `tests/obs` against a real libobs running headless: the
 OBS sources pinned in `buildspec.json`, built without the frontend or the plugin set,

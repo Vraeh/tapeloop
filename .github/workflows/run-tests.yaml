@@ -77,12 +77,13 @@ jobs:
       - name: Fuzz
         run: ../.github/scripts/run-fuzzers 60 4 ../build_tests/linux-clang-fuzz/fuzz fuzz/corpus "$RUNNER_TEMP/fuzz"
 
-      - name: Keep the crashing inputs
+      # Only the logs: the inputs are in the same folder, and artifacts are public.
+      - name: Keep the logs of failed fuzzers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashes
-          path: ${{ runner.temp }}/fuzz/crashes
+          name: fuzz-logs
+          path: ${{ runner.temp }}/fuzz/crashes/*.log
 
   coverage:
     name: linux-clang-coverage

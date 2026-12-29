@@ -1,7 +1,8 @@
 name: Nightly Fuzzing
 # Every night each fuzzer runs for half an hour from the checked-in seeds and the corpus
 # the night before left in the Actions cache, and its new corpus is saved for the next
-# one. A fuzzer that fails fails the run, and its log and the input are an artifact.
+# one. A fuzzer that fails fails the run, and its log is an artifact. The input is not:
+# artifacts are public, and it could give away a vulnerability before its fix is out.
 # Schedules run on the default branch only, so a change to this file or to the script also
 # runs it on its feature branch, for a minute per fuzzer. There it starts from the default
 # branch's corpus and saves its own where only that branch reads it.
@@ -94,7 +95,7 @@ jobs:
 
       - name: Fuzz
         id: fuzz
-        # Below the job's limit, which would skip the steps that keep the corpus and crashes.
+        # Below the job's limit, which would skip the steps that keep the corpus and logs.
         timeout-minutes: 210
         run: |
           ../.github/scripts/run-fuzzers "$FUZZ_SECONDS" 4 ../build_tests/linux-clang-fuzz/fuzz fuzz/corpus \
@@ -109,9 +110,10 @@ jobs:
           path: ${{ runner.temp }}/corpus
           key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Keep the crashing inputs
+      # Only the logs: the inputs are in the same folder.
+      - name: Keep the logs of failed fuzzers
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-fuzz-crashes
-          path: ${{ runner.temp }}/fuzz/crashes
+          name: nightly-fuzz-logs
+          path: ${{ runner.temp }}/fuzz/crashes/*.log

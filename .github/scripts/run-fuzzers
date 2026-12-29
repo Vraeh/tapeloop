@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Runs every fuzzer of a build for the same time, several at once, from the checked-in
 # seeds of its name. A fuzzer that fails does not stop the others: the script fails at the
-# end, names it and leaves its log and the input it failed on in <output>/crashes. The
-# fuzzers are found rather than listed, and one without seeds, or seeds without a fuzzer,
-# fail before anything runs. With a kept corpus every fuzzer starts from its part of it
-# too, and the script then replaces it with the smallest inputs that reach all the code
-# the seeds, the kept ones and the new ones reached.
+# end, names it and leaves the input it failed on and its log in <output>/crashes. In CI
+# what this prints and that log are public, so neither shows the input: the log as the
+# fuzzer wrote it is in <output>/logs. The fuzzers are found rather than listed, and one
+# without seeds, or seeds without a fuzzer, fail before anything runs. With a kept corpus
+# every fuzzer starts from its part of it too, and the script then replaces it with the
+# smallest inputs that reach all the code the seeds, the kept ones and the new ones
+# reached.
 # Usage: run-fuzzers <seconds> <at once> <fuzzers> <seeds> <output> [<kept corpus>]
 set -euo pipefail
 shopt -s nullglob
@@ -56,6 +58,17 @@ mkdir "${output}"/{crashes,finished,found,kept,logs,results}
 
 size() {
   find "$@" -type f -printf '%s\n' | awk '{ bytes += $1 } END { printf "%d inputs, %d bytes", NR, bytes }'
+}
+
+# Prints a log without what libFuzzer and UBSan show of the input: up to 256 bytes of it as
+# hex, as text and in Base64, the dictionary words of its last mutations, and the memory
+# around a bad pointer. Its hash stays, in the name of the file it was written to.
+without_input() {
+  LC_ALL=C sed -E \
+    -e '/; base unit: /,/^artifact_prefix=/{//!d}' \
+    -e '/^Base64: /d' \
+    -e 's/ DE: ("([^"\\]|\\.)*"-)+//' \
+    -e '/^( {1,2}[0-9a-f]{2})+$/d' "$1"
 }
 
 # Writes a line "<log> <reason>" in the fuzzer's results for each stage that failed.
@@ -124,9 +137,9 @@ for name in "${names[@]}"; do
     continue
   fi
   while read -r log reason; do
-    cp "${output}/logs/${log}" "${output}/crashes/"
-    echo "The end of ${log}, which is whole in ${output}/crashes:"
-    tail -n 200 "${output}/logs/${log}"
+    without_input "${output}/logs/${log}" > "${output}/crashes/${log}"
+    echo "The end of ${output}/crashes/${log}, which leaves out the input:"
+    tail -n 200 "${output}/crashes/${log}"
     echo "::error::${name}-fuzz ${reason}"
     status=1
   done < "${output}/results/${name}"
