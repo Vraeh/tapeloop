@@ -77,7 +77,8 @@ struct LeftEncoder {
 	// for good, its output ended or not.
 	OBSWeakEncoderAutoRelease encoder;
 
-	// False for one that ended late after all, which has then let go of the hardware.
+	// False for one that ended late after all. One that failed first can still have its session
+	// on the graphics card then, until libobs destroys the output.
 	bool active() const noexcept;
 };
 
