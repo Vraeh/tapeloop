@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "../core/HeldFiles.hpp"
+#include "AacAudio.hpp"
 #include "FakeClipAudio.hpp"
 #include "FakeDecoder.hpp"
 #include "LogCounter.hpp"
@@ -12,14 +14,19 @@
 #include "UiTasks.hpp"
 #include "ViewComputer.hpp"
 
+#include "core/AudioRing.hpp"
 #include "core/BufferSettings.hpp"
 #include "core/CapturedAudio.hpp"
 #include "core/FileIo.hpp"
 #include "core/GopSource.hpp"
+#include "core/ReplayExport.hpp"
 #include "core/ReplayLibrary.hpp"
 #include "core/ReplayPlayerState.hpp"
 #include "core/ReplayStore.hpp"
 #include "core/ReplayWriter.hpp"
+#include "core/SourceBuffer.hpp"
+#include "decode/AacDecoder.hpp"
+#include "decode/FFmpegDecoder.hpp"
 #include "obs/AirAudio.hpp"
 #include "obs/AirComposition.hpp"
 #include "obs/CaptureManager.hpp"
@@ -73,9 +80,13 @@ using tapeloop::GopRead;
 using tapeloop::GopSource;
 using tapeloop::kMinReplayVolumeDb;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayExporter;
 using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
+using tapeloop::SourceBuffer;
 using tapeloop::VideoCodec;
+using tapeloop::decode::AacDecoder;
+using tapeloop::decode::FFmpegDecoder;
 using tapeloop::decode::Picture;
 using tapeloop::obs::AirAudio;
 using tapeloop::obs::CaptureManager;
@@ -89,14 +100,17 @@ using tapeloop::obs::registerReplaySource;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::replayPlayer;
 using tapeloop::obs::SequencePlayer;
+using tapeloop::obs::ViewConditions;
 using tapeloop::test::captureOf;
 using tapeloop::test::FakeAudioDecoder;
 using tapeloop::test::FakeClipAudio;
 using tapeloop::test::Gops;
+using tapeloop::test::HeldWrites;
 using tapeloop::test::IdleHost;
 using tapeloop::test::kSilenceId;
 using tapeloop::test::kToneId;
 using tapeloop::test::LogCounter;
+using tapeloop::test::makeAacEncoder;
 using tapeloop::test::makeGops;
 using tapeloop::test::ObsFixture;
 using tapeloop::test::OnChannel;
@@ -163,6 +177,13 @@ void registerWithAudio()
 {
 	registerReplaySource([](bool) { return std::make_unique<StillPictures>(); }, std::nullopt, makeGpuPictures,
 			     [] { return std::make_unique<FakeAudioDecoder>(); });
+}
+
+// As the plugin does it.
+void registerWithFFmpeg()
+{
+	registerReplaySource([](bool) { return std::make_unique<FFmpegDecoder>(); }, std::nullopt, makeGpuPictures,
+			     [] { return std::make_unique<AacDecoder>(); });
 }
 
 // The pictures and the audio of a clip that starts at zero.
@@ -479,11 +500,11 @@ private:
 constexpr uint32_t kBufferingMs = 2000;
 
 struct HeldBack : ObsFixture {
-	HeldBack()
+	explicit HeldBack(void (*registerSource)() = registerWithAudio)
 	{
 		const obs_audio_info2 audio = {kStereo.sampleRate, SPEAKERS_STEREO, kBufferingMs, true};
 		REQUIRE(obs_reset_audio2(&audio));
-		registerWithAudio();
+		registerSource();
 	}
 };
 
@@ -791,6 +812,78 @@ private:
 		obs_data_set_double(tone, "tone_level", level);
 		obs_source_update(media, tone);
 	}
+};
+
+// A source of the program, captured with its sound by the plugin's own encoder and put on air
+// through its own decoders.
+struct CapturedAiring : HeldBack {
+	static constexpr size_t kProgramTrack = WholeAiring::kProgramTrack;
+
+	CapturedAiring() : HeldBack(registerWithFFmpeg)
+	{
+		REQUIRE(camera);
+		obs_source_set_audio_mixers(camera, 1U << kProgramTrack);
+		open();
+	}
+	~CapturedAiring()
+	{
+		sequence.reset();
+		obs_wait_for_destroy_queue();
+	}
+	CapturedAiring(const CapturedAiring &) = delete;
+	CapturedAiring &operator=(const CapturedAiring &) = delete;
+
+	void open()
+	{
+		const std::string uuid = obs_source_get_uuid(camera);
+		BufferSettings settings;
+		settings.startWithOutputs = false;
+		settings.sources[uuid].selected = true;
+		settings.replayAudio = {uuid, "Camera"};
+		manager.emplace(host, ReplayExporter::WriterFactory{}, ViewConditions{}, makeAacEncoder);
+		manager->setSettings(settings);
+	}
+	// Has the buffers hold this much video, and the audio of all of it.
+	void fill(Nanoseconds length)
+	{
+		REQUIRE(manager->manualStart());
+		Nanoseconds until{0};
+		REQUIRE(waitFor(
+			[&] {
+				const SourceBuffer *buffer = manager->buffer(obs_source_get_uuid(camera));
+				if (!buffer || buffer->stats().newestTime - buffer->stats().oldestTime < length) {
+					return false;
+				}
+				until = buffer->stats().newestTime;
+				return true;
+			},
+			60s));
+		REQUIRE(waitFor([&] { return manager->replayAudio().stats().newestTime > until; }, 60s));
+	}
+	void cue()
+	{
+		sequence.emplace(manager->library(), manager->store());
+		sequence->setMuter(&muter);
+		sequence->setAudioTracks(1);
+		const uint64_t replay = manager->library().current();
+		REQUIRE(replay != 0);
+		REQUIRE(waitFor(
+			[&] {
+				UiTasks::run();
+				sequence->cueCurrent();
+				return sequence->cuedReplay() == replay;
+			},
+			30s));
+	}
+
+	const UiTasks ui;
+	IdleHost host;
+	const OBSSourceAutoRelease camera = obs_source_create(kToneId, "Camera", nullptr, nullptr);
+	const OnChannel channel{3, camera};
+	ProgramMuter muter{kAirChannel, [] {
+			   }};
+	std::optional<CaptureManager> manager;
+	std::optional<SequencePlayer> sequence;
 };
 
 // How many samples of two tracks sound at once.
@@ -1851,4 +1944,54 @@ TEST_CASE_METHOD(AirSound, "a replay plays on the tracks chosen, also when they 
 		CAPTURE(track);
 		CHECK(tracks[track].waitForSound(none) - back <= block);
 	}
+}
+
+TEST_CASE_METHOD(CapturedAiring, "a replay captured with its sound is heard on air in place of the program",
+		 "[obs][manager][replay][audio][air][mute]")
+{
+	const bool fromFiles = GENERATE(false, true);
+	CAPTURE(fromFiles);
+	fill(2s);
+	std::optional<HeldWrites> held;
+	if (fromFiles) {
+		REQUIRE(manager->captureReplay() != 0);
+		manager->finishWrites();
+		// As when OBS opens again, with nothing left of the buffers.
+		open();
+		manager->loadLibrary();
+		manager->finishWrites();
+	} else {
+		held.emplace();
+		REQUIRE(manager->captureReplay() != 0);
+	}
+	cue();
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	const Nanoseconds live = WholeAiring::now();
+	const Nanoseconds before = WholeAiring::pass(300ms);
+	REQUIRE(putOnAirWithAudio(*manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = WholeAiring::now();
+	const Nanoseconds first = replay.waitForSound(0ns);
+	REQUIRE(waitFor(
+		[&] {
+			UiTasks::run();
+			return !sequence->air().onAir();
+		},
+		30s));
+	const Nanoseconds off = WholeAiring::now();
+	const Nanoseconds end = WholeAiring::pass(300ms);
+
+	const float own = program.loudest(live, before);
+	CHECK(own > kLoud);
+	CHECK(program.loudest(onAir, first + 1s) == 0.0f);
+	CHECK(program.loudest(off, end) == own);
+	CHECK(program.longestSilence(off, end) < kPause);
+
+	CHECK(replay.loudest(live, onAir) == 0.0f);
+	CHECK(replay.longestSilence(first, first + 1s) < kPause);
+	CHECK(std::abs(replay.loudest(first + 500ms, first + 1s) - own) < 0.05f);
+	CHECK(replay.loudest(off, end) == 0.0f);
+	CHECK(together(replay.until(end), program.until(end)) == 0);
 }
