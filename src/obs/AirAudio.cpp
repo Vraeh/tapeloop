@@ -3,6 +3,7 @@
 
 #include "obs/AirAudio.hpp"
 
+#include "core/BufferSettings.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/SequencePlayer.hpp"
 
@@ -18,10 +19,17 @@ public:
 	{
 		if constexpr (!kReplayAudioSupported) {
 			return AirSilence::Unsupported;
-		} else if (!manager_.settings().replayAudio.chosen()) {
-			return AirSilence::NoAudioSource;
 		} else {
-			return inReplay ? AirSilence::None : AirSilence::NotInReplay;
+			const BufferSettings &settings = manager_.settings();
+			if (!settings.replayAudio.chosen()) {
+				return AirSilence::NoAudioSource;
+			}
+			if (!inReplay) {
+				return AirSilence::NotInReplay;
+			}
+			// Without the fader of the source, which is not a setting of the replays.
+			const bool off = settings.replayLevel(1.0f).gain == 0.0f || settings.replayTracks == 0;
+			return off ? AirSilence::TurnedOff : AirSilence::None;
 		}
 	}
 

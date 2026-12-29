@@ -31,6 +31,7 @@ using tapeloop::AirAudioMode;
 using tapeloop::AirPhase;
 using tapeloop::AirSilence;
 using tapeloop::BufferSettings;
+using tapeloop::kMinReplayVolumeDb;
 using tapeloop::obs::AirAudio;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::kAirChannel;
@@ -128,6 +129,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay put on air with its audio mutes the progr
 
 TEST_CASE_METHOD(ObsFixture, "the program is not muted for a replay that has no audio", "[obs][air][mute]")
 {
+	const bool turnedOff = GENERATE(false, true);
+	CAPTURE(turnedOff);
 	StoredSetup setup;
 	BufferSettings settings = setup.manager.settings();
 	REQUIRE(settings.airAudioMode == AirAudioMode::MuteProgram);
@@ -137,6 +140,11 @@ TEST_CASE_METHOD(ObsFixture, "the program is not muted for a replay that has no 
 	{
 		settings.replayAudio.uuid = obs_source_get_uuid(setup.desktop);
 		silence = AirSilence::NotInReplay;
+	}
+	// What is missing is told before what is only turned off.
+	if (turnedOff) {
+		settings.replayVolumeDb = kMinReplayVolumeDb;
+		settings.replayTracks = 0;
 	}
 	setup.manager.setSettings(settings);
 	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);

@@ -129,6 +129,8 @@ const char *silenceText(AirSilence silence)
 		return "Dock.Air.SilentNoSource";
 	case AirSilence::NotInReplay:
 		return "Dock.Air.SilentReplay";
+	case AirSilence::TurnedOff:
+		return "Dock.Air.SilentSettings";
 	case AirSilence::SceneMode:
 		return "Dock.Air.SilentScene";
 	case AirSilence::Unsupported:

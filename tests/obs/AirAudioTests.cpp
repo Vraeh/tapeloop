@@ -71,6 +71,7 @@ using tapeloop::DecodeStatus;
 using tapeloop::framesToTime;
 using tapeloop::GopRead;
 using tapeloop::GopSource;
+using tapeloop::kMinReplayVolumeDb;
 using tapeloop::Nanoseconds;
 using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
@@ -1468,15 +1469,26 @@ TEST_CASE_METHOD(WholeAiring, "a replay is heard in place of the program or over
 TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the program as it is",
 		 "[obs][replay][audio][air][mute]")
 {
-	enum class Kind { PutOnAir, NoSource, NoAudio };
-	const Kind kind = GENERATE(Kind::PutOnAir, Kind::NoSource, Kind::NoAudio);
+	enum class Kind { PutOnAir, NoSource, NoAudio, NoVolume, NoTracks };
+	const auto [kind, silence] = GENERATE(table<Kind, AirSilence>({
+		{Kind::PutOnAir, AirSilence::None},
+		{Kind::NoSource, AirSilence::NoAudioSource},
+		{Kind::NoAudio, AirSilence::NotInReplay},
+		{Kind::NoVolume, AirSilence::TurnedOff},
+		{Kind::NoTracks, AirSilence::TurnedOff},
+	}));
 	CAPTURE(static_cast<int>(kind));
 	if (kind == Kind::NoSource) {
 		settings.replayAudio = {};
+	} else if (kind == Kind::NoVolume) {
+		settings.replayVolumeDb = kMinReplayVolumeDb;
+	} else if (kind == Kind::NoTracks) {
+		settings.replayTracks = 0;
 	}
 	setMode(AirAudioMode::MuteProgram);
 	load({kind != Kind::NoAudio});
 	pick(0);
+	sequence->chooseAirAudio(AirAudioMode::MuteProgram);
 	const Program program(kProgramTrack);
 	const Program replay;
 
@@ -1487,10 +1499,8 @@ TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the prog
 	} else {
 		REQUIRE(putOnAirWithAudio(manager, *sequence));
 	}
-	const AirSilence silence = kind == Kind::PutOnAir   ? AirSilence::None
-				   : kind == Kind::NoSource ? AirSilence::NoAudioSource
-							    : AirSilence::NotInReplay;
 	CHECK(sequence->airSilence() == silence);
+	CHECK(sequence->airAudio(AirAudioMode::PlayOver) == AirAudioMode::MuteProgram);
 	pass(700ms);
 	CHECK(sequence->air().shown() == AirPhase::Source);
 	sequence->takeOffAir();
@@ -1499,6 +1509,27 @@ TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the prog
 
 	CHECK(replay.loudest(live, end) == 0.0f);
 	CHECK(program.longestSilence(live, end) < kPause);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay at the lowest volume above silence is heard in place of the program",
+		 "[obs][replay][audio][air][mute]")
+{
+	settings.replayVolumeDb = kMinReplayVolumeDb + 1.0;
+	const float gain = settings.replayLevel(kGain).gain;
+	REQUIRE(gain > 0.0f);
+	setMode(AirAudioMode::MuteProgram);
+	load({true});
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = now();
+	const Nanoseconds end = pass(700ms);
+
+	CHECK(program.loudest(onAir, end) == 0.0f);
+	CHECK(std::abs(replay.loudest(onAir, end) - gain) < gain / 100.0f);
 }
 
 TEST_CASE_METHOD(WholeAiring, "what the dock chooses for the sound of a replay is for that one only",

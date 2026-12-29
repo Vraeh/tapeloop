@@ -37,6 +37,7 @@ enum class AirSilence {
 	None,
 	NoAudioSource,
 	NotInReplay,
+	TurnedOff,
 	SceneMode,
 	Unsupported,
 };

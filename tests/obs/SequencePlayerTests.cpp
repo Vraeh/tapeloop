@@ -5945,8 +5945,8 @@ TEST_CASE_METHOD(ObsFixture, "a replay with no audio to play goes on air and mut
 {
 	registerFade();
 	AudioSetup setup;
-	setup.audio.silence = GENERATE(AirSilence::NoAudioSource, AirSilence::NotInReplay, AirSilence::SceneMode,
-				       AirSilence::Unsupported);
+	setup.audio.silence = GENERATE(AirSilence::NoAudioSource, AirSilence::NotInReplay, AirSilence::TurnedOff,
+				       AirSilence::SceneMode, AirSilence::Unsupported);
 	setup.sequence->chooseAirAudio(AirAudioMode::MuteProgram);
 
 	REQUIRE(setup.sequence->putOnAirWithAudio(setup.captured.id(), AirAudioMode::MuteProgram, setup.audio));
