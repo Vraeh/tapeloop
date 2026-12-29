@@ -15,6 +15,10 @@ namespace tapeloop::test {
 
 // Made with a file that holds this, it has yet to open it.
 inline constexpr const char *kUnopenedFile = "unopened";
+// Made with a file that holds this, it finds a moment later that it cannot open it.
+inline constexpr const char *kBrokenFile = "broken";
+// Made with a file that holds this, it has no sound.
+inline constexpr const char *kSilentFile = "silent";
 
 // Stands in for OBS's media source as registerMediaStandIn()'s does, under the same id, with
 // the video of obs-ffmpeg's: asynchronous, so a frame shows once a tick took it in, and
@@ -34,9 +38,9 @@ inline constexpr const char *kUnopenedFile = "unopened";
 //   started again since.
 // - Its length and its time are zero until the file is open. Its time moves with each frame,
 //   or block of sound, as it plays, and else is that of the first.
-// - It has silence for sound, a block of it as it starts and the rest as time goes by. A
-//   play is stamped from the last stop or end, whenever it starts, and on a clock of the
-//   media's own, for libobs to match with its own.
+// - It has silence for sound, a block of it as it starts, or once its file is open, and the
+//   rest as time goes by. A play is stamped from the last stop or end, whenever it starts,
+//   and on a clock of the media's own, for libobs to match with its own.
 // Each frame comes when the test gives it, and so do the ends.
 class AsyncMedia {
 public:
@@ -63,6 +67,9 @@ public:
 	// Ends the play. False when it is not playing. With its file still to open, that is how it
 	// says that it cannot, which it does not when it was stopped before.
 	bool finish();
+	// Ends the play as when the file cannot be read any more: from then on it only says that it
+	// starts. False when it is not playing.
+	bool breakOff();
 	// Says that end of the play before, once. False when there is none to say.
 	bool finishStopped();
 	// From now on does nothing when started, as with a file obs-ffmpeg cannot open.
@@ -123,6 +130,9 @@ private:
 	bool endsFirst_ = false;
 	bool keepsFrame_ = false;
 	bool opening_ = false;
+	bool failing_ = false;
+	bool brokenOff_ = false;
+	bool silent_ = false;
 	int64_t length_ = 0;
 	int64_t frameTime_ = 40;
 	bool closing_ = false;

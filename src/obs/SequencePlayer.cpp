@@ -370,7 +370,10 @@ void SequencePlayer::follow()
 			live_.clear();
 			continue;
 		}
-		air_.show(phase);
+		if (!air_.show(phase)) {
+			state_.ended(token_);
+			continue;
+		}
 		// A channel another source took has show() run wentOffAir(), which followed the
 		// sequence back to live and cued the current replay, so nothing here is left to do.
 		if (token_ != token) {

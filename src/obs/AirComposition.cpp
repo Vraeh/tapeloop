@@ -33,6 +33,11 @@ constexpr uint64_t kStopTicks = 8;
 // How long going on air waits for a transition just made to read its settings and for
 // a video of its own to open.
 constexpr uint64_t kSettleWait = 300'000'000;
+// How much earlier than its length a play ends when its file stopped being readable.
+constexpr uint64_t kCutShort = 500'000'000;
+// How long going on air waits for OBS to say again that it cannot open an intro. It does
+// within a few milliseconds, unless the disk is slow.
+constexpr uint64_t kRetryWait = 100'000'000;
 
 uint32_t durationOf(const AirTransition &transition)
 {
@@ -131,8 +136,9 @@ void AirComposition::setSettings(const AirSettings &settings)
 void AirComposition::prepare()
 {
 	applyMedia(true);
-	remakeUnplayable(intro_);
-	remakeUnplayable(outro_);
+	const bool introAgain = makeAgain(intro_);
+	const uint64_t introBy = os_gettime_ns() + kRetryWait;
+	makeAgain(outro_);
 	for (const Media *media : {&intro_, &outro_}) {
 		if (media->made.present() && !media->source) {
 			blog(LOG_WARNING, "[tapeloop] %s %s, so the replay goes on air without %s",
@@ -143,6 +149,9 @@ void AirComposition::prepare()
 	}
 	applyTransitions();
 	awaitTransitions();
+	if (introAgain) {
+		awaitIntro(introBy);
+	}
 }
 
 bool AirComposition::channelFree() const
@@ -153,14 +162,21 @@ bool AirComposition::channelFree() const
 	return free;
 }
 
-void AirComposition::show(AirPhase part)
+bool AirComposition::show(AirPhase part)
 {
 	if (onChannel_ && !leaving_ && part == (outroPending_ ? AirPhase::Outro : shown_)) {
-		return;
+		return true;
 	}
 	if (channelLost()) {
 		listener_.wentOffAir();
-		return;
+		return true;
+	}
+	if (part != AirPhase::Source) {
+		Media &broken = part == AirPhase::Intro ? intro_ : outro_;
+		if (broken.gaveUp) {
+			noteUnplayable(broken);
+			return false;
+		}
 	}
 	endHold();
 
@@ -171,10 +187,8 @@ void AirComposition::show(AirPhase part)
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
 	const bool videoOutro = video && part == AirPhase::Outro;
 	giveUpAt_ = now + kStartWait;
-	// No frame can come of one that OBS gave up on again since it showed nothing.
-	const bool hopeless = outro_.unplayable && gaveUpOn(outro_);
-	if (videoOutro && onChannel_ && !leaving_ && !hopeless && holdOutro()) {
-		return;
+	if (videoOutro && onChannel_ && !leaving_ && holdOutro()) {
+		return true;
 	}
 	if (part == AirPhase::Source) {
 		watch(nullptr, nullptr, 0);
@@ -220,6 +234,7 @@ void AirComposition::show(AirPhase part)
 	} else {
 		stopOutro();
 	}
+	return true;
 }
 
 void AirComposition::cutTo(obs_source_t *target)
@@ -494,6 +509,14 @@ void AirComposition::awaitTransitions()
 	}
 }
 
+void AirComposition::awaitIntro(uint64_t giveUp) const
+{
+	while (intro_.source && !intro_.gaveUp && obs_source_media_get_time(intro_.source) <= 0 &&
+	       os_gettime_ns() < giveUp) {
+		os_sleep_ms(1);
+	}
+}
+
 std::string AirComposition::missingIntro() const
 {
 	return !destroyed_ && intro_.missing ? intro_.made.path : std::string();
@@ -514,6 +537,11 @@ std::string AirComposition::unplayableOutro() const
 	return !destroyed_ && outro_.unplayable ? outro_.made.path : std::string();
 }
 
+bool AirComposition::showedNothing(const Media &media)
+{
+	return media.unplayable || media.gaveUp;
+}
+
 void AirComposition::updateMedia(Media &media, const AirMedia &wanted, bool again)
 {
 	if (media.made != wanted) {
@@ -524,7 +552,7 @@ void AirComposition::updateMedia(Media &media, const AirMedia &wanted, bool agai
 		media.made = wanted;
 		again = true;
 	}
-	if (!wanted.present() || (media.source && !media.unplayable)) {
+	if (!wanted.present() || (media.source && !showedNothing(media))) {
 		return;
 	}
 	if (media.look && media.look->done()) {
@@ -542,7 +570,7 @@ void AirComposition::updateMedia(Media &media, const AirMedia &wanted, bool agai
 		}
 		media.missing = !media.source;
 	}
-	if (again && !media.look && (!media.source || media.unplayable)) {
+	if (again && !media.look && (!media.source || showedNothing(media))) {
 		media.look = store_.lookFor(pathFromUtf8(wanted.path));
 	}
 }
@@ -571,19 +599,23 @@ void AirComposition::makeMedia(Media &media)
 	} else {
 		obs_data_set_string(settings, "file", media.made.path.c_str());
 	}
-	media.pictureless = false;
+	media.openAgain = false;
+	media.heard = false;
+	media.gaveUp = false;
 	media.ended = false;
 	media.wentOff = false;
 	media.source = obs_source_create_private(id, media.name, settings);
 	if (media.source && video) {
 		signal_handler_t *signals = obs_source_get_signal_handler(media.source);
+		obs_source_add_audio_capture_callback(media.source, noteHeard, &media);
 		signal_handler_connect(signals, "media_started", handleMediaStarted, this);
-		signal_handler_connect(signals, "media_ended", handleMediaEnded, this);
+		// Called in this order, so whether OBS gave up on the file is known to the second.
 		signal_handler_connect(signals, "media_ended", noteMediaEnded, &media);
+		signal_handler_connect(signals, "media_ended", handleMediaEnded, this);
 		signal_handler_connect(signals, "deactivate", noteWentOff, &media);
 		// It opens its file on a thread of its own, and may have given up on it already.
 		if (obs_source_media_get_state(media.source) == OBS_MEDIA_STATE_ENDED) {
-			media.ended = true;
+			noteEnd(media, media.source);
 		}
 		if (!startsOnAir) {
 			// Made without it, it plays at once, off air. Making it with it and turning it off
@@ -601,11 +633,13 @@ void AirComposition::releaseMedia(Media &media)
 	}
 	signal_handler_t *signals = obs_source_get_signal_handler(media.source);
 	signal_handler_disconnect(signals, "media_started", handleMediaStarted, this);
-	signal_handler_disconnect(signals, "media_ended", handleMediaEnded, this);
 	signal_handler_disconnect(signals, "media_ended", noteMediaEnded, &media);
+	signal_handler_disconnect(signals, "media_ended", handleMediaEnded, this);
 	signal_handler_disconnect(signals, "deactivate", noteWentOff, &media);
+	obs_source_remove_audio_capture_callback(media.source, noteHeard, &media);
 	obs_source_release(media.source);
 	media.source = nullptr;
+	media.gaveUp = false;
 	if (&media == &outro_) {
 		outroStarted_ = false;
 		stopOwed_ = false;
@@ -622,26 +656,21 @@ void AirComposition::applyMedia(bool again)
 	updateMedia(outro_, settings_.outro, again);
 }
 
-bool AirComposition::gaveUpOn(const Media &media)
+bool AirComposition::makeAgain(Media &media)
 {
-	return media.ended && obs_source_media_get_time(media.source) <= 0;
-}
-
-void AirComposition::remakeUnplayable(Media &media)
-{
-	if (destroyed_ || onChannel_ || !media.unplayable) {
-		return;
+	if (destroyed_ || onChannel_ || !media.source) {
+		return false;
 	}
-	// OBS's media source says it ended when it cannot open its file, and is past time zero
-	// once it decoded anything. One that did neither is still opening, and one past zero only
-	// since its time on air opened late: made again, either would start over.
-	if (!media.pictureless && !gaveUpOn(media)) {
-		return;
+	// One that did not open yet, or did only after its time on air, is kept: made again, it
+	// would start over.
+	if (!media.gaveUp && !media.openAgain) {
+		return false;
 	}
 	releaseMedia(media);
 	makeMedia(media);
 	media.missing = !media.source;
-	media.unplayable = media.source != nullptr;
+	media.unplayable = media.unplayable && media.source != nullptr;
+	return true;
 }
 
 AirComposition::Media *AirComposition::videoOnAir() noexcept
@@ -656,13 +685,32 @@ AirComposition::Media *AirComposition::videoOnAir() noexcept
 void AirComposition::judgeVideo()
 {
 	Media *media = videoOnAir();
-	if (!media || showedPicture(media->source)) {
+	if (!media) {
 		return;
 	}
-	media->unplayable = true;
-	media->pictureless = obs_source_media_get_time(media->source) > 0;
-	blog(LOG_WARNING, "[tapeloop] %s could not be played, so the %s showed nothing", media->made.path.c_str(),
-	     media->name);
+	const bool pictured = showedPicture(media->source);
+	const bool opened = media->heard || obs_source_media_get_time(media->source) > 0;
+	media->openAgain = opened && !(pictured && playedOut(media->source));
+	if (!pictured) {
+		noteUnplayable(*media);
+	}
+}
+
+bool AirComposition::playedOut(obs_source_t *video)
+{
+	const int64_t length = obs_source_media_get_duration(video);
+	const bool timed = obs_source_media_get_time(video) > 0;
+	const std::lock_guard lock(mutex_);
+	// A video of a single frame can be over before OBS says it started.
+	const uint64_t played = endedAt_ > startedAt_ ? endedAt_ - startedAt_ : nanoseconds(length);
+	return timed && endedAt_ != 0 && (length <= 0 || played + kCutShort >= nanoseconds(length));
+}
+
+void AirComposition::noteUnplayable(Media &media)
+{
+	media.unplayable = true;
+	blog(LOG_WARNING, "[tapeloop] %s could not be played, so the %s showed nothing", media.made.path.c_str(),
+	     media.name);
 }
 
 bool AirComposition::holdsChannel() const
@@ -715,7 +763,7 @@ void AirComposition::endTransition(obs_source_t *transition, obs_source_t *showi
 
 void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64_t deadline)
 {
-	if (Media *leaving = videoOnAir(); leaving && leaving->unplayable && showedPicture(leaving->source)) {
+	if (Media *leaving = videoOnAir(); leaving && showedPicture(leaving->source)) {
 		leaving->unplayable = false;
 	}
 	const std::lock_guard lock(mutex_);
@@ -723,6 +771,8 @@ void AirComposition::watch(obs_source_t *media, obs_source_t *transition, uint64
 	watchedMedia_ = media;
 	outroWatched_ = media && media == outro_.source;
 	started_ = false;
+	startedAt_ = 0;
+	endedAt_ = 0;
 	probe_ = false;
 	ended_ = false;
 	blindEnd_ = false;
@@ -780,6 +830,13 @@ void AirComposition::onTask(const Task &task)
 	if (task.watch != watch_) {
 		return;
 	}
+	if (task.cut && outro_.gaveUp) {
+		// What is on air stays there for the way back.
+		endHold();
+		noteUnplayable(outro_);
+		listener_.partEnded();
+		return;
+	}
 	if (task.cut) {
 		cutToOutro(task.late);
 		if (task.watch != watch_) {
@@ -807,9 +864,17 @@ void AirComposition::probeDuration()
 	const int64_t length = media ? obs_source_media_get_duration(media) : 0;
 	const int64_t time = media ? obs_source_media_get_time(media) : 0;
 	const bool framed = media && obs_source_get_width(media) != 0;
+	const Media *video = videoOnAir();
+	const bool gaveUp = video && video->gaveUp;
 	const uint64_t now = os_gettime_ns();
 	const std::lock_guard lock(mutex_);
 	if (!started_) {
+		return;
+	}
+	if (gaveUp) {
+		// It may have before it was started, and then it says no more.
+		deadline_ = now;
+		reprobe_ = false;
 		return;
 	}
 	if (blindEnd_ && (!framed || length <= 0)) {
@@ -844,7 +909,7 @@ void AirComposition::probeDuration()
 		reprobe_ = true;
 		return;
 	} else {
-		// Nothing came of it: a file it cannot read starts all the same.
+		// Nothing came of it in all this time.
 		deadline_ = now;
 	}
 	reprobe_ = false;
@@ -885,7 +950,7 @@ void AirComposition::handleTick(void *data, float) noexcept
 		const std::lock_guard lock(self.mutex_);
 		const bool due = self.deadline_ != 0 && now >= self.deadline_;
 		const bool framed = ready == self.watch_;
-		const bool cut = self.cutPending_ && (framed || due);
+		const bool cut = self.cutPending_ && (framed || due || self.outro_.gaveUp);
 		const bool probe = self.probe_ || (due && self.reprobe_);
 		// An outro held back that ended already ends the part once it was cut to.
 		const bool ended = !self.cutPending_ && (self.ended_ || self.stopped_ || (due && !self.reprobe_));
@@ -999,6 +1064,7 @@ void AirComposition::handleMediaStarted(void *data, calldata_t *call) noexcept
 		return;
 	}
 	self.started_ = true;
+	self.startedAt_ = os_gettime_ns();
 	if (self.cutPending_) {
 		// The cut asks for its length.
 		return;
@@ -1013,9 +1079,13 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 	obs_source_t *source = sourceOf(call);
 	const bool framed = obs_source_get_width(source) != 0;
 	const std::lock_guard lock(self.mutex_);
+	if (source != self.watchedMedia_) {
+		return;
+	}
+	self.endedAt_ = os_gettime_ns();
 	// A video taken off air ends late, from its own thread; only an end after it started
 	// again counts.
-	if (source != self.watchedMedia_ || !self.started_) {
+	if (!self.started_) {
 		return;
 	}
 	if (framed || !self.outroWatched_) {
@@ -1032,9 +1102,25 @@ void AirComposition::handleMediaEnded(void *data, calldata_t *call) noexcept
 	}
 }
 
-void AirComposition::noteMediaEnded(void *data, calldata_t *) noexcept
+void AirComposition::noteEnd(Media &media, obs_source_t *source) noexcept
 {
-	static_cast<Media *>(data)->ended = true;
+	// OBS's media source says it ended when it cannot open its file or decode any of it, and
+	// is past time zero once it did. The time alone would not do: a sound whose first block is
+	// cut off for the encoder's delay is back at zero at its end.
+	if (obs_source_media_get_time(source) <= 0 && !media.heard && !showedPicture(source)) {
+		media.gaveUp = true;
+	}
+	media.ended = true;
+}
+
+void AirComposition::noteMediaEnded(void *data, calldata_t *call) noexcept
+{
+	noteEnd(*static_cast<Media *>(data), sourceOf(call));
+}
+
+void AirComposition::noteHeard(void *data, obs_source_t *, const audio_data *, bool) noexcept
+{
+	static_cast<Media *>(data)->heard = true;
 }
 
 void AirComposition::noteWentOff(void *data, calldata_t *) noexcept

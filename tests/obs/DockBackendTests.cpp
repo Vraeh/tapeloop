@@ -516,23 +516,12 @@ TEST_CASE_METHOD(ObsFixture, "an intro or outro that could not be played reaches
 	CHECK(backend.unplayableIntro().empty());
 	CHECK(backend.unplayableOutro().empty());
 
-	// An end before the video started counts for nothing.
-	const auto endPart = [&](AirPhase part) {
-		return runUntil([&] {
-			if (sequence.state().phase() == part) {
-				obs_source_media_ended(sequence.air().partSource(part));
-			}
-			return sequence.state().phase() != part;
-		});
-	};
 	REQUIRE(sequence.putOnAir(replay));
-	REQUIRE(sequence.state().phase() == AirPhase::Intro);
-	REQUIRE(endPart(AirPhase::Intro));
+	CHECK(sequence.state().phase() == AirPhase::Source);
 	CHECK(backend.unplayableIntro() == settings.air.intro.path);
 	CHECK(backend.unplayableOutro().empty());
 	sequence.takeOffAir();
-	REQUIRE(sequence.state().phase() == AirPhase::Outro);
-	REQUIRE(endPart(AirPhase::Outro));
+	CHECK(sequence.state().phase() == AirPhase::Live);
 	CHECK(backend.unplayableIntro() == settings.air.intro.path);
 	CHECK(backend.unplayableOutro() == settings.air.outro.path);
 	// Without a sequence nothing goes on air, so nothing failed to play.

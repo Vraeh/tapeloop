@@ -65,7 +65,8 @@ public:
 
 	// The outro that show() held back is on air now, and what was there is not.
 	virtual void outroShown() = 0;
-	// The intro or outro on air played out.
+	// The intro or outro on air played out, or OBS gave up on its file, for an outro perhaps
+	// while show() still held it back.
 	virtual void partEnded() = 0;
 	// The composition is off air: the way back finished, or another source took the
 	// channel, which show() can find as well, so this may come from inside that call.
@@ -106,10 +107,11 @@ public:
 	// Brings the transitions, intro and outro up to date before a replay starts, when
 	// nothing is on air: a transition edited in OBS is made again, and an intro or outro
 	// whose file was missing is looked for again, for the next replay, as this one does
-	// not wait for the look. One that could not be played is looked for in the same way, and
-	// made again for this one if OBS gave up on its file, which it opens only when the
-	// source is made. One still opening, or that opened too late, is kept. Blocks for a
-	// moment only when a transition was just made and is not ready.
+	// not wait for the look. One that showed nothing is looked for in the same way, and made
+	// again for this one if OBS gave up on its file, found no picture in it or stopped in the
+	// middle, as OBS opens it only when the source is made. One still opening, or that opened
+	// too late, is kept. Blocks for a moment only when a transition was just made and is not
+	// ready, or when the intro was made again and OBS is not done with its file.
 	void prepare();
 	// Makes the intro and outro whose files the store found since. Not on air, where they
 	// wait until the replay is off.
@@ -122,9 +124,10 @@ public:
 	// off, unless that was by closing.
 	std::string missingIntro() const;
 	std::string missingOutro() const;
-	// The file of an intro or outro that had its time on air and showed nothing, empty when
-	// there is none. Until it plays, it is found missing, or the settings ask for another.
-	// Only a video tells: an image source does not say whether it could read its file.
+	// The file of an intro or outro that had its time on air and showed nothing, or was left
+	// out as OBS gave up on its file, empty when there is none. Until it plays, it is found
+	// missing, or the settings ask for another. Only a video tells: an image source does not
+	// say whether it could read its file.
 	std::string unplayableIntro() const;
 	std::string unplayableOutro() const;
 	// Whether the channel is empty or holds the composition.
@@ -136,7 +139,9 @@ public:
 	// listener hears wentOffAir(). A video outro shows nothing until its first frame is
 	// decoded, so the part on air stays there until then, or for kOutroWait at most, after
 	// which the outro starts over on air. The listener hears outroShown() once it took over.
-	void show(AirPhase part);
+	// False, with nothing changed on air, for an intro or outro whose file OBS gave up on: it
+	// is over, and the listener hears nothing of it.
+	bool show(AirPhase part);
 	// Whether show() is holding the outro back.
 	bool outroPending() const noexcept { return outroPending_; }
 	// Starts the way back to live, after which the listener hears wentOffAir(). False when
@@ -169,8 +174,14 @@ private:
 		std::shared_ptr<const StoreRead> look{};
 		bool missing = false;
 		bool unplayable = false;
-		// It had its time on air with its file open, and no picture came of it.
-		bool pictureless = false;
+		// No picture came of its last time on air, with its file open, or its file stopped being
+		// readable. OBS's media source then never plays it again, and does not say so.
+		bool openAgain = false;
+		// Sound came of it since it was made. Written by the thread that decodes it.
+		std::atomic<bool> heard{false};
+		// OBS cannot open its file or decode any of it, and will not try again until the source
+		// is made again. Written by the source's signal.
+		std::atomic<bool> gaveUp{false};
 		// The source said it ended since it was made. Written by its signal.
 		std::atomic<bool> ended{false};
 		// Set on the graphics thread, by the pass in which libobs sees it go off air. One that is
@@ -199,19 +210,25 @@ private:
 	void applyTransitions();
 	bool transitionReady(obs_source_t *transition) const;
 	void awaitTransitions();
-	// Has the store look again for a file that was missing or could not be played, when
+	// Until OBS opened the intro's file or gave up on it, or this os_gettime_ns() time.
+	void awaitIntro(uint64_t giveUp) const;
+	static bool showedNothing(const Media &media);
+	// Has the store look again for a file that was missing or that showed nothing, when
 	// asked to.
 	void updateMedia(Media &media, const AirMedia &wanted, bool again);
 	void makeMedia(Media &media);
 	void releaseMedia(Media &media);
 	void applyMedia(bool again);
-	// Whether OBS found that it cannot open the file of this video.
-	static bool gaveUpOn(const Media &media);
-	void remakeUnplayable(Media &media);
+	// Has OBS open the file again of one that it gave up on or that did not play as it should.
+	// Whether it did.
+	bool makeAgain(Media &media);
 	// The intro or outro on air if it is a video, or null.
 	Media *videoOnAir() noexcept;
 	// Notes whether the video on air, whose time is over, showed anything.
 	void judgeVideo();
+	// Whether OBS said that the play on air ended, and not long before its length.
+	bool playedOut(obs_source_t *video);
+	void noteUnplayable(Media &media);
 	bool holdsChannel() const;
 	// Whether the channel holds anything but what the composition put there, in which case
 	// the composition goes off air and leaves it. Checked before each write, so that the
@@ -262,7 +279,9 @@ private:
 	static void handleChannelChange(void *data, calldata_t *call) noexcept;
 	static void handleMediaStarted(void *data, calldata_t *call) noexcept;
 	static void handleMediaEnded(void *data, calldata_t *call) noexcept;
+	static void noteEnd(Media &media, obs_source_t *source) noexcept;
 	static void noteMediaEnded(void *data, calldata_t *call) noexcept;
+	static void noteHeard(void *data, obs_source_t *source, const audio_data *audio, bool muted) noexcept;
 	static void noteWentOff(void *data, calldata_t *call) noexcept;
 	static void handleTransitionStop(void *data, calldata_t *call) noexcept;
 
@@ -303,6 +322,10 @@ private:
 	obs_source_t *watchedMedia_ = nullptr;
 	bool outroWatched_ = false;
 	bool started_ = false;
+	// os_gettime_ns() times at which the media said so, zero for not yet. A single frame can end
+	// before it starts.
+	uint64_t startedAt_ = 0;
+	uint64_t endedAt_ = 0;
 	bool probe_ = false;
 	bool ended_ = false;
 	// The outro said it ended with no picture yet, which may be the end of its last stop. It

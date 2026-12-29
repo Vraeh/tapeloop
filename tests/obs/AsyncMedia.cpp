@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <fstream>
 #include <memory>
@@ -21,6 +22,7 @@ namespace tapeloop::test {
 namespace {
 
 constexpr int kOpeningTicks = 5;
+constexpr std::chrono::milliseconds kFailingTime{5};
 constexpr uint32_t kSoundRate = 48000;
 constexpr uint32_t kBlockFrames = 1024;
 constexpr uint64_t kBlockTime = uint64_t{kBlockFrames} * 1'000'000'000 / kSoundRate;
@@ -131,6 +133,15 @@ bool AsyncMedia::finish()
 	return carryOut(Order::End, 0, {});
 }
 
+bool AsyncMedia::breakOff()
+{
+	{
+		const std::lock_guard lock(mutex_);
+		brokenOff_ = playing_;
+	}
+	return finish();
+}
+
 bool AsyncMedia::finishStopped()
 {
 	return carryOut(Order::StoppedEnd, 0, {});
@@ -172,7 +183,9 @@ void AsyncMedia::delayOpening()
 void AsyncMedia::open()
 {
 	const std::lock_guard lock(mutex_);
-	opening_ = false;
+	if (std::exchange(opening_, false)) {
+		playedFrom_ = os_gettime_ns();
+	}
 }
 
 void AsyncMedia::setLength(int64_t milliseconds)
@@ -221,8 +234,14 @@ void AsyncMedia::update(obs_data_t *settings)
 	}
 	std::string held;
 	std::ifstream(obs_data_get_string(settings, "local_file")) >> held;
-	if (held == kUnopenedFile) {
+	if (held == kUnopenedFile || held == kBrokenFile) {
 		delayOpening();
+	}
+	silent_ = held == kSilentFile;
+	if (held == kBrokenFile) {
+		const std::lock_guard lock(mutex_);
+		failing_ = true;
+		changed_.notify_all();
 	}
 	if (!restartOnActivate_) {
 		play();
@@ -299,7 +318,16 @@ void AsyncMedia::start()
 			return;
 		}
 	}
-	play();
+	bool plays = false;
+	{
+		const std::lock_guard lock(mutex_);
+		plays = !brokenOff_;
+	}
+	if (plays) {
+		play();
+	} else {
+		obs_source_media_started(source_);
+	}
 	const std::lock_guard lock(mutex_);
 	++starts_;
 }
@@ -345,7 +373,7 @@ void AsyncMedia::playSound()
 	while (true) {
 		{
 			const std::lock_guard lock(mutex_);
-			if (!playing_ || playedFrom_ + soundGiven_ > os_gettime_ns()) {
+			if (!playing_ || opening_ || silent_ || playedFrom_ + soundGiven_ > os_gettime_ns()) {
 				return;
 			}
 			audio.timestamp = stoppedAt_ - clockStart + soundGiven_;
@@ -359,9 +387,16 @@ void AsyncMedia::run()
 {
 	std::unique_lock lock(mutex_);
 	while (true) {
-		changed_.wait(lock, [this] { return order_ || closing_; });
+		changed_.wait(lock, [this] { return order_ || failing_ || closing_; });
 		if (closing_) {
 			return;
+		}
+		if (std::exchange(failing_, false)) {
+			lock.unlock();
+			std::this_thread::sleep_for(kFailingTime);
+			obs_source_media_ended(source_);
+			lock.lock();
+			continue;
 		}
 		const Order order = *order_;
 		const uint32_t color = color_;
