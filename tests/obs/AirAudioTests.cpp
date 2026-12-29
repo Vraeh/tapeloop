@@ -1594,6 +1594,38 @@ TEST_CASE_METHOD(WholeAiring, "the program comes back once the sound of the repl
 	CHECK(together(replay.until(last), program.until(last)) == 0);
 }
 
+TEST_CASE_METHOD(WholeAiring, "a source left muted during a replay that is heard stays muted after it",
+		 "[obs][replay][audio][air][mute]")
+{
+	constexpr size_t kGuestTrack = 4;
+	load({true});
+	pick(0);
+	const OBSSourceAutoRelease guest = obs_source_create(kToneId, "Guest", nullptr, nullptr);
+	obs_source_set_audio_mixers(guest, 1U << kGuestTrack);
+	const OnChannel guestChannel{4, guest};
+	const Program program(kProgramTrack);
+	const Program marked(kGuestTrack);
+	const Program replay;
+	marked.waitForSound(0ns);
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	const Nanoseconds onAir = now();
+	replay.waitForSound(0ns);
+	const Nanoseconds pressed = now();
+	muter.leaveMuted(obs_source_get_uuid(guest), true);
+	const Nanoseconds end = pass(500ms);
+	CHECK(replay.loudest(pressed, end) > kLoud);
+	CHECK(program.loudest(onAir, end) == 0.0f);
+
+	sequence->takeOffAir();
+	const Nanoseconds off = waitForOffAir();
+	const Nanoseconds last = pass(500ms);
+	CHECK(program.longestSilence(off, last) < kPause);
+	CHECK(marked.loudest(onAir, last) == 0.0f);
+	CHECK(obs_source_muted(guest));
+	CHECK_FALSE(obs_source_muted(desktop));
+}
+
 TEST_CASE_METHOD(WholeAiring, "a replay sounds from its first picture after an intro that never starts",
 		 "[obs][replay][audio][air][mute]")
 {
