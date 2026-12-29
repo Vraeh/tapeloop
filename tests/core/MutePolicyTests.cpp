@@ -2492,6 +2492,31 @@ TEST_CASE("a source the user muted stays theirs when its copies are left muted")
 	CHECK_FALSE(program.mute.holds("copy 2"));
 }
 
+TEST_CASE("a copy that a mark covers again stays so when another source has its name")
+{
+	Program program;
+	program.sources.add(privateInput("b copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "b", "b copy", "c", "d"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.changeOutside("a", false);
+	program.sources.rename("d", "name of a");
+	program.sources.onSignal = [&](const std::string &uuid, bool) {
+		if (uuid == "b") {
+			program.changeOutside("a", true);
+		} else if (uuid == "c") {
+			program.sources.onSignal = nullptr;
+			program.mute.start(program.sources.walk({"b copy", "d"}));
+		}
+	};
+	program.mute.restore({});
+	CHECK(program.mute.holds("d"));
+	CHECK_FALSE(program.mute.holds("b copy"));
+	program.mute.leaveMuted("a", false);
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("b copy"));
+	CHECK_FALSE(program.sources.isMuted("d"));
+}
+
 TEST_CASE("a mark does not reach the next replay")
 {
 	Program program;

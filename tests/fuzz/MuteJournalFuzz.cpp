@@ -615,6 +615,8 @@ private:
 	// Every source held is to be left muted when the one it goes by is marked, and only then.
 	void checkMarks()
 	{
+		// A walk can meet a copy of a marked source and then find that source open.
+		std::set<std::string> unsure;
 		for (Source &source : sources_) {
 			const std::string &uuid = source.facts.uuid;
 			if (!mute_->holds(uuid)) {
@@ -627,6 +629,9 @@ private:
 			const bool sure = marked(original) != Answer::Maybe && !opened;
 			const bool left = mute_->leavesMuted(uuid);
 			require(!sure || left == (marked(original) == Answer::Yes));
+			if (!sure) {
+				unsure.insert(original);
+			}
 			if (left) {
 				const Source *covering = find(original);
 				require(opened || !covering || !covering->there || covering->facts.isPrivate ||
@@ -642,7 +647,7 @@ private:
 				// Of all those it can be a copy of, a marked one goes first.
 				require(source.facts.isPrivate || original == uuid);
 				require(source.facts.copyOf.empty() || original == source.facts.copyOf || left ||
-					!sure);
+					unsure.contains(original));
 				source.original = original;
 			}
 			source.heldAtLastCheck = true;
