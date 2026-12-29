@@ -75,6 +75,7 @@ using tapeloop::Clip;
 using tapeloop::ClipGops;
 using tapeloop::DecodedFrame;
 using tapeloop::DecodeStatus;
+using tapeloop::File;
 using tapeloop::framesToTime;
 using tapeloop::GopRead;
 using tapeloop::GopSource;
@@ -92,6 +93,7 @@ using tapeloop::obs::AirAudio;
 using tapeloop::obs::CaptureManager;
 using tapeloop::obs::createReplaySource;
 using tapeloop::obs::kAirChannel;
+using tapeloop::obs::kMissingAudioTime;
 using tapeloop::obs::makeGpuPictures;
 using tapeloop::obs::PlayerState;
 using tapeloop::obs::ProgramMuter;
@@ -683,8 +685,10 @@ struct WholeAiring : AirSound {
 	WholeAiring(const WholeAiring &) = delete;
 	WholeAiring &operator=(const WholeAiring &) = delete;
 
-	// Finds these replays on disk, the first one the oldest, with audio or without.
-	void load(const std::vector<bool> &withAudio, int64_t seconds = 10)
+	// Finds these replays on disk, the first one the oldest, with audio or without, which the
+	// silent source never has.
+	void load(const std::vector<bool> &withAudio, int64_t seconds = 10,
+		  const std::vector<std::string> &keys = {"a"}, const std::string &silent = {})
 	{
 		const std::filesystem::path broadcast =
 			tapeloop::pathFromUtf8(host.recordingFolder()) / "Tapeloop" / "views 2026-10-09 21-00";
@@ -693,12 +697,18 @@ struct WholeAiring : AirSound {
 			// One writer would store the pictures they share once, with the audio of the first.
 			tapeloop::ReplayWriter writer;
 			const Gops gops = makeGops(static_cast<size_t>(seconds) * kGopsPerSecond);
-			CaptureSource source = sourceOf("a", gops);
 			const auto audio = soundOf(number, sounds ? seconds : 0);
-			source.clip.setAudio(audio);
-			tapeloop::ReplayCapture capture = captureOf(broadcast, {source}, std::to_string(number));
+			std::vector<CaptureSource> sources;
+			for (const std::string &key : keys) {
+				sources.push_back(sourceOf(key, gops));
+				if (key != silent) {
+					sources.back().clip.setAudio(audio);
+				}
+			}
+			tapeloop::ReplayCapture capture =
+				captureOf(broadcast, std::move(sources), std::to_string(number));
 			capture.capturedAtUtc += number * 1'000'000'000;
-			writer.write(capture);
+			written.push_back(writer.write(capture));
 			++number;
 		}
 		manager.loadLibrary();
@@ -707,6 +717,20 @@ struct WholeAiring : AirSound {
 		sequence.emplace(manager.library(), manager.store());
 		sequence->setMuter(&muter);
 		obs_source_set_audio_mixers(sequence->source(), 1);
+	}
+	// The file that has one GOP of the first replay.
+	std::filesystem::path segmentOf(size_t source, size_t gop) const
+	{
+		const tapeloop::StoredSource &stored = written.front().index.sources.at(source);
+		return tapeloop::segmentPath(written.front().manifest, stored, stored.gops.at(gop).segment);
+	}
+	// Breaks the audio stored with one GOP of the first replay.
+	void damageAudio(size_t source, size_t gop) const
+	{
+		const tapeloop::StoredGop &chunk = written.front().index.sources.at(source).gops.at(gop);
+		REQUIRE(chunk.audioSize > 0);
+		File(segmentOf(source, gop), File::Mode::ReadWrite)
+			.writeAt(tapeloop::audioOffsetOf(chunk) + chunk.audioSize - 1, std::vector<uint8_t>{0x5A});
 	}
 	// Reads one of them, as picking it in the dock does.
 	void pick(size_t number)
@@ -737,6 +761,15 @@ struct WholeAiring : AirSound {
 		sequence->takeOffAir();
 		REQUIRE(sequence->state().phase() == AirPhase::Live);
 		REQUIRE(sequence->air().shown() == AirPhase::Source);
+	}
+	bool waitForSilence(AirSilence silence) const
+	{
+		return waitFor(
+			[&] {
+				UiTasks::run();
+				return sequence->airSilence() == silence;
+			},
+			30s);
 	}
 	void setMode(AirAudioMode mode)
 	{
@@ -801,6 +834,7 @@ struct WholeAiring : AirSound {
 			   }};
 	BufferSettings settings;
 	CaptureManager manager{host};
+	std::vector<tapeloop::WrittenReplay> written;
 
 private:
 	void giveSound(AirPhase part, size_t track, float level) const
@@ -1681,6 +1715,160 @@ TEST_CASE_METHOD(WholeAiring, "a replay is heard at the level its source had bef
 
 	CHECK(program.loudest(onAir, end) == 0.0f);
 	CHECK(std::abs(replay.loudest(onAir, end) - gain) < gain / 100.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay says on air that part of its audio cannot be played",
+		 "[obs][replay][audio][air][mute]")
+{
+	load({true, true});
+	damageAudio(0, 3 * kGopsPerSecond);
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = now();
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	// The audio is read a second ahead of the pictures.
+	CHECK(sequence->player()->state().frame >= 110);
+	endWithSound(replay);
+	CHECK(program.loudest(onAir, now()) == 0.0f);
+
+	// The next one is on air while the sound of this one ends.
+	CHECK(sequence->airSilence() == AirSilence::None);
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	pass(std::chrono::milliseconds(kBufferingMs) + 1s);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
+}
+
+TEST_CASE_METHOD(WholeAiring, "audio that cannot be played is told from its source until the replay leaves the air",
+		 "[obs][replay][audio][air]")
+{
+	const auto damaged = GENERATE(as<size_t>{}, 0, 1);
+	CAPTURE(damaged);
+	load({true}, 10, {"a", "b"});
+	damageAudio(damaged, 0);
+	setAir(image(60000ms), image(60000ms));
+	pick(0);
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	pass(300ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Intro);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	for (size_t source = 0; source < 2; ++source) {
+		sequence->skip();
+		REQUIRE(sequence->state().phase() == AirPhase::Source);
+		if (source < damaged) {
+			pass(500ms);
+			CHECK(sequence->airSilence() == AirSilence::None);
+		} else {
+			CHECK(waitForSilence(AirSilence::UnplayablePart));
+		}
+	}
+	sequence->skip();
+	CHECK(sequence->state().phase() == AirPhase::Outro);
+	CHECK(sequence->airSilence() == AirSilence::UnplayablePart);
+	sequence->takeOffAir();
+	CHECK(sequence->airSilence() == AirSilence::None);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay says on air that its audio is gone until it is read after all",
+		 "[obs][replay][audio][air][mute]")
+{
+	const bool beforePress = GENERATE(true, false);
+	CAPTURE(beforePress);
+	setMode(AirAudioMode::MuteProgram);
+	load({true}, 30);
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+	const std::filesystem::path segment = segmentOf(0, 0);
+	std::filesystem::path away = segment;
+	away += ".away";
+	REQUIRE(written.front().index.sources.front().gops.back().segment ==
+		written.front().index.sources.front().gops.front().segment);
+
+	if (beforePress) {
+		std::filesystem::rename(segment, away);
+	}
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = now();
+	if (!beforePress) {
+		replay.waitForSound(0ns);
+		pass(1s);
+		std::filesystem::rename(segment, away);
+	}
+	const Nanoseconds gone = now();
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	const Nanoseconds told = now();
+	CHECK(told - gone > kMissingAudioTime - 100ms);
+	CHECK(replay.loudest(told - 1s, told) == 0.0f);
+
+	std::filesystem::rename(away, segment);
+	REQUIRE(waitForSilence(AirSilence::None));
+	const Nanoseconds back = now();
+	const Nanoseconds end = pass(700ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
+	CHECK(replay.loudest(back, end) > kLoud);
+	CHECK(program.loudest(onAir, end) == 0.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "audio that is gone is told until the replay leaves the air", "[obs][replay][audio][air]")
+{
+	load({true});
+	setAir({}, image(60000ms));
+	pick(0);
+	std::filesystem::remove(segmentOf(0, 0));
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	sequence->skip();
+	pass(300ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Outro);
+	CHECK(sequence->airSilence() == AirSilence::UnplayablePart);
+	sequence->takeOffAir();
+	CHECK(sequence->airSilence() == AirSilence::None);
+}
+
+TEST_CASE_METHOD(WholeAiring, "audio that is gone is no longer told of a source that has none",
+		 "[obs][replay][audio][air]")
+{
+	load({true}, 10, {"a", "b"}, "b");
+	pick(0);
+	std::filesystem::remove(segmentOf(0, 0));
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	sequence->skip();
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(waitForSilence(AirSilence::None));
+	pass(tapeloop::obs::kMissingAudioTime + 300ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay on air without its audio does not say that it cannot be played",
+		 "[obs][replay][audio][air]")
+{
+	load({true});
+	damageAudio(0, 0);
+	pick(0);
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(waitForSilence(AirSilence::UnplayablePart));
+	sequence->takeOffAir();
+	waitForOffAir();
+
+	pick(0);
+	REQUIRE(sequence->putOnAir(manager.library().current()));
+	pass(700ms);
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+	CHECK(sequence->airSilence() == AirSilence::None);
 }
 
 TEST_CASE_METHOD(WholeAiring, "what the dock chooses for the sound of a replay is for that one only",

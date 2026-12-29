@@ -32,7 +32,7 @@ enum class AirRefusal {
 	NotReady,
 };
 
-// Why a replay put on air with its audio plays none.
+// Why a replay put on air with its audio plays none, or not all of it.
 enum class AirSilence {
 	None,
 	NoAudioSource,
@@ -40,6 +40,7 @@ enum class AirSilence {
 	TurnedOff,
 	SceneMode,
 	Unsupported,
+	UnplayablePart,
 };
 
 struct AirConfig {

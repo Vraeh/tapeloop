@@ -597,6 +597,15 @@ std::optional<AudioSlice> StoredGops::sliceLive(Nanoseconds from, Nanoseconds to
 	return sliceAudio(held, from, to);
 }
 
+bool StoredGops::mayHaveAudio() noexcept
+{
+	if (files_) {
+		takeFiles();
+	}
+	return files_ || !liveAudio_.empty() ||
+	       std::ranges::any_of(source().gops, [](const StoredGop &gop) { return gop.audioSize != 0; });
+}
+
 bool StoredGops::inMemory(size_t gop) const noexcept
 {
 	return (gop < live_.size() && !live_[gop].expired()) || reader_.cached(manifest(), source(), gop);

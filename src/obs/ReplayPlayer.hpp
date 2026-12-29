@@ -18,8 +18,10 @@
 #include "obs/GpuPictures.hpp"
 #include "obs/PictureRenderer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -42,6 +44,10 @@ enum class UntilReady {
 	// The picture that was on screen, of whatever clip before.
 	HoldPicture
 };
+
+// How long the audio that is due may be missing on end before it counts as audio that cannot be
+// played. A disk that is only slow gives it sooner.
+inline constexpr Nanoseconds kMissingAudioTime = std::chrono::seconds{2};
 
 // What a player shows, for the source, the dock and tests.
 struct PlayerState {
@@ -193,6 +199,14 @@ public:
 	// The audio's part of it: zero until startAudio(), and again once a clip loads after
 	// stopAudio().
 	size_t audioBytes() const noexcept { return window_.bytes(); }
+	// The number of the last clip found to have audio that cannot play: damaged or in a form that
+	// cannot be decoded, which shows as it is read, usually about a second before the playhead
+	// gets there; or missing for kMissingAudioTime while it should be heard, until some is read
+	// again or the clip on screen has none. Zero without one. From any thread.
+	uint64_t unplayableAudioClip() const noexcept
+	{
+		return std::max(unplayableAudioClip_.load(), missingAudioClip_.load());
+	}
 
 	void play() noexcept;
 	void pause() noexcept;
@@ -335,6 +349,7 @@ private:
 	void decode(Request &request) noexcept;
 	void fillAudio() noexcept;
 	void sayUnheard(const AudioFill &fill) noexcept;
+	void watchMissingAudio(bool due, bool nothingMissing) noexcept;
 	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
 	void askAgainSoon() noexcept;
 	void setCacheBytes(size_t bytes) noexcept;
@@ -374,6 +389,7 @@ private:
 	// How many of the commands came before the load.
 	size_t loadAt_ = 0;
 	std::vector<Nanoseconds> pendingTimes_;
+	bool pendingAudio_ = true;
 	// The last clip loaded without holding, before which no picture is drawn again: the
 	// one among all the loads, and among those a tick took in.
 	uint64_t pendingOldest_ = 0;
@@ -407,11 +423,18 @@ private:
 	std::vector<Nanoseconds> loadingTimes_;
 	uint64_t clip_ = 0;
 	size_t frames_ = 0;
+	// False only for a clip whose GopSource says that it has none. Without a clip what was
+	// missing is still told, since a replay on air unloads its last one before the outro.
+	bool mayHaveAudio_ = true;
 	bool ended_ = false;
 	std::optional<Wanted> posted_;
 	std::optional<AudioTimeline> timeline_;
 	// The clip whose audio the last tick had on, or zero.
 	uint64_t heardClip_ = 0;
+	// Since when the audio of the clip that is due has been missing, on clock_.
+	std::optional<Nanoseconds> missingSince_;
+	// Read from any thread.
+	std::atomic<uint64_t> missingAudioClip_{0};
 
 	// render() only. The frame the renderer or the GpuPictures holds, and its clip.
 	std::optional<Shown> onScreen_;
@@ -442,6 +465,7 @@ private:
 	// Read from any thread.
 	std::atomic<size_t> cacheBytes_{0};
 	std::atomic<FrameMemory> framesIn_;
+	std::atomic<uint64_t> unplayableAudioClip_{0};
 	uint64_t handled_ = 0;
 	uint64_t decodingClip_ = 0;
 	std::optional<Wanted> decoded_;

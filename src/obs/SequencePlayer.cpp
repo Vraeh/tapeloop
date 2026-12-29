@@ -282,6 +282,16 @@ AirRefusal SequencePlayer::airRefusal() const noexcept
 	return refusal_ == AirRefusal::AlreadyOnAir && state_.phase() == AirPhase::Live ? AirRefusal::None : refusal_;
 }
 
+AirSilence SequencePlayer::airSilence() const noexcept
+{
+	if (silence_ != AirSilence::None || state_.phase() == AirPhase::Live || !anyLoaded_) {
+		return silence_;
+	}
+	// The numbers of the clips only grow, and those of the replay before are lower: its audio can
+	// still be read as it ends.
+	return player_->unplayableAudioClip() >= firstClip_ ? AirSilence::UnplayablePart : AirSilence::None;
+}
+
 void SequencePlayer::refuseChannel(uint64_t id)
 {
 	refusal_ = AirRefusal::ChannelBusy;
@@ -473,6 +483,9 @@ void SequencePlayer::follow()
 			carriedSource_.clear();
 			if (clip_ != 0) {
 				startAudioAhead();
+				if (!anyLoaded_) {
+					firstClip_ = clip_;
+				}
 				anyLoaded_ = true;
 				watching_.store(true, std::memory_order_relaxed);
 				air_.show(phase);

@@ -175,6 +175,9 @@ public:
 	// None outside the clip. Damage is silence until the next GOP, but a read ends at the first
 	// GOP that takes it past kMaxAudioReadBytes, and after kMaxDamagedAudio damaged ones.
 	AudioRead readAudio(Nanoseconds from, Nanoseconds to) noexcept override;
+	// Yes until the files are set, since the store may share GOPs that an earlier replay stored
+	// with audio. From then on as their index says, or yes with a liveAudio.
+	bool mayHaveAudio() noexcept override;
 	bool inMemory(size_t gop) const noexcept override;
 
 	const GopReader::Stats &stats() const noexcept { return reader_.stats(); }

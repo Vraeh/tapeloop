@@ -135,6 +135,8 @@ const char *silenceText(AirSilence silence)
 		return "Dock.Air.SilentScene";
 	case AirSilence::Unsupported:
 		return "Dock.Air.SilentSystem";
+	case AirSilence::UnplayablePart:
+		return "Dock.Air.SilentPart";
 	case AirSilence::None:
 		break;
 	}
@@ -1614,11 +1616,11 @@ void TapeloopDock::updateAirStatus()
 		break;
 	}
 	// A replay that turns out after its intro to have nothing to show gets both, and only
-	// the refusal is true of it.
-	if (lines.isEmpty()) {
-		if (const char *silence = silenceText(backend_.airSilence())) {
-			lines << text_(silence);
-		}
+	// the refusal is true of it. What the replay on air cannot play is true beside the refusal
+	// of another.
+	const AirSilence silence = backend_.airSilence();
+	if (const char *key = silenceText(silence); key && (lines.isEmpty() || silence == AirSilence::UnplayablePart)) {
+		lines << text_(key);
 	}
 	const auto fileName = [](const std::string &path) {
 		return QFileInfo(shownName(path)).fileName();

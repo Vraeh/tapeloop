@@ -176,6 +176,7 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops, UntilReady untilRea
 	std::sort(times.begin(), times.end());
 	times.erase(std::unique(times.begin(), times.end()), times.end());
 	const bool holds = untilReady == UntilReady::HoldPicture && !times.empty();
+	const bool mayHaveAudio = !gops || gops->mayHaveAudio();
 
 	// A clip no tick or decoder took yet goes once the lock is released.
 	std::unique_ptr<GopSource> superseded;
@@ -186,6 +187,7 @@ uint64_t ReplayPlayer::load(std::unique_ptr<GopSource> gops, UntilReady untilRea
 		timesPending_ = true;
 		loadAt_ = commandCount_;
 		pendingTimes_.swap(times);
+		pendingAudio_ = mayHaveAudio;
 		if (!holds) {
 			pendingOldest_ = clip;
 		}
@@ -412,6 +414,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed, const AudioOutput *output) noexcept
 	std::optional<size_t> loadAt;
 	uint64_t loaded = 0;
 	uint64_t oldest = 0;
+	bool mayHaveAudio = true;
 	Airing airing;
 	{
 		const std::lock_guard lock(mutex_);
@@ -427,6 +430,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed, const AudioOutput *output) noexcept
 			loadingTimes_.swap(pendingTimes_);
 			loaded = loads_;
 			oldest = pendingOldest_;
+			mayHaveAudio = pendingAudio_;
 		}
 	}
 
@@ -445,6 +449,8 @@ void ReplayPlayer::tick(Nanoseconds elapsed, const AudioOutput *output) noexcept
 			// swap.
 			playhead_.load(std::move(loadingTimes_));
 			clip_ = loaded;
+			mayHaveAudio_ = mayHaveAudio;
+			missingSince_.reset();
 			ended_ = false;
 		}
 		if (i < count) {
@@ -669,6 +675,8 @@ void ReplayPlayer::tickAudio(const Airing &airing, const AudioOutput *output) no
 	tick.playing = playhead_.playing();
 	tick.scrubbing = playhead_.scrubbing();
 
+	bool ready = false;
+	bool silent = !mayHaveAudio_;
 	bool due = false;
 	{
 		// Also when nothing plays, since it tells the filler where the playhead is.
@@ -684,6 +692,7 @@ void ReplayPlayer::tickAudio(const Airing &airing, const AudioOutput *output) no
 		if (timeline) {
 			timeline->tick(tick, *output->sink);
 		}
+		ready = tick.pcm != nullptr;
 		due = AudioFiller::hasWork(tick, reading.covered(), AudioFillerConfig{}.ahead);
 	}
 	heardClip_ = tick.withAudio ? clip_ : 0;
@@ -694,11 +703,33 @@ void ReplayPlayer::tickAudio(const Airing &airing, const AudioOutput *output) no
 		if (timeline) {
 			audioEnd_ = timeline->end();
 		}
-		due = due && silentClip_ != clip_;
+		silent = silent || silentClip_ == clip_;
+		due = due && !silent;
 		audioDue_ = due;
 	}
 	if (due) {
 		wake_.notify_one();
+	}
+	// A slow disk can make a clip without audio seem to miss it until it has been searched.
+	watchMissingAudio(due, ready || silent);
+}
+
+void ReplayPlayer::watchMissingAudio(bool due, bool nothingMissing) noexcept
+{
+	if (nothingMissing) {
+		missingAudioClip_ = 0;
+	}
+	// It is due while paused too, to be ready for play.
+	if (nothingMissing || !due || !playhead_.playing()) {
+		missingSince_.reset();
+		return;
+	}
+	const Nanoseconds now = clock_();
+	if (!missingSince_) {
+		missingSince_ = now;
+	}
+	if (now - *missingSince_ >= kMissingAudioTime) {
+		missingAudioClip_ = clip_;
 	}
 }
 
@@ -914,6 +945,7 @@ void ReplayPlayer::fillAudio() noexcept
 		fill = filler_->work();
 		sayUnheard(fill);
 	} else {
+		unplayableAudioClip_ = decodingClip_;
 		blog(LOG_WARNING,
 		     "[tapeloop] A replay plays without its audio, because no decoder could be made for it");
 	}
@@ -938,6 +970,7 @@ void ReplayPlayer::sayUnheard(const AudioFill &fill) noexcept
 		break;
 	case AudioFill::Problem::Damaged:
 	case AudioFill::Problem::Unsupported:
+		unplayableAudioClip_ = decodingClip_;
 		if (!std::exchange(saidUnheard_, true)) {
 			blog(LOG_WARNING, "[tapeloop] Part of the audio of a replay does not play: %s", fill.reason);
 		}

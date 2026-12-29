@@ -53,6 +53,8 @@ public:
 	// The audio heard in [from, to), none by default. Outside the clip a source may give some
 	// or none, so the caller cuts the span to it.
 	virtual AudioRead readAudio(Nanoseconds, Nanoseconds) noexcept { return {}; }
+	// Whether it has audio, as far as is known without a read; yes is always a safe answer.
+	virtual bool mayHaveAudio() noexcept { return true; }
 	// Whether a read of the GOP needs no file. A planner that leaves files alone after
 	// reads that failed asks before it holds one back; no is always a safe answer.
 	virtual bool inMemory(size_t) const noexcept { return false; }

@@ -472,6 +472,18 @@ Dock messages:
 - "A replay is already on air. Take it off air to put another one on." The replay on air
   goes on undisturbed, and the message goes when it is back to live. Log: `A replay is
   already on air, so replay %llu does not go on air`.
+- "This replay has audio that cannot be played. If the program is muted, take the replay
+  off air to hear the program again." The replay plays on, silent where its audio cannot
+  be played: some of the footage in its `data` folder is damaged or gone, or the drive
+  does not answer. Check the drive. If the footage is damaged, the message comes as it is
+  read, usually about a second before that part, and stays until the replay leaves the
+  air. Log: `Part of the audio of a replay does not play: %s`, with the reason. If the
+  footage is gone or the drive does not answer, the message comes after two seconds
+  without the audio, which start anew with each source, and goes if the audio is read
+  after all or a source without audio follows. Log: `Part of the audio of a replay cannot
+  be read, so it does not play until it can: %s`, once the drive has answered. If the log
+  says instead `A replay plays without its audio, because no decoder could be made for
+  it`, none of it is heard: send the log.
 - "The intro is missing or cannot be opened, so replays go on air without it: %1" and
   the same for the outro. The path follows. Check the file in the on-air settings; see
   "Intro and outro" in the [user guide](user-guide.md#intro-and-outro). Saving those

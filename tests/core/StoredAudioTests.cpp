@@ -879,6 +879,62 @@ TEST_CASE("a replay captured without audio has none, before its files come and a
 	CHECK(stored.stats().audioRead == 0);
 }
 
+TEST_CASE("a replay knows without a read whether it may have audio", "[audio]")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	AudioRing ring;
+	record(ring, 0ms, 2s);
+	const Clip clip = clipOf(makeGops(4, kFirstFrame), ring);
+	Captured captured = capture(clip);
+	CHECK(captured.play().mayHaveAudio());
+	// The buffer let go of it, and its files are on their way.
+	captured.held.clear();
+	CHECK(captured.play().mayHaveAudio());
+
+	const Captured written = store(writer, dir.path(), clip);
+	StoredGops found(written.files->get()->manifest, storedSource(written), {});
+	CHECK(found.mayHaveAudio());
+	StoredGops released(written.files, written.source, {});
+	CHECK(released.mayHaveAudio());
+	CHECK(found.stats().audioRead + released.stats().audioRead == 0);
+
+	const Captured silent = capture(clipOf(makeGops(4, kFirstFrame + 1000), AudioRing()));
+	StoredGops waiting = silent.play();
+	CHECK(waiting.mayHaveAudio());
+	const WrittenReplay files = writer.write(captureOf(dir.path(), {{"a", "Camera a", silent.clip}}));
+	silent.files->set(files.manifest, std::make_shared<const ReplayIndex>(files.index));
+	CHECK_FALSE(waiting.mayHaveAudio());
+	CHECK_FALSE(silent.play().mayHaveAudio());
+	StoredGops onDisk(files.manifest, storedSource(silent), {});
+	CHECK_FALSE(onDisk.mayHaveAudio());
+
+	// What the buffer holds plays, also when the files do not list it.
+	captured.holdAll();
+	captured.files->set(files.manifest, std::make_shared<const ReplayIndex>());
+	CHECK(captured.play().mayHaveAudio());
+	CHECK_FALSE(StoredGops(captured.files, captured.source, {}).mayHaveAudio());
+}
+
+TEST_CASE("a replay captured without audio has that of the GOPs it shares", "[audio]")
+{
+	TempDirectory dir;
+	ReplayWriter writer;
+	AudioRing ring;
+	record(ring, 0ms, 2s);
+	const Gops gops = makeGops(4, kFirstFrame);
+	store(writer, dir.path(), clipOf(gops, ring));
+
+	const Captured later = capture(clipOf(gops, AudioRing()));
+	REQUIRE(later.live.empty());
+	StoredGops stored = later.play();
+	CHECK(stored.mayHaveAudio());
+	const WrittenReplay written = writer.write(captureOf(dir.path(), {{"a", "Camera a", later.clip}}));
+	later.files->set(written.manifest, std::make_shared<const ReplayIndex>(written.index));
+	CHECK(stored.mayHaveAudio());
+	CHECK_FALSE(stored.readAudio(kVideoStart, later.clip.endTime()).slice.empty());
+}
+
 TEST_CASE("audio on disk that could not be read for lack of memory is read later", "[audio]")
 {
 	if (!tapeloop::test::kAllocationFailures) {

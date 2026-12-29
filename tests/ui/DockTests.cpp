@@ -4426,6 +4426,28 @@ TEST_CASE("the dock says why a replay went on air without its audio")
 	CHECK(status->text().isEmpty());
 }
 
+TEST_CASE("the dock says that the replay on air has audio that cannot be played")
+{
+	FakeBackend backend;
+	addSources(backend);
+	backend.captureReplay();
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const auto *status = child<QLabel>(dock, "airStatus");
+	const QString line =
+		"This replay has audio that cannot be played. If the program is muted, take the replay off air to hear the program again.";
+
+	backend.silence = AirSilence::UnplayablePart;
+	dock.refresh();
+	CHECK(status->isVisible());
+	CHECK(status->text() == line);
+
+	// It stays true when another replay is refused.
+	backend.refusal = AirRefusal::AlreadyOnAir;
+	dock.refresh();
+	CHECK(status->text() == localeText()("Dock.Air.AlreadyOnAir") + "\n" + line);
+}
+
 TEST_CASE("the dock's buttons put the replay on air and take it off")
 {
 	FakeBackend backend;

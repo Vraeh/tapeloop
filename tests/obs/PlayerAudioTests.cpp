@@ -62,6 +62,7 @@ using tapeloop::ScrubHolder;
 using tapeloop::VideoCodec;
 using tapeloop::decode::Picture;
 using tapeloop::obs::AudioOutput;
+using tapeloop::obs::kMissingAudioTime;
 using tapeloop::obs::ReplayPlayer;
 using tapeloop::obs::UntilReady;
 using tapeloop::test::AllocationCounter;
@@ -111,7 +112,12 @@ struct Work {
 
 class SoundClip final : public tapeloop::GopSource {
 public:
-	SoundClip(FakeClipAudio &audio, Work &work) : audio_(audio), work_(work) {}
+	SoundClip(FakeClipAudio &audio, Work &work, bool mayHaveAudio)
+		: audio_(audio),
+		  work_(work),
+		  mayHaveAudio_(mayHaveAudio)
+	{
+	}
 
 	size_t gopCount() const noexcept override { return gops_.gopCount(); }
 	size_t packetCount(size_t gop) const noexcept override { return gops_.packetCount(gop); }
@@ -126,11 +132,13 @@ public:
 		}
 		return audio_.readAudio(from, to);
 	}
+	bool mayHaveAudio() noexcept override { return mayHaveAudio_; }
 
 private:
 	ClipGops gops_{pictures()};
 	FakeClipAudio &audio_;
 	Work &work_;
+	const bool mayHaveAudio_;
 };
 
 // Pictures of two pixels by two, in memory or on a GPU that only its GpuPictures knows of.
@@ -293,7 +301,7 @@ struct Playback {
 	uint64_t load(UntilReady untilReady = UntilReady::DrawNothing) { return load(audio, untilReady); }
 	uint64_t load(FakeClipAudio &from, UntilReady untilReady = UntilReady::DrawNothing)
 	{
-		const uint64_t clip = player.load(std::make_unique<SoundClip>(from, work), untilReady);
+		const uint64_t clip = player.load(std::make_unique<SoundClip>(from, work, mayHaveAudio), untilReady);
 		REQUIRE(clip != 0);
 		return clip;
 	}
@@ -338,6 +346,8 @@ struct Playback {
 
 	Work work;
 	FakeClipAudio audio{kClipStart};
+	// What the clips loaded from now on say of theirs.
+	bool mayHaveAudio = true;
 	int audioDecoders = 0;
 	std::function<std::unique_ptr<tapeloop::AudioDecoder>()> makeAudioDecoder;
 	std::vector<FakeAudioDecoder::Fault> decoderFaults;
@@ -800,28 +810,33 @@ TEST_CASE("a replay player says once why part of its audio does not play", "[obs
 	{
 		LogCounter counter("Part of the audio of a replay does not play");
 		playback.audio.faults = {{kSecond, kSecond + 100, true}, {3 * kSecond, 3 * kSecond + 100, true}};
-		playback.load();
+		const uint64_t clip = playback.load();
+		CHECK(player.unplayableAudioClip() == 0);
 		player.play();
 		playback.run(4s);
 		CHECK(counter.lines == 1);
+		CHECK(player.unplayableAudioClip() == clip);
 		CHECK(counter.level == LOG_WARNING);
 		CHECK(counter.lastHolds("it is broken"));
 		CHECK(playback.speakers.loud(0ns) > 3s);
-		playback.load();
+		const uint64_t next = playback.load();
+		CHECK(player.unplayableAudioClip() == clip);
 		player.play();
 		playback.run(2s);
 		CHECK(counter.lines == 2);
+		CHECK(player.unplayableAudioClip() == next);
 	}
 
 	SECTION("it cannot be decoded")
 	{
 		LogCounter counter("Part of the audio of a replay does not play");
 		playback.decoderFaults.push_back({kSecond, AudioDecodeStatus::Unsupported});
-		playback.load();
+		const uint64_t clip = playback.load();
 		player.play();
 		playback.run(2s);
 		CHECK(counter.lines == 1);
 		CHECK(counter.level == LOG_WARNING);
+		CHECK(player.unplayableAudioClip() == clip);
 	}
 
 	SECTION("it cannot be read yet")
@@ -839,6 +854,210 @@ TEST_CASE("a replay player says once why part of its audio does not play", "[obs
 		playback.run(20s);
 		CHECK(counter.lines == 2);
 		CHECK(counter.lastHolds("more times"));
+		CHECK(player.unplayableAudioClip() == 0);
+	}
+}
+
+TEST_CASE("a replay player tells audio that is missing for two seconds", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	FakeClipAudio &audio = playback.audio;
+	const std::vector<FakeClipAudio::Fault> all{{0, kClipFrames}};
+	player.startAudio(1.0f);
+	// Whether any tick of it told a clip.
+	const auto told = [&](Nanoseconds time) {
+		bool any = false;
+		for (const Nanoseconds end = playback.video + time; playback.video < end;) {
+			playback.run(kTick);
+			any = any || player.unplayableAudioClip() != 0;
+		}
+		return any;
+	};
+	const auto withoutReading = [&](Nanoseconds time) {
+		for (const Nanoseconds end = playback.video + time; playback.video < end;) {
+			playback.tickOnly();
+		}
+	};
+
+	SECTION("until some is read again")
+	{
+		audio.faults = all;
+		const uint64_t clip = playback.load();
+		player.play();
+		CHECK_FALSE(told(kMissingAudioTime - 50ms));
+		CHECK(told(100ms));
+		CHECK(player.unplayableAudioClip() == clip);
+		playback.run(500ms);
+		CHECK(player.unplayableAudioClip() == clip);
+
+		audio.faults.clear();
+		const Nanoseconds back = playback.video;
+		playback.run(kGopRetryInterval + 50ms);
+		CHECK(player.unplayableAudioClip() == 0);
+		CHECK_FALSE(told(1s));
+		CHECK(playback.speakers.loud(back) > 900ms);
+	}
+
+	SECTION("on end")
+	{
+		// Two seconds and a half in all.
+		audio.faults = {{0, 5 * kSecond / 4}, {9 * kSecond / 4, 7 * kSecond / 2}};
+		playback.load();
+		player.play();
+		CHECK_FALSE(told(4500ms));
+		CHECK(playback.speakers.loud(0ns) > 900ms);
+		CHECK(playback.speakers.loud(0ns) < 2100ms);
+	}
+
+	SECTION("while it should be heard")
+	{
+		const auto silence = GENERATE(values<void (*)(ReplayPlayer &)>({
+			[](ReplayPlayer &still) { still.pause(); },
+			[](ReplayPlayer &fast) { fast.setRate(2000); },
+			[](ReplayPlayer &slow) { slow.setRate(200); },
+			[](ReplayPlayer &reversed) {
+				reversed.seekFromStart(4900ms);
+				reversed.setRate(-1000);
+			},
+			[](ReplayPlayer &scrubbed) {
+				scrubbed.holdScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+			},
+			[](ReplayPlayer &off) { off.stopAudio(); },
+		}));
+		audio.faults = all;
+		player.startAudio(1.0f, true);
+		const uint64_t clip = playback.load();
+		player.play();
+		CHECK_FALSE(told(1500ms));
+		player.seekFromStart(0ns);
+		silence(player);
+		CHECK_FALSE(told(2300ms));
+
+		player.releaseScrub(ScrubHolder::Hotkeys, ScrubDirection::Forward);
+		player.startAudio(1.0f, true);
+		player.setRate(500);
+		player.seekFromStart(0ns);
+		player.play();
+		CHECK_FALSE(told(kMissingAudioTime - 50ms));
+		CHECK(told(100ms));
+		CHECK(player.unplayableAudioClip() == clip);
+	}
+
+	SECTION("and not what the clip has none of")
+	{
+		FakeClipAudio other(kClipStart);
+		if (GENERATE(false, true)) {
+			other.addRun(4 * kSecond, kClipFrames);
+		}
+		playback.load(other);
+		player.play();
+		CHECK_FALSE(told(4500ms));
+	}
+
+	SECTION("until the clip turns out to have none")
+	{
+		FakeClipAudio none(kClipStart);
+		const uint64_t clip = playback.load(none);
+		player.play();
+		withoutReading(kMissingAudioTime + 50ms);
+		CHECK(player.unplayableAudioClip() == clip);
+		playback.run(2 * kTick);
+		CHECK(player.unplayableAudioClip() == 0);
+		CHECK_FALSE(told(kMissingAudioTime + 100ms));
+	}
+
+	SECTION("and not of a clip that is known to have none")
+	{
+		audio.faults = all;
+		const uint64_t gone = playback.load();
+		player.play();
+		playback.run(kMissingAudioTime + 50ms);
+		CHECK(player.unplayableAudioClip() == gone);
+		const auto reads = playback.work.audioReads();
+
+		FakeClipAudio none(kClipStart);
+		playback.mayHaveAudio = false;
+		playback.load(none);
+		player.play();
+		playback.tickOnly();
+		CHECK(player.unplayableAudioClip() == 0);
+		withoutReading(kMissingAudioTime + 50ms);
+		CHECK(player.unplayableAudioClip() == 0);
+		CHECK_FALSE(told(1s));
+		CHECK(playback.work.audioReads() == reads);
+
+		playback.mayHaveAudio = true;
+		const uint64_t next = playback.load();
+		player.play();
+		playback.run(kMissingAudioTime + 50ms);
+		CHECK(player.unplayableAudioClip() == next);
+	}
+
+	SECTION("and for good when it turns out damaged")
+	{
+		audio.faults = {{0, kClipFrames, true}};
+		const uint64_t clip = playback.load();
+		player.play();
+		withoutReading(kMissingAudioTime + 50ms);
+		for (const Nanoseconds end = playback.video + 1s; playback.video < end;) {
+			CHECK(player.unplayableAudioClip() == clip);
+			playback.run(kTick);
+		}
+	}
+
+	SECTION("of one clip")
+	{
+		audio.faults = all;
+		playback.load();
+		player.play();
+		CHECK_FALSE(told(kMissingAudioTime - 100ms));
+		const uint64_t next = playback.load();
+		player.play();
+		CHECK_FALSE(told(kMissingAudioTime - 50ms));
+		CHECK(told(100ms));
+		CHECK(player.unplayableAudioClip() == next);
+	}
+
+	SECTION("also after a clip that was damaged")
+	{
+		audio.faults = {{0, kClipFrames, true}};
+		const uint64_t damaged = playback.load();
+		player.play();
+		playback.run(1s);
+		CHECK(player.unplayableAudioClip() == damaged);
+
+		audio.faults = all;
+		const uint64_t gone = playback.load();
+		player.play();
+		playback.run(kMissingAudioTime - 50ms);
+		CHECK(player.unplayableAudioClip() == damaged);
+		playback.run(100ms);
+		CHECK(player.unplayableAudioClip() == gone);
+	}
+
+	SECTION("also when a read does not return")
+	{
+		const uint64_t clip = playback.load();
+		player.play();
+		withoutReading(kMissingAudioTime - 50ms);
+		CHECK(player.unplayableAudioClip() == 0);
+		withoutReading(100ms);
+		CHECK(player.unplayableAudioClip() == clip);
+		playback.run(100ms);
+		CHECK(player.unplayableAudioClip() == 0);
+	}
+
+	SECTION("and once it is off, for as long as the clip is there")
+	{
+		audio.faults = {{0, 5 * kSecond / 2}};
+		const uint64_t clip = playback.load();
+		player.play();
+		playback.run(kMissingAudioTime + 100ms);
+		CHECK(player.unplayableAudioClip() == clip);
+		player.stopAudio();
+		playback.run(1s);
+		CHECK(player.unplayableAudioClip() == clip);
 	}
 }
 
@@ -858,11 +1077,12 @@ TEST_CASE("a replay without a decoder for its audio plays silent", "[obs][player
 		return nullptr;
 	};
 	player.startAudio(1.0f);
-	playback.load();
+	const uint64_t clip = playback.load();
 	player.play();
 	playback.run(1s);
 	CHECK(playback.audioDecoders == 1);
 	CHECK(counter.lines == 1);
+	CHECK(player.unplayableAudioClip() == clip);
 	CHECK(playback.speakers.chunks == 0);
 	CHECK(std::ranges::count(playback.work.order, 'p') > 50);
 
@@ -873,6 +1093,7 @@ TEST_CASE("a replay without a decoder for its audio plays silent", "[obs][player
 	playback.run(1s);
 	CHECK(playback.audioDecoders == 2);
 	CHECK(counter.lines == 1);
+	CHECK(player.unplayableAudioClip() == clip);
 	CHECK(playback.speakers.loud(0ns) > 900ms);
 	// And later ones keep it.
 	playback.load();
@@ -895,7 +1116,7 @@ TEST_CASE("a replay plays its audio once there is memory for its decoder", "[obs
 		return std::make_unique<FakeAudioDecoder>();
 	};
 	player.startAudio(1.0f);
-	playback.load();
+	const uint64_t clip = playback.load();
 	player.play();
 
 	SECTION("which comes back")
@@ -913,11 +1134,16 @@ TEST_CASE("a replay plays its audio once there is memory for its decoder", "[obs
 		CHECK(counter.lines == 1);
 		CHECK(playback.speakers.loud(from) > 1700ms);
 		CHECK(playback.speakers.clicks() == 0);
+		CHECK(player.unplayableAudioClip() == 0);
 	}
 
 	SECTION("which does not come back")
 	{
-		playback.run(50s);
+		playback.run(kMissingAudioTime - 50ms);
+		CHECK(player.unplayableAudioClip() == 0);
+		playback.run(100ms);
+		CHECK(player.unplayableAudioClip() == clip);
+		playback.run(50s - kMissingAudioTime - 50ms);
 		// Four times a second, each at the tick after its time.
 		CHECK(playback.audioDecoders > 180);
 		CHECK(playback.audioDecoders <= 201);

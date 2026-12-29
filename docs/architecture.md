@@ -684,15 +684,20 @@ and the dock says why, where it says why a replay did not go on air. It has audi
 source it shows does, in the buffers or in its files, as its index says. The source
 chosen is for what is captured from then on, so a replay with audio plays it also when
 none is chosen now. The files are only read as the replay plays, so audio that turns out
-damaged is not heard, and only the log says so. With the replay volume or the source's
-fader at silence, or no track chosen, there is nothing to play. Whether the program is
-muted or the replay plays over it is a setting, "With audio" in the on-air settings dialog,
-which the operator can change for one replay only in the list under the dock's "Put on air
-with audio" button. The SequencePlayer holds that choice, which is never saved, until a
-replay goes on air with its audio or the scene collection goes. The dock's buttons run the
-actions of the hotkeys. An intro or outro that does not open gives way after two seconds in
-a replay with audio, and after five otherwise. The intro is already on air when the replay
-is asked, so its wait is shortened then.
+damaged is not heard, and a program muted for the replay stays muted. The dock says so
+from then until the replay leaves the air. Audio that cannot be read may only be late, so
+the ReplayPlayer goes by time: the dock says the same once what should be heard of a source
+has been missing for two seconds on end, and no longer once some is read again. A source
+without audio misses none. Mostly its index says so as it is loaded, and otherwise the
+search for its audio finds none. With the replay volume or the source's fader at silence,
+or no track chosen, there is nothing to play. Whether the program is muted or the replay
+plays over it is a setting, "With audio" in the on-air settings dialog, which the operator
+can change for one replay only in the list under the dock's "Put on air with audio" button.
+The SequencePlayer holds that choice, which is never saved, until a replay goes on air with
+its audio or the scene collection goes. The dock's buttons run the actions of the hotkeys.
+An intro or outro that does not open gives way after two seconds in a replay with audio,
+and after five otherwise. The intro is already on air when the replay is asked, so its wait
+is shortened then.
 
 A replay on air with its own sound has the ProgramMuter mute every source that OBS mixes
 into the program from the other channels, and from every channel of the other canvases

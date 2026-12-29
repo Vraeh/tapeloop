@@ -116,7 +116,9 @@ public:
 	void chooseAirAudio(AirAudioMode mode) noexcept { choice_.choose(mode); }
 	AirAudioMode airAudio(AirAudioMode usual) const noexcept { return choice_.orElse(usual); }
 	// None again once a replay is asked for, with its audio or not, and on close().
-	AirSilence airSilence() const noexcept { return silence_; }
+	// UnplayablePart goes as the replay leaves the air, or before if audio that was only
+	// missing is read again or a source without any is shown.
+	AirSilence airSilence() const noexcept;
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
 	// One that throws leaves the replay live with CannotPlay, as does a replay with nothing
@@ -304,8 +306,9 @@ private:
 	// While follow() waits for the end of the sound: when it goes on without it, on
 	// os_gettime_ns' clock. Zero while it does not wait. The UI thread sets it.
 	std::atomic<uint64_t> soundDeadline_{0};
-	// Whether a source of the replay on air has had its clip.
+	// Whether a source of the replay on air has had its clip, and the first one it had.
 	bool anyLoaded_ = false;
+	uint64_t firstClip_ = 0;
 	// Set while a source plays or a clip is cued, so that the graphics thread looks for its
 	// end only then; an end off air is seen and ignored, so that it is not taken for a new
 	// one once the clip goes on air. Relaxed is enough: the flag only gates a look at the
