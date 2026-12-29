@@ -1562,12 +1562,13 @@ TEST_CASE_METHOD(WholeAiring, "a replay is heard in place of the program or over
 TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the program as it is",
 		 "[obs][replay][audio][air][mute]")
 {
-	enum class Kind { PutOnAir, NoSource, NoAudio, NoVolume, NoTracks };
+	enum class Kind { PutOnAir, NoSource, NoAudio, NoVolume, NoFader, NoTracks };
 	const auto [kind, silence] = GENERATE(table<Kind, AirSilence>({
 		{Kind::PutOnAir, AirSilence::None},
 		{Kind::NoSource, AirSilence::NoAudioSource},
 		{Kind::NoAudio, AirSilence::NotInReplay},
 		{Kind::NoVolume, AirSilence::TurnedOff},
+		{Kind::NoFader, AirSilence::TurnedOff},
 		{Kind::NoTracks, AirSilence::TurnedOff},
 	}));
 	CAPTURE(static_cast<int>(kind));
@@ -1575,6 +1576,8 @@ TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the prog
 		settings.replayAudio = {};
 	} else if (kind == Kind::NoVolume) {
 		settings.replayVolumeDb = kMinReplayVolumeDb;
+	} else if (kind == Kind::NoFader) {
+		obs_source_set_volume(mic, 0.0f);
 	} else if (kind == Kind::NoTracks) {
 		settings.replayTracks = 0;
 	}
@@ -1630,8 +1633,14 @@ TEST_CASE_METHOD(WholeAiring, "a replay is heard at the replay volume when OBS h
 TEST_CASE_METHOD(WholeAiring, "a replay at the lowest volume above silence is heard in place of the program",
 		 "[obs][replay][audio][air][mute]")
 {
-	settings.replayVolumeDb = kMinReplayVolumeDb + 1.0;
-	const float gain = settings.replayLevel(kGain).gain;
+	const bool fader = GENERATE(false, true);
+	CAPTURE(fader);
+	if (fader) {
+		obs_source_set_volume(mic, obs_db_to_mul(-95.0f));
+	} else {
+		settings.replayVolumeDb = kMinReplayVolumeDb + 1.0;
+	}
+	const float gain = settings.replayLevel(obs_source_get_volume(mic)).gain;
 	REQUIRE(gain > 0.0f);
 	setMode(AirAudioMode::MuteProgram);
 	load({true});
@@ -1640,6 +1649,32 @@ TEST_CASE_METHOD(WholeAiring, "a replay at the lowest volume above silence is he
 	const Program replay;
 
 	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = now();
+	const Nanoseconds end = pass(700ms);
+
+	CHECK(program.loudest(onAir, end) == 0.0f);
+	CHECK(std::abs(replay.loudest(onAir, end) - gain) < gain / 100.0f);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay is heard at the level its source had before the program was muted",
+		 "[obs][replay][audio][air][mute]")
+{
+	setMode(AirAudioMode::MuteProgram);
+	load({true});
+	pick(0);
+	const float gain = settings.replayLevel(kGain).gain;
+	const Program program(kProgramTrack);
+	const Program replay;
+	const OBSSignal lowered(
+		obs_source_get_signal_handler(desktop), "mute",
+		[](void *fader, calldata_t *) noexcept {
+			obs_source_set_volume(static_cast<obs_source_t *>(fader), 0.0f);
+		},
+		mic.Get());
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	REQUIRE(obs_source_get_volume(mic) == 0.0f);
 	CHECK(sequence->airSilence() == AirSilence::None);
 	const Nanoseconds onAir = now();
 	const Nanoseconds end = pass(700ms);

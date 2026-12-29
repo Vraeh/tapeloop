@@ -684,9 +684,8 @@ and the dock says why, where it says why a replay did not go on air. It has audi
 source it shows does, in the buffers or in its files, as its index says. The source
 chosen is for what is captured from then on, so a replay with audio plays it also when
 none is chosen now. The files are only read as the replay plays, so audio that turns out
-damaged is not heard, and only the log says so. With the replay volume at silence, or no
-track chosen, there is nothing to play either. The fader of the source does not count
-here, even at zero. Whether the program is
+damaged is not heard, and only the log says so. With the replay volume or the source's
+fader at silence, or no track chosen, there is nothing to play. Whether the program is
 muted or the replay plays over it is a setting, "With audio" in the on-air settings dialog,
 which the operator can change for one replay only in the list under the dock's "Put on air
 with audio" button. The SequencePlayer holds that choice, which is never saved, until a

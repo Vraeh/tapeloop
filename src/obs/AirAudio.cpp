@@ -13,7 +13,12 @@ namespace {
 
 class ReplayAudio final : public AirAudio {
 public:
-	ReplayAudio(const CaptureManager &manager, SequencePlayer &sequence) : manager_(manager), sequence_(sequence) {}
+	ReplayAudio(const CaptureManager &manager, SequencePlayer &sequence)
+		: manager_(manager),
+		  sequence_(sequence),
+		  level_(manager.replayLevel())
+	{
+	}
 
 	AirSilence missing(bool inReplay) const noexcept override
 	{
@@ -26,17 +31,18 @@ public:
 				return settings.replayAudio.chosen() ? AirSilence::NotInReplay
 								     : AirSilence::NoAudioSource;
 			}
-			// Without the fader of the source, which is not a setting of the replays.
-			const bool off = settings.replayLevel(1.0f).gain == 0.0f || settings.replayTracks == 0;
+			const bool off = level_.gain == 0.0f || settings.replayTracks == 0;
 			return off ? AirSilence::TurnedOff : AirSilence::None;
 		}
 	}
 
-	void play() noexcept override { sequence_.startAudio(manager_.replayLevel()); }
+	void play() noexcept override { sequence_.startAudio(level_); }
 
 private:
 	const CaptureManager &manager_;
 	SequencePlayer &sequence_;
+	// Read once, as the fader can move from any thread: play() has the level missing() looked at.
+	const ReplayLevel level_;
 };
 
 } // namespace
