@@ -65,6 +65,9 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk);
 
 struct SourceState {
 	std::string name;
+	// As WalkedSource has them.
+	std::string kind;
+	bool isPrivate = false;
 	bool muted = false;
 };
 
@@ -79,8 +82,8 @@ public:
 	ProgramSources &operator=(ProgramSources &&) = delete;
 
 	// Empty when the source is gone, as one removed from OBS is even while someone still
-	// holds it. Short of memory, the name may be left empty, but not the state: a source
-	// taken for gone is not given back.
+	// holds it. Short of memory, the name and the type may be left empty, but not the state:
+	// a source taken for gone is not given back.
 	virtual std::optional<SourceState> state(const std::string &uuid) noexcept = 0;
 	// OBS signals the change before this returns, and whoever listens may call back into
 	// the ProgramMute that asked for it.
@@ -127,17 +130,19 @@ public:
 	// Coming late, off air, it mutes nothing, and gives back the copies of what the airing
 	// had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
-	// The source is the user's until the airing ends, but for one they unmuted before a mute
-	// set here, which has to be given back. A change that giving the program back came over
-	// is made again with setMuted(), whose signal is not to be told either.
+	// The source is the user's until the airing ends or leaveMuted() mutes it again, but for one
+	// they unmuted before a mute set here, which has to be given back. A change that giving the
+	// program back came over is made again with setMuted(), whose signal is not to be told
+	// either.
 	void changedOutside(const std::string &uuid, bool muted);
 	// Sets whether the source is left muted when the airing ends. The UUID is the one that
 	// originalOf() gives, and covers its copies, those of later walks too. Does nothing off
 	// air, or to mark what is not held. True when something changed, which can be what a save
 	// has to write.
 	//
-	// The user opening the source takes the mark away, from its copies too, and muting it again
-	// gives it back. Opening one of the copies takes it away only when no other is held.
+	// Marked, the source is muted at once, also when the user had opened it. The user opening it
+	// takes the mark away, from its copies too, and muting it again gives it back. Opening one
+	// of the copies takes it away only when no other is held.
 	bool leaveMuted(const std::string &original, bool leave);
 	// The walk is of the program as it is now, for the copies that none has met, and can be
 	// empty. Can come more than once. True while the collection's file has mutes of Tapeloop's
@@ -196,7 +201,7 @@ private:
 	std::map<std::pair<std::string, std::string>, std::set<std::string>> originals_;
 	// The ones of muted_ that are still to be given back, or to be left muted.
 	std::set<std::string> held_;
-	// The user's until the next airing.
+	// The user's until the next airing, or until they mark one that they opened.
 	std::set<std::string> users_;
 	// By the UUID of the original. Once the airing is over they are of no use but to know a
 	// copy of one that a later walk meets.

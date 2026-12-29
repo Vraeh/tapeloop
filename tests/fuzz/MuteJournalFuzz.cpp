@@ -75,6 +75,8 @@ struct Source {
 	// The source that its marks go by, since the policy last came to hold it.
 	std::string original;
 	bool heldAtLastCheck = false;
+	// Undoing its removal brought it back open, and nobody has touched its mute since.
+	bool cameBackOpen = false;
 };
 
 // A change by the user whose notice is still on its way.
@@ -179,7 +181,10 @@ public:
 	{
 		std::optional<SourceState> state;
 		if (const Source *source = find(uuid); source && source->there) {
-			state = {.name = source->facts.name, .muted = source->facts.muted};
+			state = {.name = source->facts.name,
+				 .kind = source->facts.kind,
+				 .isPrivate = source->facts.isPrivate,
+				 .muted = source->facts.muted};
 		}
 		if (!checking_) {
 			const bool setByUser = state && find(uuid)->setByUser;
@@ -204,13 +209,14 @@ public:
 			require(!lastRead_.setByUser || untold(*source));
 			source->origin = {.airing = 0, .uuid = uuid};
 		} else if (muted) {
-			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
+			require(airing_ && source->held != Answer::Yes);
 			if (uuid == marking_) {
-				// Once, and only the source whose copies were marked.
+				// Once, and only the source whose copies were marked, opened by the user or
+				// not.
 				marking_.clear();
 				require(!source->facts.isPrivate);
 			} else {
-				require(!calls_.empty());
+				require(source->theirs != Answer::Yes && !calls_.empty());
 				const Meeting *met = metUnmuted(uuid);
 				require(met && sounds(met->first));
 			}
@@ -226,6 +232,7 @@ public:
 		source->held = muted && !again ? Answer::Yes : Answer::No;
 		source->theirs = again ? Answer::Yes : Answer::No;
 		source->setByUser = false;
+		source->cameBackOpen = false;
 		// Before the mute is in place, as a save could come at any moment after it.
 		checkJournal();
 		source->facts.muted = muted;
@@ -415,6 +422,7 @@ private:
 		if (!source.there && !source.facts.isPrivate) {
 			source.there = true;
 			source.since = ++clock_;
+			source.cameBackOpen = !source.facts.muted;
 			if (!source.facts.muted && mute_->holds(source.facts.uuid)) {
 				doubtMark(mute_->originalOf(source.facts.uuid));
 			}
@@ -431,6 +439,7 @@ private:
 		source.origin = {.airing = 0, .uuid = source.facts.uuid};
 		source.wanted = muted;
 		source.setByUser = true;
+		source.cameBackOpen = false;
 		notices_.push_back({source.facts.uuid, muted});
 	}
 
@@ -447,7 +456,7 @@ private:
 		}
 		changeByUser(*source, (change & 2) != 0);
 		// The policy can have looked at it before or after, to judge its copies.
-		if (!calls_.empty() && source->everHeld != Answer::No) {
+		if (!calls_.empty() && !source->facts.isPrivate) {
 			for (const std::string &uuid : calls_.back().judged) {
 				Source *copy = find(uuid);
 				if (copy && copy->facts.isPrivate &&
@@ -585,16 +594,22 @@ private:
 		const uint64_t loadsBefore = loads_;
 		const uint64_t endingsBefore = endings_;
 		const std::string markingBefore = std::exchange(marking_, changes && leave ? original : "");
+		const Source *covering = find(original);
+		const bool gone = covering && !covering->there;
 		const bool changed = mute_->leaveMuted(original, leave);
 		marking_ = markingBefore;
 		require(changed == changes || !known);
 		if (!changed || !leave || loads_ != loadsBefore || endings_ != endingsBefore) {
 			return;
 		}
-		// The next copy of it has its mute.
-		const Source *source = find(original);
+		Source *source = find(original);
+		if (gone && !mute_->holds(original)) {
+			// It can be muted as any other once it is back.
+			source->theirs = Answer::No;
+		}
+		// The next copy of it has its mute, unless someone opened it as it was set.
 		require(!source || !source->there || source->facts.isPrivate || source->facts.muted ||
-			source->theirs != Answer::No || untold(*source));
+			marked(original) != Answer::Yes || untold(*source));
 	}
 
 	// Every source held is to be left muted when the one it goes by is marked, and only then.
@@ -613,6 +628,9 @@ private:
 			const bool left = mute_->leavesMuted(uuid);
 			require(!sure || left == (marked(original) == Answer::Yes));
 			if (left) {
+				const Source *covering = find(original);
+				require(opened || !covering || !covering->there || covering->facts.isPrivate ||
+					covering->facts.muted || covering->cameBackOpen);
 				marks_[original] = opened ? Answer::Maybe : Answer::Yes;
 				asked_[original] = Answer::Yes;
 			} else {
@@ -736,33 +754,69 @@ private:
 		return met;
 	}
 
-	// Whether the policy can take a muted source with this name for a copy of this one.
-	static bool passesFor(const Source &original, const std::string &name)
+	// Whether the policy holds a source, or finds it open.
+	static Answer heldOrOpen(const Source &source)
 	{
-		return original.everHeld != Answer::No && !original.facts.isPrivate && !name.empty() &&
-		       original.names.contains(name) &&
-		       (original.held != Answer::No || (original.there && !original.facts.muted));
+		return source.there && !source.facts.muted ? Answer::Yes : source.held;
+	}
+
+	// Whether the policy can take a muted copy for one of this source.
+	static bool passesFor(const Source &original, const WalkedSource &copy)
+	{
+		return original.everHeld != Answer::No && !original.facts.isPrivate && !copy.name.empty() &&
+		       original.names.contains(copy.name) && original.facts.kind == copy.kind &&
+		       heldOrOpen(original) != Answer::No;
+	}
+
+	// Whether the policy has to leave a muted copy as it is, for one that can be of a source
+	// that the user muted.
+	Answer canBeTheirs(const WalkedSource &copy)
+	{
+		if (!copy.copyOf.empty()) {
+			const Source *original = find(copy.copyOf);
+			const Answer notTheirs = original ? heldOrOpen(*original) : Answer::No;
+			return notTheirs == Answer::Yes  ? Answer::No
+			       : notTheirs == Answer::No ? Answer::Yes
+							 : Answer::Maybe;
+		}
+		Answer theirs = Answer::No;
+		Answer ours = Answer::No;
+		for (const Source &source : sources_) {
+			if (!source.there || source.facts.isPrivate || source.facts.name != copy.name ||
+			    source.facts.kind != copy.kind) {
+				continue;
+			}
+			if (passesFor(source, copy)) {
+				ours = std::max(ours, std::min(source.everHeld, heldOrOpen(source)));
+			}
+			if (source.facts.muted && source.held != Answer::Yes) {
+				const bool sure = source.theirs == Answer::Yes && source.held == Answer::No;
+				theirs = std::max(theirs, sure ? Answer::Yes : std::min(source.theirs, Answer::Maybe));
+			}
+		}
+		return ours == Answer::Yes ? Answer::No : ours == Answer::No ? theirs : std::min(theirs, Answer::Maybe);
 	}
 
 	// Whether a source found muted has a mute of Tapeloop's: by who set it, on the source or
 	// on the one it was copied from.
 	Answer mutedByTapeloop(const Meeting &meeting)
 	{
-		if (!meeting.first.isPrivate) {
+		const WalkedSource &facts = meeting.first;
+		const Answer doubt = facts.isPrivate ? canBeTheirs(facts) : Answer::Yes;
+		if (doubt == Answer::Yes) {
 			return Answer::No;
 		}
-		const std::string &name = meeting.first.name;
 		if (meeting.origin.airing != 0) {
 			// Nothing tells it from the user's once its original is the user's, has a
 			// name the policy never saw, or was muted by an airing before this one.
 			const Source *original = find(meeting.origin.uuid);
 			const bool known = meeting.origin.airing == airings_ && original &&
-					   original->everHeld == Answer::Yes && passesFor(*original, name);
-			return known ? Answer::Yes : Answer::Maybe;
+					   original->everHeld == Answer::Yes && passesFor(*original, facts);
+			return known && doubt == Answer::No ? Answer::Yes : Answer::Maybe;
 		}
 		// Nor from Tapeloop's when it has the name of a source that is.
 		const bool looksHeld = std::any_of(sources_.begin(), sources_.end(),
-						   [&](const Source &source) { return passesFor(source, name); });
+						   [&](const Source &source) { return passesFor(source, facts); });
 		return looksHeld ? Answer::Maybe : Answer::No;
 	}
 
@@ -773,7 +827,11 @@ private:
 				source.names.insert(source.facts.name);
 			}
 		}
-		for (const Meeting &meeting : call.met) {
+		// The public ones first, since a copy can have the name of any of them.
+		std::vector<Meeting> met = call.met;
+		std::stable_partition(met.begin(), met.end(),
+				      [](const Meeting &meeting) { return !meeting.first.isPrivate; });
+		for (const Meeting &meeting : met) {
 			Source *source = find(meeting.first.uuid);
 			if (!meeting.everMuted || source->held != Answer::No || source->theirs == Answer::Yes) {
 				continue;

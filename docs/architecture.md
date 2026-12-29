@@ -707,8 +707,9 @@ as the replay is cut for any reason, and the muter then gives back what it muted
 for what someone else muted or unmuted meanwhile and for what it was asked to leave
 muted. That goes by source, with its private copies, and holds until the end of the
 replay, unless it is taken back. If the user opens the source in OBS it stays open, and
-its copies open with the program. If they mute it again, all of them stay muted. Opening
-one copy changes nothing for the others.
+its copies open with the program. If they mute it again, all of them stay muted, and so
+they do if they press "Leave muted" while a copy is still held, which mutes the source
+at once. Opening one copy changes nothing for the others.
 
 OBS's own mute hotkey does nothing on a source that is already muted, and signals nothing.
 Pressed for one that the muter holds, it does not keep it muted after the replay: that
@@ -735,6 +736,12 @@ A private copy, as studio mode puts on the program, is not listed apart from its
 which the muter looks up by name and type when it first meets the copy. If the source was
 renamed before that and the muter had not met it under the old name, the copy has an entry
 of its own, with the name it was made with.
+
+A copy made of a muted source is muted too, so the muter gives back the ones it meets muted
+that look, by name and type, like copies of what it muted. One whose name now belongs to a
+source that the user muted is left muted, unless a source muted here has that name as well.
+After renames in the middle of a replay a copy of the muter's own can stay muted that way,
+which is better than to have something that the user muted heard on air.
 
 What the sequence answers, all on the UI thread:
 
