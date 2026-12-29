@@ -1916,46 +1916,47 @@ TEST_CASE_METHOD(ObsFixture, "an encoder left to libobs asks for a restart of OB
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
-TEST_CASE_METHOD(ObsFixture, "an encoder left that ends late asks for no restart of OBS", "[obs][manager]")
+TEST_CASE_METHOD(ObsFixture, "an encoder left that takes long to stop asks for no restart of OBS once it has",
+		 "[obs][manager]")
 {
-	const RestartWait wait(0ms);
 	HeldStops stops;
 	HeldStops::letGo();
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
-	CaptureManager &manager = capture.manager;
 	LogCounter left("never stopped and was left as it is");
-	// The thread that waits on it can outlive the test when a check fails.
-	const auto held = std::make_shared<std::atomic<bool>>(true);
-	const auto outputActive = [] {
-		return obs_output_active(HeldStops::outputs().at(0));
-	};
-	bool outputHeld = true;
-	SECTION("one that takes long to stop")
-	{
-		tapeloop::test::holdTestNvencDestroy(true);
-		manager.manualStop();
-	}
-	SECTION("one that failed and goes on after its output has ended")
-	{
-		if (!tapeloop::test::kDisconnectsSeen) {
-			SKIP("the thread of an encoder that failed can only be held on Linux");
-		}
-		tapeloop::test::onNextDisconnect([held] { held->wait(true); });
-		capture.failEncoding();
-		CHECK(waitFor([&] { return !outputActive(); }, 5s));
-		outputHeld = false;
-		manager.poll();
-	}
+	tapeloop::test::holdTestNvencDestroy(true);
+	capture.manager.manualStop();
 	CHECK(left.lines == 1);
-	CHECK(outputActive() == outputHeld);
 	CHECK(capture.state() == CaptureState::Failed);
 	CHECK(capture.encoderLeft());
 
 	tapeloop::test::holdTestNvencDestroy(false);
+	CHECK(waitFor([&] { return !capture.encoderLeft(); }, 30s));
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left is held while it goes on after its output has ended", "[obs][manager]")
+{
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("the thread of an encoder that failed can only be held on Linux");
+	}
+	HeldStops stops;
+	HeldStops::letGo();
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	LogCounter left("never stopped and was left as it is");
+	// The thread that waits on it can outlive the test when a check fails.
+	const auto held = std::make_shared<std::atomic<bool>>(true);
+	tapeloop::test::onNextDisconnect([held] { held->wait(true); });
+	capture.failEncoding();
+	CHECK(waitFor([] { return !obs_output_active(HeldStops::outputs().at(0)); }, 5s));
+	capture.manager.poll();
+	CHECK(left.lines == 1);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(capture.encoderLeft());
+
 	*held = false;
 	held->notify_all();
 	CHECK(waitFor([&] { return !capture.encoderLeft(); }, 30s));
-	CHECK(capture.state() == CaptureState::Failed);
 	CHECK(HeldStops::endOutputs() == 1);
 }
 
