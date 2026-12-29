@@ -308,7 +308,8 @@ private:
 
 ReplaySound soundOf(const BufferSettings &settings)
 {
-	return {settings.replayVolumeDb, settings.slowMotionAudio, settings.replayTracks, settings.replayMonitoring};
+	return {settings.replayVolumeDb, settings.slowMotionAudio, settings.replayTracks, settings.replayMonitoring,
+		settings.reverseAudio};
 }
 
 // A wheel turned over the dock does not change a setting that lacks the focus, nor give it
@@ -1735,6 +1736,7 @@ void TapeloopDock::applyReplayAudio(const BufferSettings &opened, const ReplayAu
 	}
 	settings.replayVolumeDb = sound.volumeDb;
 	settings.slowMotionAudio = sound.slowMotion;
+	settings.reverseAudio = sound.reverse;
 	settings.replayTracks = sound.tracks;
 	settings.replayMonitoring = sound.monitoring;
 	backend_.setSettings(settings);

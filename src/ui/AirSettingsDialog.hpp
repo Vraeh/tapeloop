@@ -77,6 +77,7 @@ private:
 	int currentAudioIndex_ = 0;
 	QDoubleSpinBox *volume_ = nullptr;
 	QCheckBox *slowMotion_ = nullptr;
+	QCheckBox *reverse_ = nullptr;
 	QCheckBox *monitoring_ = nullptr;
 	// From track 1 on; none while the tracks are not shown.
 	std::vector<QCheckBox *> tracks_;

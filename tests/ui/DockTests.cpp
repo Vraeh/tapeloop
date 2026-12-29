@@ -2190,9 +2190,9 @@ TEST_CASE("every control of the on-air settings dialog is reached with the keybo
 	CHECK(order == QStringList{"introKind",         "introFile",      "introBrowse",     "introImageTime",
 				   "introTransition",   "introDuration",  "outroKind",       "outroFile",
 				   "outroBrowse",       "outroImageTime", "outroTransition", "outroDuration",
-				   "replayAudioSource", "replayVolume",   "slowMotionAudio", "replayMonitoring",
-				   "replayTrack1",      "replayTrack2",   "replayTrack3",    "replayTrack4",
-				   "replayTrack5",      "replayTrack6"});
+				   "replayAudioSource", "replayVolume",   "slowMotionAudio", "reverseAudio",
+				   "replayMonitoring",  "replayTrack1",   "replayTrack2",    "replayTrack3",
+				   "replayTrack4",      "replayTrack5",   "replayTrack6"});
 }
 
 TEST_CASE("every label of the on-air settings dialog names its control")
@@ -2582,6 +2582,10 @@ TEST_CASE("the on-air settings dialog fits a small screen in OBS's theme")
 	const auto *reason = dialog.findChild<QLabel *>("monitoringReason");
 	REQUIRE((reason != nullptr) == (supported && !monitoring));
 	CHECK((!reason || reason->width() >= reason->sizeHint().width()));
+	for (const char *name : {"slowMotionAudio", "slowMotionPitch", "reverseAudio"}) {
+		CAPTURE(name);
+		CHECK(child<QWidget>(dialog, name)->width() >= child<QWidget>(dialog, name)->sizeHint().width());
+	}
 	// The end of the path is what the box shows, and it has the name of the file.
 	const auto *file = child<QLineEdit>(dialog, "introFile");
 	QStyleOptionFrame option;
@@ -2706,7 +2710,7 @@ TEST_CASE("the list of audio sources says that a source has no name")
 	CHECK(dialog.chosenAudio() == ReplayAudioSource{"uuid-1", blank});
 }
 
-TEST_CASE("the on-air settings dialog starts from a replay volume of 0 dB and no slow motion sound")
+TEST_CASE("the on-air settings dialog starts from 0 dB and no sound in slow motion or reverse")
 {
 	const AirSettingsDialog dialog({}, {}, localeText(), {});
 	auto *volume = child<QDoubleSpinBox>(dialog, "replayVolume");
@@ -2718,12 +2722,20 @@ TEST_CASE("the on-air settings dialog starts from a replay volume of 0 dB and no
 	CHECK_FALSE(slowMotion->isChecked());
 	CHECK(slowMotion->text() == "Sound in slow motion");
 	CHECK(child<QLabel>(dialog, "slowMotionPitch")->text() == "It sounds lower in pitch.");
+	auto *reverse = child<QCheckBox>(dialog, "reverseAudio");
+	CHECK_FALSE(reverse->isChecked());
+	CHECK(reverse->text() == "Sound in reverse");
 	CHECK(dialog.chosenSound() == ReplaySound{});
 
 	volume->setValue(-6.5);
 	CHECK(dialog.chosenSound() == ReplaySound{-6.5, false, 0x3F});
 	slowMotion->setChecked(true);
 	CHECK(dialog.chosenSound() == ReplaySound{-6.5, true, 0x3F});
+	reverse->setChecked(true);
+	CHECK(dialog.chosenSound() == ReplaySound{-6.5, true, 0x3F, false, true});
+	slowMotion->setChecked(false);
+	CHECK(dialog.chosenSound() == ReplaySound{-6.5, false, 0x3F, false, true});
+	CHECK(reverse->isEnabled());
 	volume->setValue(volume->minimum());
 	CHECK(volume->text() == "Silence");
 	CHECK(dialog.chosenSound().volumeDb == -96.0);
@@ -2774,15 +2786,15 @@ TEST_CASE("the on-air settings dialog gives back a replay volume finer than its 
 	const auto [saved, shown] = GENERATE(table<double, const char *>(
 		{{-7.26, "-7.3 dB"}, {0.04, "0.0 dB"}, {-95.98, "Silence"}, {11.96, "12.0 dB"}}));
 	CAPTURE(saved);
-	const ReplaySound sound{saved, true, 0x15};
+	const ReplaySound sound{saved, true, 0x15, false, true};
 	const AirSettingsDialog dialog({}, {}, localeText(), {{}, {}, true, sound, true});
 	auto *volume = child<QDoubleSpinBox>(dialog, "replayVolume");
 	CHECK(volume->text() == shown);
 	CHECK(dialog.chosenSound() == sound);
 	child<QCheckBox>(dialog, "slowMotionAudio")->setChecked(false);
-	CHECK(dialog.chosenSound() == ReplaySound{saved, false, 0x15});
+	CHECK(dialog.chosenSound() == ReplaySound{saved, false, 0x15, false, true});
 	volume->setValue(1.5);
-	CHECK(dialog.chosenSound() == ReplaySound{1.5, false, 0x15});
+	CHECK(dialog.chosenSound() == ReplaySound{1.5, false, 0x15, false, true});
 }
 
 TEST_CASE("the on-air settings dialog shows the audio tracks only with the advanced settings")
@@ -2851,6 +2863,10 @@ TEST_CASE("the on-air settings dialog says how a replay sounds to a screen reade
 	const auto *slowMotion = child<QCheckBox>(dialog, "slowMotionAudio");
 	CHECK(slowMotion->accessibleDescription() == "It sounds lower in pitch. " + slowMotion->toolTip());
 	CHECK(slowMotion->toolTip().endsWith("A change applies from the next replay put on air."));
+	const auto *reverse = child<QCheckBox>(dialog, "reverseAudio");
+	CHECK(reverse->accessibleDescription() == reverse->toolTip());
+	CHECK(reverse->toolTip().contains("needs " + slowMotion->text()));
+	CHECK(reverse->toolTip().endsWith("A change applies from the next replay put on air."));
 	CHECK(child<QDoubleSpinBox>(dialog, "replayVolume")
 		      ->toolTip()
 		      .endsWith("A change applies from the next replay put on air."));
@@ -2862,7 +2878,7 @@ TEST_CASE("the on-air settings dialog says how a replay sounds to a screen reade
 TEST_CASE("the on-air settings dialog disables replay audio where there is none and says why")
 {
 	const ReplayAudioSource mic{"uuid-mic", "Mic/Aux"};
-	const ReplaySound sound{-3.0, true, 0x05, true};
+	const ReplaySound sound{-3.0, true, 0x05, true, true};
 	const AirSettingsDialog dialog({}, {}, localeText(), {mic, {{"uuid-mic", "Mic/Aux"}}, false, sound, true});
 	auto *combo = child<QComboBox>(dialog, "replayAudioSource");
 	CHECK_FALSE(combo->isEnabled());
@@ -2872,6 +2888,7 @@ TEST_CASE("the on-air settings dialog disables replay audio where there is none 
 	CHECK_FALSE(child<QDoubleSpinBox>(dialog, "replayVolume")->isEnabled());
 	CHECK_FALSE(child<QCheckBox>(dialog, "slowMotionAudio")->isEnabled());
 	CHECK_FALSE(child<QLabel>(dialog, "slowMotionPitch")->isEnabled());
+	CHECK_FALSE(child<QCheckBox>(dialog, "reverseAudio")->isEnabled());
 	CHECK_FALSE(child<QCheckBox>(dialog, "replayMonitoring")->isEnabled());
 	for (const char *track :
 	     {"replayTrack1", "replayTrack2", "replayTrack3", "replayTrack4", "replayTrack5", "replayTrack6"}) {
@@ -2947,7 +2964,8 @@ TEST_CASE("the on-air settings button writes how a replay sounds only when it ch
 	};
 	const auto sound = [&] {
 		return ReplaySound{backend.current.replayVolumeDb, backend.current.slowMotionAudio,
-				   backend.current.replayTracks, backend.current.replayMonitoring};
+				   backend.current.replayTracks, backend.current.replayMonitoring,
+				   backend.current.reverseAudio};
 	};
 
 	edit([](AirSettingsDialog &dialog) { CHECK_FALSE(dialog.findChild<QCheckBox *>("replayTrack1")); });
@@ -2970,13 +2988,17 @@ TEST_CASE("the on-air settings button writes how a replay sounds only when it ch
 	CHECK(backend.settingsChanges == 4);
 	CHECK(sound() == ReplaySound{3.5, false, 0x20, true});
 
+	edit([](AirSettingsDialog &dialog) { child<QCheckBox>(dialog, "reverseAudio")->setChecked(true); });
+	CHECK(backend.settingsChanges == 5);
+	CHECK(sound() == ReplaySound{3.5, false, 0x20, true, true});
+
 	// With a source picked too, still one write.
 	edit([](AirSettingsDialog &dialog) {
 		child<QComboBox>(dialog, "replayAudioSource")->setCurrentIndex(1);
 		child<QDoubleSpinBox>(dialog, "replayVolume")->setValue(0.0);
 	});
-	CHECK(backend.settingsChanges == 5);
-	CHECK(sound() == ReplaySound{0.0, false, 0x20, true});
+	CHECK(backend.settingsChanges == 6);
+	CHECK(sound() == ReplaySound{0.0, false, 0x20, true, true});
 	CHECK(backend.current.replayAudio == ReplayAudioSource{"uuid-mic", "Mic/Aux"});
 	CHECK(backend.current.air == AirSettings{});
 	CHECK(backend.current.length == 77s);
@@ -3078,6 +3100,10 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		{
 			backend.current.replayMonitoring = true;
 		}
+		SECTION("with sound in reverse")
+		{
+			backend.current.reverseAudio = true;
+		}
 		const BufferSettings other = backend.current;
 		dialog->accept();
 		CHECK(backend.settingsChanges == 0);
@@ -3085,6 +3111,7 @@ TEST_CASE("the audio sources can change while the on-air settings are open")
 		CHECK_FALSE(backend.current.slowMotionAudio);
 		CHECK(backend.current.replayTracks == other.replayTracks);
 		CHECK(backend.current.replayMonitoring == other.replayMonitoring);
+		CHECK(backend.current.reverseAudio == other.reverseAudio);
 		CHECK(backend.current.air == AirSettings{});
 	}
 }
@@ -3997,6 +4024,7 @@ TEST_CASE("every kind of edit in the dock writes the settings once")
 		auto *dialog = airDialog(dock);
 		child<QDoubleSpinBox>(*dialog, "replayVolume")->setValue(-3.0);
 		child<QCheckBox>(*dialog, "slowMotionAudio")->setChecked(true);
+		child<QCheckBox>(*dialog, "reverseAudio")->setChecked(true);
 		child<QCheckBox>(*dialog, "replayMonitoring")->setChecked(true);
 		child<QCheckBox>(*dialog, "replayTrack1")->setChecked(false);
 		dialog->accept();

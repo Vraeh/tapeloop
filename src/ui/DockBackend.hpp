@@ -112,6 +112,7 @@ struct ReplaySound {
 	bool slowMotion = false;
 	uint32_t tracks = kAllReplayTracks;
 	bool monitoring = false;
+	bool reverse = false;
 
 	bool operator==(const ReplaySound &) const = default;
 };

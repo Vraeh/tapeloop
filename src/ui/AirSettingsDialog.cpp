@@ -276,12 +276,23 @@ void AirSettingsDialog::addSound(QFormLayout &form, const ReplayAudioOptions &au
 	// A screen reader does not come to the line by itself, and gets the tooltip only
 	// where there is no description.
 	slowMotion_->setAccessibleDescription(pitch->text() + ' ' + slowMotion_->toolTip());
+	reverse_ = new QCheckBox(text("AirSettings.ReverseAudio"), this);
+	reverse_->setObjectName("reverseAudio");
+	reverse_->setToolTip(text("AirSettings.ReverseAudio.Tooltip"));
+	reverse_->setAccessibleDescription(reverse_->toolTip());
+	reverse_->setChecked(audio.sound.reverse);
+	reverse_->setEnabled(audio.supported);
 
 	form.addRow(text("AirSettings.ReplayVolume"), volume_);
-	auto *slowMotionRow = new QHBoxLayout;
-	slowMotionRow->addWidget(slowMotion_);
-	slowMotionRow->addWidget(pitch, 1);
-	form.addRow(slowMotionRow);
+	// Side by side, as the dialog is almost as high as the smallest screen allows.
+	auto *speedRow = new QHBoxLayout;
+	speedRow->addWidget(slowMotion_);
+	speedRow->addWidget(pitch);
+	// The line is about the box before it.
+	speedRow->addSpacing(12);
+	speedRow->addWidget(reverse_);
+	speedRow->addStretch();
+	form.addRow(speedRow);
 	addMonitoring(form, audio, text);
 	if (audio.showTracks) {
 		addTracks(form, audio.supported, text);
@@ -408,6 +419,7 @@ ReplaySound AirSettingsDialog::chosenSound() const
 		sound.volumeDb = volume_->value();
 	}
 	sound.slowMotion = slowMotion_->isChecked();
+	sound.reverse = reverse_->isChecked();
 	sound.monitoring = monitoring_->isChecked();
 	for (size_t i = 0; i < tracks_.size(); ++i) {
 		const uint32_t track = 1U << i;
