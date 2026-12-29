@@ -401,6 +401,12 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		}
 		if (i < count) {
 			apply(playhead_, applying_[i]);
+			const Control control = applying_[i].control;
+			if (control == Control::Seek || control == Control::SeekFromStart || control == Control::Step) {
+				// Also when it lands where the clip is held, which clipTime() cannot tell from
+				// a clip nobody moved.
+				unheld_ = playhead_.position();
+			}
 		}
 	}
 

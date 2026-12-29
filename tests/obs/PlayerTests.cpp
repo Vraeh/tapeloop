@@ -2570,6 +2570,32 @@ TEST_CASE_METHOD(ObsFixture, "a clip whose first picture is slow to fail lasts n
 		CHECK_FALSE(player.state().playing);
 		CHECK(player.state().position == (moved ? times.back() : times.front() + 3 * kTick));
 	}
+
+	// Moved to where it stands, it counts from there again.
+	for (const bool stepped : {false, true}) {
+		CAPTURE(stepped);
+		ReadMeter reads;
+		reads.gone = true;
+		ReplayPlayer player(makeDecoder, {}, nullptr, handClock());
+		REQUIRE(player.load(std::make_unique<MeteredGops>(clip, reads), UntilReady::HoldPicture));
+		player.play();
+		for (int tick = 0; tick <= 60; ++tick) {
+			player.tick(kTick);
+		}
+		REQUIRE(player.state().playing);
+		REQUIRE(player.state().position == times.front());
+		if (stepped) {
+			player.step(-1);
+			player.play();
+		} else {
+			player.seekFromStart(0ns);
+		}
+		player.tick(kTick);
+		player.tick(kTick);
+		Screen::decodeAll(player);
+		player.tick(kTick);
+		CHECK(player.state().position == times.front() + 2 * kTick);
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "the controls given while a clip waits for its first picture all count", "[obs][player]")
