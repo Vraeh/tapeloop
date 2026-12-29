@@ -77,6 +77,13 @@ public:
 	// Goes where the last tick was, if it showed the clip with that number. Nothing else makes
 	// room or starts over, so it comes before each piece of work.
 	Follow follow(uint64_t shown) noexcept;
+	// Empties it to be filled from a frame on, for a use of it that has no ticks to follow.
+	void startOver(uint64_t shown, bool reversed, int64_t first, int64_t clipFrames) noexcept;
+
+	// Whether the audio to give now is that of the mirrored clip. The last tick can be of the
+	// other direction already.
+	bool reversed() const noexcept { return reversed_; }
+	int64_t fadeFrames() const noexcept { return memory_.fadeFrames(); }
 
 	// Where audio that goes on starts, and how many frames fit from there.
 	int64_t next() const noexcept { return written_; }
@@ -123,6 +130,7 @@ private:
 	Memory memory_;
 	std::atomic<size_t> bytes_{0};
 	std::optional<uint64_t> shown_;
+	bool reversed_ = false;
 	// The range covered.
 	int64_t begin_ = 0;
 	int64_t end_ = 0;

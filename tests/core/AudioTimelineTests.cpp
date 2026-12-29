@@ -531,6 +531,104 @@ TEST_CASE("AudioTimeline is silent unless the replay plays forward with audio")
 	CHECK(pcm.reads.empty());
 }
 
+TEST_CASE("mirrored counts the frames of a clip from its other end")
+{
+	NumberedPcm pcm(kStereo);
+	AudioTick tick = playingTick(pcm);
+	// Not a whole number of frames, nor of nanoseconds in each.
+	constexpr int64_t kFrames = 479'987;
+	tick.clipEnd = kClipStart + timeOf(kFrames, 48'000) + 7us;
+	tick.rate = -500;
+	const auto frameOf = [&tick](Nanoseconds position) {
+		return rescale((position - tick.clipStart).count(), tapeloop::kNanosecondTimebase, {1, 48'000});
+	};
+
+	bool opposite = true;
+	for (int64_t frame = 0; frame <= kFrames; frame += frame < 1'000 || frame > kFrames - 1'000 ? 1 : 97) {
+		tick.position = kClipStart + timeOf(frame, 48'000);
+		const int64_t place = frameOf(mirrored(tick).position);
+		opposite = opposite && std::abs(place - (kFrames - frame)) <= 1;
+	}
+	CHECK(opposite);
+
+	tick.position = tick.clipEnd;
+	CHECK(mirrored(tick).position == tick.clipStart);
+	tick.position = tick.clipStart;
+	CHECK(mirrored(tick).position == tick.clipEnd);
+	// Where a playhead outside the clip is stays outside it.
+	tick.position = tick.clipEnd + 1ns;
+	CHECK(mirrored(tick).position == tick.clipStart - 1ns);
+
+	const AudioTick other = mirrored(tick);
+	CHECK(other.rate == 500);
+	CHECK(other.reversed);
+	CHECK(other.clipStart == tick.clipStart);
+	CHECK(other.clipEnd == tick.clipEnd);
+	CHECK(other.videoTime == tick.videoTime);
+	CHECK(other.shown == tick.shown);
+	CHECK(other.pcm == tick.pcm);
+	const AudioTick back = mirrored(other);
+	CHECK(back.position == tick.position);
+	CHECK(back.rate == tick.rate);
+	CHECK_FALSE(back.reversed);
+}
+
+TEST_CASE("mirrored stays within the range of the clock and of the rate")
+{
+	constexpr Nanoseconds kFirst = Nanoseconds::min();
+	constexpr Nanoseconds kLast = Nanoseconds::max();
+	AudioTick tick;
+	tick.rate = std::numeric_limits<int32_t>::min();
+	CHECK(mirrored(tick).rate == std::numeric_limits<int32_t>::max());
+	tick.rate = std::numeric_limits<int32_t>::max();
+	CHECK(mirrored(tick).rate == -std::numeric_limits<int32_t>::max());
+
+	tick.clipStart = kFirst;
+	tick.clipEnd = kLast;
+	tick.position = kLast;
+	CHECK(mirrored(tick).position == kFirst);
+	// The clock does not count as far as this clip is long.
+	tick.position = kFirst;
+	CHECK(mirrored(tick).position == -1ns);
+	tick.clipStart = kLast;
+	tick.position = kFirst;
+	CHECK(mirrored(tick).position == kLast);
+	tick.clipStart = kFirst;
+	tick.clipEnd = kFirst;
+	tick.position = kLast;
+	CHECK(mirrored(tick).position == kFirst);
+}
+
+TEST_CASE("AudioTimeline plays a clip backwards when it is mirrored")
+{
+	const int32_t rate = GENERATE(-1000, -500, -250);
+	CAPTURE(rate);
+	NumberedPcm pcm(kStereo);
+	Recorder recorder;
+	AudioTimeline timeline;
+	AudioTick tick = playingTick(pcm);
+	tick.slowMotion = true;
+	tick.rate = rate;
+	tick.position = kClipStart + 9s;
+	const AudioTick start = tick;
+	for (int i = 0; i < 200; ++i) {
+		timeline.tick(mirrored(tick), recorder);
+		playFor(tick, tick.interval);
+	}
+	CHECK(recorder.contiguous);
+	CHECK(pcm.consecutive());
+	REQUIRE(recorder.samples.size() > 10'000);
+	bool inPlace = true;
+	int64_t next = recorder.samples.front().frame;
+	for (const Sample &sample : recorder.samples) {
+		const Nanoseconds place = start.position + (sample.time - start.videoTime) * rate / 1000;
+		const int64_t frame = 480'000 - 1 - sample.frame;
+		inPlace = inPlace && sample.frame == next++ &&
+			  distance(kClipStart + timeOf(frame, 48'000), place) <= timeOf(2, 48'000);
+	}
+	CHECK(inPlace);
+}
+
 TEST_CASE("AudioTimeline is silent with a format it cannot play")
 {
 	const PcmFormat format = GENERATE(
@@ -909,6 +1007,17 @@ TEST_CASE("AudioTimeline fades what is shown next in where the last audio faded 
 		CHECK(other.consecutive());
 		CHECK(recorder.samples[turn].frame == other.reads.front().first);
 		CHECK(std::abs(recorder.samples[turn].frame - frameAt(changed, recorder.samples[turn].time)) <= 1);
+		CHECK(std::abs(recorder.samples[turn].gain - fadeLevel(0, kFade)) < 1e-6);
+	}
+	SECTION("the same clip the other way round, where both are at the same place")
+	{
+		NumberedPcm other(kStereo);
+		tick.reversed = true;
+		tick.pcm = &other;
+		playTicks(timeline, tick, recorder, 3);
+		REQUIRE_FALSE(other.reads.empty());
+		CHECK(other.consecutive());
+		CHECK(recorder.samples[turn].frame == other.reads.front().first);
 		CHECK(std::abs(recorder.samples[turn].gain - fadeLevel(0, kFade)) < 1e-6);
 	}
 	SECTION("the same clip with another end")

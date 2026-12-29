@@ -128,25 +128,31 @@ AudioWindow::Follow AudioWindow::follow(uint64_t shown) noexcept
 	}
 	const FrameRange needed = framesNeeded(*tick, memory_.format.sampleRate);
 	const int64_t kept = std::max(needed.begin - memory_.behind, int64_t{0});
-	if (shown_ == shown && needed.begin >= begin_ && kept <= written_) {
+	if (shown_ == shown && reversed_ == tick->reversed && needed.begin >= begin_ && kept <= written_) {
 		const std::lock_guard lock(mutex_);
 		begin_ = std::max(begin_, std::min(kept, end_));
 		return Follow::GoesOn;
 	}
+	startOver(shown, tick->reversed, kept, clipFramesOf(*tick, memory_.format.sampleRate));
+	return Follow::StartedOver;
+}
+
+void AudioWindow::startOver(uint64_t shown, bool reversed, int64_t first, int64_t clipFrames) noexcept
+{
 	{
 		const std::lock_guard lock(mutex_);
 		shown_ = shown;
-		begin_ = kept;
-		end_ = kept;
+		reversed_ = reversed;
+		begin_ = first;
+		end_ = first;
 		readEnd_ = std::numeric_limits<int64_t>::min();
 	}
-	clipFrames_ = clipFramesOf(*tick, memory_.format.sampleRate);
-	written_ = kept;
-	segment_ = kept;
+	clipFrames_ = clipFrames;
+	written_ = first;
+	segment_ = first;
 	last_ = Last::Nothing;
 	fadesIn_ = false;
 	finished_ = false;
-	return Follow::StartedOver;
 }
 
 size_t AudioWindow::write(int64_t first, size_t frames, const float *const *planes) noexcept
@@ -322,7 +328,7 @@ AudioWindow::Reading::Reading(AudioWindow &window, const AudioTick &tick) noexce
 	  lock_(window.mutex_)
 {
 	window_.tick_ = tick;
-	if (window_.shown_ == tick.shown) {
+	if (window_.shown_ == tick.shown && window_.reversed_ == tick.reversed) {
 		covered_ = {window_.begin_, window_.end_};
 		const FrameRange needed = framesNeeded(tick, window_.memory_.format.sampleRate);
 		complete_ = needed.begin >= covered_.begin && needed.end <= covered_.end;

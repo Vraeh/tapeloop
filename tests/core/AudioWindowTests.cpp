@@ -938,9 +938,17 @@ TEST_CASE("AudioWindow starts over where the playhead is when it does not hold t
 		tick = tickAt(frame);
 		tick.shown = 2;
 	}
+	SECTION("in the same clip played the other way")
+	{
+		frame = 100'000;
+		tick = tickAt(frame);
+		tick.reversed = true;
+	}
 	CHECK_FALSE(plays(window, tick));
+	CHECK_FALSE(window.reversed());
 	REQUIRE(follow(window, tick) == Follow::StartedOver);
 	const int64_t begin = frame - 240 - kRounding - kBehind;
+	CHECK(window.reversed() == tick.reversed);
 	CHECK(window.next() == begin);
 	CHECK(window.room() == kRoom);
 	CHECK(covered(window, tick) == FrameRange{begin, begin});
@@ -951,6 +959,24 @@ TEST_CASE("AudioWindow starts over where the playhead is when it does not hold t
 	CHECK(plays(window, tick));
 	CHECK(firstWrong(window, tick, {{begin, begin + 20'000, false, false, 200'000}}) == std::nullopt);
 	CHECK(window.follow(tick.shown) == Follow::GoesOn);
+}
+
+TEST_CASE("AudioWindow can be filled and read from any frame without ticks to follow")
+{
+	AudioWindow window;
+	REQUIRE(window.prepare(kStereo, 200ms));
+	CHECK(window.fadeFrames() == kFade);
+	for (const int64_t first : {int64_t{0}, int64_t{300'000}, int64_t{7'000}}) {
+		CAPTURE(first);
+		window.startOver(3, false, first, first + 9'000);
+		CHECK(window.next() == first);
+		give(window, first, 9'000);
+		CHECK(window.finish());
+		AudioTick tick;
+		tick.shown = 3;
+		CHECK(covered(window, tick) == FrameRange{first, first + 9'000});
+		CHECK(firstWrong(window, tick, {stretch(first, first + 9'000, false, false)}) == std::nullopt);
+	}
 }
 
 TEST_CASE("AudioWindow forgets what was read when it starts over")
@@ -1062,6 +1088,10 @@ TEST_CASE("AudioWindow reads silence outside what it covers")
 	AudioTick other = tick;
 	other.shown = 2;
 	CHECK(firstWrong(read(window, other, {first, first + 1'000}), first, {}) == std::nullopt);
+	other = tick;
+	other.reversed = true;
+	CHECK(firstWrong(read(window, other, {first, first + 1'000}), first, {}) == std::nullopt);
+	CHECK(covered(window, other) == FrameRange{});
 }
 
 TEST_CASE("AudioWindow does not count what it did not cover as read")

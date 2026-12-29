@@ -90,6 +90,9 @@ struct AudioTick {
 	int32_t rate = 1000;
 	bool playing = false;
 	bool scrubbing = false;
+	// Whether the clip is played from its end to its start: see mirrored(). Another direction is
+	// other audio, as another clip is.
+	bool reversed = false;
 	// Null without audio to play, or while any of what it may be asked for is still missing:
 	// the media of the clip from 5 ms before the position to 5 ms and a fade past where the
 	// playhead will be two intervals and a millisecond later. When it becomes null the audio
@@ -97,6 +100,10 @@ struct AudioTick {
 	// it or after the gap. Only used during the tick.
 	PcmProvider *pcm = nullptr;
 };
+
+// A clip played backwards as if it were another that has its frames in the other order, which
+// plays forwards: the frame f of n is n - 1 - f there. Its provider has to give them so.
+AudioTick mirrored(AudioTick tick) noexcept;
 
 // Out of range values are brought into range.
 struct AudioTimelineConfig {
@@ -180,6 +187,7 @@ private:
 
 	// The audio being played.
 	uint64_t shown_ = 0;
+	bool reversed_ = false;
 	PcmFormat format_;
 	// The rate its frames are pushed at: the provider's times the rate of the playhead.
 	uint32_t rate_ = 0;

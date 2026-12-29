@@ -95,6 +95,14 @@ bool playable(const PcmFormat &format) noexcept
 
 } // namespace
 
+AudioTick mirrored(AudioTick tick) noexcept
+{
+	tick.position = saturatingAdd(tick.clipStart, saturatingSub(tick.clipEnd, tick.position));
+	tick.rate = -std::max(tick.rate, -std::numeric_limits<int32_t>::max());
+	tick.reversed = !tick.reversed;
+	return tick;
+}
+
 AudioTimeline::AudioTimeline(AudioTimelineConfig config)
 	: outputRate_(std::clamp(config.outputRate, kMinOutputRate, kMaxSampleRate)),
 	  fade_(std::clamp(config.fade, kMinFade, kMaxFade)),
@@ -118,8 +126,8 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		ahead_ = 0;
 		tailDue_ = false;
 	}
-	const bool continues = wanted && tick.shown == shown_ && format == format_ && rate == rate_ &&
-			       clipFrames == clipFrames_ && follows(tick);
+	const bool continues = wanted && tick.shown == shown_ && tick.reversed == reversed_ && format == format_ &&
+			       rate == rate_ && clipFrames == clipFrames_ && follows(tick);
 	if (playing() && !continues) {
 		fadeOut(sink);
 	}
@@ -155,6 +163,7 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 			return;
 		}
 		shown_ = tick.shown;
+		reversed_ = tick.reversed;
 		format_ = format;
 		rate_ = rate;
 		clipFrames_ = clipFrames;

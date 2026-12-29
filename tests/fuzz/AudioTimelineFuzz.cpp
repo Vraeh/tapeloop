@@ -88,19 +88,21 @@ bool farFromEnds(Int128 time)
 }
 
 // What a sample is before any fade. The first channel is constant, so it carries the gain
-// alone; the others tell the clip, the frame and the channel.
-float sampleOf(uint64_t shown, int64_t frame, size_t channel)
+// alone; the others tell the clip, its direction, the frame and the channel.
+float sampleOf(uint64_t shown, bool reversed, int64_t frame, size_t channel)
 {
 	if (channel == 0) {
 		return 1.0f;
 	}
-	const uint64_t number = static_cast<uint64_t>(frame) + shown * 7919 + channel * 104'729;
+	const uint64_t number =
+		static_cast<uint64_t>(frame) + shown * 7919 + channel * 104'729 + (reversed ? 31'337 : 0);
 	return 1.0f + static_cast<float>(number & 0xffff) / 65536.0f;
 }
 
-// Frames of one clip at one rate, one after another.
+// Frames of one clip in one direction at one rate, one after another.
 struct Stretch {
 	uint64_t shown = 0;
+	bool reversed = false;
 	PcmFormat format;
 	Int128 rate = 1;
 	int64_t clipFrames = 0;
@@ -213,8 +215,9 @@ public:
 		exact_ = farFromEnds(now_) && farFromEnds(tick.position.count()) &&
 			 farFromEnds(tick.clipStart.count()) && farFromEnds(tick.clipEnd.count()) &&
 			 (!end_ || end_ == kMinTime || farFromEnds(*end_));
-		const bool same = rate_ != 0 && tick.shown == stretch_.shown && format == stretch_.format &&
-				  rate_ == stretch_.rate && clipFrames_ == stretch_.clipFrames;
+		const bool same = rate_ != 0 && tick.shown == stretch_.shown && tick.reversed == stretch_.reversed &&
+				  format == stretch_.format && rate_ == stretch_.rate &&
+				  clipFrames_ == stretch_.clipFrames;
 		const double off = same && wasPlaying_ && exact_ ? distance(stretch_.next, *end_) : 0.0;
 		mustGoOn_ = wasPlaying_ && same && exact_ && off <= kTolerance - 2.0;
 		mustStop_ = !same || off > kTolerance + 2.0;
@@ -243,6 +246,7 @@ public:
 		}
 		end_ = start();
 		stretch_ = {tick_.shown,
+			    tick_.reversed,
 			    format_,
 			    rate_,
 			    clipFrames_,
@@ -453,7 +457,8 @@ private:
 			const double planned = stretch_.level(stretch_.pushed) * stretch_.level(untilClipEnd - 1);
 			require(gain <= planned + 1e-6 && (!current || gain >= planned - 1e-6));
 			for (size_t channel = 1; channel < chunk.channels; ++channel) {
-				const float expected = gain * sampleOf(stretch_.shown, stretch_.next, channel);
+				const float expected =
+					gain * sampleOf(stretch_.shown, stretch_.reversed, stretch_.next, channel);
 				require(std::abs(chunk.planes[channel][frame] - expected) <= 1e-6f * expected);
 			}
 			lastGain_ = gain;
@@ -511,7 +516,13 @@ private:
 
 class NumberedPcm final : public PcmProvider {
 public:
-	NumberedPcm(PcmFormat format, uint64_t shown, Model &model) : format_(format), shown_(shown), model_(model) {}
+	NumberedPcm(PcmFormat format, const AudioTick &tick, Model &model)
+		: format_(format),
+		  shown_(tick.shown),
+		  reversed_(tick.reversed),
+		  model_(model)
+	{
+	}
 
 	PcmFormat format() const noexcept override { return format_; }
 	void read(int64_t first, size_t frames, float *const *planes) noexcept override
@@ -519,7 +530,8 @@ public:
 		model_.read(first, static_cast<int64_t>(frames));
 		for (size_t channel = 0; channel < format_.channels; ++channel) {
 			for (size_t frame = 0; frame < frames; ++frame) {
-				planes[channel][frame] = sampleOf(shown_, first + static_cast<int64_t>(frame), channel);
+				planes[channel][frame] =
+					sampleOf(shown_, reversed_, first + static_cast<int64_t>(frame), channel);
 			}
 		}
 	}
@@ -527,6 +539,7 @@ public:
 private:
 	PcmFormat format_;
 	uint64_t shown_;
+	bool reversed_;
 	Model &model_;
 };
 
@@ -648,6 +661,9 @@ public:
 			tick_.slowMotion = (flags & 2) != 0;
 			hasPcm_ = (flags & 4) != 0;
 			tick_.shown += (flags >> 3) & 1;
+			backwards_ = (flags & 16) != 0;
+			// The other direction, from where the clip is in this one.
+			tick_.reversed = tick_.reversed != ((flags & 32) != 0);
 			break;
 		}
 		case 8:
@@ -704,10 +720,11 @@ public:
 			tick_.playing = playhead_.playing();
 			tick_.scrubbing = playhead_.scrubbing();
 		}
-		const auto pcm = std::make_unique<NumberedPcm>(format_, tick_.shown, model);
-		tick_.pcm = hasPcm_ ? pcm.get() : nullptr;
-		model.begin(tick_, format_);
-		timeline.tick(tick_, model);
+		AudioTick tick = backwards_ && tick_.rate < 0 ? tapeloop::mirrored(tick_) : tick_;
+		const auto pcm = std::make_unique<NumberedPcm>(format_, tick, model);
+		tick.pcm = hasPcm_ ? pcm.get() : nullptr;
+		model.begin(tick, format_);
+		timeline.tick(tick, model);
 		model.finish();
 	}
 
@@ -737,6 +754,8 @@ private:
 	AudioTick tick_;
 	PcmFormat format_{48'000, 2, 2};
 	bool hasPcm_ = true;
+	// Whether a clip that plays backwards is mirrored, and so heard.
+	bool backwards_ = false;
 	bool loose_ = false;
 };
 

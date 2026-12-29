@@ -76,7 +76,8 @@ public:
 	const PcmFormat &format() const { return format_; }
 	int64_t fadeFrames() const { return fade_; }
 
-	bool holds(uint64_t shown) const { return shown_ == shown; }
+	bool holds(const AudioTick &tick) const { return shown_ == tick.shown && reversed_ == tick.reversed; }
+	bool reversed() const { return reversed_; }
 	FrameRange covered() const { return {begin_, end_}; }
 	int64_t next() const { return begin_ + static_cast<int64_t>(frames_.size()); }
 	int64_t room() const { return begin_ + capacity_ - next(); }
@@ -89,18 +90,24 @@ public:
 		}
 		const FrameRange needed = tapeloop::framesNeeded(*tick, format_.sampleRate);
 		const int64_t kept = std::max<int64_t>(needed.begin - behind_, 0);
-		if (holds(shown) && needed.begin >= begin_ && kept <= next()) {
+		if (holds(*tick) && needed.begin >= begin_ && kept <= next()) {
 			while (begin_ < std::min(kept, end_)) {
 				frames_.pop_front();
 				++begin_;
 			}
 			return AudioWindow::Follow::GoesOn;
 		}
+		startOver(shown, tick->reversed, kept, tapeloop::framesNeeded(atEnd(*tick), format_.sampleRate).end);
+		return AudioWindow::Follow::StartedOver;
+	}
+
+	void startOver(uint64_t shown, bool reversed, int64_t first, int64_t clipFrames)
+	{
 		forget();
 		shown_ = shown;
-		begin_ = end_ = segment_ = kept;
-		clipFrames_ = tapeloop::framesNeeded(atEnd(*tick), format_.sampleRate).end;
-		return AudioWindow::Follow::StartedOver;
+		reversed_ = reversed;
+		begin_ = end_ = segment_ = first;
+		clipFrames_ = clipFrames;
 	}
 
 	size_t write(int64_t first, int64_t count, uint32_t piece)
@@ -274,6 +281,7 @@ private:
 	int64_t capacity_ = 0;
 
 	std::optional<uint64_t> shown_;
+	bool reversed_ = false;
 	int64_t clipFrames_ = 0;
 	std::deque<Frame> frames_;
 	std::vector<int64_t> joins_;
@@ -329,7 +337,7 @@ public:
 		: reading_(reading),
 		  model_(model),
 		  level_(level),
-		  held_(model.holds(tick.shown) ? model.covered() : FrameRange{}),
+		  held_(model.holds(tick) ? model.covered() : FrameRange{}),
 		  needed_(tapeloop::framesNeeded(tick, model.format().sampleRate))
 	{
 	}
@@ -438,6 +446,10 @@ public:
 			readAnywhere(input);
 			break;
 		case 5:
+			if (operation >= 224 && operation < 240) {
+				startOver(input);
+				break;
+			}
 			follow(tick_.shown + (operation >= 240 ? 1 : 0));
 			break;
 		default:
@@ -470,6 +482,18 @@ private:
 	void follow(uint64_t shown)
 	{
 		require(window_.follow(shown) == model_.follow(shown, last_));
+		check();
+	}
+
+	void startOver(FuzzInput &input)
+	{
+		const bool reversed = input.flag();
+		const int64_t first = input.byte() * int64_t{1000};
+		const int64_t clipFrames = first + input.byte() * int64_t{1000};
+		if (model_.prepared()) {
+			window_.startOver(tick_.shown, reversed, first, clipFrames);
+			model_.startOver(tick_.shown, reversed, first, clipFrames);
+		}
 		check();
 	}
 
@@ -541,7 +565,7 @@ private:
 		constexpr std::array<Nanoseconds, 4> kAhead{1s, 100ms, 0ns, -1s};
 		constexpr std::array<float, 8> kGains{1.0f,  0.5f,  0.0f,  2.0f,
 						      0.25f, -1.0f, 0.75f, std::numeric_limits<float>::quiet_NaN()};
-		switch (input.byte() % 10) {
+		switch (input.byte() % 12) {
 		case 0:
 			tick_.position = tapeloop::saturatingAdd(tick_.position, choose(input, kMoves));
 			break;
@@ -575,12 +599,21 @@ private:
 			gain_ = choose(input, kGains);
 			startsGain_ = input.flag();
 			break;
-		case 8:
+		case 8: {
 			// To within a frame or so of either end of what is held.
-			tick_.position = tapeloop::saturatingAdd(
-				tapeloop::saturatingAdd(tick_.clipStart, 5ms),
-				timeOf((input.flag() ? model_.covered().begin : window_.next()) + input.byte() % 16 -
-				       8));
+			const Nanoseconds place = tapeloop::saturatingAdd(
+				5ms, timeOf((input.flag() ? model_.covered().begin : window_.next()) +
+					    input.byte() % 16 - 8));
+			tick_.position = mirrors() ? tapeloop::saturatingSub(tick_.clipEnd, place)
+						   : tapeloop::saturatingAdd(tick_.clipStart, place);
+			break;
+		}
+		case 10:
+			// The other direction, from where the clip is in this one.
+			tick_.reversed = !tick_.reversed;
+			break;
+		case 11:
+			backwards_ = !backwards_;
 			break;
 		default:
 			++tick_.shown;
@@ -598,12 +631,17 @@ private:
 						     tapeloop::kNanosecondTimebase)};
 	}
 
+	// Whether a clip that plays backwards is mirrored now, and so heard.
+	bool mirrors() const { return backwards_ && tick_.rate < 0; }
+	AudioTick asked() const { return mirrors() ? tapeloop::mirrored(tick_) : tick_; }
+
 	// One tick of a player, which then moves on.
 	void tick()
 	{
 		{
-			AudioWindow::Reading reading(window_, tick_);
-			last_ = tick_;
+			AudioTick tick = asked();
+			AudioWindow::Reading reading(window_, tick);
+			last_ = tick;
 			if (gain_) {
 				if (startsGain_) {
 					reading.startGain(*gain_);
@@ -614,14 +652,13 @@ private:
 				}
 				gain_.reset();
 			}
-			const FrameRange held = model_.holds(tick_.shown) ? model_.covered() : FrameRange{};
-			const FrameRange needed = tapeloop::framesNeeded(tick_, model_.format().sampleRate);
-			const bool complete = model_.holds(tick_.shown) && needed.begin >= held.begin &&
+			const FrameRange held = model_.holds(tick) ? model_.covered() : FrameRange{};
+			const FrameRange needed = tapeloop::framesNeeded(tick, model_.format().sampleRate);
+			const bool complete = model_.holds(tick) && needed.begin >= held.begin &&
 					      needed.end <= held.end;
 			require(reading.covered() == held);
 			require(reading.pcm() == (complete ? &reading : nullptr));
-			CheckedPcm pcm(reading, model_, level_, tick_);
-			AudioTick tick = tick_;
+			CheckedPcm pcm(reading, model_, level_, tick);
 			tick.pcm = complete ? &pcm : nullptr;
 			timeline_.tick(tick, sink_);
 		}
@@ -646,9 +683,10 @@ private:
 		for (size_t channel = 0; channel < planes.size(); ++channel) {
 			planes[channel] = samples.data() + channel * frames;
 		}
-		AudioWindow::Reading reading(window_, tick_);
-		last_ = tick_;
-		CheckedPcm(reading, model_, level_, tick_).readAny(first, frames, planes.data());
+		const AudioTick tick = asked();
+		AudioWindow::Reading reading(window_, tick);
+		last_ = tick;
+		CheckedPcm(reading, model_, level_, tick).readAny(first, frames, planes.data());
 		samples_ += static_cast<int64_t>(samples.size());
 	}
 
@@ -663,6 +701,7 @@ private:
 	void check()
 	{
 		require(window_.next() == model_.next() && window_.room() == model_.room());
+		require(window_.reversed() == model_.reversed());
 		require(window_.room() >= 0);
 	}
 
@@ -674,6 +713,7 @@ private:
 	AudioTimeline timeline_;
 	NoSink sink_;
 	AudioTick tick_;
+	bool backwards_ = false;
 	// The tick that the window saw last.
 	std::optional<AudioTick> last_;
 	std::optional<float> gain_;
