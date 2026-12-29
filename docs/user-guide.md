@@ -379,9 +379,9 @@ The replay on air, or with none on air the one cued, takes part of the memory fo
 buffers: a moment of its video at first and, as the video leaves the buffers and has to
 be read from disk, up to about 64 MiB. The memory for smooth reverse is counted apart.
 The buffers share the rest, so the dock can show less than you set, and says so: "The
-current replay takes part of the memory for buffers." The buffers always keep at least
-half of the memory you set. A replay that needs more than the other half still plays,
-and then the total goes over it.
+replay on air or cued takes part of the memory for buffers." The buffers always keep at
+least half of the memory you set. A replay that needs more than the other half still
+plays, and then the total goes over it.
 
 The total can also go over the memory you set while replays wait for a slow disk. The
 older ones take at most a quarter of that memory on top. The one being written, the
