@@ -1506,6 +1506,29 @@ TEST_CASE_METHOD(ObsFixture, "a source with only a copy on the program can be le
 		CHECK(obs_source_muted(later));
 		CHECK(muted() == Names{"Microphone"});
 	}
+	SECTION("again after the user opened the source")
+	{
+		const bool told = GENERATE(false, true);
+		const bool takenBack = GENERATE(false, true);
+		CAPTURE(told, takenBack);
+		obs_source_set_muted(microphone, false);
+		if (told) {
+			muter.poll();
+			CHECK(leftMuted(muter) == NameSet{});
+		}
+		leaveMuted(muter, microphone);
+		CHECK(obs_source_muted(microphone));
+		CHECK(leftMuted(muter) == NameSet{"Microphone"});
+		muter.poll();
+		if (takenBack) {
+			leaveMuted(muter, microphone, false);
+			CHECK(obs_source_muted(microphone));
+		}
+		muter.restore();
+		CHECK(obs_source_muted(copy) == !takenBack);
+		CHECK(obs_source_muted(later) == !takenBack);
+		CHECK(muted() == (takenBack ? Names{} : Names{"Microphone"}));
+	}
 	SECTION("and what the user mutes stays so though that is taken back")
 	{
 		obs_source_set_muted(microphone, true);
@@ -1516,7 +1539,7 @@ TEST_CASE_METHOD(ObsFixture, "a source with only a copy on the program can be le
 	}
 }
 
-TEST_CASE_METHOD(ObsFixture, "leaving a copy muted does not mute a source the user has just opened", "[obs][mute]")
+TEST_CASE_METHOD(ObsFixture, "leaving a copy muted mutes a source the user has just opened", "[obs][mute]")
 {
 	const UiThread ui;
 	const Match match;
@@ -1537,12 +1560,12 @@ TEST_CASE_METHOD(ObsFixture, "leaving a copy muted does not mute a source the us
 	obs_source_set_muted(microphone, false);
 
 	leaveMuted(muter, microphone);
-	CHECK_FALSE(obs_source_muted(microphone));
+	CHECK(obs_source_muted(microphone));
 	muter.poll();
-	CHECK_FALSE(obs_source_muted(microphone));
+	CHECK(leftMuted(muter) == NameSet{"Microphone"});
 	muter.restore();
 	CHECK(obs_source_muted(copy));
-	CHECK(muted() == Names{});
+	CHECK(muted() == Names{"Microphone"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a copy can be left muted once its source is gone", "[obs][mute]")
@@ -2980,6 +3003,17 @@ TEST_CASE_METHOD(ObsFixture, "what the user does to a source left muted stays af
 			REQUIRE(savesIfAsked());
 			obs_source_set_muted(match.camera, false);
 			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it and leave it muted for its copy")
+		{
+			const OBSSourceAutoRelease copy = obs_source_duplicate(match.camera, "Camera", true);
+			match.scene.add(copy);
+			muter.poll();
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+			leaveMuted(muter, match.camera);
+			CHECK(savesIfAsked());
+			expected = {"Camera"};
 		}
 		SECTION("when they open it and mute it again")
 		{

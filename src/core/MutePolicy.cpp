@@ -286,14 +286,18 @@ bool ProgramMute::leaveMuted(const std::string &original, bool leave)
 	const auto known = muted_.find(original);
 	const bool isPrivate = known != muted_.end() && known->second.isPrivate;
 	bool open = false;
-	// With only copies of it on the program it is muted as well, unless it is the user's: the
-	// next copy OBS makes of it has its mute.
-	if (!isPrivate && !held_.contains(original) && !users_.contains(original)) {
+	// With only copies of it on the program it is muted as well, since the next copy OBS makes
+	// of it has its mute, and also when the user had opened it: this came later.
+	if (!isPrivate && !held_.contains(original)) {
 		const std::optional<SourceState> state = sources_.state(original);
 		open = state && !state->muted;
 		if (open) {
 			hold({.uuid = original, .name = state->name, .kind = muted_.at(*held).kind, .copyOf = {}},
 			     state->name);
+		}
+		// One that is gone can come back open.
+		if (open || !state) {
+			users_.erase(original);
 		}
 	}
 	marked_.merge(marked);

@@ -75,6 +75,8 @@ struct Source {
 	// The source that its marks go by, since the policy last came to hold it.
 	std::string original;
 	bool heldAtLastCheck = false;
+	// Undoing its removal brought it back open, and nobody has touched its mute since.
+	bool cameBackOpen = false;
 };
 
 // A change by the user whose notice is still on its way.
@@ -204,13 +206,14 @@ public:
 			require(!lastRead_.setByUser || untold(*source));
 			source->origin = {.airing = 0, .uuid = uuid};
 		} else if (muted) {
-			require(airing_ && source->held != Answer::Yes && source->theirs != Answer::Yes);
+			require(airing_ && source->held != Answer::Yes);
 			if (uuid == marking_) {
-				// Once, and only the source whose copies were marked.
+				// Once, and only the source whose copies were marked, opened by the user or
+				// not.
 				marking_.clear();
 				require(!source->facts.isPrivate);
 			} else {
-				require(!calls_.empty());
+				require(source->theirs != Answer::Yes && !calls_.empty());
 				const Meeting *met = metUnmuted(uuid);
 				require(met && sounds(met->first));
 			}
@@ -226,6 +229,7 @@ public:
 		source->held = muted && !again ? Answer::Yes : Answer::No;
 		source->theirs = again ? Answer::Yes : Answer::No;
 		source->setByUser = false;
+		source->cameBackOpen = false;
 		// Before the mute is in place, as a save could come at any moment after it.
 		checkJournal();
 		source->facts.muted = muted;
@@ -415,6 +419,7 @@ private:
 		if (!source.there && !source.facts.isPrivate) {
 			source.there = true;
 			source.since = ++clock_;
+			source.cameBackOpen = !source.facts.muted;
 			if (!source.facts.muted && mute_->holds(source.facts.uuid)) {
 				doubtMark(mute_->originalOf(source.facts.uuid));
 			}
@@ -431,6 +436,7 @@ private:
 		source.origin = {.airing = 0, .uuid = source.facts.uuid};
 		source.wanted = muted;
 		source.setByUser = true;
+		source.cameBackOpen = false;
 		notices_.push_back({source.facts.uuid, muted});
 	}
 
@@ -585,16 +591,22 @@ private:
 		const uint64_t loadsBefore = loads_;
 		const uint64_t endingsBefore = endings_;
 		const std::string markingBefore = std::exchange(marking_, changes && leave ? original : "");
+		const Source *covering = find(original);
+		const bool gone = covering && !covering->there;
 		const bool changed = mute_->leaveMuted(original, leave);
 		marking_ = markingBefore;
 		require(changed == changes || !known);
 		if (!changed || !leave || loads_ != loadsBefore || endings_ != endingsBefore) {
 			return;
 		}
-		// The next copy of it has its mute.
-		const Source *source = find(original);
+		Source *source = find(original);
+		if (gone && !mute_->holds(original)) {
+			// It can be muted as any other once it is back.
+			source->theirs = Answer::No;
+		}
+		// The next copy of it has its mute, unless someone opened it as it was set.
 		require(!source || !source->there || source->facts.isPrivate || source->facts.muted ||
-			source->theirs != Answer::No || untold(*source));
+			marked(original) != Answer::Yes || untold(*source));
 	}
 
 	// Every source held is to be left muted when the one it goes by is marked, and only then.
@@ -613,6 +625,9 @@ private:
 			const bool left = mute_->leavesMuted(uuid);
 			require(!sure || left == (marked(original) == Answer::Yes));
 			if (left) {
+				const Source *covering = find(original);
+				require(opened || !covering || !covering->there || covering->facts.isPrivate ||
+					covering->facts.muted || covering->cameBackOpen);
 				marks_[original] = opened ? Answer::Maybe : Answer::Yes;
 				asked_[original] = Answer::Yes;
 			} else {

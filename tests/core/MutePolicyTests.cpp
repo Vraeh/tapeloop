@@ -6,6 +6,7 @@
 #include "AllocationCounter.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -1665,15 +1666,29 @@ TEST_CASE("a mark on the copies of a source mutes the source")
 		CHECK(program.sources.calls == Calls{"+copy", "-copy"});
 		CHECK(program.sources.isMuted("a"));
 	}
-	SECTION("unless the user opened it during the replay")
+	SECTION("also when the user opened it during the replay")
 	{
-		program.mute.start(program.sources.walk({"copy", "a"}));
+		SECTION("once it was muted here")
+		{
+			program.mute.start(program.sources.walk({"copy", "a"}));
+		}
+		SECTION("once they had muted it before")
+		{
+			program.sources.set("a", true);
+			program.mute.start(program.sources.walk({"copy", "a"}));
+		}
+		SECTION("off the program")
+		{
+			program.sources.set("a", true);
+			program.mute.start(program.sources.walk({"copy"}));
+		}
 		program.changeOutside("a", false);
 		program.sources.takeCalls();
 		CHECK(program.mute.leaveMuted("a", true));
-		program.mute.restore({});
-		CHECK(program.sources.calls.empty());
-		CHECK_FALSE(program.sources.isMuted("a"));
+		program.mute.walkAgain(program.sources.walk({"copy", "a"}));
+		program.mute.restore(program.sources.walk({"copy", "a"}));
+		CHECK(program.sources.calls == Calls{"+a"});
+		CHECK(program.sources.isMuted("a"));
 		CHECK(program.sources.isMuted("copy"));
 	}
 	SECTION("unless it is gone")
@@ -1684,6 +1699,19 @@ TEST_CASE("a mark on the copies of a source mutes the source")
 		CHECK_FALSE(program.mute.holds("a"));
 		program.mute.restore({});
 		CHECK(program.sources.calls == Calls{"+copy"});
+	}
+	SECTION("when it is back on the program, if it was gone")
+	{
+		program.mute.start(program.sources.walk({"copy", "a"}));
+		program.changeOutside("a", false);
+		program.sources.remove("a");
+		CHECK(program.mute.leaveMuted("a", true));
+		program.sources.add(audibleInput("a"));
+		program.mute.walkAgain(program.sources.walk({"copy", "a"}));
+		CHECK(program.mute.leavesMuted("a"));
+		program.mute.restore({});
+		CHECK(program.sources.isMuted("a"));
+		CHECK(program.sources.isMuted("copy"));
 	}
 }
 
@@ -2082,24 +2110,84 @@ TEST_CASE("a mark goes and returns without memory")
 	}
 }
 
-TEST_CASE("a source the user opened can be marked again for its copies")
+TEST_CASE("a source marked again is muted by a replay that starts as it is given back")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy"}));
+	program.changeOutside("a", false);
+	program.mute.leaveMuted("a", true);
+	program.mute.leaveMuted("a", false);
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.mute.start(program.sources.walk({"a", "copy"}));
+	};
+	program.mute.restore({});
+	CHECK(program.mute.holds("a"));
+	CHECK(program.sources.isMuted("a"));
+}
+
+TEST_CASE("a source the user opened is muted again when it is marked again")
 {
 	Program program;
 	program.sources.add(privateInput("copy", "name of a"));
 	program.mute.start(program.sources.walk({"a", "copy"}));
 	program.mute.leaveMuted("a", true);
 	program.changeOutside("a", false);
-	CHECK(program.mute.leaveMuted("a", true));
-	CHECK(program.mute.leavesMuted("copy"));
 	bool left = true;
-	SECTION("which are left muted") {}
+	const auto mark = [&] {
+		CHECK(program.mute.leaveMuted("a", true));
+		CHECK(program.sources.isMuted("a"));
+		CHECK(program.mute.leavesMuted("a"));
+		CHECK(program.mute.leavesMuted("copy"));
+		CHECK(program.mute.journal().empty());
+	};
+	SECTION("and stays so with its copies")
+	{
+		mark();
+	}
+	SECTION("until that is taken back")
+	{
+		mark();
+		CHECK(program.mute.leaveMuted("a", false));
+		CHECK(program.sources.isMuted("a"));
+		CHECK(program.mute.journal() == Journal{entryOf("a")});
+		left = false;
+	}
 	SECTION("until they open it again")
 	{
+		mark();
 		program.changeOutside("a", false);
 		left = false;
 	}
+	SECTION("as often as they do both")
+	{
+		for (int times = 0; times < 3; ++times) {
+			mark();
+			program.changeOutside("a", false);
+		}
+		mark();
+	}
+	SECTION("also if they mute it themselves after that")
+	{
+		mark();
+		program.changeOutside("a", true);
+		CHECK_FALSE(program.mute.holds("a"));
+	}
+	SECTION("unless something opens it as it is muted")
+	{
+		program.sources.onSignal = [&](const std::string &uuid, bool) {
+			program.sources.onSignal = nullptr;
+			program.changeOutside(uuid, false);
+		};
+		CHECK(program.mute.leaveMuted("a", true));
+		CHECK_FALSE(program.mute.leavesMuted("copy"));
+		CHECK(program.mute.marksChanged());
+		left = false;
+	}
+	program.mute.walkAgain(program.sources.walk({"a", "copy"}));
 	program.mute.restore({});
-	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK(program.sources.isMuted("a") == left);
 	CHECK(program.sources.isMuted("copy") == left);
 }
 
@@ -2447,6 +2535,8 @@ TEST_CASE("a mark made without memory is made whole or not at all")
 	}
 	const std::string original = "original whose UUID does not fit in a small string";
 	const std::string copy = "z copy whose UUID does not fit in a small string";
+	const bool opened = GENERATE(false, true);
+	CAPTURE(opened);
 	size_t failures = 0;
 	bool triggered = true;
 	for (size_t skip = 0; triggered; ++skip) {
@@ -2457,6 +2547,9 @@ TEST_CASE("a mark made without memory is made whole or not at all")
 		made.copyOf = original;
 		program.sources.add(made);
 		program.mute.start(program.sources.walk({copy}));
+		if (opened) {
+			program.changeOutside(original, false);
+		}
 		const std::vector<WalkedSource> walk = program.sources.walk({original, copy});
 		program.sources.notesCalls = false;
 		bool marked = false;
@@ -2472,6 +2565,10 @@ TEST_CASE("a mark made without memory is made whole or not at all")
 		CHECK(program.mute.leavesMuted(copy) == marked);
 		CHECK(program.mute.holds(original) == marked);
 		CHECK(program.sources.isMuted(original) == marked);
+		if (opened) {
+			program.mute.walkAgain(walk);
+			CHECK(program.sources.isMuted(original) == marked);
+		}
 		{
 			// What ends the replay takes no memory to leave it muted.
 			const AllocationFailure failure(0);
