@@ -46,11 +46,18 @@ void defaults(obs_data_t *settings) noexcept
 	obs_data_set_default_bool(settings, "restart_on_activate", true);
 }
 
+void countFrames(void *data, calldata_t *call) noexcept
+{
+	calldata_set_int(call, "num_frames", self(data).frames());
+}
+
 void *create(obs_data_t *settings, obs_source_t *source) noexcept
 {
 	try {
 		auto media = std::make_unique<AsyncMedia>(source);
 		media->update(settings);
+		proc_handler_add(obs_source_get_proc_handler(source), "void get_nb_frames(out int num_frames)",
+				 countFrames, media.get());
 		return media.release();
 	} catch (...) {
 		return nullptr;
@@ -183,6 +190,7 @@ void AsyncMedia::delayOpening()
 void AsyncMedia::open()
 {
 	const std::lock_guard lock(mutex_);
+	unread_ = false;
 	if (std::exchange(opening_, false)) {
 		playedFrom_ = os_gettime_ns();
 	}
@@ -238,6 +246,8 @@ void AsyncMedia::update(obs_data_t *settings)
 		delayOpening();
 	}
 	silent_ = held == kSilentFile;
+	trackless_ = held == kTracklessFile;
+	unread_ = held == kUnopenedFile;
 	if (held == kBrokenFile) {
 		const std::lock_guard lock(mutex_);
 		failing_ = true;
@@ -308,6 +318,12 @@ int64_t AsyncMedia::time() const
 	}
 	const int64_t played = playing_ ? static_cast<int64_t>((os_gettime_ns() - playedFrom_) / 1'000'000) : 0;
 	return (played / frameTime_ + 1) * frameTime_;
+}
+
+int64_t AsyncMedia::frames() const
+{
+	const std::lock_guard lock(mutex_);
+	return unread_ || trackless_ ? 0 : 30;
 }
 
 void AsyncMedia::start()

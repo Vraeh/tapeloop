@@ -126,8 +126,8 @@ public:
 	std::string missingOutro() const;
 	// The file of an intro or outro that had its time on air and showed nothing, or was left
 	// out as OBS gave up on its file, empty when there is none. Until it plays, it is found
-	// missing, or the settings ask for another. Only a video tells: an image source does not
-	// say whether it could read its file.
+	// missing, or the settings ask for another. An outro of sound alone is none. Only a video
+	// tells: an image source does not say whether it could read its file.
 	std::string unplayableIntro() const;
 	std::string unplayableOutro() const;
 	// Whether the channel is empty or holds the composition.
@@ -139,6 +139,7 @@ public:
 	// listener hears wentOffAir(). A video outro shows nothing until its first frame is
 	// decoded, so the part on air stays there until then, or for kOutroWait at most, after
 	// which the outro starts over on air. The listener hears outroShown() once it took over.
+	// One of sound alone is not waited for.
 	// False, with nothing changed on air, for an intro or outro whose file OBS gave up on: it
 	// is over, and the listener hears nothing of it.
 	bool show(AirPhase part);

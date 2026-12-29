@@ -19,6 +19,9 @@ inline constexpr const char *kUnopenedFile = "unopened";
 inline constexpr const char *kBrokenFile = "broken";
 // Made with a file that holds this, it has no sound.
 inline constexpr const char *kSilentFile = "silent";
+// Made with a file that holds this, it counts no frames in it, as obs-ffmpeg's does in one
+// with no video track.
+inline constexpr const char *kTracklessFile = "trackless";
 
 // Stands in for OBS's media source as registerMediaStandIn()'s does, under the same id, with
 // the video of obs-ffmpeg's: asynchronous, so a frame shows once a tick took it in, and
@@ -101,6 +104,7 @@ public:
 	void tick();
 	int64_t length() const;
 	int64_t time() const;
+	int64_t frames() const;
 
 private:
 	enum class Order { Frame, End, StoppedEnd };
@@ -133,6 +137,8 @@ private:
 	bool failing_ = false;
 	bool brokenOff_ = false;
 	bool silent_ = false;
+	bool trackless_ = false;
+	bool unread_ = false;
 	int64_t length_ = 0;
 	int64_t frameTime_ = 40;
 	bool closing_ = false;

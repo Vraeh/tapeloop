@@ -87,6 +87,17 @@ bool showedPicture(obs_source_t *video)
 	return obs_source_get_width(video) > 0;
 }
 
+// Asked once OBS's media source opened its file, as it reads what that thread fills in.
+bool soundAlone(obs_source_t *video)
+{
+	calldata_t data = {};
+	long long frames = 0;
+	const bool none = proc_handler_call(obs_source_get_proc_handler(video), "get_nb_frames", &data) &&
+			  calldata_get_int(&data, "num_frames", &frames) && frames == 0;
+	calldata_free(&data);
+	return none;
+}
+
 // For a video that is stopped, before it starts again. Its sound is stamped from the last
 // stop, and libobs takes it for the rest of what played before. It would be late by all the
 // time since, and libobs makes room for that by delaying all of OBS's sound for good. Turning
@@ -187,7 +198,8 @@ bool AirComposition::show(AirPhase part)
 	const bool video = part != AirPhase::Source && media.kind == AirMediaKind::Video;
 	const bool videoOutro = video && part == AirPhase::Outro;
 	giveUpAt_ = now + kStartWait;
-	if (videoOutro && onChannel_ && !leaving_ && holdOutro()) {
+	const bool outroOpened = videoOutro && !stopOwed_;
+	if (videoOutro && onChannel_ && !leaving_ && !(outroOpened && soundAlone(target)) && holdOutro()) {
 		return true;
 	}
 	if (part == AirPhase::Source) {
@@ -691,7 +703,9 @@ void AirComposition::judgeVideo()
 	const bool pictured = showedPicture(media->source);
 	const bool opened = media->heard || obs_source_media_get_time(media->source) > 0;
 	media->openAgain = opened && !(pictured && playedOut(media->source));
-	if (!pictured) {
+	if (media == &outro_ && opened && soundAlone(media->source)) {
+		media->unplayable = false;
+	} else if (!pictured) {
 		noteUnplayable(*media);
 	}
 }

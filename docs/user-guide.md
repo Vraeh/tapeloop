@@ -306,12 +306,13 @@ dialog), and a transition.
 - "Back to live" has an "Outro" and a transition from the outro, or from the replay
   when there is no outro, back to live.
 
-A video plays to its end, and its sound goes out with the program audio (see "Putting
-a replay on air"). An image shows for "Image time", 0.5 to 60 seconds, 3 by default.
-The transition is "Default fade" or any transition you have in OBS, picked by name,
-with a length of 50 to 20000 ms, 300 by default. Steps in between are cuts; the
-last picture of a replay stays until a video outro is ready to show, a second at most.
-A picked transition that is no longer in OBS shows as "(not found)" in the list.
+A video plays to its end, and its sound goes out with the program audio (see "Putting a
+replay on air"). An image shows for "Image time", 0.5 to 60 seconds, 3 by default. The
+transition is "Default fade" or any transition you have in OBS, picked by name, with a
+length of 50 to 20000 ms, 300 by default. Steps in between are cuts; the last picture of
+a replay stays until a video outro is ready to show, a second at most. An outro of sound
+alone starts as soon as the replay ends. A picked transition that is no longer in OBS
+shows as "(not found)" in the list.
 
 When an intro or outro file is missing, replays go on air without it and the dock says
 so. Replays also go without a video that OBS cannot open or play, and the dock names it

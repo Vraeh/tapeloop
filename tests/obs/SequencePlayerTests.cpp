@@ -6920,6 +6920,80 @@ TEST_CASE_METHOD(AsyncMediaFixture, "a replay whose outro OBS gives up on goes b
 	CHECK(holdsFor(300ms, [&] { return setup.leaving() && setup.phase() == AirPhase::Live; }));
 }
 
+TEST_CASE_METHOD(AsyncMediaFixture, "an outro of sound alone is not waited for", "[obs][sequence][air]")
+{
+	registerFade();
+	AirSetup setup({}, kOutroWait);
+	AirSettings air;
+	air.outro = {AirMediaKind::Video, fileIn(setup.folder, "outro.mp4")};
+	const auto outroHolds = [&](const char *held) {
+		std::ofstream(air.outro.path) << held;
+	};
+	OBSSourceAutoRelease source;
+	const auto putOnAir = [&] {
+		setup.putOnAir();
+		source = obs_source_get_ref(setup.sequence->air().partSource(AirPhase::Outro));
+		REQUIRE(source);
+	};
+	const auto pending = [&] {
+		return setup.sequence->air().outroPending();
+	};
+	const auto opened = [&] {
+		return runUntil([&] { return !AsyncMedia::of(source).playing(); });
+	};
+	const auto playOut = [&](bool held) {
+		AsyncMedia &outro = AsyncMedia::of(source);
+		REQUIRE(opened());
+		const int before = outro.starts();
+		setup.sequence->takeOffAir();
+		CHECK(setup.phase() == AirPhase::Outro);
+		CHECK(pending() == held);
+		CHECK(shownName() == (held ? "Tapeloop replay" : "Tapeloop outro"));
+		REQUIRE(runUntil([&] { return !pending() && outro.starts() == before + (held ? 2 : 1); }));
+		CHECK(holdsFor(200ms, [&] { return setup.phase() == AirPhase::Outro; }));
+		REQUIRE(outro.finish());
+		REQUIRE(runUntil([&] { return !setup.sequence->air().onAir(); }));
+	};
+	const tapeloop::test::LogCounter logged("could not be played");
+	SECTION("from the first replay on")
+	{
+		outroHolds(tapeloop::test::kTracklessFile);
+		setAir(*setup.sequence, air);
+		for (int replay = 0; replay < 3; ++replay) {
+			putOnAir();
+			playOut(false);
+			CHECK(setup.sequence->air().unplayableOutro().empty());
+		}
+		CHECK(logged.lines == 0);
+
+		// Another file in its place, with pictures, is opened for the next replay.
+		outroHolds("pictures");
+		putOnAir();
+		REQUIRE(opened());
+		setup.sequence->takeOffAir();
+		CHECK(pending());
+	}
+	SECTION("unlike one still opening, which says of no frames")
+	{
+		outroHolds(kUnopenedFile);
+		setAir(*setup.sequence, air);
+		putOnAir();
+		setup.sequence->takeOffAir();
+		CHECK(pending());
+	}
+	SECTION("unlike one whose pictures cannot be decoded, which stays named")
+	{
+		outroHolds("pictures");
+		setAir(*setup.sequence, air);
+		for (int replay = 1; replay <= 2; ++replay) {
+			putOnAir();
+			playOut(true);
+			CHECK(setup.sequence->air().unplayableOutro() == air.outro.path);
+			CHECK(logged.lines == replay);
+		}
+	}
+}
+
 TEST_CASE_METHOD(AsyncMediaFixture, "a video outro is heard on time each time it is shown", "[obs][sequence][air]")
 {
 	CompositionSetup setup;
