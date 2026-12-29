@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QCheckBox>
@@ -3823,6 +3824,154 @@ TEST_CASE("the mini player is built where the settings place it, with what they 
 	CHECK(backend.current.playerShows == PlayerShows::Both);
 }
 
+namespace {
+
+int pictureHeight(int width)
+{
+	return width * 9 / 16;
+}
+
+// The height the picture asks for goes up one layout with each pass of the event loop.
+void settleLayouts()
+{
+	for (int pass = 0; pass < 5; ++pass) {
+		QApplication::processEvents();
+	}
+}
+
+// The widgets whose height the picture's depends on, and what they leave it.
+struct PictureRoom {
+	explicit PictureRoom(const QWidget &dock)
+		: picture(child<QWidget>(dock, "picture")),
+		  sources(child<QWidget>(dock, "sources")),
+		  replays(child<QWidget>(dock, "replays"))
+	{
+	}
+
+	int free() const
+	{
+		return picture->height() + sources->height() + replays->height() - sources->minimumSizeHint().height() -
+		       replays->minimumSizeHint().height();
+	}
+
+	QWidget *picture;
+	QWidget *sources;
+	QWidget *replays;
+};
+
+} // namespace
+
+TEST_CASE("the mini player's picture takes its height from the lists of the dock")
+{
+	FakeBackend backend;
+	addSources(backend);
+	loadPlayer(backend);
+	backend.current.playerShows = GENERATE(PlayerShows::Both, PlayerShows::Picture);
+	CAPTURE(static_cast<int>(backend.current.playerShows));
+	TapeloopDock dock(backend, localeText());
+	dock.show();
+	const PictureRoom room(dock);
+	int height = 0;
+	for (const int dockHeight : {697, 900, 1200, 1700}) {
+		dock.resize(446, dockHeight);
+		settleLayouts();
+		CAPTURE(dock.width(), dock.height(), room.picture->width(), room.picture->height(),
+			room.sources->height(), room.replays->height());
+		height = room.picture->height();
+		CHECK(height == std::min(pictureHeight(room.picture->width()), room.free()));
+		CHECK(room.picture->size() == child<QWidget>(dock, "pictureFrame")->size());
+		CHECK(room.sources->height() >= room.sources->minimumSizeHint().height());
+		CHECK(room.replays->height() >= room.replays->minimumSizeHint().height());
+		// Nor is it taken from what stands around the picture.
+		for (const char *name : {"playPause", "faster", "exportMp4", "startStop"}) {
+			if (const auto *button = dock.findChild<QPushButton *>(name)) {
+				CAPTURE(name);
+				CHECK(button->height() >= button->minimumSizeHint().height());
+			}
+		}
+	}
+	// The highest dock has room for all of it, and for longer lists.
+	CHECK(height == pictureHeight(room.picture->width()));
+	CHECK(room.sources->height() > room.sources->minimumSizeHint().height());
+
+	// It follows the width both ways.
+	for (const int width : {900, 446, dock.minimumSizeHint().width()}) {
+		dock.resize(width, 1700);
+		settleLayouts();
+		CAPTURE(dock.width(), room.picture->width());
+		CHECK(room.picture->height() == pictureHeight(room.picture->width()));
+	}
+}
+
+TEST_CASE("the mini player's picture does not make the smallest dock higher")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	TapeloopDock dock(backend, localeText());
+	dock.resize(446, 1700);
+	dock.show();
+	const auto least = [&](PlayerShows shows) {
+		backend.current.playerShows = shows;
+		dock.refresh();
+		settleLayouts();
+		return dock.minimumSizeHint().height();
+	};
+	const int controls = least(PlayerShows::Controls);
+	const int both = least(PlayerShows::Both);
+	CHECK(child<QWidget>(dock, "picture")->height() > 0);
+	CHECK(both - controls <= child<QWidget>(dock, "pictureFrame")->parentWidget()->layout()->spacing());
+	CHECK(least(PlayerShows::Picture) < controls);
+}
+
+TEST_CASE("the mini player's window opens with room for its picture", "[window]")
+{
+	FakeBackend backend;
+	loadPlayer(backend);
+	backend.current.playerPlace = PlayerPlace::Window;
+	const auto picture = [](const TapeloopDock &dock) {
+		settleLayouts();
+		REQUIRE(dock.playerWindow());
+		return child<QWidget>(*dock.playerWindow(), "picture");
+	};
+
+	SECTION("on its own or over the controls")
+	{
+		backend.current.playerShows = GENERATE(PlayerShows::Both, PlayerShows::Picture);
+		CAPTURE(static_cast<int>(backend.current.playerShows));
+		TapeloopDock dock(backend, localeText());
+		dock.show();
+		const QWidget *shown = picture(dock);
+		CHECK(shown->width() >= 320);
+		CHECK(shown->height() == pictureHeight(shown->width()));
+		CHECK(backend.surface.attached);
+	}
+	SECTION("when it held only the controls")
+	{
+		backend.current.playerShows = PlayerShows::Controls;
+		TapeloopDock dock(backend, localeText());
+		dock.show();
+		settleLayouts();
+		const int width = dock.playerWindow()->width() + 50;
+		dock.playerWindow()->resize(width, dock.playerWindow()->height());
+		child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
+		CHECK(picture(dock)->height() >= pictureHeight(320));
+		CHECK(dock.playerWindow()->width() == width);
+	}
+	SECTION("but as low as the user left it with the picture in view")
+	{
+		TapeloopDock dock(backend, localeText());
+		dock.show();
+		picture(dock);
+		const QSize low(dock.playerWindow()->width(), dock.playerWindow()->minimumSizeHint().height() + 40);
+		dock.playerWindow()->resize(low);
+		CHECK(dock.playerWindow()->close());
+		TapeloopDock next(backend, localeText());
+		next.show();
+		CHECK(picture(next)->height() == 40);
+		CHECK(next.playerWindow()->size() == low);
+	}
+}
+
 TEST_CASE("the mini player's settings come back as they were saved")
 {
 	FakeBackend backend;
@@ -4057,8 +4206,10 @@ TEST_CASE("a scene collection opens the mini player's window while the dock is c
 		QApplication::processEvents();
 		open(inWindow);
 		REQUIRE(windowOpen());
-		// The offscreen platform activates it all the same.
+		// The offscreen platform activates it all the same, and the native window of its
+		// picture too, which Qt answers by asking for the player's window again.
 		CHECK(dock.playerWindow()->testAttribute(Qt::WA_ShowWithoutActivating));
+		QApplication::processEvents();
 		mainWindow.activateWindow();
 		QApplication::processEvents();
 		REQUIRE_FALSE(dock.playerWindow()->isActiveWindow());

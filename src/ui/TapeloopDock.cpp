@@ -957,6 +957,11 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 	player_ = new MiniPlayer(backend_, text_, settings.playerShows, playerWindow_);
 	playerWindow_->layout()->addWidget(player_);
 	player_->show();
+	// Sized with nothing in it, or for the controls alone, it would show no picture.
+	if (settings.playerShows != PlayerShows::Controls &&
+	    playerWindow_->height() <= playerWindow_->minimumSizeHint().height()) {
+		playerWindow_->resize(playerWindow_->sizeHint().expandedTo(playerWindow_->size()));
+	}
 	if (opens) {
 		playerWindow_->show();
 	}

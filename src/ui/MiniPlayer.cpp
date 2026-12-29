@@ -49,19 +49,31 @@ QString seconds(Nanoseconds time)
 	return QString::number(static_cast<double>(milliseconds(time)) / 1000.0, 'f', 1);
 }
 
-// Keeps the picture at 16:9 of the width it is given.
+// Asks for 16:9 of the width it has, and takes less where the rest leaves less. It asks with
+// its size hint, because box layouts treat a height for width as a minimum: a low dock would
+// squeeze the controls and the settings to give it.
 class PictureFrame : public QWidget {
 public:
-	explicit PictureFrame(QWidget *parent) : QWidget(parent)
+	explicit PictureFrame(QWidget *parent) : QWidget(parent) {}
+
+	// The width to ask the height for until the first layout gives it one.
+	void expectWidth(int width) { width_ = std::max(width, kLeastWidth); }
+	QSize sizeHint() const override { return {kLeastWidth, width_ * 9 / 16}; }
+
+protected:
+	void resizeEvent(QResizeEvent *event) override
 	{
-		QSizePolicy policy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-		policy.setHeightForWidth(true);
-		setSizePolicy(policy);
+		QWidget::resizeEvent(event);
+		if (width() != width_) {
+			width_ = width();
+			updateGeometry();
+		}
 	}
 
-	bool hasHeightForWidth() const override { return true; }
-	int heightForWidth(int width) const override { return width * 9 / 16; }
-	QSize sizeHint() const override { return {320, 180}; }
+private:
+	static constexpr int kLeastWidth = 320;
+
+	int width_ = kLeastWidth;
 };
 
 } // namespace
@@ -74,8 +86,9 @@ MiniPlayer::MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows
 {
 	auto *layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
+	PictureFrame *frame = nullptr;
 	if (shows_ != PlayerShows::Controls) {
-		auto *frame = new PictureFrame(this);
+		frame = new PictureFrame(this);
 		frame->setObjectName("pictureFrame");
 		auto *frameLayout = new QVBoxLayout(frame);
 		frameLayout->setContentsMargins(0, 0, 0, 0);
@@ -127,6 +140,9 @@ MiniPlayer::MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows
 	controlsLayout->addLayout(moving);
 	controlsLayout->addLayout(speed);
 	layout->addWidget(controls_);
+	if (frame) {
+		frame->expectWidth(controls_->sizeHint().width());
+	}
 
 	// The slider first, then the buttons as they read.
 	QWidget *previous = position_;
