@@ -345,12 +345,16 @@ std::optional<SourceState> ProgramMuter::state(const std::string &uuid) noexcept
 		return std::nullopt;
 	}
 	std::optional<SourceState> state(std::in_place);
+	state->isPrivate = obs_obj_is_private(source);
 	state->muted = obs_source_muted(source);
 	try {
 		if (const char *name = obs_source_get_name(source)) {
 			state->name = name;
 		}
-		// NOLINTNEXTLINE(bugprone-empty-catch): it is there all the same, without its name.
+		if (const char *kind = obs_source_get_id(source)) {
+			state->kind = kind;
+		}
+		// NOLINTNEXTLINE(bugprone-empty-catch): it is there all the same, without them.
 	} catch (...) {
 	}
 	return state;

@@ -472,6 +472,12 @@ which the muter looks up by name and type when it first meets the copy. If the s
 renamed before that and the muter had not met it under the old name, the copy has an entry
 of its own, with the name it was made with.
 
+A copy made of a muted source is muted too, so the muter gives back the ones it meets muted
+that look, by name and type, like copies of what it muted. One whose name now belongs to a
+source that the user muted is left muted, unless a source muted here has that name as well.
+After renames in the middle of a replay a copy of the muter's own can stay muted that way,
+which is better than to have something that the user muted heard on air.
+
 What the sequence answers, all on the UI thread:
 
 | Event | What happens |

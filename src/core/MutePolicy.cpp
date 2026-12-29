@@ -147,15 +147,33 @@ void ProgramMute::mute(std::span<const WalkedSource> walk)
 }
 
 // OBS copies the mute with the source, and studio mode puts private copies on the program.
-// Left to the user, a copy of a source muted here would stay silent.
+// Left to the user, a copy of a source muted here would stay silent. One that can be of a
+// source that the user muted is left to them all the same.
 void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 {
 	if (alreadyMuted.empty() && muted_.empty()) {
 		return;
 	}
-	// Of the sources muted here that are held still or heard again. One that is muted and
-	// not held was muted by the user, and a copy of it has their mute.
-	std::set<std::string_view> names;
+	for (const WalkedSource &source : alreadyMuted) {
+		if (!source.isPrivate && !held_.contains(source.uuid)) {
+			users_.insert(source.uuid);
+		}
+	}
+	// By type and name. A source that the user muted can have taken the name that one muted
+	// here had, and the copies of both look the same.
+	std::set<std::pair<std::string, std::string>> theirs;
+	for (const std::string &uuid : users_) {
+		std::optional<SourceState> state = sources_.state(uuid);
+		if (state && state->muted && !state->isPrivate) {
+			theirs.emplace(std::move(state->kind), std::move(state->name));
+		}
+	}
+
+	// One that is muted and not held was muted by the user, and a copy of it has their mute.
+	const auto heldOrOpen = [&](const std::string &uuid, const std::optional<SourceState> &state) {
+		return held_.contains(uuid) || (state && !state->muted);
+	};
+	std::set<std::pair<std::string_view, std::string_view>> names;
 	for (auto &[uuid, source] : muted_) {
 		if (source.isPrivate) {
 			continue;
@@ -166,8 +184,13 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 			source.names.insert(state->name);
 			originals_[{source.kind, state->name}].insert(source.original);
 		}
-		if (held_.contains(uuid) || (state && !state->muted)) {
-			names.insert(source.names.begin(), source.names.end());
+		if (heldOrOpen(uuid, state)) {
+			for (const std::string &name : source.names) {
+				names.emplace(source.kind, name);
+			}
+			if (state) {
+				theirs.erase({source.kind, state->name});
+			}
 		}
 	}
 
@@ -175,7 +198,10 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 		if (held_.contains(source.uuid) || users_.contains(source.uuid)) {
 			continue;
 		}
-		if (source.isPrivate && names.contains(source.name)) {
+		const bool canBeTheirs = source.copyOf.empty()
+						 ? theirs.contains({source.kind, source.name})
+						 : !heldOrOpen(source.copyOf, sources_.state(source.copyOf));
+		if (names.contains({source.kind, source.name}) && !canBeTheirs) {
 			hold(source, source.name);
 		} else {
 			users_.insert(source.uuid);

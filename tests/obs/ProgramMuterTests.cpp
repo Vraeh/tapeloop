@@ -1063,6 +1063,39 @@ TEST_CASE_METHOD(ObsFixture, "a copy of a source the user muted before removing 
 	CHECK(obs_source_muted(copy));
 }
 
+TEST_CASE_METHOD(ObsFixture, "a copy with the name of a source the user muted stays muted", "[obs][mute]")
+{
+	const bool onProgram = GENERATE(false, true);
+	const bool metOnAir = GENERATE(false, true);
+	CAPTURE(onProgram, metOnAir);
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease microphone = silence("Microphone");
+	obs_source_set_muted(microphone, true);
+	if (onProgram) {
+		match.scene.add(microphone);
+	}
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(obs_source_muted(match.camera));
+	// The user has them trade places.
+	obs_source_set_name(match.camera, "Old camera");
+	obs_source_set_name(microphone, "Camera");
+	const OBSSourceAutoRelease copy = obs_source_duplicate(microphone, "Camera", true);
+	const OBSSourceAutoRelease other = obs_source_duplicate(match.camera, "Old camera", true);
+	match.scene.add(copy);
+	match.scene.add(other);
+	if (metOnAir) {
+		muter.poll();
+		CHECK(muter.held().size() == 3);
+	}
+	muter.restore();
+	CHECK(obs_source_muted(copy));
+	CHECK(obs_source_muted(microphone));
+	CHECK_FALSE(obs_source_muted(other));
+	CHECK_FALSE(obs_source_muted(match.camera));
+}
+
 TEST_CASE_METHOD(ObsFixture, "the muter names what it holds muted", "[obs][mute]")
 {
 	const UiThread ui;

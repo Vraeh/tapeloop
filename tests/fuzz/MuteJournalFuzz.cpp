@@ -181,7 +181,10 @@ public:
 	{
 		std::optional<SourceState> state;
 		if (const Source *source = find(uuid); source && source->there) {
-			state = {.name = source->facts.name, .muted = source->facts.muted};
+			state = {.name = source->facts.name,
+				 .kind = source->facts.kind,
+				 .isPrivate = source->facts.isPrivate,
+				 .muted = source->facts.muted};
 		}
 		if (!checking_) {
 			const bool setByUser = state && find(uuid)->setByUser;
@@ -453,7 +456,7 @@ private:
 		}
 		changeByUser(*source, (change & 2) != 0);
 		// The policy can have looked at it before or after, to judge its copies.
-		if (!calls_.empty() && source->everHeld != Answer::No) {
+		if (!calls_.empty() && !source->facts.isPrivate) {
 			for (const std::string &uuid : calls_.back().judged) {
 				Source *copy = find(uuid);
 				if (copy && copy->facts.isPrivate &&
@@ -751,33 +754,69 @@ private:
 		return met;
 	}
 
-	// Whether the policy can take a muted source with this name for a copy of this one.
-	static bool passesFor(const Source &original, const std::string &name)
+	// Whether the policy holds a source, or finds it open.
+	static Answer heldOrOpen(const Source &source)
 	{
-		return original.everHeld != Answer::No && !original.facts.isPrivate && !name.empty() &&
-		       original.names.contains(name) &&
-		       (original.held != Answer::No || (original.there && !original.facts.muted));
+		return source.there && !source.facts.muted ? Answer::Yes : source.held;
+	}
+
+	// Whether the policy can take a muted copy for one of this source.
+	static bool passesFor(const Source &original, const WalkedSource &copy)
+	{
+		return original.everHeld != Answer::No && !original.facts.isPrivate && !copy.name.empty() &&
+		       original.names.contains(copy.name) && original.facts.kind == copy.kind &&
+		       heldOrOpen(original) != Answer::No;
+	}
+
+	// Whether the policy has to leave a muted copy as it is, for one that can be of a source
+	// that the user muted.
+	Answer canBeTheirs(const WalkedSource &copy)
+	{
+		if (!copy.copyOf.empty()) {
+			const Source *original = find(copy.copyOf);
+			const Answer notTheirs = original ? heldOrOpen(*original) : Answer::No;
+			return notTheirs == Answer::Yes  ? Answer::No
+			       : notTheirs == Answer::No ? Answer::Yes
+							 : Answer::Maybe;
+		}
+		Answer theirs = Answer::No;
+		Answer ours = Answer::No;
+		for (const Source &source : sources_) {
+			if (!source.there || source.facts.isPrivate || source.facts.name != copy.name ||
+			    source.facts.kind != copy.kind) {
+				continue;
+			}
+			if (passesFor(source, copy)) {
+				ours = std::max(ours, std::min(source.everHeld, heldOrOpen(source)));
+			}
+			if (source.facts.muted && source.held != Answer::Yes) {
+				const bool sure = source.theirs == Answer::Yes && source.held == Answer::No;
+				theirs = std::max(theirs, sure ? Answer::Yes : std::min(source.theirs, Answer::Maybe));
+			}
+		}
+		return ours == Answer::Yes ? Answer::No : ours == Answer::No ? theirs : std::min(theirs, Answer::Maybe);
 	}
 
 	// Whether a source found muted has a mute of Tapeloop's: by who set it, on the source or
 	// on the one it was copied from.
 	Answer mutedByTapeloop(const Meeting &meeting)
 	{
-		if (!meeting.first.isPrivate) {
+		const WalkedSource &facts = meeting.first;
+		const Answer doubt = facts.isPrivate ? canBeTheirs(facts) : Answer::Yes;
+		if (doubt == Answer::Yes) {
 			return Answer::No;
 		}
-		const std::string &name = meeting.first.name;
 		if (meeting.origin.airing != 0) {
 			// Nothing tells it from the user's once its original is the user's, has a
 			// name the policy never saw, or was muted by an airing before this one.
 			const Source *original = find(meeting.origin.uuid);
 			const bool known = meeting.origin.airing == airings_ && original &&
-					   original->everHeld == Answer::Yes && passesFor(*original, name);
-			return known ? Answer::Yes : Answer::Maybe;
+					   original->everHeld == Answer::Yes && passesFor(*original, facts);
+			return known && doubt == Answer::No ? Answer::Yes : Answer::Maybe;
 		}
 		// Nor from Tapeloop's when it has the name of a source that is.
 		const bool looksHeld = std::any_of(sources_.begin(), sources_.end(),
-						   [&](const Source &source) { return passesFor(source, name); });
+						   [&](const Source &source) { return passesFor(source, facts); });
 		return looksHeld ? Answer::Maybe : Answer::No;
 	}
 
@@ -788,7 +827,11 @@ private:
 				source.names.insert(source.facts.name);
 			}
 		}
-		for (const Meeting &meeting : call.met) {
+		// The public ones first, since a copy can have the name of any of them.
+		std::vector<Meeting> met = call.met;
+		std::stable_partition(met.begin(), met.end(),
+				      [](const Meeting &meeting) { return !meeting.first.isPrivate; });
+		for (const Meeting &meeting : met) {
 			Source *source = find(meeting.first.uuid);
 			if (!meeting.everMuted || source->held != Answer::No || source->theirs == Answer::Yes) {
 				continue;

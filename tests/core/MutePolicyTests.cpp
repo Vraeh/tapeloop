@@ -71,9 +71,11 @@ public:
 	{
 		std::optional<SourceState> state;
 		if (const auto source = sources_.find(uuid); source != sources_.end()) {
-			state = {.name = {}, .muted = source->second.muted};
+			const WalkedSource &facts = source->second;
+			state = {.name = {}, .kind = {}, .isPrivate = facts.isPrivate, .muted = facts.muted};
 			try {
-				state->name = source->second.name;
+				state->name = facts.name;
+				state->kind = facts.kind;
 			} catch (const std::bad_alloc &) {
 				state->name.clear();
 			}
@@ -1236,6 +1238,124 @@ TEST_CASE("a muted source that inherited nothing stays the user's")
 	CHECK_FALSE(program.sources.isMuted("a"));
 }
 
+TEST_CASE("a copy that can be of a source the user muted is left as it is")
+{
+	const bool metOnAir = GENERATE(true, false);
+	CAPTURE(metOnAir);
+	Program program;
+	program.sources.rename("b", "mic");
+	std::vector<std::string> first{"a", "b"};
+	std::vector<std::string> later{"b", "copy"};
+	// Without copyOf it can as well be one of b, from before that was renamed.
+	WalkedSource copy = mutedCopy("copy", "mic");
+	bool mutedOnAir = false;
+
+	SECTION("muted before the replay") {}
+	SECTION("muted during it")
+	{
+		first = {"b"};
+		mutedOnAir = true;
+	}
+	SECTION("met after its copy")
+	{
+		first = {"b"};
+		later = {"copy", "a"};
+	}
+	SECTION("that no walk meets")
+	{
+		first = {"b"};
+		copy.copyOf = "a";
+	}
+	SECTION("that is gone")
+	{
+		first = {"b"};
+		copy.copyOf = "gone";
+	}
+	SECTION("of another type")
+	{
+		first = {"b"};
+		copy.kind = "game_capture";
+	}
+
+	program.sources.set("a", !mutedOnAir);
+	program.mute.start(program.sources.walk(first));
+	program.sources.rename("b", "mic old");
+	program.sources.rename("a", "mic");
+	if (mutedOnAir) {
+		program.changeOutside("a", true);
+	}
+	program.sources.add(copy);
+	if (metOnAir) {
+		program.mute.walkAgain(program.sources.walk(later));
+		CHECK_FALSE(program.mute.holds("copy"));
+	}
+	program.mute.restore(program.sources.walk(later));
+	CHECK(program.sources.calls == Calls{"+b", "-b"});
+}
+
+TEST_CASE("a copy of a source the user muted and renamed is left as it is")
+{
+	Program program;
+	program.sources.rename("b", "mic");
+	program.sources.set("a", true);
+	program.mute.start(program.sources.walk({"a", "b"}));
+	WalkedSource copy = mutedCopy("copy", "mic");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	program.mute.walkAgain(program.sources.walk({"copy"}));
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"+b", "-b"});
+}
+
+TEST_CASE("a copy whose name says too little to make it the user's is given back")
+{
+	Program program;
+	program.sources.rename("b", "mic");
+	program.sources.set("a", true);
+	WalkedSource copy = mutedCopy("copy", "mic");
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.rename("b", "mic old");
+	program.sources.takeCalls();
+
+	SECTION("when it is known to be of a source muted here")
+	{
+		program.sources.rename("a", "mic");
+		copy.copyOf = "b";
+	}
+	SECTION("when they opened the source that has it now")
+	{
+		program.sources.rename("a", "mic");
+		program.changeOutside("a", false);
+	}
+	SECTION("when they opened the source it is of")
+	{
+		program.changeOutside("a", false);
+		copy.copyOf = "a";
+	}
+	SECTION("when their source is of another type")
+	{
+		WalkedSource capture = mutedInput("capture", "mic");
+		capture.kind = "game_capture";
+		program.sources.add(capture);
+		program.mute.walkAgain(program.sources.walk({"capture"}));
+	}
+	SECTION("when their source is private")
+	{
+		program.sources.add(mutedCopy("other", "mic"));
+		program.mute.changedOutside("other", true);
+	}
+	SECTION("when a source muted here has it too")
+	{
+		program.sources.rename("a", "mic");
+		program.sources.rename("b", "mic");
+	}
+	program.sources.add(copy);
+	program.mute.walkAgain(program.sources.walk({"b", "copy"}));
+	CHECK(program.mute.holds("copy"));
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"-b", "-copy"});
+}
+
 TEST_CASE("a restore says whether the file still has mutes to take out")
 {
 	Program program;
@@ -2354,6 +2474,24 @@ TEST_CASE("a copy left muted stays so when another source has taken its name")
 	CHECK_FALSE(program.sources.isMuted("b"));
 }
 
+TEST_CASE("a source the user muted stays theirs when its copies are left muted")
+{
+	Program program;
+	program.sources.rename("b", "mic");
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.sources.rename("b", "mic old");
+	program.sources.rename("a", "mic");
+	program.sources.add(mutedCopy("copy 1", "mic"));
+	program.mute.walkAgain(program.sources.walk({"copy 1"}));
+	program.changeOutside("a", false);
+	program.changeOutside("a", true);
+	REQUIRE(program.mute.leaveMuted(program.mute.originalOf("copy 1"), true));
+	program.sources.add(mutedCopy("copy 2", "mic"));
+	program.mute.walkAgain(program.sources.walk({"copy 2"}));
+	CHECK(program.mute.holds("copy 1"));
+	CHECK_FALSE(program.mute.holds("copy 2"));
+}
+
 TEST_CASE("a mark does not reach the next replay")
 {
 	Program program;
@@ -2398,6 +2536,27 @@ TEST_CASE("a source muted again while the program is given back keeps its copies
 	CHECK(program.sources.calls == Calls{"-b"});
 	CHECK(program.sources.isMuted("a"));
 	CHECK(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a copy left muted as the program is given back stays the user's")
+{
+	Program program;
+	program.sources.add(privateInput("copy 1", "name of a"));
+	program.sources.add(privateInput("copy 2", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy 1", "copy 2"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.changeOutside("a", false);
+	program.sources.onSignal = [&](const std::string &, bool) {
+		program.sources.onSignal = nullptr;
+		program.changeOutside("a", true);
+	};
+	program.mute.restore({});
+	REQUIRE_FALSE(program.sources.isMuted("copy 1"));
+	REQUIRE(program.sources.isMuted("copy 2"));
+	program.changeOutside("a", false);
+	// It looks like a copy made while its source was held.
+	program.mute.walkAgain(program.sources.walk({"a", "copy 2"}));
+	CHECK(program.sources.isMuted("copy 2"));
 }
 
 TEST_CASE("a mark that opening the source took ends with its replay")

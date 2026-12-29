@@ -65,6 +65,9 @@ MuteSelection selectMutes(std::span<const WalkedSource> walk);
 
 struct SourceState {
 	std::string name;
+	// As WalkedSource has them.
+	std::string kind;
+	bool isPrivate = false;
 	bool muted = false;
 };
 
@@ -79,8 +82,8 @@ public:
 	ProgramSources &operator=(ProgramSources &&) = delete;
 
 	// Empty when the source is gone, as one removed from OBS is even while someone still
-	// holds it. Short of memory, the name may be left empty, but not the state: a source
-	// taken for gone is not given back.
+	// holds it. Short of memory, the name and the type may be left empty, but not the state:
+	// a source taken for gone is not given back.
 	virtual std::optional<SourceState> state(const std::string &uuid) noexcept = 0;
 	// OBS signals the change before this returns, and whoever listens may call back into
 	// the ProgramMute that asked for it.
