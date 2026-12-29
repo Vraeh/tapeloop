@@ -148,6 +148,7 @@ target_sources(
     HeldStops.hpp
     HotkeyTests.cpp
     LogCounter.hpp
+    LogCounterTests.cpp
     ManagerTests.cpp
     Mp4Reader.cpp
     Mp4Reader.hpp
