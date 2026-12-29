@@ -557,8 +557,8 @@ setting for it. Every start opens an encoder of FFmpeg's; once a run is open, th
 code allocates nothing for it. AudioCapture has one made for each AudioThread, and only
 that thread uses it.
 
-AAC has no number for OBS's 4.1, so it is encoded, and will be stored, as AAC's layout of
-five full channels. Tapeloop gives every channel back in its place; any other player takes
+AAC has no number for OBS's 4.1, so it is encoded and stored as AAC's layout of five full
+channels. Tapeloop gives every channel back in its place; any other player takes
 the LFE and the rear center for the two back channels. 2.1 likewise goes as three full
 channels, and any other player takes its LFE for the center.
 

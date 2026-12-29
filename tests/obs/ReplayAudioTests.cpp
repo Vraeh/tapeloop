@@ -18,7 +18,9 @@
 #include "core/AudioSlice.hpp"
 #include "core/BufferBudget.hpp"
 #include "core/EncoderPolicy.hpp"
+#include "core/GopReader.hpp"
 #include "core/MomentCutter.hpp"
+#include "core/ReplayWriter.hpp"
 #include "obs/AudioCapture.hpp"
 #include "obs/CaptureManager.hpp"
 #include "obs/ManagerDockBackend.hpp"
@@ -35,6 +37,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -788,6 +791,42 @@ TEST_CASE_METHOD(ReplayAudio, "a replay has its audio until it is written", "[ob
 			return block.expired();
 		},
 		60s));
+}
+
+TEST_CASE_METHOD(ReplayAudio, "the files of a replay have the audio heard in it", "[obs][manager][audio][replay]")
+{
+	OBSSourceAutoRelease camera = createTestPattern(320, 180, "Camera");
+	OBSSourceAutoRelease mic = createSilence("Mic");
+	manager.load(collectionWithAudio(uuidOf(mic), "Mic"));
+	select(manager, camera, 10s);
+	REQUIRE(manager.manualStart());
+	const PacedTone device(mic);
+	REQUIRE(waitFor(
+		[&] { return manager.buffer(uuidOf(camera))->stats().gopCount > 3 && ring().stats().blockCount > 2; },
+		60s));
+	const uint64_t replay = manager.captureReplay();
+	REQUIRE(replay != 0);
+	manager.finishWrites();
+
+	const std::filesystem::path manifest = manager.library().find(replay)->manifest;
+	const std::optional<tapeloop::ReplayIndex> index = tapeloop::readReplayIndex(manifest);
+	REQUIRE(index);
+	REQUIRE(index->sources.size() == 1);
+	const tapeloop::StoredSource &source = index->sources.front();
+	tapeloop::StoredGops files(manifest, source, {});
+	const tapeloop::AudioRead stored = files.readAudio(source.in, source.out);
+	REQUIRE_FALSE(stored.unavailable);
+	CHECK_FALSE(stored.damaged);
+	const AudioSlice heard = tapeloop::sliceAudio(ring().clip(source.in, source.out), source.in, source.out);
+
+	// The ring can have more by now, as what a replay ends with may still be on its way to it.
+	CHECK(stored.slice.packets.size() > heard.packets.size() / 2);
+	REQUIRE(stored.slice.packets.size() <= heard.packets.size());
+	for (size_t i = 0; i < stored.slice.packets.size(); ++i) {
+		CAPTURE(i);
+		REQUIRE(stored.slice.packets[i].time == heard.packets[i].time);
+		REQUIRE(std::ranges::equal(stored.slice.packets[i].data, heard.packets[i].data));
+	}
 }
 
 TEST_CASE_METHOD(ObsFixture, "a capture waiting is not dropped for audio that would stay in memory",

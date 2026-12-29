@@ -335,7 +335,9 @@ another.
 Replays have no sound yet. You can already choose the source it will come from. This
 version listens to it from then on, to know when its audio plays in the program. While the
 buffers run, it keeps that audio compressed in memory, beside the video of the same time,
-and checks that some comes. It saves none of it, and nothing you hear changes.
+and checks that some comes. That audio is saved with each replay and goes into its `.tplp`
+exports, so whoever gets one of those files gets the audio too. It is not played yet, and
+nothing you hear changes.
 
 The setting is "Replay audio from", in "On-air settings...". The list has "None", then
 the global audio devices set in OBS's audio settings, then the other sources that can
