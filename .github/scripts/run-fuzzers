@@ -73,7 +73,7 @@ without_input() {
 
 # Writes a line "<log> <reason>" in the fuzzer's results for each stage that failed.
 fuzz() {
-  local name="$1" status=0 before=none runs corpus
+  local name="$1" status=0 before=none runs corpus input
   local results="${output}/results/$1" limit=$((seconds + 60))
   local fuzzer="${fuzzers}/${name}-fuzz" merged="${output}/kept/${name}"
   local corpora=("${output}/found/${name}")
@@ -112,6 +112,12 @@ fuzz() {
     elif [[ -n "$(compgen -G "${output}/crashes/${name}-merge-*")" ]]; then
       echo "${name}-merge.log failed on an input of its corpus" >> "${results}"
     fi
+    # An input can fail and still have been kept, such as one that leaks: the leak is only
+    # looked for once its coverage has put it in the corpus. libFuzzer names both files by
+    # the input's hash.
+    for input in "${output}/crashes/${name}"-*-*; do
+      rm -f "${merged}/${input##*-}"
+    done
     echo "${name}: corpus kept before: ${before}; new: $(size "${corpora[0]}"); kept now: $(size "${merged}")"
   fi
   touch "${output}/finished/${name}"
