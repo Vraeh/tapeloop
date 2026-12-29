@@ -156,11 +156,10 @@ Encoder failed:
   finds too little video memory, or a source that has become too large, waits as above
   and is still the same try when it starts. To keep what the buffer holds, these restarts
   leave its length as it was, even when the source has changed size too. A length set
-  since the buffer started applies when the buffers are next started, when the source is
-  unticked and ticked, or when it changes size while its capture runs. The line also comes
-  when a source changed size and no encoder could start for the new one. That buffer has
-  the same three tries, but a length set since it started applies at the next one that
-  works, and the buffer then starts empty.
+  since the buffer started applies when the buffers are next started, or when the source
+  is unticked and ticked. The line also comes when a source changed size and no encoder
+  could start for the new one. That buffer has the same three tries and keeps its length
+  too.
 - `[tapeloop] '%s' is not restarted again after its encoder failed. To try again, stop
   and start the buffers, or untick and tick the source`: the three tries are used up, or
   the encoder never stopped (see below) and was not one that takes OBS's textures. Both
@@ -251,8 +250,8 @@ Other reasons a buffer does not start:
   computer ran out of memory. The code gives no remedy; see "Memory for buffers"
   in the [user guide](user-guide.md#settings-and-the-ram-budget) and send the log.
 - `[tapeloop] A captured source changed size, restarting its capture` is informational.
-  The buffer keeps what it holds, unless its length was changed since it started: then it
-  starts empty with the new length.
+  The buffer keeps what it holds, and its length too. A length set since it started
+  applies when the buffers are next started, or when the source is unticked and ticked.
 - `[tapeloop] The encoder of '%s' sent no keyframe for %lld s, so nothing of this source
   can be kept until one arrives`: a replay can only start at a keyframe, and the encoder
   stopped making them. What it sent since its last keyframe is lost, and so is what it

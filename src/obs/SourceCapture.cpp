@@ -87,6 +87,11 @@ ReplayEncoderParams encoderParams(FrameSize outputSize, const obs_video_info &vi
 	return params;
 }
 
+Nanoseconds bufferFrameDuration(const ReplayEncoderParams &params)
+{
+	return Nanoseconds{std::max<int64_t>(rescale(1, params.frameDuration, kNanosecondTimebase), 1)};
+}
+
 // A buffer can take a new byte budget but not a new length or frame duration.
 bool canReuse(const SourceBufferConfig &existing, const SourceBufferConfig &wanted)
 {
@@ -171,8 +176,7 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 		// For the first candidate; the one that starts sets the budget for its own codec.
 		bufferConfig.maxBytes =
 			replayByteBudget(replayBitrateKbps(params, candidates.front().codec), settings.bufferLength);
-		bufferConfig.frameDuration =
-			Nanoseconds{std::max<int64_t>(rescale(1, params.frameDuration, kNanosecondTimebase), 1)};
+		bufferConfig.frameDuration = bufferFrameDuration(params);
 		// A start that fails leaves the buffer as it was: a new one replaces it only on
 		// success, and an existing one is emptied by the output once the encoder runs.
 		const bool reuse = buffer_ && canReuse(bufferConfig_, bufferConfig);
@@ -471,6 +475,16 @@ void SourceCapture::settleByteNeed(Nanoseconds now) noexcept
 		byteNeed_ = encoderNeed_;
 		keptNeedUntil_ = Nanoseconds{0};
 	}
+}
+
+const SourceBuffer *SourceCapture::keepableBuffer() const
+{
+	obs_video_info video = {};
+	if (!buffer_ || buffer_->stats().gopCount == 0 || !obs_get_video_info(&video)) {
+		return nullptr;
+	}
+	const bool sameRate = bufferConfig_.frameDuration == bufferFrameDuration(encoderParams(outputSize_, video));
+	return sameRate ? buffer_.get() : nullptr;
 }
 
 bool SourceCapture::bufferOutOfWindow(Nanoseconds now) const

@@ -128,8 +128,8 @@ public:
 	// An edit of the settings, which the host is asked to save unless the collection
 	// holds settings of another version, kept as they came. Sources selected while the
 	// buffers run start at once and unselected ones stop and free their buffer, and
-	// activation off air reaches running captures at once; any other change reaches a
-	// capture at its next start.
+	// activation off air reaches running captures at once; a new length reaches a capture at
+	// the next start that empties its buffer, and any other change at its next start.
 	void setSettings(BufferSettings settings);
 	// An edit of the dock's list alone, saved as setSettings() saves.
 	void setSequence(std::vector<SequenceEntry> sequence);
@@ -274,9 +274,6 @@ private:
 		// It failed, or none started for the source's new size, and the capture has not
 		// started since.
 		bool failed = false;
-		// The start that failed was for a new size, so the next one takes a length set
-		// since.
-		bool resized = false;
 		int restarts = 0;
 		// When the last restart was over.
 		Nanoseconds lastRestart{0};
@@ -352,7 +349,12 @@ private:
 			   std::optional<std::vector<EncoderInfo>> &candidates);
 	// Takes in an encoder that failed, and says so once when no restart is left for it.
 	static void noteFailure(const std::string &uuid, Entry &entry, const CaptureStats &stats);
+	// Whether poll may still restart a capture that failed.
+	static bool restartsLeft(const Entry &entry) noexcept;
 	static bool restartDue(const Entry &entry, Nanoseconds now) noexcept;
+	// The buffer that the next start keeps while a capture waits for one, and null when that
+	// start empties it.
+	static const SourceBuffer *keptByRestart(const Entry &entry);
 	// Whether poll restarts the capture now, which the log then says with the reason.
 	static bool takeRestart(const std::string &uuid, Entry &entry, Nanoseconds now);
 	// Whether the view may be created now, after a rehearsal when the gate asks for one.

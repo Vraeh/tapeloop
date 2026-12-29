@@ -44,6 +44,9 @@ can still change from one version to the next.
   hold. Each does so up to three times until the buffers stop. The dock shows "Encoder
   failed" in between. If it still does after half a minute, untick the source and tick
   it again, which empties its buffer.
+- Buffers that keep what they hold when their source changes size. A buffer length
+  changed since they started then waits until the buffers are stopped and started, or the
+  source is unticked and ticked.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS

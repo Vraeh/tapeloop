@@ -511,6 +511,12 @@ TEST_CASE_METHOD(ObsFixture, "a source left to the user is not restarted for its
 	}
 	CHECK(restarts.lines == 1);
 	CHECK(gaveUp.lines == 0);
+
+	// The next start is the user's and empties the buffer, so a new length counts already.
+	const uint64_t needed = manager.memoryNeeded();
+	settings.length = 2 * settings.length;
+	manager.setSettings(settings);
+	CHECK(manager.memoryNeeded() > needed);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a source left to the user is tried again when it is ticked again",

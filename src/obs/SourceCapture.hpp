@@ -160,6 +160,9 @@ public:
 	// Null before the first start. The object only changes at a start that needs a new
 	// buffer.
 	const SourceBuffer *buffer() const noexcept { return buffer_.get(); }
+	// The buffer when a start with keepBuffer and its own length would keep what it holds;
+	// null when it holds nothing, or OBS has another frame rate since.
+	const SourceBuffer *keepableBuffer() const;
 	// Whether the buffer holds something and the newest of it is older than its window back
 	// from now. While a capture runs, that is an encoder that sends no keyframes, or nothing.
 	bool bufferOutOfWindow(Nanoseconds now) const;

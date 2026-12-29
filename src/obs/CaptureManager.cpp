@@ -977,7 +977,13 @@ uint64_t CaptureManager::memoryNeeded() const
 		if (need == 0) {
 			OBSSourceAutoRelease source = sourceByUuid(uuid);
 			if (source) {
-				need = SourceCapture::estimateByteNeed(source, captureSettings(uuid, candidates));
+				CaptureSettings settings = captureSettings(uuid, candidates);
+				const SourceBuffer *kept = found != entries_.end() ? keptByRestart(*found->second)
+										   : nullptr;
+				if (kept) {
+					settings.bufferLength = kept->window();
+				}
+				need = SourceCapture::estimateByteNeed(source, settings);
 			}
 		}
 		const uint64_t nominal = nominalReplayBytes(need);
@@ -1044,10 +1050,9 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 
 	ViewAttempt attempt;
 	CaptureSettings settings = captureSettings(uuid, candidates);
-	// Another length would take another buffer. After an encoder failed, what the buffer
-	// holds comes first, and a new length waits for a start that empties it.
-	if (const SourceBuffer *kept = entry.capture.buffer();
-	    kept && keepBuffer && entry.recovery.failed && !entry.recovery.resized) {
+	// Another length would take another buffer. What the buffer holds comes first, and a new
+	// length waits for a start that empties it.
+	if (const SourceBuffer *kept = keepBuffer ? entry.capture.keepableBuffer() : nullptr) {
 		settings.bufferLength = kept->window();
 	}
 	settings.admitView = [&](const ViewPlan &plan) {
@@ -1055,11 +1060,10 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	};
 	const StartResult result = entry.capture.start(source, settings, keepBuffer);
 	settleView(entry, source, attempt, result);
-	// Only a start for a new size keeps the buffer with no failure before it. Left as
-	// stopped, nothing would try it again, and the next edit would empty the buffer.
-	if (result == StartResult::NoEncoder && keepBuffer && !entry.recovery.failed) {
+	// A restart for a new size has no failure before it. Left as stopped, nothing would try
+	// it again, and the next edit would empty the buffer.
+	if (result == StartResult::NoEncoder && keepBuffer) {
 		entry.recovery.failed = true;
-		entry.recovery.resized = true;
 	}
 	// Here because a restart that waits for video memory is started by a later poll.
 	if (entry.recovery.failed) {
@@ -1078,7 +1082,6 @@ CaptureManager::StartOutcome CaptureManager::start(const std::string &uuid, Entr
 	signal_handler_connect(obs_source_get_signal_handler(source), "remove", handleRemove, &entry.removed);
 	entry.source = std::move(source);
 	entry.recovery.failed = false;
-	entry.recovery.resized = false;
 	entry.recovery.encoderLeft = false;
 	return StartOutcome::Started;
 }
@@ -1098,15 +1101,27 @@ void CaptureManager::noteFailure(const std::string &uuid, Entry &entry, const Ca
 	}
 }
 
+bool CaptureManager::restartsLeft(const Entry &entry) noexcept
+{
+	// One whose view failed too often is started only by the user.
+	return !entry.recovery.over() && entry.viewTrouble != ViewTrouble::WaitingForUser;
+}
+
 bool CaptureManager::restartDue(const Entry &entry, Nanoseconds now) noexcept
 {
 	const Recovery &recovery = entry.recovery;
-	// One waiting for its source's size or for video memory is started by the retries, and one
-	// whose view failed too often only by the user.
-	if (!recovery.failed || recovery.over() || entry.retry || entry.viewTrouble == ViewTrouble::WaitingForUser) {
+	// One waiting for its source's size or for video memory is started by the retries.
+	if (!recovery.failed || !restartsLeft(entry) || entry.retry) {
 		return false;
 	}
 	return recovery.restarts == 0 || now - recovery.lastRestart >= restartWait_;
+}
+
+const SourceBuffer *CaptureManager::keptByRestart(const Entry &entry)
+{
+	const bool retried = entry.retry && entry.retryKeepsBuffer;
+	const bool restarted = entry.recovery.failed && restartsLeft(entry);
+	return retried || restarted ? entry.capture.keepableBuffer() : nullptr;
 }
 
 bool CaptureManager::takeRestart(const std::string &uuid, Entry &entry, Nanoseconds now)

@@ -31,6 +31,7 @@
 #include "obs/SourceCapture.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <obs.hpp>
 #include <util/platform.h>
 
@@ -1350,9 +1351,16 @@ TEST_CASE_METHOD(ObsFixture, "a source no encoder takes at its new size has the 
 	CHECK(gaveUp.lines == 1);
 	CHECK(manager.buffer(capture.uuid)->stats().gopCount == held);
 
+	// The only start left empties the buffer, so it is the new length that counts.
+	const uint64_t needed = manager.memoryNeeded();
+	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	capture.settings.length = 2 * length;
+	manager.setSettings(capture.settings);
+	CHECK(manager.memoryNeeded() > needed);
 	REQUIRE(manager.manualStop());
 	REQUIRE(manager.manualStart());
 	CHECK(capture.state() == CaptureState::Running);
+	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
 	manager.manualStop();
 }
 
@@ -1430,13 +1438,17 @@ TEST_CASE_METHOD(ObsFixture, "a buffer kept through a restart keeps its length",
 	manager.manualStop();
 }
 
-TEST_CASE_METHOD(ObsFixture, "a restart on a new size takes the length set since", "[obs][manager][view-memory]")
+TEST_CASE_METHOD(ObsFixture, "a restart on a new size keeps the buffer and its length", "[obs][manager][view-memory]")
 {
+	const bool untickToEmpty = GENERATE(false, true);
 	NvencCapture capture(tapeloop::test::kNvencH264Id);
 	CaptureManager &manager = capture.manager;
 	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	const auto oldest = manager.buffer(capture.uuid)->stats().oldestTime;
 	capture.settings.length = 2 * length;
 	manager.setSettings(capture.settings);
+	uint64_t discontinuities = 1;
+	std::optional<uint64_t> neededWaiting;
 	SECTION("at once")
 	{
 		capture.resize(640, 360);
@@ -1447,28 +1459,106 @@ TEST_CASE_METHOD(ObsFixture, "a restart on a new size takes the length set since
 		capture.computer.room = 0;
 		manager.poll();
 		REQUIRE(capture.viewTrouble() == ViewTrouble::WaitingForMemory);
+		neededWaiting = manager.memoryNeeded();
 		capture.computer.room.reset();
 		capture.computer.now += ViewMemoryGate::kRecheck;
 	}
-	SECTION("after an earlier restart kept the old one")
+	SECTION("after an earlier restart kept them")
 	{
 		capture.failEncoding();
+		const size_t before = manager.buffer(capture.uuid)->stats().gopCount;
 		manager.poll();
+		REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, before + 1); }, 60s));
 		REQUIRE(manager.buffer(capture.uuid)->window() == length);
 		capture.resize(640, 360);
+		discontinuities = 2;
 	}
 	SECTION("after no encoder took it")
 	{
 		capture.resizeRefused(640, 360);
-		REQUIRE(manager.buffer(capture.uuid)->window() == length);
+		REQUIRE(capture.state() == CaptureState::Failed);
+		neededWaiting = manager.memoryNeeded();
 	}
-	const tapeloop::Nanoseconds newest = manager.buffer(capture.uuid)->stats().newestTime;
+	const size_t gops = manager.buffer(capture.uuid)->stats().gopCount;
 	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, gops + 2); }, 60s));
+	CHECK(manager.buffer(capture.uuid)->window() == length);
+	CHECK(manager.buffer(capture.uuid)->stats().discontinuities == discontinuities);
+	CHECK(manager.buffer(capture.uuid)->stats().oldestTime == oldest);
+	if (neededWaiting) {
+		CHECK(manager.memoryNeeded() == *neededWaiting);
+	}
+
+	const tapeloop::Nanoseconds newest = manager.buffer(capture.uuid)->stats().newestTime;
+	if (untickToEmpty) {
+		capture.select(false);
+		capture.select(true);
+	} else {
+		REQUIRE(manager.manualStop());
+		REQUIRE(manager.manualStart());
+	}
 	REQUIRE(capture.state() == CaptureState::Running);
 	REQUIRE(waitFor([&] { return hasGops(manager, capture.uuid, 2); }, 60s));
 	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
 	CHECK(manager.buffer(capture.uuid)->stats().discontinuities == 0);
 	CHECK(manager.buffer(capture.uuid)->stats().oldestTime >= newest);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a start that waits for a picture takes the length set since", "[obs][manager]")
+{
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	REQUIRE(manager.manualStop());
+	capture.settings.length = 2 * length;
+	manager.setSettings(capture.settings);
+	capture.resize(0, 0);
+	const uint64_t needed = manager.memoryNeeded();
+	REQUIRE(manager.manualStart());
+	REQUIRE(capture.state() == CaptureState::Waiting);
+	CHECK(manager.memoryNeeded() == needed);
+
+	capture.resize(320, 180);
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
+	manager.manualStop();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a restart with nothing to keep takes the length set since", "[obs][manager]")
+{
+	const bool newRate = GENERATE(true, false);
+	NvencCapture capture(tapeloop::test::kNvencH264Id, newRate ? tapeloop::kDefaultBufferLength : 1s);
+	CaptureManager &manager = capture.manager;
+	const tapeloop::Nanoseconds length = manager.buffer(capture.uuid)->window();
+	capture.settings.length = 2 * length;
+	manager.setSettings(capture.settings);
+	const auto held = [&] {
+		return manager.buffer(capture.uuid)->stats().gopCount;
+	};
+	if (newRate) {
+		// Nothing encodes meanwhile, so OBS takes the new rate, which needs another buffer.
+		capture.resizeRefused(640, 360);
+		REQUIRE(resetCanvas({.fps = 60}) == OBS_VIDEO_SUCCESS);
+		REQUIRE(held() > 0);
+	} else {
+		capture.resize(0, 0);
+		REQUIRE(waitFor(
+			[&] {
+				manager.poll();
+				return held() == 0;
+			},
+			60s));
+		REQUIRE(capture.state() == CaptureState::Waiting);
+		capture.resize(640, 360);
+	}
+	const uint64_t needed = manager.memoryNeeded();
+	manager.poll();
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK(manager.buffer(capture.uuid)->window() == 2 * length);
+	CHECK(manager.memoryNeeded() == needed);
 	manager.manualStop();
 }
 

@@ -78,7 +78,10 @@ source keeps its shape. A 720p source set to 1080p stays 720p.
 shared setting for that source alone.
 
 Changes reach a running buffer at its next start, except activation, "Memory for
-buffers" and "Start with streaming or recording", which apply at once.
+buffers" and "Start with streaming or recording", which apply at once. A buffer also
+starts again by itself when its source changes size or its encoder fails. It then keeps
+what it holds, so a new length waits until you stop and start the buffers, or untick the
+source and tick it again.
 
 ## Starting the buffers
 
