@@ -192,7 +192,7 @@ public:
 	size_t cacheBytes() const noexcept { return cacheBytes_ + audioBytes(); }
 	// The audio's part of it: zero until startAudio(), and again once a clip loads after
 	// stopAudio().
-	size_t audioBytes() const noexcept { return window_.bytes(); }
+	size_t audioBytes() const noexcept { return window_.bytes() + turned_.bytes(); }
 
 	void play() noexcept;
 	void pause() noexcept;
@@ -452,6 +452,9 @@ private:
 
 	// Filled by the decoding side and read by tick().
 	AudioWindow window_;
+	// The decoding side only, but for its size. Where the filler turns the audio of a clip that
+	// plays backwards.
+	AudioWindow turned_;
 	// The decoding side only. The filler is of the clip being decoded, and goes before what it
 	// uses. A decoder of pictures made anew leaves them alone.
 	std::unique_ptr<AudioDecoder> audioDecoder_;

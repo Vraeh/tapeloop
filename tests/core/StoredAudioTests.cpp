@@ -1006,7 +1006,7 @@ namespace {
 class Listener {
 public:
 	Listener(StoredGops &replay, const Clip &clip)
-		: filler_(window_, replay, decoder_, 1, {.clock = FakeClock::read})
+		: filler_(window_, turned_, replay, decoder_, 1, {.clock = FakeClock::read})
 	{
 		FakeClock::now = 0ns;
 		tick_.interval = 20ms;
@@ -1047,6 +1047,7 @@ private:
 	}
 
 	AudioWindow window_;
+	AudioWindow turned_;
 	FakeAudioDecoder decoder_;
 	AudioFiller filler_;
 	AudioTick tick_;

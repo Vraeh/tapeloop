@@ -71,7 +71,7 @@ public:
 		: clipFrames_(static_cast<int64_t>(input.below(kMaxClipFrames))),
 		  source_(kClipStart),
 		  checked_(source_, clipFrames_),
-		  filler_(window_, source_, decoder_, kShown, {.clock = FakeClock::read})
+		  filler_(window_, turned_, source_, decoder_, kShown, {.clock = FakeClock::read})
 	{
 		FakeClock::now = 0ns;
 		tick_.videoTime = 1h;
@@ -122,6 +122,9 @@ public:
 		case 9:
 			FakeClock::now += input.byte() * 100ms;
 			break;
+		case 10:
+			backwards_ = !backwards_;
+			break;
 		default:
 			break;
 		}
@@ -138,10 +141,21 @@ public:
 		decoder_.faults.clear();
 		source_.readTakes = 0ns;
 		FakeClock::now += 1h;
-		tick_.rate = 1000;
 		tick_.scrubbing = false;
 		tick_.withAudio = true;
 		tick_.shown = kShown;
+		tick_.rate = 1000;
+		rest();
+		tick_.rate = -1000;
+		backwards_ = true;
+		rest();
+	}
+
+	int decodes() const { return decoder_.decodes; }
+
+private:
+	void rest()
+	{
 		play();
 		AudioFill fill;
 		for (int works = 0; works < kMaxWorks && fill.again == AudioFill::Again::Now; ++works) {
@@ -153,9 +167,6 @@ public:
 		require(!smooth_ || checked_.clicks == 0);
 	}
 
-	int decodes() const { return decoder_.decodes; }
-
-private:
 	// Where the next run starts.
 	int64_t addRun(FuzzInput &input, int64_t first)
 	{
@@ -201,13 +212,13 @@ private:
 	bool play()
 	{
 		tick_.position = kClipStart + quadTime(place_);
-		AudioWindow::Reading reading(window_, tick_);
+		AudioTick tick = backwards_ && tick_.rate < 0 ? tapeloop::mirrored(tick_) : tick_;
+		AudioWindow::Reading reading(window_, tick);
 		const bool plays = reading.pcm() != nullptr;
 		const bool checks = plays && reading.format().sampleRate == kQuad.sampleRate &&
 				    reading.format().channels == kQuad.channels;
-		tick_.pcm = checks ? checked_.through(reading) : reading.pcm();
-		timeline_.tick(tick_, sink_);
-		tick_.pcm = nullptr;
+		tick.pcm = checks ? checked_.through(reading, tick.reversed) : reading.pcm();
+		timeline_.tick(tick, sink_);
 
 		tick_.videoTime += tick_.interval;
 		if (tick_.playing && !tick_.scrubbing) {
@@ -221,15 +232,19 @@ private:
 		const size_t reads = source_.reads.size();
 		const int decodes = decoder_.decodes;
 		const AudioFill fill = filler_.work();
-		require(source_.reads.size() - reads <= 1 && decoder_.decodes - decodes <= 1);
+		// In reverse a piece before another format is read twice.
+		require(source_.reads.size() - reads <= (window_.reversed() ? 2 : 1));
+		require(decoder_.decodes - decodes <= 1);
 		if (source_.reads.size() > reads) {
 			const FakeClipAudio::Read &read = source_.reads.back();
 			require(read.from >= tick_.clipStart && read.from < read.to && read.to <= tick_.clipEnd);
-			// The ends are rounded to a frame, and the last one of the clip is whole.
-			require(read.to - read.from <= AudioFiller::kPiece + 1ms);
+			// The ends are rounded to a frame, and the last one of the clip is whole. In reverse a
+			// piece is heard with a fade around it.
+			require(read.to - read.from <= AudioFiller::kPiece + (window_.reversed() ? 22ms : 1ms));
 			require(tick_.withAudio && tick_.shown == kShown);
 		}
-		if (fill.problem == AudioFill::Problem::OutOfMemory) {
+		// In reverse what was decoded of the piece is not kept.
+		if (fill.problem == AudioFill::Problem::OutOfMemory && !window_.reversed()) {
 			checked_.allowCut(window_.next());
 		}
 		return fill;
@@ -240,11 +255,14 @@ private:
 	FakeClipAudio source_;
 	FakeAudioDecoder decoder_;
 	AudioWindow window_;
+	AudioWindow turned_;
 	CheckedClipPcm checked_;
 	AudioFiller filler_;
 	AudioTimeline timeline_;
 	NoSink sink_;
 	AudioTick tick_;
+	// Whether a clip that plays backwards is mirrored, and so heard.
+	bool backwards_ = false;
 	// Whether every edge of the audio is one that the window fades.
 	bool smooth_ = true;
 };

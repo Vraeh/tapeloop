@@ -804,6 +804,7 @@ void ReplayPlayer::decode(Request &request) noexcept
 			saidUnheard_ = false;
 			if (!request.withAudio) {
 				window_.prepare({}, Nanoseconds{0});
+				turned_.prepare({}, Nanoseconds{0});
 			}
 			gops_ = std::move(request.gops);
 		}
@@ -895,7 +896,7 @@ void ReplayPlayer::fillAudio() noexcept
 					std::make_unique<SharedGops>(gops_, damagedReads_, unavailableReads_, clock_);
 				AudioFillerConfig config;
 				config.clock = clock_;
-				filler_.emplace(window_, *audioGops_, *audioDecoder_, decodingClip_, config);
+				filler_.emplace(window_, turned_, *audioGops_, *audioDecoder_, decodingClip_, config);
 			}
 		} catch (const std::bad_alloc &) {
 			// Paced and said as the filler does it when its own memory runs out.

@@ -269,21 +269,22 @@ private:
 
 // Passes on what a timeline reads of a window filled from a FakeClipAudio, and counts the frames
 // that are neither what the clip has there nor silent, those that are silent for no reason, and
-// the steps that would click.
+// the steps that would click. What is passed on for a mirrored tick is told by the frame of the clip
+// that it should be.
 class CheckedClipPcm final : public PcmProvider {
 public:
 	CheckedClipPcm(const FakeClipAudio &source, int64_t clipFrames) : source_(source), clipFrames_(clipFrames) {}
 
 	// The one for the next tick. Null if it has nothing to play, and then the timeline fades out
 	// by itself and starts anew.
-	PcmProvider *through(AudioWindow::Reading &reading)
+	PcmProvider *through(AudioWindow::Reading &reading, bool reversed = false)
 	{
 		reading_ = &reading;
-		if (!reading.pcm()) {
+		if (!reading.pcm() || reversed != reversed_) {
 			last_.reset();
-			return nullptr;
 		}
-		return this;
+		reversed_ = reversed;
+		return reading.pcm() ? this : nullptr;
 	}
 
 	// The audio of [first, last) can be silent, and up to a piece around it.
@@ -301,14 +302,18 @@ public:
 			last_.reset();
 		}
 		for (size_t i = 0; i < frames; ++i) {
-			const int64_t frame = first + static_cast<int64_t>(i);
+			const int64_t place = first + static_cast<int64_t>(i);
+			const int64_t frame = reversed_ ? clipFrames_ - 1 - place : place;
 			const Sound sound = Sound::of(planes[0][i], planes[1][i], planes[2][i]);
-			// The window can lack the clip's last frame, which the timeline fades out.
-			if (frame + 1 < clipFrames_) {
+			// The window can lack the clip's last frame, and the first in reverse, where the
+			// timeline fades.
+			if (std::max(frame, place) + 1 < clipFrames_) {
 				wrong += right(frame, sound) ? 0 : 1;
 				clicks += last_ && !cuts_.contains(frame) && !goesOn(*last_, sound) ? 1 : 0;
+				last_ = sound;
+			} else {
+				last_.reset();
 			}
-			last_ = sound;
 			heard += sound.gain > 0.0f ? 1 : 0;
 		}
 		readEnd_ = first + static_cast<int64_t>(frames);
@@ -347,7 +352,8 @@ private:
 		if (std::abs(after.gain - before.gain) > kStep) {
 			return false;
 		}
-		return after.gain < 2 * kStep || after.run == before.run || touch(before.run, after.run);
+		return after.gain < 2 * kStep || after.run == before.run ||
+		       touch(std::min(before.run, after.run), std::max(before.run, after.run));
 	}
 
 	// Whether the window can take two runs for the same audio.
@@ -360,6 +366,7 @@ private:
 	const FakeClipAudio &source_;
 	const int64_t clipFrames_;
 	AudioWindow::Reading *reading_ = nullptr;
+	bool reversed_ = false;
 	std::vector<FrameRange> silent_;
 	std::set<int64_t> cuts_;
 	std::optional<Sound> last_;

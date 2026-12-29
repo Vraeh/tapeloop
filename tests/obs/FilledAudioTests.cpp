@@ -95,12 +95,15 @@ Planes decodedAtOnce(const AudioRing &ring, uint32_t sampleRate)
 }
 
 // What the window has for each frame as the playhead goes from one place of the clip to another.
-Planes decodedByPiece(const AudioRing &ring, uint32_t sampleRate, std::span<const Nanoseconds> places)
+// Backwards, the places and the frames are counted from its end.
+Planes decodedByPiece(const AudioRing &ring, uint32_t sampleRate, std::span<const Nanoseconds> places,
+		      bool backwards = false)
 {
 	RingSource source(ring);
 	AacDecoder decoder;
 	AudioWindow window;
-	AudioFiller filler(window, source, decoder, 1);
+	AudioWindow turned;
+	AudioFiller filler(window, turned, source, decoder, 1);
 	AudioTick tick;
 	tick.interval = 20ms;
 	tick.withAudio = true;
@@ -110,6 +113,7 @@ Planes decodedByPiece(const AudioRing &ring, uint32_t sampleRate, std::span<cons
 	tick.clipEnd = kClipStart + kClipLasts;
 
 	Planes planes;
+	tick.reversed = backwards;
 	for (const Nanoseconds place : places) {
 		tick.position = kClipStart + place;
 		static_cast<void>(AudioWindow::Reading(window, tick));
@@ -141,16 +145,22 @@ Planes decodedByPiece(const AudioRing &ring, uint32_t sampleRate, std::span<cons
 TEST_CASE("Audio decoded a piece at a time is as if it was decoded at once")
 {
 	const uint32_t sampleRate = GENERATE(44100u, 48000u);
-	CAPTURE(sampleRate);
+	const bool backwards = GENERATE(false, true);
+	CAPTURE(sampleRate, backwards);
 	AudioRing ring;
 	pushRun(ring, encodeRun({sampleRate, 2, 2}, softTones(2, sampleRate, 3 * sampleRate)));
-	const Planes whole = decodedAtOnce(ring, sampleRate);
+	Planes whole = decodedAtOnce(ring, sampleRate);
+	if (backwards) {
+		for (std::vector<float> &plane : whole) {
+			std::ranges::reverse(plane);
+		}
+	}
 
 	const std::vector<std::vector<Nanoseconds>> orders{{0ms, 500ms, 1'000ms, 1'500ms, 2'345ms},
 							   {2'300ms, 1'111ms, 0ms, 1'543ms, 666ms}};
 	for (const std::vector<Nanoseconds> &places : orders) {
 		CAPTURE(places.front().count());
-		const Planes pieces = decodedByPiece(ring, sampleRate, places);
+		const Planes pieces = decodedByPiece(ring, sampleRate, places, backwards);
 		// Outside the check, which would print every sample of both.
 		const bool same = pieces == whole;
 		CHECK(same);

@@ -30,6 +30,13 @@ constexpr size_t kMaxPacketsPerPiece = 256;
 // The window takes silence of one frame for rounding, and would never get past it.
 constexpr int64_t kMinPieceFrames = 2;
 
+// What a piece in reverse needs at each side is what a fade reaches, and a few frames for the
+// rounding of where the runs start.
+constexpr int64_t kRoundingFrames = 3;
+
+// How much of it is turned around at a time, on the stack.
+constexpr size_t kTurnedFrames = 256;
+
 // The search for a format takes longer steps in a long clip, so that it ends.
 constexpr int64_t kMaxSearchSteps = 4096;
 
@@ -54,6 +61,11 @@ Nanoseconds timeOf(int64_t frame, uint32_t sampleRate) noexcept
 int64_t clipFramesOf(const AudioTick &tick, uint32_t sampleRate) noexcept
 {
 	return std::max(framesAt(saturatingSub(tick.clipEnd, tick.clipStart), sampleRate), int64_t{0});
+}
+
+Nanoseconds mirroredTime(const AudioTick &tick, Nanoseconds time) noexcept
+{
+	return saturatingAdd(tick.clipStart, saturatingSub(tick.clipEnd, time));
 }
 
 PcmFormat pcmFormatOf(const AudioFormat &format) noexcept
@@ -99,6 +111,12 @@ private:
 	size_t block_ = 0;
 	size_t record_ = 0;
 };
+
+// Whether all that is heard in a slice is in another format, from a time on.
+bool isAnotherAfter(const AudioSlice &slice, const AudioFormat &format, Nanoseconds time) noexcept
+{
+	return !slice.empty() && slice.run()->format != format && HeardPackets(slice).next() >= time;
+}
 
 // Gives the window what is heard in the frames of a piece, which it has room for.
 class Piece final : public DecodedAudioSink {
@@ -167,9 +185,10 @@ private:
 
 } // namespace
 
-AudioFiller::AudioFiller(AudioWindow &window, GopSource &source, AudioDecoder &decoder, uint64_t shown,
-			 AudioFillerConfig config) noexcept
+AudioFiller::AudioFiller(AudioWindow &window, AudioWindow &turned, GopSource &source, AudioDecoder &decoder,
+			 uint64_t shown, AudioFillerConfig config) noexcept
 	: window_(window),
+	  turned_(turned),
 	  source_(source),
 	  decoder_(decoder),
 	  shown_(shown),
@@ -211,8 +230,8 @@ AudioFill AudioFiller::findFormat(const AudioTick &tick) noexcept
 	// It begins again from a playhead that goes where it has not been, which need not wait for
 	// what is unavailable elsewhere.
 	const Nanoseconds place = std::max(tick.position, tick.clipStart);
-	if (!search_ || !search_->hasBeen(place)) {
-		search_ = Search{place, place};
+	if (!search_ || search_->reversed != tick.reversed || !search_->hasBeen(place)) {
+		search_ = Search{tick.reversed, place, place};
 	}
 	if (!search_->wrapped && search_->next >= tick.clipEnd) {
 		search_->next = tick.clipStart;
@@ -224,7 +243,9 @@ AudioFill AudioFiller::findFormat(const AudioTick &tick) noexcept
 		return {.again = Again::Never};
 	}
 	const Nanoseconds step = std::max(saturatingSub(tick.clipEnd, tick.clipStart) / kMaxSearchSteps, kPiece);
-	const Span span{search_->next, std::min(saturatingAdd(search_->next, step), end)};
+	const Nanoseconds next = std::min(saturatingAdd(search_->next, step), end);
+	const Span span = tick.reversed ? Span{mirroredTime(tick, next), mirroredTime(tick, search_->next)}
+					: Span{search_->next, next};
 
 	const Nanoseconds before = config_.clock();
 	if (const std::optional<AudioFill> pause = paused(span, before)) {
@@ -235,13 +256,13 @@ AudioFill AudioFiller::findFormat(const AudioTick &tick) noexcept
 		return retryLater(span, before, Problem::Unavailable, read.reason);
 	}
 	if (read.slice.empty()) {
-		search_->next = span.to;
+		search_->next = next;
 		return {.problem = read.damaged ? Problem::Damaged : Problem::None, .reason = read.reason};
 	}
 	const AudioFormat &format = read.slice.run()->format;
 	try {
 		if (!window_.prepare(pcmFormatOf(format), config_.ahead)) {
-			search_->next = span.to;
+			search_->next = next;
 			return {.problem = Problem::Unsupported,
 				.reason = "its audio is in a format that is not played"};
 		}
@@ -264,14 +285,38 @@ AudioFill AudioFiller::fillPiece(const AudioTick &tick) noexcept
 	if (first >= last || window_.room() < last - first) {
 		return {.again = Again::AfterTick};
 	}
-	const Span span{saturatingAdd(tick.clipStart, timeOf(first, sampleRate)),
-			last == clipFrames ? tick.clipEnd : saturatingAdd(tick.clipStart, timeOf(last, sampleRate))};
+	// The frames of the clip that it comes from. In reverse the fades around them count too.
+	const bool reversed = window_.reversed();
+	const int64_t around = window_.fadeFrames() + kRoundingFrames;
+	FrameRange heard = reversed ? FrameRange{std::max(clipFrames - last - around, int64_t{0}),
+						 std::min(clipFrames - first + around, clipFrames)}
+				    : FrameRange{first, last};
+	const Span span{saturatingAdd(tick.clipStart, timeOf(heard.begin, sampleRate)),
+			heard.end == clipFrames ? tick.clipEnd
+						: saturatingAdd(tick.clipStart, timeOf(heard.end, sampleRate))};
 
 	const Nanoseconds before = config_.clock();
 	if (const std::optional<AudioFill> pause = paused(span, before)) {
 		return *pause;
 	}
-	const AudioRead read = source_.readAudio(span.from, span.to);
+	if (reversed) {
+		try {
+			turned_.prepare(pcmFormatOf(*format_), kPiece);
+		} catch (const std::bad_alloc &) {
+			return retryLater(span, before, Problem::OutOfMemory, "out of memory");
+		}
+	}
+	AudioRead read = source_.readAudio(span.from, span.to);
+	const Nanoseconds pieceEnd = saturatingAdd(tick.clipStart, timeOf(clipFrames - first, sampleRate));
+	int64_t audioEnd = clipFrames;
+	if (reversed && isAnotherAfter(read.slice, *format_, pieceEnd)) {
+		// A slice has only the last format in it, and the piece can have audio before that. It
+		// fades in the window, which has silence where the other one is. With two changes this
+		// close, what is before the first is lost too, and the audio beside it has no fade.
+		heard.end = clipFrames - first;
+		audioEnd = heard.end;
+		read = source_.readAudio(span.from, pieceEnd);
+	}
 	if (read.unavailable) {
 		return retryLater(span, before, Problem::Unavailable, read.reason);
 	}
@@ -282,9 +327,23 @@ AudioFill AudioFiller::fillPiece(const AudioTick &tick) noexcept
 	} else if (!slice.empty() && slice.run()->format != *format_) {
 		fill = {.problem = Problem::Unsupported, .reason = "the format of its audio changes"};
 	} else if (!slice.empty()) {
-		Piece piece(window_, slice, tick.clipStart, first, last);
+		if (reversed) {
+			turned_.startOver(shown_, false, heard.begin, audioEnd);
+			if (heard.begin > 0) {
+				// Or a run that starts with the next frame would be taken for one that starts
+				// here, and be a frame early in all of the piece.
+				turned_.silence(heard.begin + kMinPieceFrames);
+			}
+		}
+		Piece piece(reversed ? turned_ : window_, slice, tick.clipStart, heard.begin, heard.end);
 		switch (decoder_.decode(slice, piece)) {
 		case AudioDecodeStatus::Ok:
+			if (reversed) {
+				turned_.silence(piece.last());
+			}
+			if (reversed && heard.end == audioEnd) {
+				turned_.finish();
+			}
 			break;
 		case AudioDecodeStatus::OutOfMemory:
 			return retryLater(span, before, Problem::OutOfMemory, "out of memory");
@@ -295,13 +354,42 @@ AudioFill AudioFiller::fillPiece(const AudioTick &tick) noexcept
 			fill = {.problem = Problem::Unsupported, .reason = "its audio cannot be decoded here"};
 			break;
 		}
-		last = piece.last();
+		if (reversed) {
+			// Two reads can find different ends of what is damaged between them, so this
+			// piece does not go on from the one before.
+			const int64_t apart = read.damaged ? kMinPieceFrames : 0;
+			giveTurned({first + apart, last}, clipFrames);
+		} else {
+			last = piece.last();
+		}
 	}
 	window_.silence(last);
 	if (last == clipFrames) {
 		window_.finish();
 	}
 	return fill;
+}
+
+// What the other window does not cover, after a packet that did not decode, is silence.
+void AudioFiller::giveTurned(FrameRange piece, int64_t clipFrames) noexcept
+{
+	AudioWindow::Reading reading(turned_, {.shown = shown_});
+	piece.begin = std::max(piece.begin, clipFrames - reading.covered().end);
+
+	std::array<std::array<float, kTurnedFrames>, kMaxPcmChannels> samples{};
+	std::array<float *, kMaxPcmChannels> planes{};
+	std::ranges::transform(samples, planes.begin(), [](auto &plane) { return plane.data(); });
+	while (piece.begin < piece.end) {
+		const auto frames =
+			static_cast<size_t>(std::min(piece.end - piece.begin, static_cast<int64_t>(kTurnedFrames)));
+		const int64_t next = piece.begin + static_cast<int64_t>(frames);
+		reading.read(clipFrames - next, frames, planes.data());
+		for (auto &plane : std::span(samples).first(reading.format().channels)) {
+			std::ranges::reverse(std::span(plane).first(frames));
+		}
+		window_.write(piece.begin, frames, planes.data());
+		piece.begin = next;
+	}
 }
 
 bool AudioFiller::Search::hasBeen(Nanoseconds place) const noexcept

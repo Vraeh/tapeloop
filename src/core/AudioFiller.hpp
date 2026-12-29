@@ -68,7 +68,12 @@ struct AudioFill {
 // The window has the first format found in the clip, looking from the playhead on. Audio in
 // another one is silent.
 //
-// Used from one thread, the one that fills the window. The window, the source and the decoder
+// For the ticks of a clip in reverse, which are mirrored, it gives the window what it would
+// give it forwards, from the last frame to the first. Audio only decodes forwards, so each
+// piece is first put together in a window of its own with a little of the audio around it, for
+// the fades that reach into the piece.
+//
+// Used from one thread, the one that fills the window. The windows, the source and the decoder
 // must outlive it.
 class AudioFiller {
 public:
@@ -80,8 +85,9 @@ public:
 	// the provider are those of the tick's reading.
 	static bool hasWork(const AudioTick &tick, FrameRange covered, Nanoseconds ahead) noexcept;
 
-	// `shown` is the number that the ticks give the clip.
-	AudioFiller(AudioWindow &window, GopSource &source, AudioDecoder &decoder, uint64_t shown,
+	// `shown` is the number that the ticks give the clip. `turned` is where the pieces of a clip
+	// in reverse are put together. It takes no memory before the first one.
+	AudioFiller(AudioWindow &window, AudioWindow &turned, GopSource &source, AudioDecoder &decoder, uint64_t shown,
 		    AudioFillerConfig config = {}) noexcept;
 	~AudioFiller() = default;
 
@@ -90,7 +96,8 @@ public:
 	AudioFiller(AudioFiller &&) = delete;
 	AudioFiller &operator=(AudioFiller &&) = delete;
 
-	// Reads the source and uses the decoder once at most.
+	// Reads the source and uses the decoder once at most. Only a piece in reverse with audio in
+	// another format right after it is read twice.
 	AudioFill work() noexcept;
 
 private:
@@ -108,8 +115,9 @@ private:
 	};
 
 	// Where the search for a format is. It goes from the playhead to the end of the clip, and
-	// then from its start to where it began.
+	// then from its start to where it began, all of them mirrored in reverse.
 	struct Search {
+		bool reversed = false;
 		Nanoseconds began{0};
 		Nanoseconds next{0};
 		bool wrapped = false;
@@ -119,11 +127,13 @@ private:
 
 	AudioFill findFormat(const AudioTick &tick) noexcept;
 	AudioFill fillPiece(const AudioTick &tick) noexcept;
+	void giveTurned(FrameRange piece, int64_t clipFrames) noexcept;
 	std::optional<AudioFill> paused(const Span &span, Nanoseconds now) const noexcept;
 	AudioFill retryLater(const Span &span, Nanoseconds before, AudioFill::Problem problem,
 			     const char *reason) noexcept;
 
 	AudioWindow &window_;
+	AudioWindow &turned_;
 	GopSource &source_;
 	AudioDecoder &decoder_;
 	const uint64_t shown_;
