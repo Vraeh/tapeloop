@@ -37,6 +37,9 @@ public:
 	MiniPlayer &operator=(MiniPlayer &&) = delete;
 
 	PlayerShows shows() const noexcept { return shows_; }
+	// The height at which the picture is 16:9 in this width. A layout does not ask for it:
+	// it would take it for the least the player needs.
+	int heightAt(int width) const;
 	// Reads the player again.
 	void refresh();
 

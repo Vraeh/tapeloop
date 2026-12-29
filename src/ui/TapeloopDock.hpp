@@ -106,6 +106,10 @@ private:
 	// either changed, and moves its window where they keep it.
 	void updatePlayer(const BufferSettings &settings);
 	void showPlayerWindow();
+	// Gives the picture its 16:9 in the player's window, as far as the screen goes.
+	void growPlayerWindow();
+	// To call once the window shows, for its frame to be counted too.
+	void keepPlayerWindowOnScreen();
 	void deletePlayerWindow();
 	bool restorePlayerGeometry(const std::string &geometry);
 	// Keeps where the player's window is, when it moved since it was last kept, in the
@@ -160,6 +164,8 @@ private:
 	QWidget *mainWindow_;
 	QPointer<MiniPlayer> player_;
 	PlayerPlace playerPlaced_ = PlayerPlace::Dock;
+	// What the player's window was last sized for.
+	PlayerShows playerWindowShows_ = PlayerShows::Both;
 	QPointer<QWidget> playerWindow_;
 	// The backend's collectionsOpened() that the player's window belongs to.
 	uint64_t collectionsSeen_ = 0;

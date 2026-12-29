@@ -35,6 +35,7 @@
 #include <QListWidget>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
@@ -3869,6 +3870,12 @@ TEST_CASE("the mini player's picture takes its height from the lists of the dock
 	backend.current.playerShows = GENERATE(PlayerShows::Both, PlayerShows::Picture);
 	CAPTURE(static_cast<int>(backend.current.playerShows));
 	TapeloopDock dock(backend, localeText());
+	// OBS's theme makes the settings this high, which leaves the lists less to give.
+	const bool highSettings = GENERATE(false, true);
+	CAPTURE(highSettings);
+	if (highSettings) {
+		dock.setStyleSheet("QComboBox, QSpinBox, QCheckBox { min-height: 36px; }");
+	}
 	dock.show();
 	const PictureRoom room(dock);
 	int height = 0;
@@ -3893,6 +3900,9 @@ TEST_CASE("the mini player's picture takes its height from the lists of the dock
 	// The highest dock has room for all of it, and for longer lists.
 	CHECK(height == pictureHeight(room.picture->width()));
 	CHECK(room.sources->height() > room.sources->minimumSizeHint().height());
+	if (highSettings) {
+		CHECK(child<QSpinBox>(dock, "length")->height() >= 36);
+	}
 
 	// It follows the width both ways.
 	for (const int width : {900, 446, dock.minimumSizeHint().width()}) {
@@ -3954,21 +3964,89 @@ TEST_CASE("the mini player's window opens with room for its picture", "[window]"
 		const int width = dock.playerWindow()->width() + 50;
 		dock.playerWindow()->resize(width, dock.playerWindow()->height());
 		child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
-		CHECK(picture(dock)->height() >= pictureHeight(320));
+		const QWidget *shown = picture(dock);
+		CHECK(shown->height() == pictureHeight(shown->width()));
 		CHECK(dock.playerWindow()->width() == width);
 	}
-	SECTION("but as low as the user left it with the picture in view")
+	SECTION("when it held only the picture, unless it has the room")
 	{
+		backend.current.playerShows = PlayerShows::Picture;
 		TapeloopDock dock(backend, localeText());
 		dock.show();
-		picture(dock);
-		const QSize low(dock.playerWindow()->width(), dock.playerWindow()->minimumSizeHint().height() + 40);
-		dock.playerWindow()->resize(low);
-		CHECK(dock.playerWindow()->close());
-		TapeloopDock next(backend, localeText());
-		next.show();
-		CHECK(picture(next)->height() == 40);
-		CHECK(next.playerWindow()->size() == low);
+		QApplication::processEvents();
+		const bool roomy = GENERATE(false, true);
+		CAPTURE(roomy);
+		if (roomy) {
+			// Partly off the screen, where the user put it.
+			const QRect screen = dock.playerWindow()->screen()->availableGeometry();
+			dock.playerWindow()->resize(500, 500);
+			dock.playerWindow()->move(screen.left() + 20, screen.bottom() - 100);
+			QApplication::processEvents();
+		}
+		const QRect before = dock.playerWindow()->geometry();
+		child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
+		const QWidget *shown = picture(dock);
+		if (roomy) {
+			CHECK(dock.playerWindow()->geometry() == before);
+			CHECK(shown->height() > pictureHeight(shown->width()));
+		} else {
+			CHECK(shown->height() == pictureHeight(shown->width()));
+		}
+	}
+	SECTION("and stays on the screen as it grows from a low place")
+	{
+		backend.current.playerShows = PlayerShows::Controls;
+		TapeloopDock dock(backend, localeText());
+		dock.show();
+		QApplication::processEvents();
+		QWidget *window = dock.playerWindow();
+		const QRect screen = window->screen()->availableGeometry();
+		const auto moveLow = [&] {
+			window->move(screen.left() + 20, screen.bottom() + 1 - window->frameGeometry().height());
+			QApplication::processEvents();
+		};
+		const auto checkPlace = [&](const TapeloopDock &shown) {
+			CHECK(picture(shown)->height() > 0);
+			const QRect frame = shown.playerWindow()->frameGeometry();
+			CAPTURE(frame.top(), frame.bottom(), screen.top(), screen.bottom());
+			CHECK(frame.bottom() == screen.bottom());
+			CHECK(frame.top() >= screen.top());
+			CHECK(frame.left() == screen.left() + 20);
+		};
+		SECTION("with the choice of what to show")
+		{
+			moveLow();
+			child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
+			checkPlace(dock);
+		}
+		SECTION("so wide that its picture would be higher than the screen")
+		{
+			window->resize(screen.height() * 2, window->height());
+			moveLow();
+			child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
+			checkPlace(dock);
+		}
+		SECTION("but keeps its title in reach when it cannot be as low as the screen")
+		{
+			child<QComboBox>(dock, "playerShows")->setCurrentIndex(2);
+			QApplication::processEvents();
+			window->setStyleSheet(QString("QPushButton { min-height: %1px; }").arg(screen.height()));
+			moveLow();
+			child<QComboBox>(dock, "playerShows")->setCurrentIndex(0);
+			picture(dock);
+			CHECK(window->frameGeometry().bottom() > screen.bottom());
+			CHECK(window->frameGeometry().top() == screen.top());
+		}
+		SECTION("restored there")
+		{
+			moveLow();
+			CHECK(window->close());
+			REQUIRE_FALSE(backend.current.playerGeometry.empty());
+			backend.current.playerShows = PlayerShows::Both;
+			TapeloopDock next(backend, localeText());
+			next.show();
+			checkPlace(next);
+		}
 	}
 }
 

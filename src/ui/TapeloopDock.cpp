@@ -30,6 +30,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
@@ -941,6 +942,7 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 		return;
 	}
 	playerSlot_->hide();
+	const bool showsOther = playerWindow_ && playerWindowShows_ != settings.playerShows;
 	if (!playerWindow_) {
 		playerWindow_ = new QWidget(mainWindow_ ? mainWindow_ : this, Qt::Tool);
 		playerWindow_->setObjectName("playerWindow");
@@ -954,16 +956,50 @@ void TapeloopDock::updatePlayer(const BufferSettings &settings)
 		}
 		playerWindow_->installEventFilter(this);
 	}
+	const int heldHeight = playerWindow_->height();
 	player_ = new MiniPlayer(backend_, text_, settings.playerShows, playerWindow_);
 	playerWindow_->layout()->addWidget(player_);
 	player_->show();
-	// Sized with nothing in it, or for the controls alone, it would show no picture.
+	playerWindowShows_ = settings.playerShows;
+	// A new window was sized with nothing in it, and one restored may have been sized for the
+	// controls alone. At any other size it is as the user left it.
 	if (settings.playerShows != PlayerShows::Controls &&
-	    playerWindow_->height() <= playerWindow_->minimumSizeHint().height()) {
-		playerWindow_->resize(playerWindow_->sizeHint().expandedTo(playerWindow_->size()));
+	    (showsOther || playerWindow_->height() <= playerWindow_->minimumSizeHint().height())) {
+		growPlayerWindow();
 	}
 	if (opens) {
 		playerWindow_->show();
+	}
+	if (playerWindow_->height() > heldHeight) {
+		keepPlayerWindowOnScreen();
+	}
+}
+
+void TapeloopDock::growPlayerWindow()
+{
+	const QScreen *screen = playerWindow_->screen();
+	if (!screen || playerWindow_->isMaximized() || playerWindow_->isFullScreen()) {
+		return;
+	}
+	const QMargins margins = playerWindow_->layout()->contentsMargins();
+	const int width = std::max(playerWindow_->width(), playerWindow_->sizeHint().width());
+	const int asked =
+		player_->heightAt(width - margins.left() - margins.right()) + margins.top() + margins.bottom();
+	const int border = playerWindow_->frameGeometry().height() - playerWindow_->height();
+	const int height = std::min(asked, screen->availableGeometry().height() - border);
+	playerWindow_->resize(width, std::max(playerWindow_->height(), height));
+}
+
+void TapeloopDock::keepPlayerWindowOnScreen()
+{
+	const QScreen *screen = playerWindow_->screen();
+	if (!screen || playerWindow_->isMaximized() || playerWindow_->isFullScreen()) {
+		return;
+	}
+	const QRect available = screen->availableGeometry();
+	const int below = playerWindow_->frameGeometry().bottom() - available.bottom();
+	if (below > 0) {
+		playerWindow_->move(playerWindow_->x(), std::max(playerWindow_->y() - below, available.top()));
 	}
 }
 

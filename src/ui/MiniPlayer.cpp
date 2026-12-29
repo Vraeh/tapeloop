@@ -49,6 +49,11 @@ QString seconds(Nanoseconds time)
 	return QString::number(static_cast<double>(milliseconds(time)) / 1000.0, 'f', 1);
 }
 
+int pictureHeight(int width)
+{
+	return width * 9 / 16;
+}
+
 // Asks for 16:9 of the width it has, and takes less where the rest leaves less. It asks with
 // its size hint, because box layouts treat a height for width as a minimum: a low dock would
 // squeeze the controls and the settings to give it.
@@ -58,7 +63,7 @@ public:
 
 	// The width to ask the height for until the first layout gives it one.
 	void expectWidth(int width) { width_ = std::max(width, kLeastWidth); }
-	QSize sizeHint() const override { return {kLeastWidth, width_ * 9 / 16}; }
+	QSize sizeHint() const override { return {kLeastWidth, pictureHeight(width_)}; }
 
 protected:
 	void resizeEvent(QResizeEvent *event) override
@@ -178,6 +183,12 @@ MiniPlayer::MiniPlayer(DockBackend &backend, const TextLookup &text, PlayerShows
 MiniPlayer::~MiniPlayer()
 {
 	releaseScrub();
+}
+
+int MiniPlayer::heightAt(int width) const
+{
+	const int height = sizeHint().height();
+	return picture_ ? height - picture_->parentWidget()->sizeHint().height() + pictureHeight(width) : height;
 }
 
 QPushButton *MiniPlayer::newButton(const char *name, const char *label, const char *accessible)

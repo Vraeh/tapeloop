@@ -54,7 +54,7 @@ can still change from one version to the next.
 - A mini player, in the dock or in its own window, to look at a replay and find the
   moment before it goes on air. It can show the controls, the picture or both.
   In the dock the picture takes its height from the lists of sources and replays, down
-  to two rows or so each, and a dock at its lowest has none left for it.
+  to one whole row of sources and part of the next, and a low dock has none left for it.
 - Play and pause, reverse, speeds of 0.25x, 0.5x, 0.75x, 1x and 2x, and stepping one
   frame at a time in both directions, on air as well as in the player.
 - Scrubbing in both directions while a button or a key is held, speeding up to 4x.
