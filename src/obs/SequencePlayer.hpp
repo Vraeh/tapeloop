@@ -109,16 +109,13 @@ public:
 	// For a replay with its own sound, right after the putOnAir() that put it on air, which
 	// leaves nothing muted. Does nothing off air or on the way back.
 	void muteProgram() noexcept;
-	// As putOnAir(), and plays the replay's audio, with the program muted or not as airAudio()
-	// says. A replay with no audio to play goes on air as putOnAir() leaves it, and what was
-	// chosen stands for the next one.
+	// As putOnAir(). A replay with no audio to play goes on air without it, and what was chosen
+	// stands for the next one.
 	bool putOnAirWithAudio(uint64_t replay, AirAudioMode usual, AirAudio &audio);
-	// For the next replay that plays its audio on air, in place of the setting. Forgotten once
-	// that one is on air, and on close().
+	// Forgotten once a replay is on air with its audio, and on close().
 	void chooseAirAudio(AirAudioMode mode) noexcept { choice_.choose(mode); }
 	AirAudioMode airAudio(AirAudioMode usual) const noexcept { return choice_.orElse(usual); }
-	// Why the last putOnAirWithAudio() plays none. None once a replay is asked for again, with
-	// its audio or not, and on close().
+	// None again once a replay is asked for, with its audio or not, and on close().
 	AirSilence airSilence() const noexcept { return silence_; }
 	// What the last putOnAir() found, kept for a dock that is not looking when a hotkey
 	// asks. None once a later one is not refused for one of these reasons, and on close().
@@ -231,8 +228,7 @@ private:
 	void startAudioAhead() noexcept;
 	// putOnAir(), but the program stays muted if the sound of the replay before is still ending.
 	bool goOnAir(uint64_t replay);
-	// Whether any source shown of the replay just put on air has audio, in the buffers or in
-	// its files, as far as memory tells.
+	// Of the replay just put on air, as far as memory tells.
 	bool hasAudio() const noexcept;
 	// Loads the clip of the source the intro leads to, unless it is the one carried.
 	void carryFirst() noexcept;

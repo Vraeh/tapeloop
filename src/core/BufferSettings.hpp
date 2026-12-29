@@ -102,7 +102,6 @@ struct ReplayAudioSource {
 	bool operator==(const ReplayAudioSource &) const = default;
 };
 
-// What becomes of the program while a replay plays its own audio.
 enum class AirAudioMode { MuteProgram, PlayOver };
 
 // Where the dock's player stands, and what of it shows.

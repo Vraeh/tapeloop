@@ -242,10 +242,8 @@ public:
 	virtual void takeOffAir() = 0;
 	// Why the last try to put a replay on air did not go through.
 	virtual AirRefusal airRefusal() const = 0;
-	// Why the last replay put on air with its audio has none.
 	virtual AirSilence airSilence() const = 0;
-	// For the next replay that goes on air with its audio only: the one of the settings
-	// until another is chosen.
+	// The one of the settings until another is chosen, for one replay.
 	virtual AirAudioMode nextAirAudio() const = 0;
 	virtual void chooseNextAirAudio(AirAudioMode mode) = 0;
 	// The file of an intro or outro the settings ask for and replays go on air without,

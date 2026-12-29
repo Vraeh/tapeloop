@@ -10,8 +10,7 @@ namespace tapeloop::obs {
 class CaptureManager;
 class SequencePlayer;
 
-// The audio of the replays, for the one that goes on air. On the UI thread. Neither call may
-// fail, as the replay is on air by then.
+// On the UI thread. Neither call may fail, as the replay is on air by then.
 class AirAudio {
 public:
 	AirAudio() = default;
@@ -22,15 +21,13 @@ public:
 	AirAudio(AirAudio &&) = delete;
 	AirAudio &operator=(AirAudio &&) = delete;
 
-	// None if there is audio to play. inReplay is whether the replay has any, as far as memory
-	// tells: what is on disk is only read as it plays.
+	// inReplay is as far as memory tells: what is on disk is only read as it plays.
 	virtual AirSilence missing(bool inReplay) const noexcept = 0;
-	// Until the replay just put on air leaves it. The next one is silent unless asked again.
+	// Only for the replay just put on air.
 	virtual void play() noexcept = 0;
 };
 
-// Puts the library's current replay on air with its audio, on the UI thread, as
-// SequencePlayer::putOnAirWithAudio() says and as the manager's settings have it.
+// On the UI thread, for the library's current replay.
 bool putOnAirWithAudio(const CaptureManager &manager, SequencePlayer &sequence);
 bool putOnAirWithAudio(const CaptureManager &manager, SequencePlayer &sequence, AirAudio &audio);
 

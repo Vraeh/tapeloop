@@ -63,7 +63,6 @@ public:
 	std::vector<std::pair<size_t, size_t>> moves;
 	tapeloop::AirRefusal refusal = tapeloop::AirRefusal::None;
 	tapeloop::AirSilence silence = tapeloop::AirSilence::None;
-	// Each press of the three buttons that put a replay on air and take it off.
 	std::vector<std::string> airings;
 	std::optional<tapeloop::AirAudioMode> nextAudio;
 	int nextAudioChoices = 0;

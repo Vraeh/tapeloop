@@ -38,7 +38,6 @@ enum class AirSilence {
 	NoAudioSource,
 	NotInReplay,
 	SceneMode,
-	// The plugin is built without replay audio.
 	Unsupported,
 };
 

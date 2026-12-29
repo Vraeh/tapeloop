@@ -9,8 +9,7 @@
 
 namespace tapeloop {
 
-// What the operator picked for the next replay put on air with its audio, for that one
-// only. With nothing picked, the setting holds, whatever it is by then.
+// For one replay only, the next put on air with its audio.
 class AirAudioChoice {
 public:
 	void choose(AirAudioMode mode) noexcept { chosen_ = mode; }
