@@ -582,8 +582,8 @@ ahead of the playhead and never before a picture that is due. At each tick the p
 hands OBS what plays until two frames later, each sample at the time on OBS's clock when
 the playhead reaches it. In slow motion it declares a lower sample rate and OBS's
 resampler does the rest, so the pitch drops with the speed. There is no audio in a scrub,
-below 0.25x or above 1x, nor backwards unless `startAudio()` was told to play it. Where it
-starts, stops, jumps or turns it fades for 10 ms.
+below 0.25x or above 1x, nor in slow motion or backwards unless its setting is on, which
+`startAudio()` is told. Where it starts, stops, jumps or turns it fades for 10 ms.
 
 Backwards, the player gives each tick `mirrored()`: that of a clip with the same frames in
 the other order, which plays forwards. So the timeline, the window and the search for what

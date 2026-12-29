@@ -1621,12 +1621,15 @@ TEST_CASE_METHOD(ObsFixture, "a replay plays at the fader of its audio source as
 	const float volume = settings.replayLevel(1.0f).gain;
 	CHECK(manager.replayLevel().gain == volume);
 	CHECK_FALSE(manager.replayLevel().slowMotion);
+	CHECK_FALSE(manager.replayLevel().reverse);
 
 	settings.replayAudio.uuid = uuidOf(mic);
 	settings.slowMotionAudio = true;
+	settings.reverseAudio = true;
 	manager.setSettings(settings);
 	CHECK(manager.replayLevel().gain == volume);
 	CHECK(manager.replayLevel().slowMotion);
+	CHECK(manager.replayLevel().reverse);
 	const float half = obs_db_to_mul(-6.0f);
 	obs_source_set_volume(mic, half);
 	CHECK(manager.replayLevel().gain == half * volume);
@@ -1668,6 +1671,7 @@ TEST_CASE_METHOD(ObsFixture, "changing how a replay sounds leaves running captur
 
 	settings.replayVolumeDb = -12.0;
 	settings.slowMotionAudio = true;
+	settings.reverseAudio = true;
 	settings.replayTracks = 0b100010;
 	settings.replayMonitoring = true;
 	backend.setSettings(settings);
@@ -3974,11 +3978,13 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	BufferSettings settings;
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
+	settings.reverseAudio = true;
 	settings.replayTracks = 0b100010;
 	settings.replayMonitoring = true;
 	OBSDataAutoRelease data = createSettingsData(tapeloop::saveSettings(settings));
 	CHECK(obs_data_get_double(data, "replay_volume_db") == -4.5);
 	CHECK(obs_data_get_bool(data, "slow_motion_audio"));
+	CHECK(obs_data_get_bool(data, "reverse_audio"));
 	CHECK(obs_data_get_int(data, "replay_tracks") == 0b100010);
 	CHECK(obs_data_get_bool(data, "replay_monitoring"));
 	CHECK(loaded(data) == settings);
@@ -3988,11 +3994,15 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	CHECK(loaded(data).replayVolumeDb == 12.0);
 	obs_data_set_int(data, "replay_tracks", 0);
 	CHECK(loaded(data).replayTracks == 0);
+	obs_data_set_bool(data, "slow_motion_audio", false);
+	CHECK_FALSE(loaded(data).slowMotionAudio);
+	CHECK(loaded(data).reverseAudio);
 
 	// What cannot be read, and settings saved before these.
 	const BufferSettings defaults;
 	obs_data_set_string(data, "replay_volume_db", "loud");
 	obs_data_set_string(data, "slow_motion_audio", "yes");
+	obs_data_set_string(data, "reverse_audio", "yes");
 	obs_data_set_string(data, "replay_tracks", "none");
 	obs_data_set_string(data, "replay_monitoring", "yes");
 	CHECK(loaded(data) == defaults);
@@ -4000,6 +4010,7 @@ TEST_CASE("how a replay plays its audio is saved with the settings", "[obs][mana
 	CHECK(loaded(data) == defaults);
 	obs_data_erase(data, "replay_volume_db");
 	obs_data_erase(data, "slow_motion_audio");
+	obs_data_erase(data, "reverse_audio");
 	obs_data_erase(data, "replay_tracks");
 	obs_data_erase(data, "replay_monitoring");
 	CHECK(loaded(data) == defaults);

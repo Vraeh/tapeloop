@@ -36,6 +36,7 @@ TEST_CASE("buffer settings start from the defaults")
 	CHECK_FALSE(settings.forceH264);
 	CHECK(settings.replayVolumeDb == 0.0);
 	CHECK_FALSE(settings.slowMotionAudio);
+	CHECK_FALSE(settings.reverseAudio);
 	CHECK(settings.replayTracks == 0b111111);
 	CHECK_FALSE(settings.replayMonitoring);
 	CHECK(settings.selectedSources().empty());
@@ -94,6 +95,7 @@ TEST_CASE("buffer settings survive a save and a load")
 	settings.decodedCacheMiB = 1024;
 	settings.replayVolumeDb = -4.5;
 	settings.slowMotionAudio = true;
+	settings.reverseAudio = true;
 	settings.replayTracks = 0b100010;
 	settings.replayMonitoring = true;
 	settings.sources["a"] = {true, 120s, ReplayResolution{ResolutionMode::Fixed, 2160}, std::nullopt};
@@ -338,10 +340,14 @@ TEST_CASE("a replay plays at the fader of its source times the replay volume")
 	CHECK(gain(200.0, 1.0f) == gain(12.0, 1.0f));
 	CHECK(gain(std::numeric_limits<double>::quiet_NaN(), 1.0f) == 1.0f);
 
-	CHECK_FALSE(settings.replayLevel(1.0f).slowMotion);
-	settings.slowMotionAudio = true;
-	CHECK(settings.replayLevel(1.0f).slowMotion);
-	CHECK_FALSE(settings.replayLevel(1.0f).reverse);
+	for (const bool slowMotion : {false, true}) {
+		for (const bool reverse : {false, true}) {
+			settings.slowMotionAudio = slowMotion;
+			settings.reverseAudio = reverse;
+			CHECK(settings.replayLevel(1.0f).slowMotion == slowMotion);
+			CHECK(settings.replayLevel(1.0f).reverse == reverse);
+		}
+	}
 }
 
 TEST_CASE("a replay goes on air with a fade and no intro or outro by default")

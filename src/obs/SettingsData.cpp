@@ -104,6 +104,7 @@ obs_data_t *createSettingsData(const SavedSettings &saved)
 	obs_data_set_int(data, "decoded_cache_mib", saved.decodedCacheMiB);
 	obs_data_set_double(data, "replay_volume_db", saved.replayVolumeDb);
 	obs_data_set_bool(data, "slow_motion_audio", saved.slowMotionAudio);
+	obs_data_set_bool(data, "reverse_audio", saved.reverseAudio);
 	obs_data_set_int(data, "replay_tracks", saved.replayTracks);
 	obs_data_set_bool(data, "replay_monitoring", saved.replayMonitoring);
 
@@ -173,6 +174,7 @@ SavedSettings readSettingsData(obs_data_t *data)
 	readInt(data, "decoded_cache_mib", saved.decodedCacheMiB);
 	saved.replayVolumeDb = obs_data_get_double(data, "replay_volume_db");
 	saved.slowMotionAudio = obs_data_get_bool(data, "slow_motion_audio");
+	saved.reverseAudio = obs_data_get_bool(data, "reverse_audio");
 	readMask(data, "replay_tracks", saved.replayTracks);
 	saved.replayMonitoring = obs_data_get_bool(data, "replay_monitoring");
 

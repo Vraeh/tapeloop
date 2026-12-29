@@ -138,6 +138,7 @@ struct BufferSettings {
 	// On top of the fader of the source replay audio comes from.
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
+	bool reverseAudio = false;
 	// The tracks of OBS's audio a replay plays on, as kAllReplayTracks has them. With none
 	// it is on no stream or recording.
 	uint32_t replayTracks = kAllReplayTracks;
@@ -220,6 +221,7 @@ struct SavedSettings {
 	int64_t decodedCacheMiB = kDefaultDecodedCacheMiB;
 	double replayVolumeDb = 0.0;
 	bool slowMotionAudio = false;
+	bool reverseAudio = false;
 	int64_t replayTracks = kAllReplayTracks;
 	bool replayMonitoring = false;
 	std::vector<SavedSource> sources;

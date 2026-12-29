@@ -1350,16 +1350,19 @@ TEST_CASE_METHOD(AirSound, "a replay plays at the level it went on air with", "[
 	obs_source_set_volume(mic, 1.0f);
 	settings.replayVolumeDb = -3.0;
 	settings.slowMotionAudio = true;
+	settings.reverseAudio = true;
 	manager.setSettings(settings);
 	const Nanoseconds slowed = playhead.passTime(500ms);
 	player.setRate(500);
-	const Nanoseconds slow = playhead.passTime(500ms);
-	const Judged played(program.until(slow), playhead.ticks());
+	playhead.passTime(500ms);
+	player.setRate(-1000);
+	const Nanoseconds back = playhead.passTime(500ms);
+	const Judged played(program.until(back), playhead.ticks());
 	CHECK(played.missing(first, slowed) == 0);
 	CHECK(std::abs(loudest(first, slowed) - kGain) < 0.001f);
-	CHECK(played.heard(slowed + 150ms, slow) == 0);
+	CHECK(played.heard(slowed + 150ms, back) == 0);
 
-	// The next time, at the new level and in slow motion too.
+	// The next time, at the new level, in slow motion and in reverse too.
 	sequence->takeOffAir();
 	REQUIRE(waitForShown(AirPhase::Live));
 	const Nanoseconds off = playhead.pass(4);
@@ -1369,6 +1372,9 @@ TEST_CASE_METHOD(AirSound, "a replay plays at the level it went on air with", "[
 	const Nanoseconds again = program.waitForSound(off);
 	const Nanoseconds last = playhead.passTime(300ms);
 	CHECK(std::abs(loudest(again, last) - 0.7079f) < 0.001f);
+	player.setRate(-1000);
+	player.seek(player.state().end);
+	program.waitForSound(playhead.pass(5));
 }
 
 TEST_CASE_METHOD(AirSound, "a replay plays on the tracks chosen, also when they change on air",

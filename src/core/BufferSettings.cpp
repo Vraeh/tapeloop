@@ -151,7 +151,7 @@ ReplayLevel BufferSettings::replayLevel(float fader) const noexcept
 {
 	const double db = boundedVolume(replayVolumeDb);
 	const float gain = db > kMinReplayVolumeDb ? fader * static_cast<float>(std::pow(10.0, db / 20.0)) : 0.0f;
-	return {std::isfinite(gain) && gain > 0.0f ? gain : 0.0f, slowMotionAudio};
+	return {std::isfinite(gain) && gain > 0.0f ? gain : 0.0f, slowMotionAudio, reverseAudio};
 }
 
 namespace {
@@ -236,6 +236,7 @@ SavedSettings saveSettings(const BufferSettings &settings)
 	saved.decodedCacheMiB = settings.decodedCacheMiB;
 	saved.replayVolumeDb = settings.replayVolumeDb;
 	saved.slowMotionAudio = settings.slowMotionAudio;
+	saved.reverseAudio = settings.reverseAudio;
 	saved.replayTracks = settings.replayTracks;
 	saved.replayMonitoring = settings.replayMonitoring;
 	for (const auto &[uuid, source] : settings.sources) {
@@ -287,6 +288,7 @@ std::optional<BufferSettings> loadSettings(const SavedSettings &saved)
 	settings.decodedCacheMiB = std::max(saved.decodedCacheMiB, kLeastDecodedCacheMiB);
 	settings.replayVolumeDb = boundedVolume(saved.replayVolumeDb);
 	settings.slowMotionAudio = saved.slowMotionAudio;
+	settings.reverseAudio = saved.reverseAudio;
 	if (saved.replayTracks >= 0 && saved.replayTracks <= kAllReplayTracks) {
 		settings.replayTracks = static_cast<uint32_t>(saved.replayTracks);
 	}
