@@ -383,7 +383,7 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 	// The playhead moves before the controls apply, so that a step or a seek lands
 	// where it was asked and is on screen at once.
 	const bool playingForward = playhead_.playing() && !playhead_.scrubbing() && playhead_.rate() > 0;
-	playhead_.advance(elapsed);
+	playhead_.advance(clipTime(elapsed));
 	// Playing stops by itself only at an end of the clip.
 	if (playingForward && !playhead_.playing()) {
 		ended_ = true;
@@ -396,6 +396,8 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 			playhead_.load(std::move(loadingTimes_));
 			clip_ = loaded;
 			ended_ = false;
+			waits_ = true;
+			heldAt_.reset();
 		}
 		if (i < count) {
 			apply(playhead_, applying_[i]);
@@ -476,6 +478,53 @@ void ReplayPlayer::tick(Nanoseconds elapsed) noexcept
 		prepareGpu(gpuWidth, gpuHeight);
 		obs_leave_graphics();
 	}
+}
+
+Nanoseconds ReplayPlayer::clipTime(Nanoseconds elapsed) noexcept
+{
+	if (!waits_ || elapsed <= Nanoseconds{0}) {
+		return elapsed;
+	}
+	const bool held = heldAt_.has_value();
+	const bool runs = playhead_.playing() && !playhead_.scrubbing();
+	std::optional<Answer> got;
+	bool undrawn = false;
+	{
+		const std::lock_guard lock(picturesMutex_);
+		if (answered_ == clip_) {
+			got = answer_;
+		}
+		undrawn = fresh_ && copies_[ready_].clip == clip_;
+	}
+	// A picture that only lacks room on the GPU is there as soon as one in memory would be, so on
+	// its own it does not start a wait.
+	waits_ = !got || (got == Answer::NoRoomYet && held);
+	if (!waits_) {
+		if (got == Answer::NoPicture && heldAt_ == playhead_.position()) {
+			// There was nothing to wait for, so the clip is not to last longer for it.
+			playhead_.seek(unheld_);
+			return elapsed;
+		}
+		// The render() after this tick draws the picture waited for. Were the clip to move now,
+		// the next one could take its place before that.
+		return held && runs && undrawn ? Nanoseconds{0} : elapsed;
+	}
+	if (!runs) {
+		return elapsed;
+	}
+	if (heldAt_ != playhead_.position()) {
+		heldAt_ = playhead_.position();
+		unheld_ = playhead_.position();
+	}
+	const int32_t rate = playhead_.rate();
+	const Nanoseconds moved{rescale(elapsed.count(), {rate < 0 ? -rate : rate, 1000}, {1, 1})};
+	unheld_ = rate < 0 ? saturatingSub(unheld_, moved) : saturatingAdd(unheld_, moved);
+	if (rate < 0 ? unheld_ > playhead_.firstTime() : unheld_ < playhead_.lastTime()) {
+		return Nanoseconds{0};
+	}
+	// It would be over by now, so it goes to the end it was heading for.
+	heldAt_.reset();
+	return Nanoseconds::max();
 }
 
 void ReplayPlayer::prepareGpu(uint32_t width, uint32_t height) noexcept
@@ -695,7 +744,11 @@ void ReplayPlayer::decode(Request &request) noexcept
 		}
 		loading = false;
 
-		if (!planner_ || !request.wanted || request.wanted->clip != decodingClip_) {
+		if (!request.wanted || request.wanted->clip != decodingClip_) {
+			return;
+		}
+		if (!planner_) {
+			answer(Answer::NoPicture);
 			return;
 		}
 		const Wanted wanted = *request.wanted;
@@ -704,16 +757,23 @@ void ReplayPlayer::decode(Request &request) noexcept
 		}
 		decoded_ = wanted;
 		const DecodeResult result = planner_->frameAt(wanted.time);
+		Answer given = Answer::NoPicture;
 		// A frame that cannot be decoded leaves the one before on screen.
 		if (result.status == DecodeStatus::Ok && !(handedOff_ && handedOff_->frame == wanted.frame)) {
 			if (const std::optional<decode::Picture> picture = decoder_->picture(result.frame)) {
 				framesIn_ = picture->texture ? memory_.onGpu : FrameMemory::System;
 				setCacheBytes(decodedCacheBytes(request.cacheMiB, framesIn_, memory_.sizes));
+				const bool newSize = gpu_ && picture->texture &&
+						     (picture->width != gpuWidth_ || picture->height != gpuHeight_);
 				if (handOff(*picture, wanted)) {
 					handedOff_ = wanted;
+				} else if (newSize) {
+					// Once there is room, the picture is asked for again.
+					given = Answer::NoRoomYet;
 				}
 			}
 		}
+		answer(handedOff_ ? Answer::Picture : given);
 		if (result.status == DecodeStatus::OutOfMemory) {
 			askAgainSoon();
 			return;
@@ -724,6 +784,7 @@ void ReplayPlayer::decode(Request &request) noexcept
 		}
 		planner_->prefetch(wanted.direction);
 	} catch (...) {
+		answer(handedOff_ ? Answer::Picture : Answer::NoPicture);
 		// Out of memory. A planner that failed to take the new clip may still hold the
 		// one before, whose frames must not show for it, and so may gops_.
 		if (loading) {
@@ -733,6 +794,13 @@ void ReplayPlayer::decode(Request &request) noexcept
 			askAgainSoon();
 		}
 	}
+}
+
+void ReplayPlayer::answer(Answer given) noexcept
+{
+	const std::lock_guard lock(picturesMutex_);
+	answered_ = decodingClip_;
+	answer_ = given;
 }
 
 void ReplayPlayer::askAgainSoon() noexcept

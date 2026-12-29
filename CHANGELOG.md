@@ -58,7 +58,8 @@ can still change from one version to the next.
 - Scrubbing in both directions while a button or a key is held, speeding up to 4x.
 - A sequence: the sources of a replay play one after another, in an order you set by
   dragging them, without the ones you leave out. The order and the ones left out are
-  saved with the scene collection.
+  saved with the scene collection. On a slow disk each source waits for its first
+  picture, so its start is not lost and the replay takes longer.
 - Rows marked "Missing" in the dock for the sources that only the current replay has, as
   they were deleted or belong to another scene collection, to leave them out or change
   their place too. What you set on them lasts until OBS closes or the scene collection

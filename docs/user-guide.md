@@ -212,6 +212,11 @@ follows when a clip plays forward to its end, and after the last the replay goes
 to live. Changing the order or the Shown boxes while a replay plays affects what has
 not played yet.
 
+A source waits on its first frame until its picture is ready, with the last picture of
+the one before on screen, so on a slow disk a replay takes longer but loses no start of
+a camera. A source whose footage cannot be read, or never comes, ends when it would have
+without the wait.
+
 When you drag a row or change a Shown box, the whole list is saved with the scene
 collection as it then stands, without the missing sources. Sources that are not in the
 saved list, which is all of them until your first change, come after it, shown and in

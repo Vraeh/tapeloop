@@ -342,8 +342,17 @@ public:
 		std::unique_lock lock(mutex_);
 		after_ = clip;
 		afterDrawn_.clear();
+		firstFrame_.reset();
 		changed_.wait_for(lock, 10s, [&] { return afterDrawn_.size() >= passes; });
 		return afterDrawn_.size() >= passes ? afterDrawn_ : std::string();
+	}
+
+	// The first frame drawn of the clips afterClip() was last asked for, as an index into the
+	// clip's.
+	std::optional<size_t> firstFrame() const
+	{
+		const std::lock_guard lock(mutex_);
+		return firstFrame_;
 	}
 
 private:
@@ -351,12 +360,15 @@ private:
 	{
 		auto &self = *static_cast<PassWatch *>(param);
 		const char drawn = self.read();
-		const uint64_t clip = self.player_.state().clip;
+		const PlayerState state = self.player_.state();
 		{
 			const std::lock_guard lock(self.mutex_);
 			self.drawn_ += drawn;
-			if (clip > self.after_) {
+			if (state.clip > self.after_) {
 				self.afterDrawn_ += drawn;
+				if (!self.firstFrame_) {
+					self.firstFrame_ = state.drawn;
+				}
 			}
 		}
 		self.changed_.notify_all();
@@ -406,6 +418,7 @@ private:
 	std::string drawn_;
 	uint64_t after_ = UINT64_MAX;
 	std::string afterDrawn_;
+	std::optional<size_t> firstFrame_;
 };
 
 // Gives the stand-in of an intro or outro something to draw.
@@ -2380,6 +2393,93 @@ TEST_CASE_METHOD(ObsFixture, "the last picture of a source stays while the next 
 		CHECK(passes->untilDrawn('1'));
 	}
 	passes.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source whose footage is slow to read waits for it on its first frame",
+		 "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	HeldRead::letGo();
+	REQUIRE(setup.library.pick(setup.found));
+	sequence.cueCurrent();
+	REQUIRE(cuedOn(sequence, setup.found, "a"));
+	const std::optional<tapeloop::ReplayIndex> index = tapeloop::readReplayIndex(setup.manifest);
+	REQUIRE(index);
+	const tapeloop::StoredSource &next = index->sources[1];
+	REQUIRE(next.key == "b");
+
+	std::optional<PassWatch> passes(std::in_place, sequence);
+	const std::filesystem::path footage = tapeloop::segmentPath(setup.manifest, next, next.gops.front().segment);
+	bool readable = true;
+	SECTION("which it plays from there once it is read") {}
+	SECTION("and plays on without it when it cannot be read")
+	{
+		readable = false;
+		REQUIRE(std::filesystem::remove(footage));
+	}
+	REQUIRE(sequence.putOnAir(setup.found));
+	REQUIRE(sequence.setShown("c", false));
+	REQUIRE(passes->untilDrawn('1'));
+	const uint64_t first = setup.clip();
+	HeldRead::holdInstead(footage);
+	sequence.player()->seek(index->sources[0].out - 50ms);
+	REQUIRE(runUntil([&] { return sequence.state().source() == "b"; }));
+	REQUIRE(HeldRead::waitAsked());
+	CHECK(passes->afterClip(first, 20).size() >= 20);
+	const PlayerState waiting = sequence.player()->state();
+	CHECK(waiting.clip > first);
+	CHECK(waiting.playing);
+	CHECK(waiting.position == waiting.start);
+
+	HeldRead::letGo();
+	if (readable) {
+		REQUIRE(passes->untilDrawn('2'));
+		CHECK(passes->firstFrame() == size_t{0});
+	}
+	REQUIRE(playerUntil(sequence, [&](const PlayerState &state) { return state.position > state.start; }));
+	CHECK(sequence.state().source() == "b");
+	sequence.player()->seek(next.out - 50ms);
+	REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+	CHECK_FALSE(hasGap(passes->drawn()));
+	passes.reset();
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source whose footage is never read does not keep a replay on air",
+		 "[obs][sequence][air]")
+{
+	ColorSetup setup;
+	SequencePlayer &sequence = *setup.sequence;
+	HeldRead::letGo();
+	REQUIRE(setup.library.pick(setup.found));
+	sequence.cueCurrent();
+	REQUIRE(cuedOn(sequence, setup.found, "a"));
+	const std::optional<tapeloop::ReplayIndex> index = tapeloop::readReplayIndex(setup.manifest);
+	REQUIRE(index);
+	const tapeloop::StoredSource &next = index->sources[1];
+	REQUIRE(next.key == "b");
+
+	REQUIRE(sequence.putOnAir(setup.found));
+	REQUIRE(sequence.setShown("c", false));
+	REQUIRE(playing(sequence) == "a");
+	HeldRead::holdInstead(tapeloop::segmentPath(setup.manifest, next, next.gops.front().segment));
+	sequence.player()->seek(index->sources[0].out - 50ms);
+	REQUIRE(runUntil([&] { return sequence.state().source() == "b"; }));
+	REQUIRE(HeldRead::waitAsked());
+	SECTION("past the end of its clip")
+	{
+		sequence.player()->seek(next.out - 50ms);
+	}
+	SECTION("once it is taken off")
+	{
+		sequence.takeOffAir();
+	}
+	SECTION("once it is skipped")
+	{
+		sequence.skip();
+	}
+	REQUIRE(runUntil([&] { return !sequence.air().onAir(); }));
+	CHECK(sequence.state().phase() == AirPhase::Live);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a read that ends during the way back waits for its end", "[obs][sequence][air]")

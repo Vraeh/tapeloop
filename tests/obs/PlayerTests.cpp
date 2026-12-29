@@ -35,6 +35,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -2309,6 +2310,354 @@ TEST_CASE_METHOD(ObsFixture, "a replay player asked to hold draws the picture on
 		CHECK(shown.number == laterExpected[2].number);
 		CHECK(player.state().drawn == size_t{2});
 	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a clip that plays stays on its first frame until that one can be drawn", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const Clip later({clip.gops().begin() + 2, clip.gops().end()}, Nanoseconds::min(), Nanoseconds::max());
+	const std::vector<ExpectedFrame> laterExpected = expectedFrames(later);
+	const Nanoseconds start = laterExpected.front().time;
+
+	struct Case {
+		UntilReady until;
+		bool onGpu;
+		uint32_t crop;
+	};
+	Screen screen;
+	for (const Case &next : {Case{UntilReady::HoldPicture, false, 0}, Case{UntilReady::HoldPicture, false, 2},
+				 Case{UntilReady::HoldPicture, true, 0}, Case{UntilReady::HoldPicture, true, 2},
+				 Case{UntilReady::DrawNothing, false, 0}, Case{UntilReady::DrawNothing, true, 0}}) {
+		CAPTURE(next.until, next.onGpu, next.crop);
+		const bool holds = next.until == UntilReady::HoldPicture;
+		FakeGpuPictures gpu;
+		GpuMeter meter;
+		meter.onGpu = next.onGpu;
+		ReplayPlayer player(GpuDecoder::factory(meter), {}, &gpu);
+		REQUIRE(player.load(gopsOf(clip)));
+		showFirst(screen, player, expected, next.onGpu);
+
+		// However long it takes, and then not one frame of it is left out.
+		REQUIRE(player.load(gopsOf(later), next.until));
+		player.play();
+		meter.crop = next.crop;
+		for (int tick = 0; tick < 10; ++tick) {
+			player.tick(kTick);
+			const Shown shown = screen.draw(player);
+			CHECK(shown.drawn == holds);
+			const PlayerState state = player.state();
+			CHECK(state.playing);
+			CHECK(state.position == start);
+			CHECK_FALSE(state.drawn);
+		}
+		Screen::decodeAll(player);
+		player.tick(kTick);
+		// The tick makes the room for a picture of another size, which comes again after.
+		if (next.onGpu && next.crop != 0) {
+			CHECK_FALSE(player.state().drawn);
+			CHECK(player.state().position == start);
+			Screen::decodeAll(player);
+			player.tick(kTick);
+		}
+		CHECK(player.state().position == start);
+		// What would be asked for next is decoded before this one is drawn.
+		Screen::decodeAll(player);
+		CHECK(screen.draw(player).number == laterExpected.front().number);
+		CHECK(player.state().drawn == size_t{0});
+		for (int tick = 1; tick <= 3; ++tick) {
+			player.tick(kTick);
+			CHECK(player.state().position == start + tick * kTick);
+		}
+
+		// With the picture there by the next tick, that tick moves it as if nothing had
+		// been waited for, also when a render() came between and made the room on the GPU.
+		for (const bool drawn : {false, true}) {
+			CAPTURE(drawn);
+			meter.crop = next.crop - meter.crop;
+			REQUIRE(player.load(gopsOf(clip), next.until));
+			player.play();
+			player.tick(kTick);
+			CHECK(player.state().position == expected.front().time);
+			Screen::decodeAll(player);
+			if (drawn) {
+				screen.draw(player, false);
+			}
+			player.tick(kTick);
+			CHECK(player.state().position == expected.front().time + kTick);
+			Screen::decodeAll(player);
+			player.tick(kTick);
+			CHECK(player.state().position == expected.front().time + 2 * kTick);
+		}
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a clip whose first picture never comes is over when it would have been", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	std::vector<Nanoseconds> times;
+	for (const ExpectedFrame &frame : expected) {
+		times.push_back(frame.time);
+	}
+
+	for (const int32_t rate : {500, 1000, 2000}) {
+		CAPTURE(rate);
+		tapeloop::Playhead unheld;
+		unheld.load(times);
+		unheld.setRate(rate);
+		unheld.play();
+		ReplayPlayer player(makeDecoder);
+		REQUIRE(player.load(gopsOf(clip), UntilReady::HoldPicture));
+		player.setRate(rate);
+		player.play();
+		player.tick(kTick);
+		int ticks = 0;
+		while (unheld.playing()) {
+			CHECK(player.state().playing);
+			CHECK(player.state().position == times.front());
+			unheld.advance(kTick);
+			player.tick(kTick);
+			++ticks;
+		}
+		CHECK(ticks > 10);
+		CHECK(player.state().ended);
+		CHECK(player.state().position == times.back());
+
+		// A seek and another speed count from when they come.
+		player.play();
+		for (int tick = 0; tick < 10; ++tick) {
+			player.tick(kTick);
+		}
+		player.seek(times.back() - 200ms);
+		player.setRate(2000);
+		player.tick(0ns);
+		player.tick(90ms);
+		CHECK(player.state().playing);
+		CHECK(player.state().position == times.back() - 200ms);
+		player.setRate(1000);
+		player.tick(0ns);
+		player.tick(19ms);
+		CHECK(player.state().playing);
+		player.tick(1ms);
+		CHECK(player.state().ended);
+
+		// Played again, it waits again.
+		player.play();
+		player.tick(0ns);
+		player.tick(kTick);
+		CHECK(player.state().playing);
+		CHECK_FALSE(player.state().ended);
+		CHECK(player.state().position == times.front());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "a clip whose first picture cannot be had plays on without it", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const Nanoseconds start = expected.front().time;
+	Screen screen;
+	ReadMeter reads;
+	GpuMeter pictures;
+	pictures.onGpu = false;
+	ReplayPlayer::DecoderFactory decoders = GpuDecoder::factory(pictures);
+	SECTION("as its footage cannot be read")
+	{
+		reads.gone = true;
+	}
+	SECTION("as its footage is damaged")
+	{
+		reads.damaged = true;
+	}
+	SECTION("as its frames have none")
+	{
+		pictures.empty = true;
+	}
+	SECTION("as there is no decoder")
+	{
+		decoders = [](bool) {
+			return nullptr;
+		};
+	}
+	SECTION("as memory runs out making the decoder")
+	{
+		decoders = [](bool) -> std::unique_ptr<PictureDecoder> {
+			throw std::bad_alloc();
+		};
+	}
+
+	ReplayPlayer player(decoders, {}, nullptr, handClock());
+	REQUIRE(player.load(std::make_unique<MeteredGops>(clip, reads), UntilReady::HoldPicture));
+	player.play();
+	for (int tick = 0; tick < 5; ++tick) {
+		player.tick(kTick);
+		CHECK(player.state().position == start);
+	}
+	Screen::decodeAll(player);
+	// From where it would be: four of those ticks could have moved it.
+	for (int tick = 5; tick <= 7; ++tick) {
+		player.tick(kTick);
+		CHECK(player.state().position == start + tick * kTick);
+	}
+	Screen::decodeAll(player);
+	CHECK_FALSE(screen.draw(player).drawn);
+
+	// Footage that can be read later shows from where the clip is by then.
+	if (reads.gone) {
+		reads.gone = false;
+		testTime += kGopRetryInterval;
+		checkTick(screen, player, expected);
+		CHECK(player.state().position == start + 8 * kTick);
+	}
+	player.tick(1min);
+	CHECK(player.state().ended);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a clip whose first picture is slow to fail lasts no longer for it", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	std::vector<Nanoseconds> times;
+	for (const ExpectedFrame &frame : expectedFrames(clip)) {
+		times.push_back(frame.time);
+	}
+
+	for (const int32_t rate : {1000, 2000}) {
+		for (const int slow : {1, 2, 20}) {
+			CAPTURE(rate, slow);
+			tapeloop::Playhead unheld;
+			unheld.load(times);
+			unheld.setRate(rate);
+			unheld.play();
+			ReadMeter reads;
+			reads.gone = true;
+			ReplayPlayer player(makeDecoder, {}, nullptr, handClock());
+			REQUIRE(player.load(std::make_unique<MeteredGops>(clip, reads), UntilReady::HoldPicture));
+			player.setRate(rate);
+			player.play();
+			player.tick(kTick);
+			for (int tick = 1; unheld.playing(); ++tick) {
+				CHECK(player.state().playing);
+				if (tick >= slow) {
+					Screen::decodeAll(player);
+				}
+				unheld.advance(kTick);
+				player.tick(kTick);
+				CHECK(player.state().position == (tick < slow ? times.front() : unheld.position()));
+			}
+			CHECK(player.state().ended);
+		}
+	}
+
+	// A pause leaves it where it would be too, but not one that the user moved.
+	for (const bool moved : {false, true}) {
+		CAPTURE(moved);
+		ReadMeter reads;
+		reads.gone = true;
+		ReplayPlayer player(makeDecoder, {}, nullptr, handClock());
+		REQUIRE(player.load(std::make_unique<MeteredGops>(clip, reads), UntilReady::HoldPicture));
+		player.play();
+		for (int tick = 0; tick < 4; ++tick) {
+			player.tick(kTick);
+		}
+		player.pause();
+		if (moved) {
+			player.seek(times.back());
+		}
+		player.tick(0ns);
+		Screen::decodeAll(player);
+		player.tick(kTick);
+		CHECK_FALSE(player.state().playing);
+		CHECK(player.state().position == (moved ? times.back() : times.front() + 3 * kTick));
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "the controls given while a clip waits for its first picture all count", "[obs][player]")
+{
+	const Clip clip = captureClip(4);
+	const std::vector<ExpectedFrame> expected = expectedFrames(clip);
+	const Nanoseconds start = expected.front().time;
+	Screen screen;
+	ReplayPlayer player(makeDecoder);
+	REQUIRE(player.load(gopsOf(clip), UntilReady::HoldPicture));
+	player.play();
+	player.tick(kTick);
+	player.tick(kTick);
+	REQUIRE(player.state().position == start);
+
+	Nanoseconds from = start;
+	int32_t rate = 1000;
+	SECTION("a pause")
+	{
+		player.togglePause();
+		player.tick(kTick);
+		CHECK_FALSE(player.state().playing);
+		// The time paused is none of what it waits.
+		player.tick(1min);
+		player.togglePause();
+		player.tick(kTick);
+	}
+	SECTION("a speed")
+	{
+		player.faster();
+		player.tick(kTick);
+		rate = 2000;
+	}
+	SECTION("a step")
+	{
+		player.step(2);
+		player.tick(kTick);
+		CHECK(player.state().frame == 2);
+		CHECK_FALSE(player.state().playing);
+		player.play();
+		player.tick(kTick);
+		from = expected[2].time;
+	}
+	SECTION("a seek")
+	{
+		from = start + 100ms;
+		player.seekFromStart(100ms);
+		player.tick(kTick);
+	}
+	SECTION("a scrub")
+	{
+		player.holdScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.tick(kTick);
+		player.tick(200ms);
+		// Half speed is what a scrub starts at.
+		from = start + 100ms;
+		CHECK(player.state().position == from);
+		player.releaseScrub(ScrubHolder::Dock, ScrubDirection::Forward);
+		player.tick(0ns);
+	}
+	SECTION("a turn back, which has nowhere to go until it is played from the end")
+	{
+		player.reverse();
+		for (int tick = 0; tick < 3; ++tick) {
+			player.tick(kTick);
+		}
+		CHECK_FALSE(player.state().playing);
+		CHECK(player.state().position == start);
+		CHECK_FALSE(player.state().ended);
+		player.play();
+		player.tick(kTick);
+		from = expected.back().time;
+		rate = -1000;
+	}
+
+	for (int tick = 0; tick < 3; ++tick) {
+		player.tick(kTick);
+		const PlayerState state = player.state();
+		CHECK(state.playing);
+		CHECK(state.rate == rate);
+		CHECK(state.position == from);
+	}
+	Screen::decodeAll(player);
+	checkTick(screen, player, expected);
+	CHECK(player.state().position == from);
+	const PlayerState state = checkTick(screen, player, expected);
+	CHECK(state.position >= from + kTick * rate / 1000 - 1ns);
+	CHECK(state.position <= from + kTick * rate / 1000 + 1ns);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a replay player has its first picture ready on the GPU before anything draws it",

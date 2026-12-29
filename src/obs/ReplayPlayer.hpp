@@ -104,6 +104,13 @@ struct PlayerMemory {
 // them can be decoded. Meanwhile state() reports no frame drawn, and the size of the
 // picture held. It goes with the next clip loaded without holding, and does not come back.
 //
+// A clip that plays stays on the frame it is on until its first picture can be drawn, so that
+// none of it goes by unseen while its footage is read. Controls act meanwhile as ever, and a
+// scrub moves it. Once the decoding side tried and has none to give, it goes on from where it
+// would be without the wait, and it is over when it would have been, even if nothing ever
+// comes. A picture there by the tick after the one that takes the clip in makes it wait for
+// nothing.
+//
 // Pictures in memory are copied into buffers of the player's own, which render() uploads
 // into the caller's renderer. Pictures on the GPU are published into the GpuPictures the
 // player was given and drawn from there; without one they are not shown, and the decoder
@@ -229,6 +236,12 @@ private:
 		Control control = Control::Play;
 		int64_t value = 0;
 	};
+	enum class Answer {
+		Picture,
+		// Decoded, and handed over once the GpuPictures is prepared for its size.
+		NoRoomYet,
+		NoPicture
+	};
 	// The frame the playhead is on, as the decoder is asked for it.
 	struct Wanted {
 		uint64_t clip = 0;
@@ -276,10 +289,15 @@ private:
 
 	void command(Control control, int64_t value, std::optional<uint64_t> clip = std::nullopt) noexcept;
 	static void apply(Playhead &playhead, const Command &command) noexcept;
+	// tick() only. The time the playhead moves by at this tick: none while the clip waits for
+	// its first picture.
+	Nanoseconds clipTime(Nanoseconds elapsed) noexcept;
 	bool takeRequest(Request &request, bool wait) noexcept;
 	void decode(Request &request) noexcept;
 	// The frame wanted ran out of memory on its way, so it is asked for again after a while.
 	void askAgainSoon() noexcept;
+	// Tells tick() whether the clip being decoded has to wait any longer.
+	void answer(Answer given) noexcept;
 	void setCacheBytes(size_t bytes) noexcept;
 	// Copies a picture in memory for render(), or publishes one on the GPU; false when
 	// render() has nothing new to show.
@@ -343,6 +361,11 @@ private:
 	size_t frames_ = 0;
 	bool ended_ = false;
 	std::optional<Wanted> posted_;
+	// Whether the clip has yet to get its first picture, where the playhead is held for that
+	// while it plays, and where it would be if it were not.
+	bool waits_ = false;
+	std::optional<Nanoseconds> heldAt_;
+	Nanoseconds unheld_{0};
 
 	// render() only. The frame the renderer or the GpuPictures holds, and its clip.
 	std::optional<Shown> onScreen_;
@@ -383,7 +406,8 @@ private:
 	// copies_[back_] belongs to the decoding side and copies_[front_] to render(); under
 	// picturesMutex_, ready_ and fresh_, set when ready_ holds a picture render() has
 	// not taken, and the size of the last picture on the GPU, for the GpuPictures to be
-	// prepared for, and whether nobody has looked at that since it changed.
+	// prepared for, whether nobody has looked at that since it changed, and the last clip
+	// the decoding side tried a frame of, with what came of it.
 	std::array<Copy, 3> copies_;
 	size_t back_ = 0;
 	size_t front_ = 1;
@@ -393,6 +417,8 @@ private:
 	uint32_t gpuWidth_ = 0;
 	uint32_t gpuHeight_ = 0;
 	bool gpuSizeWaits_ = false;
+	uint64_t answered_ = 0;
+	Answer answer_ = Answer::NoPicture;
 
 	std::thread thread_;
 };

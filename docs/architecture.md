@@ -392,6 +392,14 @@ footage takes to read and decode, and goes at once with the replay. The intro gi
 to a picture as well, since the first source is loaded as the intro starts, or again when
 the user changes which one is first, and waits paused until the intro is over.
 
+The playhead waits for the first picture of a clip as well, on the frame it is on, so
+that a slow disk makes the replay longer and none of the clip goes by unseen. A picture
+decoded by the next tick makes it wait for nothing. When the read or the decoding fails,
+the clip plays on without a picture from where it would be without the wait, while
+failed reads are tried again. So it is over when it would have been, as it is with no
+answer at all. The first source waits the same way, with nothing before it to stay on
+screen.
+
 A replay whose footage is still in the buffers has its index in memory. One saved a
 while ago or found on disk does not, so the sequence has the store read it once the
 replay is the current one, and look for its footage files then too. Until that ends the
