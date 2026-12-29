@@ -193,6 +193,12 @@ playing to the end, it starts from the first frame.
 player"). "Player shows" picks "Controls and picture", "Controls only" or "Picture
 only". Both are saved with the scene collection.
 
+In the dock the picture is as wide as the dock and takes its height from the lists of
+sources and replays, down to one whole row of sources and part of the next. With OBS's
+default theme and density, a 1080p screen is not high enough for "Controls and picture"
+there: you see a thin strip of the picture, or nothing. Choose "Picture only", or put the
+player in its own window.
+
 In a scene collection that has the player in its own window, that window opens by itself
 when OBS starts and each time you switch to the collection, even if you had closed it
 and with the dock closed. With OBS in the system tray, it opens once OBS's main window
