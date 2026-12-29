@@ -581,8 +581,22 @@ The player's decoding thread reads and decodes the audio of its clip too, a seco
 ahead of the playhead and never before a picture that is due. At each tick the player
 hands OBS what plays until two frames later, each sample at the time on OBS's clock when
 the playhead reaches it. In slow motion it declares a lower sample rate and OBS's
-resampler does the rest, so the pitch drops with the speed. There is no audio backwards,
-in a scrub, below 0.25x or above 1x. Where it starts, stops or jumps it fades for 10 ms.
+resampler does the rest, so the pitch drops with the speed. There is no audio in a scrub,
+below 0.25x or above 1x, nor backwards unless `startAudio()` was told to play it. Where it
+starts, stops, jumps or turns it fades for 10 ms.
+
+Backwards, the player gives each tick `mirrored()`: that of a clip with the same frames in
+the other order, which plays forwards. So the timeline, the window and the search for what
+to decode next work as they do forwards, and what is heard is what would be heard
+forwards, reversed. AudioFiller does the rest. Audio only decodes forwards, so it puts each
+piece of 0.2 s together in a second window, with a little more audio on both sides for the
+fades that reach into the piece, and gives it to the first window turned around. The second
+window takes memory from the first such piece until a clip loads with the audio off.
+
+The first window holds one direction. A turn fades out, decodes what is around the playhead
+again and fades in. Between the fades there are 25 to 50 ms of silence, and about a tenth of
+a second when a slow disk makes that take longer than a tick. A replay that gets back to its
+first frame stops there, paused and silent, and stays on air.
 
 The replay source is private, so OBS's mixer does not list it, it has no hotkeys, and
 nothing changes its volume. libobs plays the first audio of a source that gave it none for

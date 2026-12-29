@@ -468,6 +468,103 @@ TEST_CASE("a replay player plays the audio of the frame it shows", "[obs][player
 	CHECK(speakers.clicks() == 0);
 }
 
+TEST_CASE("a replay player plays the audio backwards when it is asked to", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	Speakers &speakers = playback.speakers;
+	playback.load();
+	const auto after = [&](Nanoseconds time) {
+		const Nanoseconds from = playback.video + kSettled;
+		playback.run(time);
+		CHECK(playback.misplaced(from, playback.video) == 0);
+		return speakers.loud(from, playback.video);
+	};
+	const Nanoseconds all = 500ms - kSettled - 10ms;
+
+	// It is silent by default, and nothing of it is read.
+	player.startAudio(1.0f, true);
+	player.setRate(-1000);
+	player.seekFromStart(4s);
+	player.play();
+	CHECK(after(500ms) == 0ns);
+	CHECK(playback.work.audioReads() == 0);
+
+	player.startAudio(1.0f, false, true);
+	CHECK(after(500ms) >= all);
+	for (const int32_t rate : {-500, -2000}) {
+		CAPTURE(rate);
+		player.setRate(rate);
+		CHECK(after(500ms) == 0ns);
+	}
+	player.seekFromStart(4s);
+	player.startAudio(1.0f, true, true);
+	for (const int32_t rate : {-1000, -500}) {
+		CAPTURE(rate);
+		player.setRate(rate);
+		CHECK(after(500ms) >= all);
+	}
+	for (const int32_t rate : {-2000, -200}) {
+		CAPTURE(rate);
+		player.setRate(rate);
+		CHECK(after(500ms) == 0ns);
+	}
+
+	// Paused it gets ready for the way it will play, from where it has nothing yet.
+	player.pause();
+	player.setRate(-1000);
+	player.seekFromStart(1500ms);
+	CHECK(after(500ms) == 0ns);
+	const Nanoseconds played = playback.video;
+	player.play();
+	// With nothing decoded in between.
+	for (int tick = 0; tick < 4; ++tick) {
+		playback.tickOnly();
+	}
+	CHECK(speakers.loud(played) > 0ns);
+	playback.run(500ms);
+	CHECK(speakers.loud(played, playback.video) > 450ms);
+	CHECK(playback.misplaced(played) == 0);
+
+	// The other way it takes a piece of audio first.
+	for (const int32_t rate : {1000, -1000, 500, -500}) {
+		CAPTURE(rate);
+		player.setRate(rate);
+		CHECK(after(500ms) >= 350ms);
+	}
+
+	// To the first frame, where the audio ends with it.
+	player.setRate(-1000);
+	player.seekFromStart(1s);
+	CHECK(after(2s) >= 900ms);
+	CHECK_FALSE(player.state().playing);
+	CHECK(after(500ms) == 0ns);
+	CHECK(speakers.clicks() == 0);
+}
+
+TEST_CASE("the audio of a replay takes more memory only to play backwards", "[obs][player][audio]")
+{
+	Playback playback;
+	ReplayPlayer &player = playback.player;
+	playback.load();
+	player.startAudio(1.0f, false, true);
+	player.play();
+	playback.run(500ms);
+	const size_t bytes = player.audioBytes();
+	const size_t pictures = player.cacheBytes() - bytes;
+
+	player.setRate(-1000);
+	playback.run(100ms);
+	CHECK(player.audioBytes() > bytes);
+	CHECK(player.audioBytes() < bytes * 3 / 2);
+	CHECK(player.cacheBytes() == pictures + player.audioBytes());
+
+	player.stopAudio();
+	playback.load();
+	playback.run(100ms);
+	CHECK(player.audioBytes() == 0);
+}
+
 TEST_CASE("the audio of a replay starts at its level and moves to the next ones", "[obs][player][audio]")
 {
 	Playback playback;
@@ -530,13 +627,18 @@ TEST_CASE("the audio of a replay fades out and says when it has ended", "[obs][p
 	ReplayPlayer &player = playback.player;
 	Speakers &speakers = playback.speakers;
 	playback.load();
-	player.startAudio(1.0f);
+	const bool backwards = GENERATE(false, true);
+	const bool another = GENERATE(false, true);
+	CAPTURE(backwards, another);
+	if (backwards) {
+		player.setRate(-1000);
+		player.seekFromStart(4s);
+	}
+	player.startAudio(1.0f, false, backwards);
 	player.play();
 	playback.run(500ms);
 	CHECK_FALSE(player.audioEnd());
 
-	const bool another = GENERATE(false, true);
-	CAPTURE(another);
 	player.stopAudio();
 	// Its end is not known before it was pushed.
 	CHECK_FALSE(player.audioEnd());
@@ -1068,7 +1170,7 @@ TEST_CASE("the audio of a replay allocates nothing in the tick", "[obs][player][
 	// The first tick of a clip takes the memory for its frame times over.
 	playback.load();
 	run(1);
-	player.startAudio(1.0f, true);
+	player.startAudio(1.0f, true, true);
 	player.play();
 	run(60);
 	player.setAudioGain(0.5f);
@@ -1081,9 +1183,12 @@ TEST_CASE("the audio of a replay allocates nothing in the tick", "[obs][player][
 	player.normalSpeed();
 	player.play();
 	run(60);
+	player.setRate(-1000);
+	player.play();
+	run(60);
 	player.stopAudio();
 	run(5);
-	CHECK(playback.speakers.chunks > 200);
+	CHECK(playback.speakers.chunks > 250);
 	CHECK(allocations == 0);
 }
 

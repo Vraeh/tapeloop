@@ -370,10 +370,10 @@ void ReplayPlayer::apply(Playhead &playhead, const Command &command) noexcept
 	}
 }
 
-void ReplayPlayer::startAudio(float gain, bool slowMotion) noexcept
+void ReplayPlayer::startAudio(float gain, bool slowMotion, bool reverse) noexcept
 {
 	const std::lock_guard lock(mutex_);
-	airing_ = {true, slowMotion, gain};
+	airing_ = {true, slowMotion, reverse, gain};
 }
 
 void ReplayPlayer::setAudioGain(float gain) noexcept
@@ -668,6 +668,9 @@ void ReplayPlayer::tickAudio(const Airing &airing, const AudioOutput *output) no
 	tick.rate = playhead_.rate();
 	tick.playing = playhead_.playing();
 	tick.scrubbing = playhead_.scrubbing();
+	if (airing.reverse && tick.rate < 0) {
+		tick = mirrored(tick);
+	}
 
 	bool due = false;
 	{

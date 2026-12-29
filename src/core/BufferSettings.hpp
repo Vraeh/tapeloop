@@ -47,6 +47,7 @@ inline constexpr uint32_t kAllReplayTracks = 0x3F;
 struct ReplayLevel {
 	float gain = 0.0f;
 	bool slowMotion = false;
+	bool reverse = false;
 };
 
 enum class AirMediaKind { None, Video, Image };

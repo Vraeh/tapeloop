@@ -341,6 +341,7 @@ TEST_CASE("a replay plays at the fader of its source times the replay volume")
 	CHECK_FALSE(settings.replayLevel(1.0f).slowMotion);
 	settings.slowMotionAudio = true;
 	CHECK(settings.replayLevel(1.0f).slowMotion);
+	CHECK_FALSE(settings.replayLevel(1.0f).reverse);
 }
 
 TEST_CASE("a replay goes on air with a fade and no intro or outro by default")

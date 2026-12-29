@@ -293,16 +293,16 @@ void SequencePlayer::skip()
 	follow();
 }
 
-void SequencePlayer::startAudio(float gain, bool slowMotion) noexcept
+void SequencePlayer::startAudio(float gain, bool slowMotion, bool reverse) noexcept
 {
 	const AirPhase phase = state_.phase();
 	if (phase != AirPhase::Intro && phase != AirPhase::Source) {
 		return;
 	}
 	if (soundDeadline_ != 0) {
-		audioAhead_ = {gain, slowMotion};
+		audioAhead_ = {gain, slowMotion, reverse};
 	} else {
-		player_->startAudio(gain, slowMotion);
+		player_->startAudio(gain, slowMotion, reverse);
 	}
 }
 
@@ -467,7 +467,7 @@ void SequencePlayer::follow()
 void SequencePlayer::startAudioAhead() noexcept
 {
 	if (audioAhead_) {
-		player_->startAudio(audioAhead_->gain, audioAhead_->slowMotion);
+		player_->startAudio(audioAhead_->gain, audioAhead_->slowMotion, audioAhead_->reverse);
 		audioAhead_.reset();
 	}
 }

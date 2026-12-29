@@ -123,8 +123,8 @@ public:
 	// Plays the audio of the replay on air from now on, through its sources and speeds, as
 	// ReplayPlayer's startAudio() says. It lasts until stopAudio() or the end of the last
 	// source: each replay goes on air silent. Nothing off air.
-	void startAudio(float gain, bool slowMotion = false) noexcept;
-	void startAudio(const ReplayLevel &level) noexcept { startAudio(level.gain, level.slowMotion); }
+	void startAudio(float gain, bool slowMotion = false, bool reverse = false) noexcept;
+	void startAudio(const ReplayLevel &level) noexcept { startAudio(level.gain, level.slowMotion, level.reverse); }
 	void stopAudio() noexcept;
 	// For a program already black: takes the replay off air at once, without an outro or a
 	// way back, so that the whole output is black. The list stays, for the next replay.
@@ -279,6 +279,7 @@ private:
 	struct Audio {
 		float gain = 0.0f;
 		bool slowMotion = false;
+		bool reverse = false;
 	};
 	std::optional<Audio> audioAhead_;
 	// While follow() waits for the end of the sound: when it goes on without it, on

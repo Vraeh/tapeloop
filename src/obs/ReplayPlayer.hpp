@@ -220,8 +220,9 @@ public:
 
 	// The audio of an airing, which is off until this. From any thread and at the next tick, as
 	// the two below. Before play(), it gives the audio the time to be ready. The gain is
-	// linear, and slowMotion plays the audio of slow motion too.
-	void startAudio(float gain, bool slowMotion = false) noexcept;
+	// linear, slowMotion plays the audio of slow motion too, and reverse that of a clip that
+	// plays backwards, which without slowMotion is only at real time.
+	void startAudio(float gain, bool slowMotion = false, bool reverse = false) noexcept;
 	void setAudioGain(float gain) noexcept;
 	// The next tick fades the audio out. The player has to be ticked until audioEnd() has
 	// passed, or the end is cut.
@@ -292,6 +293,7 @@ private:
 	struct Airing {
 		bool withAudio = false;
 		bool slowMotion = false;
+		bool reverse = false;
 		float gain = 0.0f;
 	};
 	// What the decoding side takes in one go. republish asks for the frame on screen

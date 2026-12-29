@@ -64,6 +64,7 @@ using tapeloop::framesToTime;
 using tapeloop::GopRead;
 using tapeloop::GopSource;
 using tapeloop::Nanoseconds;
+using tapeloop::ReplayLevel;
 using tapeloop::ReplayLibrary;
 using tapeloop::ReplayStore;
 using tapeloop::VideoCodec;
@@ -662,6 +663,44 @@ TEST_CASE_METHOD(HeldBack, "the program plays the audio of a replay at the playh
 	CHECK(played.heard(ended, last) == 0);
 }
 
+TEST_CASE_METHOD(HeldBack, "the program plays the audio of a replay backwards at the playhead", "[obs][replay][audio]")
+{
+	const OnAir air(20);
+	const Program program;
+	const Playhead playhead(*air.player);
+	ReplayPlayer &player = *air.player;
+
+	player.startAudio(kGain, true, true);
+	player.setRate(-1000);
+	player.seek(player.state().end);
+	player.play();
+	const Nanoseconds first = program.waitForSound(0ns);
+	const Nanoseconds slowed = playhead.passTime(1s);
+	player.setRate(-500);
+	const Nanoseconds slow = program.waitForSound(playhead.pass(5));
+	const Nanoseconds turned = playhead.passTime(1s);
+	player.setRate(500);
+	const Nanoseconds forward = program.waitForSound(playhead.pass(5));
+	const Nanoseconds turnedBack = playhead.passTime(500ms);
+	player.setRate(-1000);
+	const Nanoseconds back = program.waitForSound(playhead.pass(5));
+	const Nanoseconds seeking = playhead.passTime(500ms);
+	player.seek(700ms);
+	REQUIRE(waitFor([&] { return !player.state().playing; }, 30s));
+	const Nanoseconds stopped = playhead.pass(4);
+	const Nanoseconds last = playhead.passTime(300ms);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(played.missing(first, slowed) == 0);
+	CHECK(played.missing(slow, turned) == 0);
+	CHECK(played.missing(forward, turnedBack) == 0);
+	CHECK(played.missing(back, seeking) == 0);
+	CHECK(played.heard(seeking + 200ms, stopped) > 0);
+	CHECK(played.heard(stopped, last) == 0);
+}
+
 TEST_CASE_METHOD(ObsFixture, "a replay's audio never delays the program", "[obs][replay][audio]")
 {
 	// The audio is pushed a frame before it is due, less what libobs mixes at once. The first
@@ -993,9 +1032,11 @@ TEST_CASE_METHOD(AirSound, "a replay is heard from its start after an intro", "[
 
 TEST_CASE_METHOD(AirSound, "the audio of a replay ends before it leaves the air", "[obs][replay][audio][air]")
 {
-	enum class End { TakenOff, Skipped, SkippedTwice, PlayedOut, Hidden };
-	const End end = GENERATE(End::TakenOff, End::Skipped, End::SkippedTwice, End::PlayedOut, End::Hidden);
-	const bool outro = GENERATE(false, true);
+	enum class End { TakenOff, Backwards, FirstFrame, Skipped, SkippedTwice, PlayedOut, Hidden };
+	const End end = GENERATE(End::TakenOff, End::Backwards, End::FirstFrame, End::Skipped, End::SkippedTwice,
+				 End::PlayedOut, End::Hidden);
+	const bool backwards = end == End::Backwards || end == End::FirstFrame;
+	const bool outro = !backwards && GENERATE(false, true);
 	CAPTURE(static_cast<int>(end), outro);
 	setAir({}, outro ? image(60000ms) : AirMedia());
 	const SoundReplay replay(library, {"a"}, 4);
@@ -1004,10 +1045,20 @@ TEST_CASE_METHOD(AirSound, "the audio of a replay ends before it leaves the air"
 	const Playhead playhead(*sequence->player());
 
 	REQUIRE(sequence->putOnAir(replay.id()));
-	sequence->startAudio(kGain);
+	sequence->startAudio(kGain, false, true);
 	const Nanoseconds first = program.waitForSound(0ns);
+	if (backwards) {
+		ReplayPlayer &player = *sequence->player();
+		player.setRate(-1000);
+		player.seek(player.state().end);
+		program.waitForSound(playhead.pass(5));
+	}
 	switch (end) {
+	case End::FirstFrame:
+		REQUIRE(waitFor([&] { return !sequence->player()->state().playing; }, 30s));
+		[[fallthrough]];
 	case End::TakenOff:
+	case End::Backwards:
 		sequence->takeOffAir();
 		break;
 	case End::Skipped:
@@ -1134,6 +1185,74 @@ TEST_CASE_METHOD(AirSound, "a replay put on air follows the audio of the one bef
 	CHECK(played.misplaced() == 0);
 	CHECK(played.cuts() == 0);
 	CHECK((played.heard(last - 500ms, last) > 0) == !silent);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay plays backwards after the audio of the one before", "[obs][replay][audio][air]")
+{
+	const SoundReplay replay(library, {"a"}, 10);
+	const SoundReplay next(library, {"a"}, 10, 1);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+
+	setAir(image(300ms), {});
+	REQUIRE(sequence->putOnAir(replay.id()));
+	sequence->startAudio(ReplayLevel{kGain, false, true});
+	REQUIRE(waitForPhase(AirPhase::Source));
+	program.waitForSound(0ns);
+	player.setRate(-1000);
+	player.seek(player.state().end);
+	program.waitForSound(playhead.pass(5));
+	const uint64_t clip = player.state().clip;
+	REQUIRE(player.state().playing);
+	sequence->takeOffAir();
+	REQUIRE(sequence->putOnAir(next.id()));
+	// Kept until the audio of the first has ended, which the intro waits for.
+	REQUIRE(sequence->air().shown() == AirPhase::Source);
+	sequence->startAudio(ReplayLevel{kGain, false, true});
+
+	REQUIRE(waitFor(
+		[&] {
+			UiTasks::run();
+			return player.state().clip != clip && player.state().playing;
+		},
+		30s));
+	player.setRate(-1000);
+	player.seek(player.state().end);
+	const Nanoseconds back = program.waitForSound(playhead.pass(5));
+	const Nanoseconds last = playhead.passTime(500ms);
+	REQUIRE(sequence->state().phase() == AirPhase::Source);
+
+	const Judged played(program.until(last), playhead.ticks());
+	CHECK(played.sources() == std::set<int64_t>{0, 1});
+	CHECK(played.misplaced() == 0);
+	CHECK(played.cuts() == 0);
+	CHECK(played.missing(back, last) == 0);
+}
+
+TEST_CASE_METHOD(AirSound, "a replay on air decodes no audio backwards by default", "[obs][replay][audio][air]")
+{
+	const bool level = GENERATE(false, true);
+	CAPTURE(level);
+	const SoundReplay replay(library, {"a"}, 4);
+	const Program program;
+	ReplayPlayer &player = *sequence->player();
+	const Playhead playhead(player);
+
+	REQUIRE(sequence->putOnAir(replay.id()));
+	if (level) {
+		sequence->startAudio(ReplayLevel{kGain});
+	} else {
+		sequence->startAudio(kGain);
+	}
+	program.waitForSound(0ns);
+	const uint64_t forwards = player.audioBytes();
+	CHECK(forwards > 0);
+	player.setRate(-1000);
+	player.seek(player.state().end);
+	playhead.passTime(500ms);
+	CHECK(player.state().playing);
+	CHECK(player.audioBytes() == forwards);
 }
 
 TEST_CASE_METHOD(AirSound, "audio asked for while another replay ends is for one airing", "[obs][replay][audio][air]")
