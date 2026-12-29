@@ -1152,10 +1152,13 @@ TEST_CASE_METHOD(ObsFixture, "overlays are saved with the collection and loaded 
 	OBSDataAutoRelease canvas = obs_data_get_obj(overlays, "canvas");
 	CHECK(obs_data_get_int(canvas, "width") == 640);
 	OBSDataArrayAutoRelease items = obs_data_get_array(overlays, "items");
-	// The overlay of a source that is gone, or of a key that is no UUID, is dropped; one
-	// shown twice stays twice.
-	REQUIRE(obs_data_array_count(items) == 2);
-	OBSDataAutoRelease first = obs_data_array_item(items, 0);
+	// One of a source that is gone, or of a key that is no UUID, stays as it was; one shown
+	// twice stays twice.
+	REQUIRE(obs_data_array_count(items) == 5);
+	OBSDataAutoRelease missing = obs_data_array_item(items, 0);
+	CHECK(std::string(obs_data_get_string(missing, "uuid")) == gone.uuid);
+	CHECK(std::string(obs_data_get_string(missing, "name")) == "Gone");
+	OBSDataAutoRelease first = obs_data_array_item(items, 2);
 	CHECK(std::string(obs_data_get_string(first, "name")) == "Logo");
 	CHECK(std::string(obs_data_get_string(first, "anchor")) == "right");
 	OBSDataAutoRelease crop = obs_data_get_obj(first, "crop");
@@ -1166,16 +1169,22 @@ TEST_CASE_METHOD(ObsFixture, "overlays are saved with the collection and loaded 
 	loaded.load(collection);
 	const OverlaySettings &got = loaded.settings().overlays;
 	CHECK(got.canvas == CanvasSize{1280, 720});
-	REQUIRE(got.items.size() == 2);
-	CHECK(got.items[0].uuid == item.uuid);
-	CHECK(got.items[0].name == "Logo");
-	CHECK(got.items[0].anchor == OverlayAnchor::Right);
-	CHECK(got.items[0].x == 20);
-	CHECK(got.items[0].y == 40);
-	CHECK(got.items[0].width == 320);
-	CHECK(got.items[0].height == 180);
-	CHECK(got.items[0].opacity == 70);
-	CHECK(got.items[1] == got.items[0]);
+	REQUIRE(got.items.size() == 5);
+	CHECK(got.items[0].uuid == gone.uuid);
+	CHECK(got.items[0].name == "Gone");
+	CHECK(got.items[1].name == "Empty");
+	CHECK(got.items[2].uuid == item.uuid);
+	CHECK(got.items[2].name == "Logo");
+	CHECK(got.items[2].anchor == OverlayAnchor::Right);
+	CHECK(got.items[2].x == 20);
+	CHECK(got.items[2].y == 40);
+	CHECK(got.items[2].width == 320);
+	CHECK(got.items[2].height == 180);
+	CHECK(got.items[2].opacity == 70);
+	// Too long for a UUID, so only its name is left.
+	CHECK(got.items[3].uuid.empty());
+	CHECK(got.items[3].name == "Renamed since");
+	CHECK(got.items[4] == got.items[2]);
 }
 
 TEST_CASE_METHOD(ObsFixture, "every setting of the overlays is saved with the collection and loaded again",
@@ -1252,7 +1261,8 @@ TEST_CASE_METHOD(ObsFixture, "a loaded overlay of a scene is found again by the 
 	obs_source_remove(obs_scene_get_source(scene));
 }
 
-TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not saved", "[obs][composition]")
+TEST_CASE_METHOD(ObsFixture, "an overlay of a removed source is saved, and one of a private source is not",
+		 "[obs][composition]")
 {
 	const OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
 	// libobs keeps the null name a private source is made with.
@@ -1279,9 +1289,11 @@ TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not sa
 	OBSDataAutoRelease written = obs_data_get_obj(collection, tapeloop::obs::kSettingsKey);
 	OBSDataAutoRelease overlays = obs_data_get_obj(written, "overlays");
 	OBSDataArrayAutoRelease items = obs_data_get_array(overlays, "items");
-	REQUIRE(obs_data_array_count(items) == 1);
-	OBSDataAutoRelease only = obs_data_array_item(items, 0);
-	CHECK(std::string(obs_data_get_string(only, "name")) == "Logo");
+	REQUIRE(obs_data_array_count(items) == 2);
+	OBSDataAutoRelease first = obs_data_array_item(items, 0);
+	CHECK(std::string(obs_data_get_string(first, "name")) == "Removed");
+	OBSDataAutoRelease second = obs_data_array_item(items, 1);
+	CHECK(std::string(obs_data_get_string(second, "name")) == "Logo");
 
 	// The settings of a captured source are kept, without a name when it has none.
 	OBSDataArrayAutoRelease sources = obs_data_get_array(written, "sources");
@@ -1289,6 +1301,110 @@ TEST_CASE_METHOD(ObsFixture, "overlays of removed and private sources are not sa
 	OBSDataAutoRelease captured = obs_data_array_item(sources, 0);
 	CHECK(std::string(obs_data_get_string(captured, "uuid")) == ofNameless.uuid);
 	CHECK_FALSE(obs_data_has_user_value(captured, "name"));
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay of a deleted source is saved until it is taken out of the list",
+		 "[obs][composition]")
+{
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	const OBSDataAutoRelease savedLogo = obs_save_source(logo);
+	HoldingScene user{logo};
+	BufferSettings settings;
+	settings.overlays.canvas = {640, 360};
+	OverlayItem item = overlayOf(logo);
+	item.anchor = OverlayAnchor::BottomRight;
+	item.x = 12;
+	item.y = 34;
+	item.opacity = 45;
+	settings.overlays.items = {item};
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.setSettings(settings);
+
+	user.remove(logo);
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	const auto reload = [&manager] {
+		const OBSDataAutoRelease collection = obs_data_create();
+		manager.save(collection);
+		manager.load(collection);
+		return manager.settings().overlays;
+	};
+	REQUIRE(reload() == settings.overlays);
+	// Not found since that load either.
+	REQUIRE(reload() == settings.overlays);
+
+	OBSSourceAutoRelease replay = createTestPattern(320, 180, "Replay");
+	Composition composition(replay);
+	const auto shown = [&composition](const OverlaySettings &overlays) {
+		composition.setOverlays(overlays);
+		composition.apply();
+		return sourcesOf(composition.source());
+	};
+	CHECK(shown(manager.settings().overlays) == std::vector<obs_source_t *>{replay});
+
+	SECTION("the same source is back")
+	{
+		logo = obs_load_source(savedLogo);
+		user.add(logo);
+		CHECK(shown(manager.settings().overlays) == std::vector<obs_source_t *>{replay, logo});
+		CHECK(reload() == settings.overlays);
+	}
+	SECTION("a new source has its name")
+	{
+		logo = createTestPattern(64, 64, "Logo");
+		user.add(logo);
+		REQUIRE(obs_source_get_uuid(logo) != item.uuid);
+		settings.overlays.items[0].uuid = obs_source_get_uuid(logo);
+		CHECK(reload() == settings.overlays);
+		CHECK(shown(manager.settings().overlays) == std::vector<obs_source_t *>{replay, logo});
+	}
+	SECTION("what has its name now cannot be an overlay")
+	{
+		registerReplayView("Replay view");
+		const OBSSourceAutoRelease view = obs_source_create(kReplayViewId, "Logo", nullptr, nullptr);
+		REQUIRE(view);
+		CHECK(reload() == settings.overlays);
+	}
+	SECTION("a private source has its UUID")
+	{
+		const OBSSourceAutoRelease hidden = obs_load_private_source(savedLogo);
+		REQUIRE(obs_source_get_uuid(hidden) == item.uuid);
+		CHECK(reload().items.empty());
+	}
+	SECTION("it is taken out of the list")
+	{
+		settings.overlays.items.clear();
+		manager.setSettings(settings);
+		CHECK(reload().items.empty());
+		logo = obs_load_source(savedLogo);
+		CHECK(reload().items.empty());
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "an overlay keeps the last name of its source once that is deleted", "[obs][composition]")
+{
+	OBSSourceAutoRelease logo = createTestPattern(64, 64, "Logo");
+	BufferSettings settings;
+	settings.overlays.items = {overlayOf(logo)};
+	QuietHost host;
+	CaptureManager manager(host);
+	manager.setSettings(settings);
+	const auto savedName = [&manager, &host] {
+		const OBSDataAutoRelease collection = obs_data_create();
+		manager.save(collection);
+		CaptureManager loaded(host);
+		loaded.load(collection);
+		const OverlaySettings &overlays = loaded.settings().overlays;
+		return overlays.items.size() == 1 ? overlays.items[0].name : std::string();
+	};
+
+	// OBS saves the collection after a rename.
+	obs_source_set_name(logo, "New logo");
+	CHECK(savedName() == "New logo");
+	logo = nullptr;
+	obs_wait_for_destroy_queue();
+	CHECK(savedName() == "New logo");
 }
 
 TEST_CASE_METHOD(ObsFixture, "an overlay of a source whose plugin did not load is kept until it does",

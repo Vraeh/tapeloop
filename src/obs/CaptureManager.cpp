@@ -399,7 +399,7 @@ void CaptureManager::poll()
 	applyBudget();
 }
 
-void CaptureManager::save(obs_data_t *collection) const
+void CaptureManager::save(obs_data_t *collection)
 {
 	if (foreignSettings_) {
 		obs_data_set_obj(collection, kSettingsKey, foreignSettings_);
@@ -417,17 +417,21 @@ void CaptureManager::save(obs_data_t *collection) const
 		}
 	}
 	saved.sources = std::move(kept);
-	// The same for overlays, and for those of a removed or private source. A source whose
-	// plugin did not load keeps its overlays for when it does. One shown twice is kept
-	// twice.
+	// An overlay stays without its source, so that it shows as missing and comes back with
+	// it. The name is kept here too, as nothing else tells what the source was last called
+	// once it is gone. One of a private source is left out, and one shown twice stays twice.
 	std::vector<SavedOverlay> shown;
-	for (SavedOverlay &overlay : saved.overlays.items) {
+	for (size_t index = 0; index < saved.overlays.items.size(); ++index) {
+		SavedOverlay &overlay = saved.overlays.items[index];
 		OBSSourceAutoRelease found = sourceByUuid(overlay.uuid.c_str());
-		if (found && !obs_source_removed(found) && !obs_obj_is_private(found)) {
-			const char *name = obs_source_get_name(found);
-			overlay.name = name ? name : "";
-			shown.push_back(std::move(overlay));
+		if (found && obs_obj_is_private(found)) {
+			continue;
 		}
+		if (const char *name = found ? obs_source_get_name(found) : nullptr) {
+			overlay.name = name;
+			settings_.overlays.items[index].name = name;
+		}
+		shown.push_back(std::move(overlay));
 	}
 	saved.overlays.items = std::move(shown);
 	// A scene that is not there keeps its UUID and name, so that it shows as missing.
