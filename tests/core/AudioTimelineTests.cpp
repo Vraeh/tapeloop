@@ -1717,7 +1717,9 @@ TEST_CASE("AudioTimeline fades from one rate or format to another")
 		Case{kLow, 1000, kStereo, 1000, 0ns, 441, 32, 480},
 		Case{kLow, 500, PcmFormat{44'100, 1, 1}, 500, 0ns, 221, 32, 221},
 		// A jump at one rate goes on through the same resampler.
-		Case{kLow, 500, kLow, 500, 1s, 221, 0, 221});
+		Case{kLow, 500, kLow, 500, 1s, 221, 0, 221},
+		// So do frames of another rate when they declare the same one.
+		Case{kStereo, 500, kHigh, 250, 0ns, 240, 0, 240}, Case{kHigh, 250, kStereo, 500, 0ns, 240, 0, 240});
 	CAPTURE(change.from.sampleRate, change.rateFrom, change.to.sampleRate, change.to.channels, change.rateTo);
 	const Nanoseconds interval = GENERATE(Nanoseconds{16'666'667}, Nanoseconds{5ms});
 	NumberedPcm from(change.from);

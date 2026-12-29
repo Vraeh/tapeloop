@@ -368,7 +368,8 @@ private:
 			       : divideRounded(kHeld * kSecond, std::min<Int128>(stretch_.rate, outputRate_));
 	}
 
-	bool resamplerChanges() const { return format_ != stretch_.format || rate_ != stretch_.rate; }
+	// Frames of another rate can declare the rate of the last ones.
+	bool resamplerChanges() const { return rate_ != stretch_.rate || format_.channels != stretch_.format.channels; }
 
 	// What the end of libobs may be off by from here on. New audio after a gap starts afresh,
 	// and else each change of rate rounds, and may come too late to go back by all it lost.

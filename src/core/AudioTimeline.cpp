@@ -135,7 +135,9 @@ void AudioTimeline::tick(const AudioTick &tick, AudioSink &sink) noexcept
 		pushTail(sink);
 		return;
 	}
-	const bool newResampler = format != format_ || rate != rate_;
+	// libobs only sees the rate that the chunks declare. Frames of another rate at another speed
+	// can declare the same, and go through the same resampler.
+	const bool newResampler = rate != rate_ || format.channels != format_.channels;
 	if (!playing() && tailDue_ && newResampler) {
 		pushSilence(flushFrames(), sink);
 	}

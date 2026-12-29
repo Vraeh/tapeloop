@@ -120,16 +120,16 @@ struct AudioTimelineConfig {
 	Nanoseconds gapMargin = std::chrono::milliseconds(10);
 };
 
-// Turns the ticks of a player into the audio to push to OBS, so that each sample plays when
-// the playhead is on it. Audio that reaches OBS late delays the audio of the whole program
-// until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the sample
-// where the last one ended, or a little before when the rate or the format changes, which
-// loses the end of the silence between them. What was pushed cannot be taken back, so when
-// the audio stops or moves elsewhere it first fades out from there. Audio that starts before
-// the last has played continues it. Any later one starts at the next tick, or further on to
-// leave a gap that OBS does not close. Slowed down, the frames of a clip stay as they are and
-// only declare a lower rate, which OBS resamples. It never reads a clock and does not
-// allocate after construction. Used from one thread.
+// Turns the ticks of a player into the audio to push to OBS, so that each sample plays
+// when the playhead is on it. Audio that reaches OBS late delays the audio of the whole
+// program until OBS restarts, so it goes out ahead of the ticks, each chunk stamped to the
+// sample where the last one ended, or a little before when the rate or the channels of the
+// chunks change, which loses the end of the silence between them. What was pushed cannot
+// be taken back, so when the audio stops or moves elsewhere it first fades out from there.
+// Audio that starts before the last has played continues it. Any later one starts at the
+// next tick, or further on to leave a gap that OBS does not close. Slowed down, the frames
+// of a clip stay as they are and only declare a lower rate, which OBS resamples. It never
+// reads a clock and does not allocate after construction. Used from one thread.
 //
 // Each OBS source that plays replays has one, kept as long as the source and made anew only
 // when the audio of OBS is reset: a new one does not know where the last audio of the source
