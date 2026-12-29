@@ -34,6 +34,7 @@ constexpr std::array<HotkeyInfo, kHotkeyActions> kHotkeys{{
 	{"tapeloop.put_on_air", "Hotkey.PutOnAir"},
 	{"tapeloop.put_on_air_audio", "Hotkey.PutOnAirWithAudio"},
 	{"tapeloop.take_off_air", "Hotkey.TakeOffAir"},
+	{"tapeloop.replay_audio", "Hotkey.ReplayAudio"},
 	{"tapeloop.play_pause", "Hotkey.PlayPause"},
 	{"tapeloop.reverse", "Hotkey.Reverse"},
 	{"tapeloop.next_frame", "Hotkey.NextFrame"},
@@ -249,6 +250,9 @@ void runHotkey(HotkeyAction action, bool pressed, CaptureManager &manager, Seque
 		return;
 	case HotkeyAction::TakeOffAir:
 		sequence.takeOffAir();
+		return;
+	case HotkeyAction::ToggleReplayAudio:
+		toggleAirAudio(manager, sequence);
 		return;
 	case HotkeyAction::SkipSource:
 		sequence.skip();

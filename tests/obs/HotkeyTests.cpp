@@ -71,6 +71,7 @@ constexpr std::array<const char *, kHotkeyActions> kDescriptions{
 	"Tapeloop: Put replay on air",
 	"Tapeloop: Put replay on air with audio",
 	"Tapeloop: Take replay off air",
+	"Tapeloop: Replay audio on or off",
 	"Tapeloop: Play or pause",
 	"Tapeloop: Reverse direction",
 	"Tapeloop: Next frame",
@@ -198,6 +199,7 @@ TEST_CASE_METHOD(ObsFixture, "every control has a frontend hotkey under the name
 		CHECK(hotkey.description == kDescriptions[i]);
 	}
 	CHECK(std::string(ReplayHotkeys::name(HotkeyAction::PutOnAirWithAudio)) == "tapeloop.put_on_air_audio");
+	CHECK(std::string(ReplayHotkeys::name(HotkeyAction::ToggleReplayAudio)) == "tapeloop.replay_audio");
 	// The one a profile may already bind keeps its name.
 	CHECK(std::string(ReplayHotkeys::name(HotkeyAction::CaptureReplay)) == "tapeloop.capture_replay");
 
@@ -467,7 +469,7 @@ TEST_CASE_METHOD(ObsFixture, "hotkeys run the buffers, pick replays and play the
 	obs_wait_for_destroy_queue();
 }
 
-TEST_CASE_METHOD(ObsFixture, "a replay without audio goes on air the same from both of its hotkeys",
+TEST_CASE_METHOD(ObsFixture, "a replay without audio plays the same whichever hotkey asks for it",
 		 "[obs][hotkey][replay][mute]")
 {
 	tapeloop::obs::registerReplaySource({});
@@ -505,11 +507,14 @@ TEST_CASE_METHOD(ObsFixture, "a replay without audio goes on air the same from b
 		},
 		std::chrono::seconds(10)));
 
-	const auto [action, silence] = GENERATE(table<HotkeyAction, AirSilence>({
+	const AirSilence missing = kReplayAudioSupported ? AirSilence::NoAudioSource : AirSilence::Unsupported;
+	const auto [action, silence] = GENERATE_COPY(table<HotkeyAction, AirSilence>({
 		{HotkeyAction::PutOnAir, AirSilence::None},
-		{HotkeyAction::PutOnAirWithAudio,
-		 kReplayAudioSupported ? AirSilence::NoAudioSource : AirSilence::Unsupported},
+		{HotkeyAction::PutOnAirWithAudio, missing},
 	}));
+	// Off air there is nothing to turn on.
+	press(HotkeyAction::ToggleReplayAudio);
+	CHECK(sequence->airSilence() == AirSilence::None);
 	press(action);
 	CHECK(sequence->state().phase() == AirPhase::Source);
 	CHECK(sequence->replayPlaying() == replay);
@@ -522,6 +527,13 @@ TEST_CASE_METHOD(ObsFixture, "a replay without audio goes on air the same from b
 	press(action);
 	CHECK(sequence->state().phase() == AirPhase::Source);
 	CHECK(sequence->airRefusal() == AirRefusal::AlreadyOnAir);
+	CHECK_FALSE(obs_source_muted(desktop));
+
+	press(HotkeyAction::ToggleReplayAudio);
+	CHECK(sequence->state().phase() == AirPhase::Source);
+	CHECK(sequence->airRefusal() == AirRefusal::None);
+	CHECK(sequence->airSilence() == missing);
+	CHECK_FALSE(sequence->airAudioOn());
 	CHECK_FALSE(obs_source_muted(desktop));
 
 	press(HotkeyAction::TakeOffAir);
