@@ -133,6 +133,16 @@ ProgramMuter::~ProgramMuter()
 
 void ProgramMuter::start() noexcept
 {
+	mute(false);
+}
+
+void ProgramMuter::resume() noexcept
+{
+	mute(true);
+}
+
+void ProgramMuter::mute(bool sameReplay) noexcept
+{
 	onAir_ = true;
 	if (!readJournal()) {
 		return;
@@ -140,7 +150,11 @@ void ProgramMuter::start() noexcept
 	const std::vector<WalkedSource> walked = walk();
 	tellNotices();
 	try {
-		policy_.start(walked);
+		if (sameReplay) {
+			policy_.resume(walked);
+		} else {
+			policy_.start(walked);
+		}
 		// NOLINTNEXTLINE(bugprone-empty-catch): the airing has begun all the same, and the next poll mutes the rest.
 	} catch (...) {
 	}

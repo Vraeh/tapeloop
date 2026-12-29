@@ -103,7 +103,23 @@ void ProgramMute::start(std::span<const WalkedSource> walk)
 			marked_.clear();
 			opened_.clear();
 		}
+		// What the one before left muted is not this one's to hold again.
+		for (auto &[uuid, source] : muted_) {
+			source.leftMuted = false;
+		}
 	}
+	mute(walk);
+}
+
+void ProgramMute::resume(std::span<const WalkedSource> walk)
+{
+	// Before the walk, which can bring copies of them.
+	for (auto &[uuid, source] : muted_) {
+		if (std::exchange(source.leftMuted, false)) {
+			held_.insert(users_.extract(uuid));
+		}
+	}
+	airing_ = true;
 	mute(walk);
 }
 
@@ -169,9 +185,12 @@ void ProgramMute::adoptCopies(std::span<const WalkedSource> alreadyMuted)
 		}
 	}
 
-	// One that is muted and not held was muted by the user, and a copy of it has their mute.
+	// Any other was muted by the user, and a copy of it has their mute. What was left muted is
+	// held again if the replay is heard again.
 	const auto heldOrOpen = [&](const std::string &uuid, const std::optional<SourceState> &state) {
-		return held_.contains(uuid) || (state && !state->muted);
+		const auto known = muted_.find(uuid);
+		return held_.contains(uuid) || (known != muted_.end() && known->second.leftMuted) ||
+		       (state && !state->muted);
 	};
 	std::set<std::pair<std::string_view, std::string_view>> names;
 	for (auto &[uuid, source] : muted_) {
@@ -257,21 +276,19 @@ void ProgramMute::hold(const WalkedSource &source, const std::string &name)
 
 void ProgramMute::handToUser(const std::string &uuid, bool muted)
 {
-	// Moving the node takes no memory, so a source the user has just muted cannot stay held.
-	if (auto held = held_.extract(uuid)) {
-		users_.insert(std::move(held));
-	} else {
-		users_.insert(uuid);
-	}
 	const auto known = muted_.find(uuid);
 	const bool isCopy = known != muted_.end() && known->second.isPrivate;
 	const std::string &original = originalOf(uuid);
+	const auto othersStayMuted = [&] {
+		return std::any_of(muted_.begin(), muted_.end(), [&](const auto &other) {
+			return other.first != uuid && other.second.original == original &&
+			       (other.second.leftMuted || held_.contains(other.first));
+		});
+	};
 	// Opening the source takes the mark away from its copies too. Opening one of them does
 	// not while another is held: someone who opens one and mutes it again would otherwise
 	// find the rest open after the airing.
-	if (!muted && marked_.contains(original) &&
-	    (!isCopy || std::none_of(held_.begin(), held_.end(),
-				     [&](const std::string &other) { return originalOf(other) == original; }))) {
+	if (!muted && marked_.contains(original) && (!isCopy || !othersStayMuted())) {
 		opened_.insert(marked_.extract(original));
 		marksChanged_ = true;
 	} else if (muted && !isCopy) {
@@ -279,6 +296,19 @@ void ProgramMute::handToUser(const std::string &uuid, bool muted)
 		// never gone.
 		const bool returned = marked_.insert(opened_.extract(original)).inserted;
 		marksChanged_ = marksChanged_ || returned;
+	}
+
+	if (known != muted_.end()) {
+		known->second.leftMuted = false;
+	}
+	// Moving the node takes no memory, so a source the user has just muted cannot stay held.
+	if (auto held = held_.extract(uuid)) {
+		users_.insert(std::move(held));
+	} else if (!muted && !airing_ && !marked_.contains(original)) {
+		// Open like the rest of the program, it is muted with it by a resume().
+		users_.erase(uuid);
+	} else {
+		users_.insert(uuid);
 	}
 }
 
@@ -388,10 +418,16 @@ void ProgramMute::handOverMarked() noexcept
 	for (auto uuid = held_.begin(); uuid != held_.end();) {
 		const auto next = std::next(uuid);
 		if (leavesMuted(*uuid)) {
-			users_.insert(held_.extract(uuid));
+			leaveToUser(held_.extract(uuid));
 		}
 		uuid = next;
 	}
+}
+
+void ProgramMute::leaveToUser(std::set<std::string>::node_type uuid) noexcept
+{
+	muted_.find(uuid.value())->second.leftMuted = true;
+	users_.insert(std::move(uuid));
 }
 
 void ProgramMute::giveBack()
@@ -404,7 +440,7 @@ void ProgramMute::giveBack()
 		auto uuid = held_.extract(held_.begin());
 		// The user can have muted its source again since the others were handed over.
 		if (marked_.contains(originalOf(uuid.value()))) {
-			users_.insert(std::move(uuid));
+			leaveToUser(std::move(uuid));
 			continue;
 		}
 		const std::optional<SourceState> state = sources_.state(uuid.value());

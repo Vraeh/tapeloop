@@ -9,6 +9,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <functional>
@@ -949,6 +950,456 @@ TEST_CASE("a start during an airing goes on with it")
 	CHECK(program.sources.takeCalls() == Calls{"+a", "+c"});
 	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-a", "-c"});
+}
+
+TEST_CASE("a replay heard again mutes the program again")
+{
+	Program program;
+	program.sources.set("c", true);
+	program.mute.start(program.sources.walk({"a", "b", "c"}));
+	program.mute.restore({});
+	CHECK(program.mute.journal().empty());
+	program.sources.takeCalls();
+
+	program.mute.resume(program.sources.walk({"a", "b", "c"}));
+	CHECK(program.sources.takeCalls() == Calls{"+a", "+b"});
+	CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
+	program.mute.walkAgain(program.sources.walk({"b", "d"}));
+	CHECK(program.sources.takeCalls() == Calls{"+d"});
+	program.mute.restore({});
+	CHECK(program.sources.calls == Calls{"-a", "-b", "-d"});
+	CHECK(program.mute.journal().empty());
+}
+
+TEST_CASE("a source the user opened stays open when the replay is heard again")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.changeOutside("a", false);
+	program.mute.restore({});
+	program.sources.takeCalls();
+
+	program.mute.resume(program.sources.walk({"a", "b"}));
+	program.mute.restore({});
+	CHECK(program.sources.takeCalls() == Calls{"+b", "-b"});
+
+	// The next replay is another matter.
+	program.mute.start(program.sources.walk({"a", "b"}));
+	CHECK(program.sources.calls == Calls{"+a", "+b"});
+}
+
+TEST_CASE("what the user does while a replay is not heard counts when it is heard again")
+{
+	Program program;
+	program.sources.set("b", true);
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.mute.restore({});
+	program.sources.takeCalls();
+
+	SECTION("muted")
+	{
+		program.changeOutside("a", true);
+		program.mute.resume(program.sources.walk({"a", "b"}));
+		CHECK_FALSE(program.mute.holds("a"));
+		program.mute.restore({});
+		CHECK(program.sources.calls.empty());
+	}
+	SECTION("muted and opened again")
+	{
+		program.changeOutside("a", true);
+		program.changeOutside("a", false);
+		program.mute.resume(program.sources.walk({"a", "b"}));
+		CHECK(program.sources.calls == Calls{"+a"});
+	}
+	SECTION("opened, from a mute of theirs")
+	{
+		program.changeOutside("b", false);
+		program.mute.resume(program.sources.walk({"a", "b"}));
+		CHECK(program.sources.calls == Calls{"+a", "+b"});
+	}
+}
+
+TEST_CASE("a source left muted is held again when the replay is heard again")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "b", "copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.mute.restore({});
+	REQUIRE_FALSE(program.mute.holds("a"));
+	program.sources.takeCalls();
+
+	// Whether or not it is on the program now.
+	program.mute.resume(program.sources.walk({"b"}));
+	CHECK(program.mute.leavesMuted("a"));
+	CHECK(program.mute.leavesMuted("copy"));
+	CHECK(program.mute.journal() == Journal{entryOf("b")});
+	SECTION("and stays muted")
+	{
+		program.mute.restore({});
+		CHECK(program.sources.calls == Calls{"+b", "-b"});
+	}
+	SECTION("and its mark can be taken back")
+	{
+		CHECK(program.mute.leaveMuted("a", false));
+		CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
+		program.mute.restore({});
+		CHECK(program.sources.calls == Calls{"+b", "-a", "-b", "-copy"});
+	}
+	SECTION("each time")
+	{
+		program.mute.restore({});
+		program.mute.resume({});
+		CHECK(program.mute.leavesMuted("a"));
+		CHECK(program.mute.leavesMuted("copy"));
+		program.mute.restore({});
+		CHECK(program.sources.calls == Calls{"+b", "-b"});
+	}
+}
+
+TEST_CASE("a mark lasts for the copies met when the replay is heard again")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	program.mute.leaveMuted("a", true);
+	program.mute.restore({});
+
+	SECTION("made before the mark")
+	{
+		program.sources.add(privateInput("copy", "name of a"));
+		program.mute.resume(program.sources.walk({"a", "b", "copy"}));
+	}
+	SECTION("made while it was not heard")
+	{
+		program.sources.add(mutedCopy("copy", "name of a"));
+		program.mute.resume(program.sources.walk({"a", "b", "copy"}));
+	}
+	SECTION("with the name that the source no longer has")
+	{
+		program.sources.add(mutedCopy("copy", "name of a"));
+		program.sources.rename("a", "new name");
+		program.mute.resume(program.sources.walk({"a", "b", "copy"}));
+	}
+	SECTION("met by a late walk while it was not heard")
+	{
+		program.sources.add(mutedCopy("copy", "name of a"));
+		program.mute.walkAgain(program.sources.walk({"a", "b", "copy"}));
+		CHECK(program.sources.isMuted("copy"));
+		program.mute.resume({});
+	}
+	CHECK(program.mute.leavesMuted("copy"));
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("b"));
+	CHECK(program.sources.isMuted("copy"));
+
+	// As long as the source has it.
+	program.mute.resume(program.sources.walk({"a", "b", "copy"}));
+	program.changeOutside("a", false);
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a copy of a source left muted, met while the replay is not heard, is held with it again")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a", "b"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.mute.restore({});
+	WalkedSource copy = mutedCopy("copy", "name of a");
+	SECTION("known by the source it is of")
+	{
+		copy.copyOf = "a";
+	}
+	SECTION("known by its name") {}
+	program.sources.add(copy);
+	program.mute.walkAgain(program.sources.walk({"a", "copy"}));
+	CHECK(program.sources.isMuted("copy"));
+	program.mute.resume(program.sources.walk({"a", "copy"}));
+	CHECK(program.mute.holds("a"));
+	CHECK(program.mute.holds("copy"));
+	REQUIRE(program.mute.leaveMuted("a", false));
+	program.mute.restore(program.sources.walk({"a", "copy"}));
+	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a source marked after the user opened it is held when the replay is heard again")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	const std::vector<std::string> onProgram{"a", "b", "copy"};
+	program.mute.start(program.sources.walk(onProgram));
+	program.changeOutside("a", false);
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.mute.restore(program.sources.walk(onProgram));
+	CHECK(program.sources.isMuted("a"));
+	CHECK(program.sources.isMuted("copy"));
+	program.mute.resume(program.sources.walk(onProgram));
+	CHECK(program.mute.holds("a"));
+	CHECK(program.mute.holds("copy"));
+	REQUIRE(program.mute.leaveMuted("a", false));
+	program.mute.restore(program.sources.walk(onProgram));
+	CHECK_FALSE(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a marked source opened when the replay is heard again opens with its copies")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	const std::vector<std::string> onProgram{"a", "b", "copy"};
+	program.mute.start(program.sources.walk(onProgram));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	bool leftMuted = false;
+	SECTION("after it")
+	{
+		program.mute.restore(program.sources.walk(onProgram));
+		program.mute.resume(program.sources.walk(onProgram));
+		program.changeOutside("a", false);
+		CHECK_FALSE(program.mute.holds("a"));
+		CHECK_FALSE(program.mute.leavesMuted("copy"));
+		CHECK(program.mute.marksChanged());
+		CHECK(program.mute.journal() == Journal{entryOf("b")});
+		SECTION("and stays so") {}
+		SECTION("but for the mute they set again")
+		{
+			program.changeOutside("a", true);
+			CHECK(program.mute.leavesMuted("copy"));
+			leftMuted = true;
+		}
+	}
+	SECTION("before it")
+	{
+		program.mute.restore(program.sources.walk(onProgram));
+		program.changeOutside("a", false);
+		CHECK(program.mute.marksChanged());
+		CHECK(program.mute.journal().empty());
+		SECTION("and stays so")
+		{
+			program.mute.resume(program.sources.walk(onProgram));
+			CHECK(program.mute.holds("a"));
+			CHECK(program.mute.holds("copy"));
+			CHECK(program.mute.journal() == Journal{entryOf("a"), entryOf("b")});
+		}
+		SECTION("but for the mute they set again")
+		{
+			program.changeOutside("a", true);
+			program.mute.resume(program.sources.walk(onProgram));
+			CHECK_FALSE(program.mute.holds("a"));
+			CHECK(program.mute.leavesMuted("copy"));
+			CHECK(program.mute.journal() == Journal{entryOf("b")});
+			leftMuted = true;
+		}
+	}
+	SECTION("as it comes, told after it")
+	{
+		program.mute.restore(program.sources.walk(onProgram));
+		const std::vector<WalkedSource> walk = program.sources.walk(onProgram);
+		program.sources.set("a", false);
+		program.mute.resume(walk);
+		program.mute.changedOutside("a", false);
+		CHECK_FALSE(program.mute.holds("a"));
+	}
+	program.mute.restore(program.sources.walk(onProgram));
+	CHECK_FALSE(program.sources.isMuted("b"));
+	CHECK(program.sources.isMuted("a") == leftMuted);
+	CHECK(program.sources.isMuted("copy") == leftMuted);
+}
+
+TEST_CASE("a copy the user opens while the replay is not heard stays open and keeps the mark")
+{
+	Program program;
+	program.sources.add(privateInput("copy", "name of a"));
+	program.mute.start(program.sources.walk({"a", "copy"}));
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.mute.restore({});
+	program.changeOutside("copy", false);
+	program.mute.resume({});
+	CHECK_FALSE(program.mute.holds("copy"));
+	program.mute.walkAgain(program.sources.walk({"a", "copy"}));
+	CHECK(program.mute.leavesMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+	program.mute.restore({});
+	CHECK(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+TEST_CASE("a source the user had muted is not Tapeloop's when the replay is heard again")
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	const std::vector<std::string> onProgram{"a", "b", "copy"};
+	SECTION("before the replay")
+	{
+		program.sources.set("a", true);
+		program.mute.start(program.sources.walk(onProgram));
+	}
+	SECTION("before its copy was marked")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		program.changeOutside("a", false);
+		program.changeOutside("a", true);
+	}
+	SECTION("since it was left muted")
+	{
+		program.mute.start(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", true));
+		program.mute.restore(program.sources.walk(onProgram));
+		// Opened and muted again, with only the last told.
+		program.mute.changedOutside("a", true);
+		program.mute.resume(program.sources.walk(onProgram));
+		REQUIRE(program.mute.leaveMuted("a", false));
+	}
+	REQUIRE(program.mute.leaveMuted("a", true));
+	program.mute.restore(program.sources.walk(onProgram));
+	program.mute.resume(program.sources.walk(onProgram));
+	CHECK_FALSE(program.mute.holds("a"));
+	CHECK(program.mute.leavesMuted("copy"));
+	REQUIRE(program.mute.leaveMuted("a", false));
+	program.mute.restore(program.sources.walk(onProgram));
+	CHECK(program.sources.isMuted("a"));
+	CHECK_FALSE(program.sources.isMuted("copy"));
+}
+
+struct Ending {
+	bool sourceMuted = false;
+	bool copyMuted = false;
+	bool sourceMutedAfterCrash = false;
+};
+
+// What happens to a source and to its copy while a replay is on air, one letter each: M marks the
+// source to be left muted and T takes that back, O and U are the user opening and muting it, o and
+// u the same with its copy, and from - to + the replay is not heard. Empty for an order that
+// cannot be: OBS signals no mute that is as it was, and nothing is marked off air.
+std::optional<Ending> endingOf(const std::string &order)
+{
+	Program program;
+	WalkedSource copy = privateInput("copy", "name of a");
+	copy.copyOf = "a";
+	program.sources.add(copy);
+	const std::vector<std::string> onProgram{"a", "copy"};
+	program.mute.start(program.sources.walk(onProgram));
+	bool heard = true;
+	for (const char act : order) {
+		if (act == '-') {
+			program.mute.restore(program.sources.walk(onProgram));
+			heard = false;
+		} else if (act == '+') {
+			program.mute.resume(program.sources.walk(onProgram));
+			heard = true;
+		} else if (act == 'M' || act == 'T') {
+			if (!heard) {
+				return std::nullopt;
+			}
+			program.mute.leaveMuted("a", act == 'M');
+		} else {
+			const std::string changed = act == 'O' || act == 'U' ? "a" : "copy";
+			const bool muted = act == 'U' || act == 'u';
+			if (program.sources.isMuted(changed) == muted) {
+				return std::nullopt;
+			}
+			program.changeOutside(changed, muted);
+		}
+	}
+
+	FakeSources loaded;
+	loaded.add(program.sources.walk({"a"}).front());
+	ProgramMute afterCrash(loaded);
+	afterCrash.load(program.mute.journal(), loaded.all());
+
+	program.mute.restore(program.sources.walk(onProgram));
+	return Ending{.sourceMuted = program.sources.isMuted("a"),
+		      .copyMuted = program.sources.isMuted("copy"),
+		      .sourceMutedAfterCrash = loaded.isMuted("a")};
+}
+
+// Every order of up to that many of the letters.
+std::vector<std::string> ordersOf(const std::string &letters, size_t longest)
+{
+	std::vector<std::string> orders{""};
+	for (size_t from = 0, length = 0; length < longest; ++length) {
+		const size_t to = orders.size();
+		for (; from < to; ++from) {
+			for (const char letter : letters) {
+				orders.push_back(orders[from] + letter);
+			}
+		}
+	}
+	return orders;
+}
+
+TEST_CASE("a replay that is not heard for a while ends as one that always is")
+{
+	size_t compared = 0;
+	for (const std::string &order : ordersOf("MTOUou", 4)) {
+		const std::optional<Ending> expected = endingOf(order);
+		if (!expected) {
+			continue;
+		}
+		for (size_t off = 0; off <= order.size(); ++off) {
+			for (size_t on = off; on <= order.size(); ++on) {
+				const std::string silent = order.substr(off, on - off);
+				const std::string rest = order.substr(on);
+				// What they open in between is muted again with the program, so marks and
+				// mutes around it do not mean what they do in a replay that is always
+				// heard.
+				const size_t opened = order.find_first_of("Oo", off);
+				if (opened < on && order.find_first_of("MU", opened) != std::string::npos) {
+					continue;
+				}
+				const std::string interrupted = order.substr(0, off) + "-" + silent + "+" + rest;
+				const std::optional<Ending> ending = endingOf(interrupted);
+				if (!ending) {
+					continue;
+				}
+				CAPTURE(interrupted);
+				CHECK(ending->sourceMuted == expected->sourceMuted);
+				CHECK(ending->copyMuted == expected->copyMuted);
+				++compared;
+			}
+		}
+	}
+	CHECK(compared > 1000);
+}
+
+TEST_CASE("a crash leaves a source as the end of the replay would")
+{
+	size_t compared = 0;
+	for (const std::string &order : ordersOf("MTOUou", 3)) {
+		for (size_t off = 0; off <= order.size(); ++off) {
+			for (size_t on = off; on <= order.size() + 1; ++on) {
+				std::string interrupted = order;
+				if (on <= order.size()) {
+					interrupted.insert(on, "+");
+				}
+				interrupted.insert(off, "-");
+				const std::optional<Ending> ending = endingOf(interrupted);
+				if (!ending) {
+					continue;
+				}
+				CAPTURE(interrupted);
+				CHECK(ending->sourceMutedAfterCrash == ending->sourceMuted);
+				++compared;
+			}
+		}
+	}
+	CHECK(compared > 500);
+}
+
+TEST_CASE("a copy made the first time a replay was heard is given back after the second")
+{
+	Program program;
+	program.mute.start(program.sources.walk({"a"}));
+	program.sources.add(mutedCopy("copy", "name of a"));
+	program.mute.restore({});
+	program.mute.resume(program.sources.walk({"copy"}));
+	CHECK(program.mute.holds("copy"));
+	program.mute.restore({});
+	CHECK_FALSE(program.sources.isMuted("copy"));
 }
 
 TEST_CASE("a private source is muted and given back but not journaled")
@@ -2365,7 +2816,7 @@ TEST_CASE("a mark stays when the user opens the copy that the others go by")
 	Program program;
 	program.sources.add(privateInput("copy 1", "gone"));
 	program.sources.add(privateInput("copy 2", "gone"));
-	program.mute.start(program.sources.walk({"copy 1", "copy 2"}));
+	program.mute.start(program.sources.walk({"b", "copy 1", "copy 2"}));
 	REQUIRE(program.mute.originalOf("copy 2") == "copy 1");
 	program.mute.leaveMuted("copy 1", true);
 	program.changeOutside("copy 1", false);
@@ -2447,6 +2898,14 @@ TEST_CASE("a mark ends with its replay when the next one cuts the give back")
 		program.sources.add(mutedCopy("copy", "name of a"));
 		program.mute.walkAgain(program.sources.walk({"copy"}));
 		CHECK_FALSE(program.mute.holds("copy"));
+	}
+	SECTION("and the next one heard again does not hold it")
+	{
+		program.mute.restore({});
+		program.mute.resume(program.sources.walk({"a", "b", "c", "z copy"}));
+		CHECK(program.sources.takeCalls() == Calls{"-b", "-c", "+b", "+c"});
+		CHECK_FALSE(program.mute.holds("a"));
+		CHECK_FALSE(program.mute.holds("z copy"));
 	}
 	program.mute.restore({});
 	CHECK(program.sources.calls == Calls{"-b", "-c"});
@@ -2561,6 +3020,11 @@ TEST_CASE("a source muted again while the program is given back keeps its copies
 	CHECK(program.sources.calls == Calls{"-b"});
 	CHECK(program.sources.isMuted("a"));
 	CHECK(program.sources.isMuted("copy"));
+
+	if (!startsAgain) {
+		program.mute.resume(program.sources.walk({"a", "copy"}));
+		CHECK(program.mute.leavesMuted("copy"));
+	}
 }
 
 TEST_CASE("a copy left muted as the program is given back stays the user's")

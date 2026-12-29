@@ -53,6 +53,8 @@ public:
 	ProgramMuter &operator=(ProgramMuter &&) = delete;
 
 	void start() noexcept;
+	// After a restore(), when the replay of the last start() is heard again.
+	void resume() noexcept;
 	void walkAgain() noexcept;
 	// Can come more than once, and with nothing muted.
 	void restore() noexcept;
@@ -101,6 +103,7 @@ private:
 	std::optional<SourceState> state(const std::string &uuid) noexcept override;
 	void setMuted(const std::string &uuid, bool muted) noexcept override;
 
+	void mute(bool sameReplay) noexcept;
 	bool readJournal() noexcept;
 	void askForSave() noexcept;
 

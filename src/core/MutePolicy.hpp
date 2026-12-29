@@ -108,12 +108,12 @@ std::vector<MuteJournalEntry> decodeMuteJournal(std::span<const MuteJournalEntry
 // held too, and tells the changes not made here with changedOutside(), again if that throws.
 // Of those of one source that wait it tells only the last, in the order of those last ones: an
 // older one could be made again over it. A walk is made first, and what was signaled by then is
-// told right before the start(), walkAgain() or restore() that takes it, and before a
-// leaveMuted(). Nothing is told between the start of a save and saved(), since OBS has written
-// the sources by then.
+// told right before the start(), resume(), walkAgain() or restore() that takes it, and before
+// a leaveMuted(). Nothing is told between the start of a save and saved(), since OBS has
+// written the sources by then.
 //
-// start(), walkAgain(), leaveMuted(), load(), journal() and changedOutside() can throw
-// std::bad_alloc. What listens to a mute has to catch it, since setMuted() lets nothing
+// start(), resume(), walkAgain(), leaveMuted(), load(), journal() and changedOutside() can
+// throw std::bad_alloc. What listens to a mute has to catch it, since setMuted() lets nothing
 // through.
 class ProgramMute {
 public:
@@ -127,13 +127,17 @@ public:
 
 	// With a replay on air already, this is another walk of the same airing.
 	void start(std::span<const WalkedSource> walk);
+	// The replay of the last start() is heard again after a restore(). What the user did to a
+	// source while it was heard stays, and one they open in between is muted as any other. What
+	// was left muted is held again, with its mark, if they have not touched it since.
+	void resume(std::span<const WalkedSource> walk);
 	// Coming late, off air, it mutes nothing, and gives back the copies of what the airing
 	// had muted.
 	void walkAgain(std::span<const WalkedSource> walk);
-	// The source is the user's until the airing ends or leaveMuted() mutes it again, but for one
-	// they unmuted before a mute set here, which has to be given back. A change that giving the
-	// program back came over is made again with setMuted(), whose signal is not to be told
-	// either.
+	// The source is the user's until the next start(), or until leaveMuted() mutes it again, but
+	// for one they unmuted before a mute set here, which has to be given back, and for one they
+	// unmute with the program given back. A change that giving the program back came over is made
+	// again with setMuted(), whose signal is not to be told either.
 	void changedOutside(const std::string &uuid, bool muted);
 	// Sets whether the source is left muted when the airing ends. The UUID is the one that
 	// originalOf() gives, and covers its copies, those of later walks too. Does nothing off
@@ -142,7 +146,7 @@ public:
 	//
 	// Marked, the source is muted at once, also when the user had opened it. The user opening it
 	// takes the mark away, from its copies too, and muting it again gives it back. Opening one
-	// of the copies takes it away only when no other is held.
+	// of the copies takes it away only when no other is held or was left muted.
 	bool leaveMuted(const std::string &original, bool leave);
 	// The walk is of the program as it is now, for the copies that none has met, and can be
 	// empty. Can come more than once. True while the collection's file has mutes of Tapeloop's
@@ -183,6 +187,8 @@ private:
 		// What its mute was last set to here since it was given back. Empty while it is
 		// held, and once the user is seen to have changed it after that.
 		std::optional<bool> setSince;
+		// Its airing is over, and the user has not touched it since.
+		bool leftMuted = false;
 	};
 
 	void mute(std::span<const WalkedSource> walk);
@@ -191,6 +197,7 @@ private:
 	void hold(const WalkedSource &source, const std::string &name);
 	void handToUser(const std::string &uuid, bool muted);
 	void handOverMarked() noexcept;
+	void leaveToUser(std::set<std::string>::node_type uuid) noexcept;
 	void giveBack();
 
 	ProgramSources &sources_;
@@ -201,10 +208,10 @@ private:
 	std::map<std::pair<std::string, std::string>, std::set<std::string>> originals_;
 	// The ones of muted_ that are still to be given back, or to be left muted.
 	std::set<std::string> held_;
-	// The user's until the next airing, or until they mark one that they opened.
+	// The user's until the next start(), or until they mark one that they opened.
 	std::set<std::string> users_;
-	// By the UUID of the original. Once the airing is over they are of no use but to know a
-	// copy of one that a later walk meets.
+	// By the UUID of the original. Once the airing is over they are of use only for a copy that
+	// a later walk meets, and for a resume().
 	std::set<std::string> marked_;
 	// The marks that an opening took away. Moving one from set to set takes no memory, so what
 	// listens to a mute cannot lose it.

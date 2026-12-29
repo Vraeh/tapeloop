@@ -715,7 +715,10 @@ muted. That goes by source, with its private copies, and holds until the end of 
 replay, unless it is taken back. If the user opens the source in OBS it stays open, and
 its copies open with the program. If they mute it again, all of them stay muted, and so
 they do if they press "Leave muted" while a copy is still held, which mutes the source
-at once. Opening one copy changes nothing for the others.
+at once. Opening one copy changes nothing for the others. A source that is deleted by
+the time the program is given back stays muted if the deletion is undone later, even if
+the same replay is heard again: the muter was not listening to it, and cannot tell its
+own mute from one by the user.
 
 OBS's own mute hotkey does nothing on a source that is already muted, and signals nothing.
 Pressed for one that the muter holds, it does not keep it muted after the replay: that
