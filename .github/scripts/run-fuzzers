@@ -60,20 +60,60 @@ size() {
   find "$@" -type f -printf '%s\n' | awk '{ bytes += $1 } END { printf "%d inputs, %d bytes", NR, bytes }'
 }
 
-# Prints a log without what libFuzzer and UBSan show of the input: up to 256 bytes of it as
-# hex, as text and in Base64, the dictionary words of its last mutations, and the memory
-# around a bad pointer. Its hash stays, in the name of the file it was written to.
+# Prints a log without what it shows of the input: up to 256 bytes of it as hex, as text
+# and in Base64, dictionary words, the memory UBSan prints around a bad pointer and the
+# text of an exception, which can hold a path made from it. Hashes go too: they are the
+# names of files in the kept corpus, and would tell which one fails or almost does.
 without_input() {
   LC_ALL=C sed -E \
     -e '/; base unit: /,/^artifact_prefix=/{//!d}' \
     -e '/^Base64: /d' \
     -e 's/ DE: ("([^"\\]|\\.)*"-)+//' \
-    -e '/^( {1,2}[0-9a-f]{2})+$/d' "$1"
+    -e '/^"([^"\\]|\\.)*" # Uses: /d' \
+    -e '/^( {1,2}[0-9a-f]{2})+$/d' \
+    -e 's/^( *what\(\): ).*/\1(left out)/' \
+    -e 's/\b[0-9a-f]{40}\b/(hash)/g' "$1"
+}
+
+# Takes the inputs that fail out of a fuzzer's new corpus. The merge leaves out the ones
+# that crash or hang, but it looks for leaks only once, at its exit, and when it fails as a
+# whole the new corpus is all it was given. Running the corpus names one failing input at a
+# time, by the hash that is also its name there. Returns 1 when more than half of the
+# corpus from before fails, when a failure names no input, or after <limit> seconds.
+drop_failing() {
+  local name="$1" corpus="$2" limit="$3" old=0 round=0 removed input hash
+  local end=$((SECONDS + limit))
+  local -A failed=()
+  if [[ -d "${kept}/${name}" ]]; then
+    old="$(find "${kept}/${name}" -type f | wc -l)"
+  fi
+  while :; do
+    removed=0
+    for input in "${output}/crashes/${name}"-*-*; do
+      hash="${input##*-}"
+      if [[ -f "${kept}/${name}/${hash}" ]]; then
+        failed["${hash}"]=1
+      fi
+      if [[ -f "${corpus}/${hash}" ]]; then
+        rm "${corpus}/${hash}"
+        removed=1
+      fi
+    done
+    if ((${#failed[@]} * 2 > old && old > 0 || round > 0 && removed == 0 || SECONDS > end)); then
+      return 1
+    fi
+    if timeout -k 30 "${limit}" "${fuzzers}/${name}-fuzz" -runs=0 -timeout=10 \
+      -artifact_prefix="${output}/crashes/${name}-kept-" \
+      "${corpus}" > "${output}/logs/${name}-kept.log" 2>&1; then
+      return 0
+    fi
+    round=$((round + 1))
+  done
 }
 
 # Writes a line "<log> <reason>" in the fuzzer's results for each stage that failed.
 fuzz() {
-  local name="$1" status=0 before=none runs corpus input
+  local name="$1" status=0 before=none runs corpus
   local results="${output}/results/$1" limit=$((seconds + 60))
   local fuzzer="${fuzzers}/${name}-fuzz" merged="${output}/kept/${name}"
   local corpora=("${output}/found/${name}")
@@ -112,12 +152,17 @@ fuzz() {
     elif [[ -n "$(compgen -G "${output}/crashes/${name}-merge-*")" ]]; then
       echo "${name}-merge.log failed on an input of its corpus" >> "${results}"
     fi
-    # An input can fail and still have been kept, such as one that leaks: the leak is only
-    # looked for once its coverage has put it in the corpus. libFuzzer names both files by
-    # the input's hash.
-    for input in "${output}/crashes/${name}"-*-*; do
-      rm -f "${merged}/${input##*-}"
-    done
+    # When most inputs fail, the fault is in the code or the fuzzer and not in them, and the
+    # next runs need them.
+    if [[ -f "${results}" ]] && ! drop_failing "${name}" "${merged}" "${limit}"; then
+      rm -r "${merged}"
+      mkdir "${merged}"
+      if [[ -d "${kept}/${name}" ]]; then
+        find "${kept}/${name}" -type f -exec cp -t "${merged}" {} +
+      fi
+      echo "::warning::${name}-fuzz fails on most of its corpus or without naming an input," \
+        "so its corpus stays as it was before this run"
+    fi
     echo "${name}: corpus kept before: ${before}; new: $(size "${corpora[0]}"); kept now: $(size "${merged}")"
   fi
   touch "${output}/finished/${name}"
