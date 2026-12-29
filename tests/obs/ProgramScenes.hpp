@@ -10,7 +10,7 @@
 
 namespace tapeloop::test {
 
-// A scene of the user's, which OBS keeps until it is removed.
+// OBS keeps a public scene until it is removed, which this does as it goes.
 class Scene {
 public:
 	explicit Scene(const char *name);
@@ -24,14 +24,12 @@ public:
 	obs_source_t *source() const { return obs_scene_get_source(scene_); }
 	obs_sceneitem_t *add(obs_source_t *source) const { return obs_scene_add(scene_, source); }
 
-	// Puts the source in a group of the scene.
 	void addInGroup(const char *group, obs_source_t *source) const;
 
 private:
 	OBSSceneAutoRelease scene_;
 };
 
-// Shows a source on an output channel of OBS.
 class OnChannel {
 public:
 	OnChannel(uint32_t channel, obs_source_t *source);
@@ -46,7 +44,6 @@ private:
 	uint32_t channel_;
 };
 
-// A canvas beside OBS's main one, as a plugin makes for a vertical video.
 class Canvas {
 public:
 	explicit Canvas(const char *name, uint32_t flags = PROGRAM, bool video = true);

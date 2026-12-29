@@ -195,9 +195,11 @@ void ProgramMuter::poll() noexcept
 		tellNotices();
 		logChanges();
 	}
-	// After a crash the load would open what the user has muted since.
-	saveNeeded_ = saveNeeded_ || std::any_of(journaled_.begin(), journaled_.end(),
-						 [&](const std::string &uuid) { return !policy_.holds(uuid); });
+	// After a crash the load would open what the user has muted since, or find muted what they
+	// have opened.
+	saveNeeded_ = saveNeeded_ || policy_.marksChanged() ||
+		      std::any_of(journaled_.begin(), journaled_.end(),
+				  [&](const std::string &uuid) { return !policy_.holds(uuid); });
 	askForSave();
 }
 
@@ -316,6 +318,7 @@ void ProgramMuter::leaveMuted(const std::string &original, bool leave) noexcept
 		}
 		tellNotices();
 		if (policy_.leaveMuted(original, leave)) {
+			// A crash is to leave the source muted as well.
 			saveNeeded_ = true;
 			blog(LOG_INFO, "[tapeloop] '%s' is to be %s when the replay ends", pressed->name.c_str(),
 			     leave ? "left muted" : "given back");
@@ -404,7 +407,8 @@ void ProgramMuter::askForSave() noexcept
 // with a transition, which is looked at again on each walk: the change of the channel it came
 // with asked for one, which runs once whoever changed it has also started it. Studio mode is
 // only for the main canvas, so the transitions of the others are not listened to, and a
-// private source that one of those brings waits for the poll.
+// private source that one of those brings waits for the poll. So does a public one that
+// something else had active before it came to the program: OBS tells only of the first.
 void ProgramMuter::hearProgram() noexcept
 {
 	if (!std::exchange(hearsProgram_, true)) {

@@ -306,6 +306,21 @@ obs_hotkey_id hotkeyOf(obs_source_t *source, const char *name)
 	return wanted.id;
 }
 
+// Presses a key bound to these hotkeys of the source, and unbinds it. OBS would let go of the
+// key only as it next looks at the keyboard. Until then it takes no other press, and reads
+// freed memory if the source goes, so the key is let go here, as unbinding it does.
+void pressKey(obs_source_t *source, std::initializer_list<const char *> hotkeys)
+{
+	obs_key_combination_t key{0, OBS_KEY_F5};
+	for (const char *hotkey : hotkeys) {
+		obs_hotkey_load_bindings(hotkeyOf(source, hotkey), &key, 1);
+	}
+	obs_hotkey_inject_event(key, true);
+	for (const char *hotkey : hotkeys) {
+		obs_hotkey_load_bindings(hotkeyOf(source, hotkey), nullptr, 0);
+	}
+}
+
 // A scene collection in its file. OBS writes the sources first and then has the rest
 // written, and reads them in the same order.
 class CollectionFile {
@@ -580,6 +595,28 @@ TEST_CASE_METHOD(ObsFixture, "what is added or shown during a replay with sound 
 	CHECK(UiThread::pendingPasses() == 0);
 	muter.restore();
 	CHECK(muted() == Names{});
+}
+
+// As a capture that keeps its source running off air does, or another plugin.
+TEST_CASE_METHOD(ObsFixture, "a source that was active before it came to the program waits for the poll", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	const OBSSourceAutoRelease late = silence("Late");
+	obs_source_inc_active(late);
+	waitForFrame();
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+
+	match.scene.add(late);
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	muter.poll();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest", "Late"});
+	muter.restore();
+	CHECK(muted() == Names{});
+	obs_source_dec_active(late);
 }
 
 TEST_CASE_METHOD(ObsFixture, "what a transition brings during a replay with sound is muted as it starts", "[obs][mute]")
@@ -1429,13 +1466,45 @@ TEST_CASE_METHOD(ObsFixture, "a source with only a copy on the program can be le
 		CHECK_FALSE(obs_source_muted(later));
 		CHECK(muted() == Names{});
 	}
-	SECTION("but for what the user opens")
+	SECTION("until the user opens the source, in the mixer or with a key")
 	{
-		obs_source_set_muted(microphone, false);
+		const bool withKey = GENERATE(false, true);
+		CAPTURE(withKey);
+		if (withKey) {
+			// Bound to both, one press is one change.
+			pressKey(microphone, {"libobs.mute", "libobs.unmute"});
+		} else {
+			obs_source_set_muted(microphone, false);
+		}
 		muter.poll();
+		CHECK(leftMuted(muter) == NameSet{});
+		const OBSSourceAutoRelease last = obs_source_duplicate(microphone, "Microphone", true);
+		match.scene.add(last);
+		muter.poll();
+		CHECK(obs_source_muted(last));
+		muter.restore();
+		CHECK_FALSE(obs_source_muted(copy));
+		CHECK_FALSE(obs_source_muted(later));
+		CHECK_FALSE(obs_source_muted(last));
+		CHECK(muted() == Names{});
+	}
+	SECTION("with every copy when the user opens the source and mutes it again")
+	{
+		// The muter hears of both changes at once, or of each on its own.
+		const bool apart = GENERATE(false, true);
+		CAPTURE(apart);
+		obs_source_set_muted(microphone, false);
+		if (apart) {
+			muter.poll();
+			CHECK(leftMuted(muter) == NameSet{});
+		}
+		obs_source_set_muted(microphone, true);
+		muter.poll();
+		CHECK(leftMuted(muter) == NameSet{"Microphone"});
 		muter.restore();
 		CHECK(obs_source_muted(copy));
-		CHECK(muted() == Names{});
+		CHECK(obs_source_muted(later));
+		CHECK(muted() == Names{"Microphone"});
 	}
 	SECTION("and what the user mutes stays so though that is taken back")
 	{
@@ -1608,9 +1677,10 @@ TEST_CASE_METHOD(ObsFixture, "a source opened as it is muted to be left so stays
 	UiThread::runPasses();
 	muter.poll();
 	CHECK_FALSE(obs_source_muted(microphone));
+	CHECK(leftMuted(muter) == NameSet{});
 	muter.restore();
 	CHECK_FALSE(obs_source_muted(microphone));
-	CHECK(obs_source_muted(copy));
+	CHECK_FALSE(obs_source_muted(copy));
 }
 
 TEST_CASE_METHOD(ObsFixture, "only what is held muted can be left so", "[obs][mute]")
@@ -1716,6 +1786,69 @@ TEST_CASE_METHOD(ObsFixture, "what the user does to a mute on air stays theirs",
 	UiThread::runPasses();
 	obs_source_set_muted(match.camera, false);
 	CHECK(UiThread::pendingPasses() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "OBS's mute key does not keep a source muted after the replay", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	pressKey(match.camera, {"libobs.mute"});
+	CHECK(UiThread::pendingPasses() == 0);
+	CHECK(heldNames(muter) == NameSet{"Camera", "Desktop", "Guest"});
+	SECTION("on its own")
+	{
+		muter.restore();
+		CHECK(muted() == Names{});
+		// Once nothing holds the source the same key does mute it.
+		pressKey(match.camera, {"libobs.mute"});
+		CHECK(muted() == Names{"Camera"});
+	}
+	SECTION("but the muter does when asked")
+	{
+		leaveMuted(muter, match.camera);
+		muter.restore();
+		CHECK(muted() == Names{"Camera"});
+	}
+}
+
+TEST_CASE_METHOD(ObsFixture, "one key to mute and unmute opens a source that the replay muted", "[obs][mute]")
+{
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	pressKey(match.camera, {"libobs.mute", "libobs.unmute"});
+	CHECK(muted() == Names{"Desktop", "Guest"});
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	muter.poll();
+	CHECK(muted() == Names{"Desktop", "Guest"});
+	CHECK(heldNames(muter) == NameSet{"Desktop", "Guest"});
+	muter.restore();
+	CHECK(muted() == Names{});
+}
+
+// As a script or another plugin does, and OBS signals it even though nothing changes.
+TEST_CASE_METHOD(ObsFixture, "a mute asked of a source that the replay muted keeps it muted", "[obs][mute]")
+{
+	const bool anotherThread = GENERATE(false, true);
+	CAPTURE(anotherThread);
+	const UiThread ui;
+	const Match match;
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.start();
+
+	doOn(anotherThread, [&] { obs_source_set_muted(match.camera, true); });
+	CHECK(UiThread::pendingPasses() == 1);
+	UiThread::runPasses();
+	CHECK(muted() == Names{"Camera", "Desktop", "Guest"});
+	CHECK(heldNames(muter) == NameSet{"Desktop", "Guest"});
+	muter.restore();
+	CHECK(muted() == Names{"Camera"});
 }
 
 TEST_CASE_METHOD(ObsFixture, "a mute set on another thread while the program is given back stays", "[obs][mute]")
@@ -2797,6 +2930,74 @@ TEST_CASE_METHOD(ObsFixture, "a source left muted on air stays so after a crash"
 	}
 	const std::vector<OBSSourceAutoRelease> sources = file.open(asDuplicate);
 	REQUIRE(muted() == Names{"Camera", "Desktop", "Guest"});
+	ProgramMuter muter(kAirChannel, [] {});
+	muter.load(file.data());
+	CHECK(muted() == expected);
+}
+
+TEST_CASE_METHOD(ObsFixture, "what the user does to a source left muted stays after a crash", "[obs][mute]")
+{
+	const UiThread ui;
+	CollectionFile file;
+	Names expected;
+	{
+		const Match match;
+		int saves = 0;
+		ProgramMuter muter(kAirChannel, [&] { ++saves; });
+		// Once saved, nothing more is asked for.
+		const auto savesIfAsked = [&] {
+			saves = 0;
+			muter.poll();
+			if (saves == 0) {
+				return false;
+			}
+			file.save(muter);
+			saves = 0;
+			muter.poll();
+			CHECK(saves == 0);
+			return true;
+		};
+		muter.start();
+		leaveMuted(muter, match.camera);
+		REQUIRE(savesIfAsked());
+		REQUIRE(journalIn(file.data()) == Names{"Desktop", "Guest"});
+		SECTION("when they open it")
+		{
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it while OBS saves")
+		{
+			file.save([&](obs_data_t *data) {
+				doOn(true, [&] { obs_source_set_muted(match.camera, false); });
+				muter.save(data);
+			});
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it once the replay is over")
+		{
+			muter.restore();
+			REQUIRE(savesIfAsked());
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+		}
+		SECTION("when they open it and mute it again")
+		{
+			obs_source_set_muted(match.camera, false);
+			CHECK(savesIfAsked());
+			obs_source_set_muted(match.camera, true);
+			CHECK(savesIfAsked());
+			expected = {"Camera"};
+		}
+		SECTION("when they do both before the muter hears of it")
+		{
+			obs_source_set_muted(match.camera, false);
+			obs_source_set_muted(match.camera, true);
+			CHECK_FALSE(savesIfAsked());
+			expected = {"Camera"};
+		}
+	}
+	const std::vector<OBSSourceAutoRelease> sources = file.open();
 	ProgramMuter muter(kAirChannel, [] {});
 	muter.load(file.data());
 	CHECK(muted() == expected);

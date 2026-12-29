@@ -723,12 +723,18 @@ TEST_CASE_METHOD(ObsFixture, "what is muted for a replay reaches the dock sorted
 	ProgramMuter muter(tapeloop::obs::kAirChannel, [] {});
 	SequencePlayer sequence(manager.library(), manager.store());
 	ManagerDockBackend backend(manager, &sequence);
-	const OBSSourceAutoRelease music = silence("Music");
-	const OBSSourceAutoRelease microphone = silence("microphone");
-	const OBSSourceAutoRelease desktop = silence("Desktop");
-	const OnChannel first(1, music);
-	const OnChannel second(2, microphone);
-	const OnChannel third(3, desktop);
+	const std::array<OBSSourceAutoRelease, 3> sources{silence("1"), silence("2"), silence("3")};
+	const OnChannel first(1, sources[0]);
+	const OnChannel second(2, sources[1]);
+	const OnChannel third(3, sources[2]);
+	std::array<obs_source_t *, 3> expected{sources[0], sources[1], sources[2]};
+	std::sort(expected.begin(), expected.end(), [](const obs_source_t *a, const obs_source_t *b) {
+		return std::string_view(obs_source_get_uuid(a)) > obs_source_get_uuid(b);
+	});
+	// The muter has them by UUID, so by name they come the other way round.
+	obs_source_set_name(expected[0], "Desktop");
+	obs_source_set_name(expected[1], "microphone");
+	obs_source_set_name(expected[2], "Music");
 
 	muter.start();
 	// Nobody has told the backend of a muter.
@@ -736,7 +742,6 @@ TEST_CASE_METHOD(ObsFixture, "what is muted for a replay reaches the dock sorted
 	sequence.setMuter(&muter);
 	const std::vector<DockMutedSource> listed = backend.mutedForReplay();
 	REQUIRE(listed.size() == 3);
-	const std::array<obs_source_t *, 3> expected{desktop, microphone, music};
 	for (size_t i = 0; i < expected.size(); ++i) {
 		CHECK(listed[i].uuid == obs_source_get_uuid(expected[i]));
 		CHECK(listed[i].name == obs_source_get_name(expected[i]));

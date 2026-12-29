@@ -5,6 +5,7 @@
 
 #include "obs/AirComposition.hpp"
 #include "obs/AirEvents.hpp"
+#include "obs/FrontendEvents.hpp"
 
 #ifdef TAPELOOP_FFMPEG
 #include "decode/AacEncoder.hpp"
@@ -196,6 +197,9 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 	auto &bridge = *static_cast<FrontendBridge *>(data);
 	CaptureManager &manager = *bridge.manager_;
 	try {
+		if (const std::optional<AirEvent> airEvent = airEventFor(event)) {
+			handleAirEvent(*airEvent, *bridge.sequence_, manager, bridge.muter_);
+		}
 		switch (event) {
 		case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 			manager.onStreaming(true);
@@ -209,26 +213,6 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 		case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
 			manager.onRecording(false);
 			break;
-		case OBS_FRONTEND_EVENT_TRANSITION_STOPPED:
-			handleAirEvent(AirEvent::ProgramTransitionStopped, *bridge.sequence_, manager, bridge.muter_);
-			break;
-		case OBS_FRONTEND_EVENT_SCENE_CHANGED:
-		case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
-		case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
-			handleAirEvent(AirEvent::ProgramChanged, *bridge.sequence_, manager, bridge.muter_);
-			break;
-		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
-			handleAirEvent(AirEvent::CollectionChanging, *bridge.sequence_, manager, bridge.muter_);
-			break;
-		case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
-			handleAirEvent(AirEvent::ScriptingShutdown, *bridge.sequence_, manager, bridge.muter_);
-			break;
-		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
-			handleAirEvent(AirEvent::CollectionCleanup, *bridge.sequence_, manager, bridge.muter_);
-			break;
-		case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
-			handleAirEvent(AirEvent::CollectionChanged, *bridge.sequence_, manager, bridge.muter_);
-			break;
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 			bridge.hotkeys_->load(obs_frontend_get_profile_config());
 			manager.loadLibrary();
@@ -237,7 +221,6 @@ void FrontendBridge::handleEvent(obs_frontend_event event, void *data) noexcept
 			bridge.hotkeys_->load(obs_frontend_get_profile_config());
 			break;
 		case OBS_FRONTEND_EVENT_EXIT:
-			handleAirEvent(AirEvent::Exit, *bridge.sequence_, manager, bridge.muter_);
 			bridge.removeFrontendCallbacks();
 			break;
 		default:

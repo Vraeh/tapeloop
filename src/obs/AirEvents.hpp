@@ -22,8 +22,7 @@ enum class AirEvent {
 	Exit,
 	BuffersStopped,
 	ProgramTransitionStopped,
-	// Another scene is on the program, or the frontend put copies of its own there, as
-	// studio mode does.
+	// Also when the frontend puts copies of its own there, as studio mode does.
 	ProgramChanged,
 };
 
@@ -31,14 +30,13 @@ enum class AirEvent {
 // tests have no frontend to run the bridge with.
 void handleAirEvent(AirEvent event, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter);
 
-// Gives back the program that a crash left muted, and then loads the settings of the scene
-// collection into the manager, and into the sequence the memory for decoded frames, the audio
-// tracks, the way a replay goes on air and the dock's list. The settings can fail to load;
-// the program is given back all the same.
+// Loads the settings of the scene collection into the manager, and into the sequence the
+// memory for decoded frames, the audio tracks, the way a replay goes on air and the dock's
+// list. Before them, as they can fail to load, it gives back what a crash or a close during a
+// replay left muted.
 void loadCollection(obs_data_t *collection, SequencePlayer &sequence, CaptureManager &manager, ProgramMuter &muter);
 
-// Saves what is muted and the settings of the manager. If the settings fail to save, what is
-// muted is still in the collection.
+// If the settings fail to save, what is muted is still in the collection.
 void saveCollection(obs_data_t *collection, CaptureManager &manager, ProgramMuter &muter);
 
 // What the bridge does every second, on the UI thread.

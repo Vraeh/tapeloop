@@ -24,8 +24,10 @@ The sources live in `src`, one folder per module:
 core, decode and obs build as static libraries (`tapeloop-core`, `tapeloop-decode` and
 `tapeloop-obs`). The plugin target compiles `src/plugin-main.cpp`, the ui sources and
 `src/obs/FrontendBridge.cpp` itself, and links the three libraries. FrontendBridge is
-the one obs file that needs the frontend API, which is why it is not in
-`tapeloop-obs`.
+the one obs file that links the frontend API, which is why it is not in
+`tapeloop-obs`. The map from the frontend's events to those a replay on air answers is
+apart, in `src/obs/FrontendEvents.hpp`, which takes only the API's header, so that the
+libobs harness can test it.
 
 The rules between them:
 
@@ -696,19 +698,29 @@ of those that mixes audio is still heard. Until it is over the muter looks at th
 program again when a transition of the main canvas starts or stops, when the scene,
 studio mode or another channel of those canvases changes, when a canvas is made, when a
 public source goes live, and once a second for what none of these tells, like a source
-given a track. It mutes what has come to sound meanwhile. The AirComposition says when
-the program returns, as the way back starts or as the replay is cut for any reason, and
-the muter then gives back what it muted, but for what someone else muted or unmuted
-meanwhile and for what it was asked to leave muted. That goes by source, with its
-private copies, and holds until the end of the replay, unless it is taken back or the
-user mutes or unmutes the source in OBS first.
+given a track, or one that something else had active before it came to the program,
+since OBS signals only a source that was not active. It mutes what has come to sound
+meanwhile. The AirComposition says when the program returns, as the way back starts or
+as the replay is cut for any reason, and the muter then gives back what it muted, but
+for what someone else muted or unmuted meanwhile and for what it was asked to leave
+muted. That goes by source, with its private copies, and holds until the end of the
+replay, unless it is taken back. If the user opens the source in OBS it stays open, and
+its copies open with the program. If they mute it again, all of them stay muted. Opening
+one copy changes nothing for the others.
+
+OBS's own mute hotkey does nothing on a source that is already muted, and signals nothing.
+Pressed for one that the muter holds, it does not keep it muted after the replay: that
+takes the dock's "Leave muted". A key bound to both mute and unmute opens the source on
+air, and the muter leaves it open.
 
 OBS saves the sources muted here as muted, so the scene collection says which ones are to
-be given back, under `tapeloop_muted`, and loading it gives back what a crash left muted.
+be given back, under `tapeloop_muted`, and loading it gives back what a crash or a close
+during a replay left muted, as OBS saves before it tells the plugin that it is closing.
 The muter asks for another save when the user takes over a source that the last save named
-there, and when it is asked to leave a source muted or to give it back after all, so that
-a crash does not undo what they did. The sources of that list still muted at the load are
-opened, also when somebody muted them on purpose in a run without the plugin.
+there, when it is asked to leave a source muted or to give it back after all, and when the
+user opens a source that was to be left muted or mutes it again, so that a crash does not
+undo what they did. The sources of that list still muted at the load are opened, also when
+somebody muted them on purpose in a run without the plugin.
 
 While the muter holds any source muted, the dock lists them all, each with a "Leave muted"
 button that asks the muter for that, or takes it back. The list shows a few, fewer in a
