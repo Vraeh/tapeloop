@@ -1670,7 +1670,7 @@ TEST_CASE("a source whose encoder never stopped says to restart OBS")
 	backend.shown[0].encoderLeft = true;
 	dock.refresh();
 	const QString note = localeText()("Dock.Status.EncoderLeft.Tooltip");
-	CHECK(note.contains("only restarting OBS frees it"));
+	CHECK(note.contains("only restarting OBS frees it, which can wait until nothing is on air"));
 	CHECK(status->text() == "Encoder failed: restart OBS");
 	CHECK_FALSE(status->icon().isNull());
 	CHECK(status->toolTip() == note);

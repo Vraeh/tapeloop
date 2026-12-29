@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Vicente Aedo <ryde1337@gmail.com>
 
+#include "HeldStops.hpp"
 #include "LogCounter.hpp"
 #include "NoNewThreads.hpp"
 #include "ObsFixture.hpp"
@@ -511,6 +512,57 @@ TEST_CASE_METHOD(ObsFixture, "a source left to the user is not restarted for its
 	}
 	CHECK(restarts.lines == 1);
 	CHECK(gaveUp.lines == 0);
+}
+
+TEST_CASE_METHOD(ObsFixture, "a source left to the user beside an encoder left asks for a restart of OBS",
+		 "[obs][capture][view-memory][texture-failure]")
+{
+	using tapeloop::test::HeldStops;
+	if (!tapeloop::test::kDisconnectsSeen) {
+		SKIP("a texture encoder that failed can only be let go on Linux");
+	}
+	allowLostAllocations(tapeloop::test::kLostByTextureFailure);
+	OBSSourceAutoRelease pattern = createTestPattern(640, 360);
+	const std::string uuid = obs_source_get_uuid(pattern);
+	IdleHost host;
+	ViewComputer computer;
+	const NoRestartWait noWait;
+	HeldStops stops;
+	HeldStops::letGo();
+	CaptureManager manager(host, {}, computer.conditions());
+	tapeloop::test::registerTestTextureNvenc();
+	tapeloop::test::enableTestNvenc();
+	tapeloop::BufferSettings settings = capturing({uuid});
+	settings.replayEncoder = tapeloop::test::kNvencTextureId;
+	manager.setSettings(settings);
+	REQUIRE(manager.manualStart());
+	REQUIRE(runs(manager, uuid));
+	const LogCounter left("never stopped and was left as it is");
+	HeldStops::holdFailures();
+	tapeloop::test::failTestNvenc(true);
+	CHECK(waitFor([&] { return manager.status(uuid).stats.state == CaptureState::Failed; }, 60s));
+	tapeloop::test::failTestNvenc(false);
+
+	{
+		const NoNewThreads none;
+		for (int failures = 0; failures <= ViewMemoryGate::kRehearsedViews; ++failures) {
+			CHECK_FALSE(manager.status(uuid).encoderLeft);
+			manager.poll();
+			computer.now += ViewMemoryGate::kLongestRetry;
+		}
+	}
+	REQUIRE(releaseContext() == 0);
+	for (int poll = 0; poll < 5; ++poll) {
+		computer.now += 1h;
+		manager.poll();
+		CHECK(manager.status(uuid).viewTrouble == ViewTrouble::WaitingForUser);
+		CHECK(manager.status(uuid).stats.state == CaptureState::Failed);
+		CHECK(manager.status(uuid).encoderLeft);
+	}
+	CHECK(left.lines == 1);
+	REQUIRE(manager.manualStop());
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
 }
 
 TEST_CASE_METHOD(ObsFixture, "a source left to the user is tried again when it is ticked again",

@@ -87,7 +87,8 @@ struct SourceStatus {
 	// Its HEVC encoder failed while it ran, so from its next start until OBS closes it
 	// tries the same vendor's H.264 first.
 	bool hevcFailed = false;
-	// Its last encoder never stopped, and nothing but the user starts the source again.
+	// It failed, poll does not start it again, and libobs still holds an encoder that a
+	// capture of it had to leave.
 	bool encoderLeft = false;
 	// The buffers together need more memory than the budget, so this one holds less than
 	// its length.
@@ -354,6 +355,8 @@ private:
 			   std::optional<std::vector<EncoderInfo>> &candidates);
 	// Takes in an encoder that failed, and says so once when no restart is left for it.
 	static void noteFailure(const std::string &uuid, Entry &entry, const CaptureStats &stats);
+	// Whether poll may still restart a capture that failed.
+	static bool restartsLeft(const Entry &entry) noexcept;
 	static bool restartDue(const Entry &entry, Nanoseconds now) noexcept;
 	// Whether poll restarts the capture now, which the log then says with the reason.
 	static bool takeRestart(const std::string &uuid, Entry &entry, Nanoseconds now);
@@ -432,6 +435,8 @@ private:
 	// The HEVC encoders that failed while capturing a source, by source, in the order
 	// they failed.
 	std::map<std::string, std::vector<std::string>> failedHevc_;
+	// By source, and not in its entry, which goes when the source is unticked.
+	std::map<std::string, std::vector<LeftEncoder>> leftEncoders_;
 	bool priorityLogged_ = false;
 	// Whether the log says the store falls behind, until a capture finds it caught up.
 	bool backlogLogged_ = false;

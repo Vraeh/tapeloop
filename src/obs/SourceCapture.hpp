@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tapeloop::obs {
@@ -67,6 +68,17 @@ struct CaptureStats {
 	SourceBufferStats buffer;
 	// From the oldest frame held to the newest.
 	Nanoseconds bufferedDuration{0};
+};
+
+// An encoder that a capture gave up on and left to libobs.
+struct LeftEncoder {
+	OBSWeakOutputAutoRelease output;
+	// Only for one that took raw frames: after a failure one that took textures stays active
+	// for good, its output ended or not.
+	OBSWeakEncoderAutoRelease encoder;
+
+	// False for one that ended late after all, which has then let go of the hardware.
+	bool active() const noexcept;
 };
 
 // One source rendered on its own view, encoded and kept in a SourceBuffer. Every call
@@ -137,8 +149,8 @@ public:
 	// stats() does not always tell: a texture encoder that cannot open can hand over to the
 	// one without textures.
 	bool takesRawFrames() const noexcept { return rawFrames_; }
-	// Whether the last stop left its encoder to libobs; false again once a start works.
-	bool encoderLeft() const noexcept { return encoderLeft_; }
+	// Gives out the encoder that a stop left, once.
+	LeftEncoder takeLeftEncoder() noexcept { return std::move(left_); }
 
 	// False when the source no longer has the size the capture started with; the view
 	// does not follow it until a restart.
@@ -198,6 +210,7 @@ private:
 	bool choiceSkipped_ = false;
 	// The last encoder never stopped.
 	bool encoderLeft_ = false;
+	LeftEncoder left_;
 };
 
 } // namespace tapeloop::obs

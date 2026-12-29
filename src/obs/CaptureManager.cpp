@@ -464,10 +464,14 @@ SourceStatus CaptureManager::status(const std::string &uuid) const
 		    entry.viewTrouble == ViewTrouble::None) {
 			status.stats.state = CaptureState::Failed;
 		}
-		// While poll still starts it again by itself, there is nothing to ask of the user.
-		const bool startsAgain = entry.retry || (entry.recovery.failed && !entry.recovery.over());
-		status.encoderLeft = entry.capture.encoderLeft() && status.stats.state == CaptureState::Failed &&
-				     !startsAgain;
+		// Poll may not have noted the failure yet.
+		const bool encoderFailed = entry.recovery.failed || status.stats.encoderFailed;
+		const bool startsAgain = entry.retry || (encoderFailed && restartsLeft(entry));
+		const auto left = leftEncoders_.find(uuid);
+		status.encoderLeft = status.stats.state == CaptureState::Failed && !startsAgain &&
+				     left != leftEncoders_.end() &&
+				     std::any_of(left->second.begin(), left->second.end(),
+						 [](const LeftEncoder &encoder) { return encoder.active(); });
 		status.activationLeftOut = entry.activationLeftOut;
 		status.budgetLimited = entry.budgetLimited;
 	}
@@ -1102,12 +1106,17 @@ void CaptureManager::noteFailure(const std::string &uuid, Entry &entry, const Ca
 	}
 }
 
+bool CaptureManager::restartsLeft(const Entry &entry) noexcept
+{
+	// One whose view failed too often is started only by the user.
+	return !entry.recovery.over() && entry.viewTrouble != ViewTrouble::WaitingForUser;
+}
+
 bool CaptureManager::restartDue(const Entry &entry, Nanoseconds now) noexcept
 {
 	const Recovery &recovery = entry.recovery;
-	// One waiting for its source's size or for video memory is started by the retries, and one
-	// whose view failed too often only by the user.
-	if (!recovery.failed || recovery.over() || entry.retry || entry.viewTrouble == ViewTrouble::WaitingForUser) {
+	// One waiting for its source's size or for video memory is started by the retries.
+	if (!recovery.failed || !restartsLeft(entry) || entry.retry) {
 		return false;
 	}
 	return recovery.restarts == 0 || now - recovery.lastRestart >= restartWait_;
@@ -1295,6 +1304,11 @@ CaptureManager::stopIf(const std::function<bool(const std::string &uuid, Entry &
 		Entry &entry = *it->second;
 		const bool rawFrames = entry.capture.takesRawFrames();
 		entry.capture.finishStop(deadlines);
+		if (LeftEncoder left = entry.capture.takeLeftEncoder(); left.output) {
+			std::vector<LeftEncoder> &held = leftEncoders_[it->first];
+			std::erase_if(held, [](const LeftEncoder &encoder) { return !encoder.active(); });
+			held.push_back(std::move(left));
+		}
 		// One that failed on textures holds OBS up so briefly that it can be tried again.
 		if (rawFrames && entry.capture.stats().state == CaptureState::Failed) {
 			entry.recovery.encoderLeft = true;

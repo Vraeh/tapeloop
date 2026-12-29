@@ -50,7 +50,8 @@ struct DockSource {
 	bool choiceSkipped = false;
 	// Its HEVC encoder failed while it ran, and it uses H.264 from its next start.
 	bool hevcFailed = false;
-	// Failed only: its encoder never stopped, and the source does not start again by itself.
+	// Failed only: OBS still holds an encoder of it that never stopped, and the source does
+	// not start again by itself.
 	bool encoderLeft = false;
 	// It holds less than its length, as the buffers together need more memory than they
 	// may use.

@@ -43,9 +43,9 @@ can still change from one version to the next.
 - Buffers that start again on their own when their encoder fails, and keep what they
   hold. Each does so up to three times until the buffers stop. The dock shows "Encoder
   failed" in between. If it still does after half a minute, untick the source and tick
-  it again, which empties its buffer. "Encoder failed: restart OBS" means that the
+  it again, which empties its buffer. "Encoder failed: restart OBS" means that an
   encoder never stopped: the source can be buffered again the same way, but only
-  restarting OBS frees that encoder.
+  restarting OBS frees that encoder, which can wait until nothing is on air.
 - Capturing a replay with a button or a hotkey. It keeps everything each buffer holds,
   with one clip per source, while the buffers go on recording.
 - Replays saved to disk as they are captured, in a `Tapeloop` folder inside the OBS

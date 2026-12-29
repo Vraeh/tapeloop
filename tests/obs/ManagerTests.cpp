@@ -1853,8 +1853,10 @@ TEST_CASE_METHOD(ObsFixture, "texture encoders that never stop use up the restar
 	for (int restart = 1; restart <= 3; ++restart) {
 		CAPTURE(restart);
 		capture.failEncoding();
+		CHECK_FALSE(capture.encoderLeft());
 		manager.poll();
 		REQUIRE(capture.state() == CaptureState::Running);
+		CHECK_FALSE(capture.encoderLeft());
 		CHECK(restarts.lines == restart);
 		CHECK(left.lines == restart);
 	}
@@ -1865,6 +1867,9 @@ TEST_CASE_METHOD(ObsFixture, "texture encoders that never stop use up the restar
 	CHECK(capture.state() == CaptureState::Failed);
 	CHECK(restarts.lines == 3);
 	CHECK(gaveUp.lines == 1);
+	// The one that failed last has not been stopped, and those before it are still held.
+	CHECK(left.lines == 3);
+	CHECK(capture.encoderLeft());
 
 	manager.manualStop();
 	HeldStops::letGo();
@@ -1907,6 +1912,91 @@ TEST_CASE_METHOD(ObsFixture, "an encoder left to libobs asks for a restart of OB
 	CHECK(capture.state() == CaptureState::Running);
 	CHECK_FALSE(capture.encoderLeft());
 	manager.manualStop();
+	HeldStops::letGo();
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left that ends late asks for no restart of OBS", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	HeldStops::letGo();
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter left("never stopped and was left as it is");
+	// The thread that waits on it can outlive the test when a check fails.
+	const auto held = std::make_shared<std::atomic<bool>>(true);
+	const auto outputActive = [] {
+		return obs_output_active(HeldStops::outputs().at(0));
+	};
+	bool outputHeld = true;
+	SECTION("one that takes long to stop")
+	{
+		tapeloop::test::holdTestNvencDestroy(true);
+		manager.manualStop();
+	}
+	SECTION("one that failed and goes on after its output has ended")
+	{
+		if (!tapeloop::test::kDisconnectsSeen) {
+			SKIP("the thread of an encoder that failed can only be held on Linux");
+		}
+		tapeloop::test::onNextDisconnect([held] { held->wait(true); });
+		capture.failEncoding();
+		CHECK(waitFor([&] { return !outputActive(); }, 5s));
+		outputHeld = false;
+		manager.poll();
+	}
+	CHECK(left.lines == 1);
+	CHECK(outputActive() == outputHeld);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(capture.encoderLeft());
+
+	tapeloop::test::holdTestNvencDestroy(false);
+	*held = false;
+	held->notify_all();
+	CHECK(waitFor([&] { return !capture.encoderLeft(); }, 30s));
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(HeldStops::endOutputs() == 1);
+}
+
+TEST_CASE_METHOD(ObsFixture, "an encoder left is not forgotten when its source is unticked", "[obs][manager]")
+{
+	const RestartWait wait(0ms);
+	HeldStops stops;
+	NvencCapture capture(tapeloop::test::kNvencH264Id);
+	CaptureManager &manager = capture.manager;
+	LogCounter left("never stopped and was left as it is");
+	LogCounter gaveUp(kGaveUp);
+	capture.select(false);
+	REQUIRE(left.lines == 1);
+	HeldStops::letGo();
+	{
+		// The failure below reaches it too, and would end it.
+		const std::vector<OBSOutputAutoRelease> outputs = HeldStops::outputs();
+		REQUIRE(outputs.size() == 1);
+		HeldStops::holdEnd(outputs.front());
+	}
+	capture.select(true);
+	REQUIRE(capture.state() == CaptureState::Running);
+	CHECK_FALSE(capture.encoderLeft());
+
+	// The next one fails for good and stops as it should.
+	capture.failEncoding();
+	tapeloop::test::refuseCaptureStarts(true);
+	for (int restart = 1; restart <= 3; ++restart) {
+		CHECK_FALSE(capture.encoderLeft());
+		manager.poll();
+	}
+	tapeloop::test::refuseCaptureStarts(false);
+	manager.poll();
+	CHECK(gaveUp.lines == 1);
+	CHECK(left.lines == 1);
+	CHECK(capture.state() == CaptureState::Failed);
+	CHECK(capture.encoderLeft());
+
+	manager.manualStop();
+	CHECK(capture.state() == CaptureState::Stopped);
+	CHECK_FALSE(capture.encoderLeft());
 	HeldStops::letGo();
 	CHECK(HeldStops::endOutputs() == 1);
 }

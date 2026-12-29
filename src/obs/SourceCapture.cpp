@@ -309,6 +309,16 @@ StartResult SourceCapture::start(obs_source_t *source, const CaptureSettings &se
 	}
 }
 
+bool LeftEncoder::active() const noexcept
+{
+	const OBSOutputAutoRelease leftOutput = obs_weak_output_get_output(output);
+	if (obs_output_active(leftOutput)) {
+		return true;
+	}
+	const OBSEncoderAutoRelease leftEncoder = obs_weak_encoder_get_encoder(encoder);
+	return leftEncoder && obs_encoder_active(leftEncoder);
+}
+
 bool SourceCapture::tooLarge(FrameSize size) noexcept
 {
 	return size.width > kMaxViewSize || size.height > kMaxViewSize;
@@ -386,6 +396,8 @@ void SourceCapture::leaveEncoder()
 	     "not close by itself, end it by hand",
 	     name, encoderId_.c_str());
 	obs_view_set_source(view_, 0, nullptr);
+	left_.output = obs_output_get_weak_output(output_);
+	left_.encoder = rawFrames_ ? obs_encoder_get_weak_encoder(encoder_) : nullptr;
 	leaveCaptureOutput(output_, encoder_, view_);
 	output_ = nullptr;
 	encoder_ = nullptr;
