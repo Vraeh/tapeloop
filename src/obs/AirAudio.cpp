@@ -21,11 +21,10 @@ public:
 			return AirSilence::Unsupported;
 		} else {
 			const BufferSettings &settings = manager_.settings();
-			if (!settings.replayAudio.chosen()) {
-				return AirSilence::NoAudioSource;
-			}
+			// The source chosen is for the next captures, so it only says why a replay has no audio.
 			if (!inReplay) {
-				return AirSilence::NotInReplay;
+				return settings.replayAudio.chosen() ? AirSilence::NotInReplay
+								     : AirSilence::NoAudioSource;
 			}
 			// Without the fader of the source, which is not a setting of the replays.
 			const bool off = settings.replayLevel(1.0f).gain == 0.0f || settings.replayTracks == 0;

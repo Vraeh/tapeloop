@@ -5308,6 +5308,16 @@ TEST_CASE("the dock says that no replay audio source is chosen")
 		pick(0);
 		CHECK(line->isVisible());
 	}
+	SECTION("beside a replay that is on air with the audio it has")
+	{
+		backend.captureReplay();
+		dock.refresh();
+		child<QPushButton>(dock, "putOnAirWithAudio")->click();
+		CHECK(backend.airings == std::vector<std::string>{"on air with audio"});
+		CHECK_FALSE(child<QLabel>(dock, "airStatus")->isVisible());
+		CHECK(line->isVisible());
+		CHECK(line->text() == "No replay audio source is chosen in the on-air settings.");
+	}
 	SECTION("not when the chosen one is missing")
 	{
 		backend.current.replayAudio = {"uuid-gone", "Commentary"};

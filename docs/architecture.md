@@ -597,7 +597,7 @@ silence.
 The level is applied to the samples before OBS gets them. It is the fader of the source the
 replay audio comes from, as it stands when the replay goes on air, times the replay volume
 of the settings. Muting that source does not count, as it may be muted just to hear the
-replay. When OBS does not have the source, only the replay volume counts.
+replay. When none is chosen, or OBS does not have it, only the replay volume counts.
 
 The tracks a replay plays on are those of the replay source in OBS, which reads them for
 each block it mixes. A change on air takes the audio already pushed with it, without a
@@ -681,10 +681,12 @@ missing. If another source takes the channel, the composition leaves it and goes
 AirAudio puts the current replay on air with its audio. It asks whether the replay has
 audio to play before it mutes anything: with none, the replay goes on air as any other
 and the dock says why, where it says why a replay did not go on air. It has audio when a
-source it shows does, in the buffers or in its files, as its index says. The files are only
-read as the replay plays, so audio that turns out damaged is not heard, and only the log
-says so. With the replay volume at silence, or no track chosen, there is nothing to play
-either. The fader of the source does not count here, even at zero. Whether the program is
+source it shows does, in the buffers or in its files, as its index says. The source
+chosen is for what is captured from then on, so a replay with audio plays it also when
+none is chosen now. The files are only read as the replay plays, so audio that turns out
+damaged is not heard, and only the log says so. With the replay volume at silence, or no
+track chosen, there is nothing to play either. The fader of the source does not count
+here, even at zero. Whether the program is
 muted or the replay plays over it is a setting, "With audio" in the on-air settings dialog,
 which the operator can change for one replay only in the list under the dock's "Put on air
 with audio" button. The SequencePlayer holds that choice, which is never saved, until a

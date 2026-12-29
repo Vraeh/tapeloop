@@ -1579,7 +1579,7 @@ TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the prog
 		settings.replayTracks = 0;
 	}
 	setMode(AirAudioMode::MuteProgram);
-	load({kind != Kind::NoAudio});
+	load({kind != Kind::NoSource && kind != Kind::NoAudio});
 	pick(0);
 	sequence->chooseAirAudio(AirAudioMode::MuteProgram);
 	const Program program(kProgramTrack);
@@ -1602,6 +1602,29 @@ TEST_CASE_METHOD(WholeAiring, "a replay with nothing to be heard leaves the prog
 
 	CHECK(replay.loudest(live, end) == 0.0f);
 	CHECK(program.longestSilence(live, end) < kPause);
+}
+
+TEST_CASE_METHOD(WholeAiring, "a replay is heard at the replay volume when OBS has no source for its audio",
+		 "[obs][replay][audio][air][mute]")
+{
+	const auto chosen = GENERATE(as<std::string>{}, "", "gone");
+	CAPTURE(chosen);
+	settings.replayAudio = {chosen, ""};
+	settings.replayVolumeDb = -12.0;
+	const float gain = settings.replayLevel(1.0f).gain;
+	setMode(AirAudioMode::MuteProgram);
+	load({true});
+	pick(0);
+	const Program program(kProgramTrack);
+	const Program replay;
+
+	REQUIRE(putOnAirWithAudio(manager, *sequence));
+	CHECK(sequence->airSilence() == AirSilence::None);
+	const Nanoseconds onAir = now();
+	const Nanoseconds end = pass(700ms);
+
+	CHECK(program.loudest(onAir, end) == 0.0f);
+	CHECK(std::abs(replay.loudest(onAir, end) - gain) < gain / 100.0f);
 }
 
 TEST_CASE_METHOD(WholeAiring, "a replay at the lowest volume above silence is heard in place of the program",
